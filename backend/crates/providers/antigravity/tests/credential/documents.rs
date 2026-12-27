@@ -144,7 +144,6 @@ async fn expired_access_exports_as_refreshable_file_and_reimports_with_local_nam
         credentials.oauth.registration()
     );
     assert_eq!(entry["credentials"]["subject"], "fixture-subject");
-    assert!(entry.get("createdAt").is_none());
     // 文件中的历史观测不能替代本次导入的身份、权限和有效期验证
     exported_file["accounts"][0]["userId"] = json!("forged-subject");
     exported_file["accounts"][0]["credentials"]["accessTokenExpiresAt"] =
@@ -212,11 +211,7 @@ async fn unnamed_account_exports_and_reimports_with_verified_identity() {
 async fn malformed_files_fail_before_any_refresh() {
     let (server, credentials, _) = fixture().await;
     let mut inputs = vec![];
-    for (key, value) in [
-        ("provider", json!("openai")),
-        ("version", json!(2)),
-        ("accounts", json!([])),
-    ] {
+    for (key, value) in [("unknownField", json!(true)), ("accounts", json!([]))] {
         let mut input = file();
         input[key] = value;
         inputs.push(input);

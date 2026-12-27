@@ -2222,6 +2222,18 @@ async fn accounts_batch_update_checks_all_selected_accounts_before_committing() 
     assert_eq!(recorded(&events).len(), 1);
 }
 
+fn account_list_query(page_size: u16) -> AccountListQuery {
+    AccountListQuery {
+        page: 1,
+        page_size: gateway_admin::model::PageSize::new(page_size).expect("page size"),
+        provider_kind: None,
+        group_filter: None,
+        search: None,
+        status: None,
+        sort: Vec::new(),
+    }
+}
+
 #[tokio::test]
 async fn accounts_list_should_return_complete_directory_semantics() {
     let provider = FakeProviderAdmin::new("openai", events());
@@ -2238,15 +2250,7 @@ async fn accounts_list_should_return_complete_directory_semantics() {
     let services = accounts_service(provider, store).await;
     let page = services
         .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(20).expect("page size"),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: Vec::new(),
-        })
+        .list(account_list_query(20))
         .await
         .expect("complete account directory");
 
@@ -2321,15 +2325,7 @@ async fn accounts_should_fill_missing_plan_from_quota_without_overriding_known_s
         let services = accounts_service(provider, store).await;
         let page = services
             .accounts()
-            .list(AccountListQuery {
-                page: 1,
-                page_size: gateway_admin::model::PageSize::new(20).expect("page size"),
-                provider_kind: None,
-                group_filter: None,
-                search: None,
-                status: None,
-                sort: Vec::new(),
-            })
+            .list(account_list_query(20))
             .await
             .expect("account list");
         let account = page.items.first().expect("account item");
@@ -2412,15 +2408,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
 
     let page = services
         .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(4).expect("page size"),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: Vec::new(),
-        })
+        .list(account_list_query(4))
         .await
         .expect("one failing quota must not fail the directory page");
 
@@ -2468,65 +2456,35 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
 }
 
 #[tokio::test]
-async fn accounts_list_should_prefer_credential_error_over_quota_exhaustion() {
-    let provider = FakeProviderAdmin::new("openai", events());
-    let mut account = account_record("openai");
-    account.quota = QuotaState::exhausted(
+async fn accounts_list_reports_credential_errors_even_when_quota_is_exhausted() {
+    let mut expired = account_record("openai");
+    expired.quota = QuotaState::exhausted(
         QuotaEvidence::ProviderDenied,
         std::time::SystemTime::now(),
         None,
     );
-    account.access_token_expires_at = Some(Utc::now() - TimeDelta::minutes(5));
-    let store = FakeAccountStore::with_account(account, events());
+    expired.access_token_expires_at = Some(Utc::now() - TimeDelta::minutes(5));
+    let mut unknown = account_record("openai");
+    unknown.credential_state = CredentialState::Unknown;
 
-    let page = accounts_service(provider, store)
-        .await
-        .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(20).expect("page size"),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: Vec::new(),
-        })
-        .await
-        .expect("usage-limited account directory");
-
-    assert_eq!(
-        page.items.first().expect("account item").projection.status,
-        gateway_admin::model::accounts::AccountStatus::Error,
-    );
-}
-
-#[tokio::test]
-async fn accounts_list_should_map_unknown_credential_to_error_not_normal() {
-    // Unknown 不可调度，Admin 不得显示为 normal
-    let provider = FakeProviderAdmin::new("openai", events());
-    let mut account = account_record("openai");
-    account.credential_state = CredentialState::Unknown;
-    let store = FakeAccountStore::with_account(account, events());
-
-    let page = accounts_service(provider, store)
-        .await
-        .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(20).expect("page size"),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: Vec::new(),
-        })
-        .await
-        .expect("unknown account directory");
-
-    assert_eq!(
-        page.items.first().expect("account item").projection.status,
-        gateway_admin::model::accounts::AccountStatus::Error,
-    );
+    for (case, account) in [
+        ("expired with exhausted quota", expired),
+        ("unknown", unknown),
+    ] {
+        let provider = FakeProviderAdmin::new("openai", events());
+        let store = FakeAccountStore::with_account(account, events());
+        let page = accounts_service(provider, store)
+            .await
+            .accounts()
+            .list(account_list_query(20))
+            .await
+            .expect("account directory");
+        assert_eq!(
+            page.items.first().expect("account item").projection.status,
+            gateway_admin::model::accounts::AccountStatus::Error,
+            "{case}",
+        );
+    }
 }
 
 #[tokio::test]
@@ -2558,15 +2516,7 @@ async fn accounts_list_keeps_normal_status_when_only_the_display_quota_is_exhaus
     let page = accounts_service(provider, store)
         .await
         .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(20).expect("page size"),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: Vec::new(),
-        })
+        .list(account_list_query(20))
         .await
         .expect("account directory with display quota limit");
 
@@ -3098,15 +3048,7 @@ async fn peer_account_usage_should_follow_budget_windows_without_borrowing_pool_
         let services = accounts_service(provider.clone(), store.clone()).await;
         let page = services
             .accounts()
-            .list(AccountListQuery {
-                page: 1,
-                page_size: gateway_admin::model::PageSize::new(20).unwrap(),
-                provider_kind: None,
-                group_filter: None,
-                search: None,
-                status: None,
-                sort: Vec::new(),
-            })
+            .list(account_list_query(20))
             .await
             .unwrap();
         assert_eq!(
@@ -3200,15 +3142,7 @@ async fn api_key_list_and_detail_accumulate_usage_since_creation() {
     let services = accounts_service(provider, store.clone()).await;
     let page = services
         .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(20).unwrap(),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: Vec::new(),
-        })
+        .list(account_list_query(20))
         .await
         .unwrap();
     assert!(page.items[0].quota.windows.is_empty());
@@ -3275,15 +3209,7 @@ async fn accounts_list_and_detail_keep_recent_week_usage_separate_from_group_quo
         });
         let page = services
             .accounts()
-            .list(AccountListQuery {
-                page: 1,
-                page_size: gateway_admin::model::PageSize::new(20).unwrap(),
-                provider_kind: None,
-                group_filter: None,
-                search: None,
-                status: None,
-                sort: Vec::new(),
-            })
+            .list(account_list_query(20))
             .await
             .unwrap();
         let detail = services
@@ -3369,15 +3295,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
     let page = accounts_service(provider, store.clone())
         .await
         .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(20).expect("page size"),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: Vec::new(),
-        })
+        .list(account_list_query(20))
         .await
         .expect("quota window usage");
 
@@ -3457,15 +3375,7 @@ async fn accounts_list_and_quota_refresh_should_select_the_same_weekly_or_monthl
         );
         let page = services
             .accounts()
-            .list(AccountListQuery {
-                page: 1,
-                page_size: gateway_admin::model::PageSize::new(20).expect("page size"),
-                provider_kind: None,
-                group_filter: None,
-                search: None,
-                status: None,
-                sort: Vec::new(),
-            })
+            .list(account_list_query(20))
             .await
             .expect("list accounts");
         let refreshed = services
@@ -3587,15 +3497,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
     let page = accounts_service(provider, store.clone())
         .await
         .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(20).expect("page size"),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: Vec::new(),
-        })
+        .list(account_list_query(20))
         .await
         .expect("quota window usage");
 
@@ -4262,15 +4164,7 @@ async fn unregistered_provider_accounts_have_no_live_management_capabilities() {
     let services = accounts_service(provider, store).await;
     let page = services
         .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(20).unwrap(),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: Vec::new(),
-        })
+        .list(account_list_query(20))
         .await
         .unwrap();
     assert_eq!(page.items.len(), 1);
@@ -4400,15 +4294,7 @@ async fn account_capacity_should_batch_page_ids_and_distinguish_idle_from_unavai
                 .await;
             let page = services
                 .accounts()
-                .list(AccountListQuery {
-                    page: 1,
-                    page_size: gateway_admin::model::PageSize::new(20).unwrap(),
-                    provider_kind: None,
-                    group_filter: None,
-                    search: None,
-                    status: None,
-                    sort: Vec::new(),
-                })
+                .list(account_list_query(20))
                 .await
                 .unwrap();
             if empty {

@@ -147,10 +147,19 @@ fn config_loader_should_share_resolved_assets_with_system_update() {
 }
 
 #[test]
-fn config_loader_should_reject_missing_runtime_data_dir() {
-    let config = valid_config().replace("  runtime_data_dir: '../.runtime/data'\n", "");
-
-    assert!(parse_config(&config).is_err());
+fn config_loader_requires_runtime_data_dir_and_request_id_header() {
+    for (section, field) in [("host", "runtime_data_dir"), ("api", "request_id_header")] {
+        let mut config = valid_config_document();
+        config[section]
+            .as_object_mut()
+            .unwrap()
+            .remove(field)
+            .expect("required example field");
+        assert!(
+            parse_config(&config.to_string()).is_err(),
+            "missing {section}.{field}"
+        );
+    }
 }
 
 #[test]
@@ -317,11 +326,6 @@ fn config_loader_should_report_startup_configuration_diagnostics() {
 }
 
 #[test]
-fn config_loader_should_reject_missing_explicit_fields() {
-    assert_rejected(valid_config().replace("  request_id_header: 'x-request-id'\n", ""));
-}
-
-#[test]
 fn config_loader_should_allow_missing_provider_configuration() {
     let mut document = valid_config_document();
     document.as_object_mut().unwrap().remove("openai");
@@ -331,15 +335,27 @@ fn config_loader_should_allow_missing_provider_configuration() {
 
 #[test]
 fn config_loader_should_reject_unsupported_schema_version() {
-    assert_rejected(valid_config().replace("schema_version: 1", "schema_version: 2"));
+    let mut config = valid_config_document();
+    config["schema_version"] = serde_json::json!(2);
+    assert_rejected(config.to_string());
 }
 
 #[test]
-fn config_loader_should_reject_embedded_database_password() {
-    assert_rejected(valid_config().replace(
-        "postgres://codex_proxy@127.0.0.1:5432/codex_proxy",
-        "postgres://codex_proxy:embedded@127.0.0.1:5432/codex_proxy",
-    ));
+fn config_loader_rejects_passwords_embedded_in_store_urls() {
+    for (store, url) in [
+        (
+            "database",
+            "postgres://codex_proxy:embedded@127.0.0.1:5432/codex_proxy",
+        ),
+        ("redis", "redis://default:embedded@127.0.0.1:6379/"),
+    ] {
+        let mut config = valid_config_document();
+        config["store"][store]["url"] = serde_json::json!(url);
+        assert!(
+            parse_config(&config.to_string()).is_err(),
+            "embedded {store} password"
+        );
+    }
 }
 
 #[test]
@@ -385,30 +401,12 @@ fn config_loader_should_reject_invalid_store_passwords() {
 }
 
 #[test]
-fn config_loader_should_reject_embedded_redis_password() {
-    assert_rejected(valid_config().replace(
-        "redis://127.0.0.1:6379/",
-        "redis://default:embedded@127.0.0.1:6379/",
-    ));
-}
-
-#[test]
-fn config_loader_should_reject_weak_admin_password() {
-    assert_rejected(valid_config().replace(ADMIN_PASSWORD, "password"));
-}
-
-#[test]
-fn config_loader_should_reject_admin_password_with_compose_interpolation() {
-    assert_rejected(valid_config().replace(ADMIN_PASSWORD, "unsafe$password"));
-}
-
-#[test]
-fn config_loader_should_reject_zero_client_session_ttl() {
-    let mut config = valid_config_document();
-    *config
-        .pointer_mut("/client/session_ttl_minutes")
-        .expect("example client session TTL") = serde_json::json!(0);
-    assert_rejected(config.to_string());
+fn config_loader_rejects_weak_admin_passwords_and_compose_interpolation() {
+    for password in ["password", "unsafe$password"] {
+        let mut config = valid_config_document();
+        config["admin"]["default_password"] = serde_json::json!(password);
+        assert_rejected(config.to_string());
+    }
 }
 
 #[test]
@@ -423,28 +421,32 @@ fn config_loader_should_default_missing_client_section() {
 }
 
 #[test]
-fn config_loader_should_reject_missing_client_session_ttl() {
+fn config_loader_requires_a_positive_ttl_for_an_explicit_client_section() {
     let mut config = valid_config_document();
+    config["client"]["session_ttl_minutes"] = serde_json::json!(0);
+    assert_rejected(config.to_string());
     config["client"]
         .as_object_mut()
-        .expect("example client mapping")
+        .unwrap()
         .remove("session_ttl_minutes")
-        .expect("example client session TTL");
+        .unwrap();
     assert_rejected(config.to_string());
 }
 
 #[test]
 fn config_loader_should_reject_disabled_all_log_outputs() {
-    assert_rejected(
-        valid_config()
-            .replace("stdout: true", "stdout: false")
-            .replace("enabled: true", "enabled: false"),
-    );
+    let mut config = valid_config_document();
+    let logging = &mut config["host"]["logging"];
+    logging["stdout"] = serde_json::json!(false);
+    logging["file"]["enabled"] = serde_json::json!(false);
+    assert_rejected(config.to_string());
 }
 
 #[test]
 fn config_loader_should_reject_zero_server_port() {
-    assert_rejected(valid_config().replace("port: 8080", "port: 0"));
+    let mut config = valid_config_document();
+    config["host"]["listen"]["port"] = serde_json::json!(0);
+    assert_rejected(config.to_string());
 }
 
 fn assert_rejected(config: String) {

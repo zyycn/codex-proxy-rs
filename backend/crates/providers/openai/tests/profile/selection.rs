@@ -108,6 +108,9 @@ fn fixed_and_frozen_profiles_survive_published_release_changes() {
 #[test]
 fn invalid_headers_and_mixed_version_modes_are_rejected() {
     let baseline = json!({"client":"cli", "platform":"linux", "versionMode":"latest"});
+    let baseline = baseline.as_object().unwrap();
+    ClientProfileSelection::parse(&OpaqueProviderData::new(baseline.clone()))
+        .expect("valid CLI preset");
     for patch in [
         json!({"originator":"client\r\nx-injected: yes"}),
         json!({"terminal":"term; forged"}),
@@ -126,11 +129,14 @@ fn invalid_headers_and_mixed_version_modes_are_rejected() {
         json!({"versionLag":-1}),
         json!({"versionLag":1.5}),
         json!({"versionMode":"fixed", "codexVersion":"0.120.0", "versionLag":1}),
-        json!({"extraHeader":"secret"}),
+        json!({"unknownField":true}),
     ] {
-        let mut fields = baseline.as_object().unwrap().clone();
+        let mut fields = baseline.clone();
         fields.extend(patch.as_object().unwrap().clone());
-        assert!(ClientProfileSelection::parse(&OpaqueProviderData::new(fields)).is_err());
+        assert!(
+            ClientProfileSelection::parse(&OpaqueProviderData::new(fields)).is_err(),
+            "{patch}"
+        );
     }
 }
 

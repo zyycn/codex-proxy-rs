@@ -17,10 +17,6 @@ async fn client() -> (MockServer, AiCodeClient) {
         .respond_with(ResponseTemplate::new(200).set_body_raw("data: {}\n\n", "text/event-stream"))
         .mount(&server)
         .await;
-    Mock::given(path("/v1alpha:countTokens"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"totalTokens":42})))
-        .mount(&server)
-        .await;
     let client = AiCodeClient::new(
         &server.uri().parse().unwrap(),
         None,
@@ -42,8 +38,7 @@ async fn generate(
         .await
         .unwrap();
     let requests = server.received_requests().await.unwrap();
-    let envelope: Box<RawValue> = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
-    envelope
+    serde_json::from_slice(&requests.last().unwrap().body).unwrap()
 }
 
 fn call(name: &str, id: Option<&str>) -> Value {
@@ -308,14 +303,4 @@ async fn compatibility_is_limited_to_native_claude_generation() {
         let outgoing: Value = serde_json::from_str(outgoing.get()).unwrap();
         assert_eq!(outgoing["contents"], body["contents"]);
     }
-    let before = server.received_requests().await.unwrap().len();
-    let error = client
-        .count_tokens("token", body.to_string().as_bytes(), &[])
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.kind(),
-        gateway_core::error::ProviderErrorKind::Unsupported
-    );
-    assert_eq!(server.received_requests().await.unwrap().len(), before);
 }

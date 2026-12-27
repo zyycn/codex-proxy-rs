@@ -19,6 +19,12 @@ fn warmup_and_limit_can_be_configured_independently() {
 
 #[test]
 fn malformed_bucket_settings_are_rejected() {
+    let mut warmup = json!({"warmup": {"model": "model"}});
+    let parse = |bucket: &serde_json::Value| {
+        serde_json::from_value::<AccountQuotaSettings>(json!({"codex:18000s": bucket}))
+    };
+    assert!(parse(&warmup).unwrap().has_warmup());
+    warmup["warmup"]["unexpected"] = json!(true);
     for invalid in [
         json!(95),
         json!({"limitPercent": 0}),
@@ -28,11 +34,8 @@ fn malformed_bucket_settings_are_rejected() {
         json!({"warmup": {"model": " model"}}),
         json!({"warmup": {"model": "model\nname"}}),
         json!({"warmup": {"model": "x".repeat(129)}}),
-        json!({"warmup": {"model": "model", "unexpected": true}}),
+        warmup,
     ] {
-        assert!(
-            serde_json::from_value::<AccountQuotaSettings>(json!({"codex:18000s": invalid}))
-                .is_err()
-        );
+        assert!(parse(&invalid).is_err(), "{invalid}");
     }
 }

@@ -152,61 +152,33 @@ async fn invalid_certificate_configuration_should_not_fall_back_or_expose_detail
 }
 
 #[tokio::test]
-async fn dual_stack_proxy_probe_reports_both_addresses_when_available() {
-    let proxy_server = MockServer::start().await;
-    Mock::given(path("/v4"))
-        .respond_with(exit_response("203.0.113.8"))
-        .expect(1)
-        .mount(&proxy_server)
+async fn dual_stack_proxy_probe_reports_only_reachable_exit_addresses() {
+    for (ipv6, message) in [(Some("2001:db8::8"), "双栈可用"), (None, "仅 IPv4")] {
+        let server = MockServer::start().await;
+        Mock::given(path("/v4"))
+            .respond_with(exit_response("203.0.113.8"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v6"))
+            .respond_with(ipv6.map_or_else(|| ResponseTemplate::new(500), exit_response))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let proxy = OutboundProxy::parse(&server.uri()).unwrap();
+        let result = HttpProxyProbe::new_dual(
+            format!("{}/v4", server.uri()),
+            format!("{}/v6", server.uri()),
+        )
+        .test(ProbeRoute::Proxy(&proxy), false)
         .await;
 
-    Mock::given(path("/v6"))
-        .respond_with(exit_response("2001:db8::8"))
-        .expect(1)
-        .mount(&proxy_server)
-        .await;
-
-    let proxy = OutboundProxy::parse(&proxy_server.uri()).unwrap();
-    let result = HttpProxyProbe::new_dual(
-        format!("{}/v4", proxy_server.uri()),
-        format!("{}/v6", proxy_server.uri()),
-    )
-    .test(ProbeRoute::Proxy(&proxy), false)
-    .await;
-
-    assert!(result.success);
-    assert_eq!(result.exit_ipv4.unwrap().to_string(), "203.0.113.8");
-    assert_eq!(result.exit_ipv6.unwrap().to_string(), "2001:db8::8");
-    assert!(result.message.contains("双栈可用"));
-}
-
-#[tokio::test]
-async fn dual_stack_proxy_probe_reports_single_stack_when_only_one_succeeds() {
-    let proxy_server = MockServer::start().await;
-    Mock::given(path("/v4"))
-        .respond_with(exit_response("203.0.113.8"))
-        .expect(1)
-        .mount(&proxy_server)
-        .await;
-
-    Mock::given(path("/v6"))
-        .respond_with(ResponseTemplate::new(500))
-        .expect(1)
-        .mount(&proxy_server)
-        .await;
-
-    let proxy = OutboundProxy::parse(&proxy_server.uri()).unwrap();
-    let result = HttpProxyProbe::new_dual(
-        format!("{}/v4", proxy_server.uri()),
-        format!("{}/v6", proxy_server.uri()),
-    )
-    .test(ProbeRoute::Proxy(&proxy), false)
-    .await;
-
-    assert!(result.success);
-    assert_eq!(result.exit_ipv4.unwrap().to_string(), "203.0.113.8");
-    assert!(result.exit_ipv6.is_none());
-    assert!(result.message.contains("仅 IPv4"));
+        assert!(result.success);
+        assert_eq!(result.exit_ipv4.unwrap().to_string(), "203.0.113.8");
+        assert_eq!(result.exit_ipv6.map(|ip| ip.to_string()).as_deref(), ipv6);
+        assert!(result.message.contains(message), "{message}");
+    }
 }
 
 #[tokio::test]

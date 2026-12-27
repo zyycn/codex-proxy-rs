@@ -5,6 +5,12 @@ use serde_json::json;
 
 #[test]
 fn account_model_access_document_rejects_invalid_or_unbounded_settings() {
+    let mut all = json!({"mode":"all","models":[]});
+    assert_eq!(
+        serde_json::from_value::<AccountModelAccess>(all.clone()).unwrap(),
+        AccountModelAccess::all()
+    );
+    all["unexpected"] = json!(true);
     for invalid in [
         json!({"mode":"invalid","models":[]}),
         json!({"mode":"all","models":["test-model"]}),
@@ -16,7 +22,7 @@ fn account_model_access_document_rejects_invalid_or_unbounded_settings() {
         json!({"mode":"allowlist","models":["__internal"]}),
         json!({"mode":"allowlist","models":["x".repeat(257)]}),
         json!({"mode":"allowlist","models":vec!["test-model";257]}),
-        json!({"mode":"all","models":[],"unknown":true}),
+        all,
         json!({"mode":"all"}),
     ] {
         assert!(serde_json::from_value::<AccountModelAccess>(invalid).is_err());

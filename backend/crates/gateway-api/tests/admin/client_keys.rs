@@ -87,7 +87,7 @@ fn reset_budget_requires_an_explicit_supported_period_and_valid_key() {
     for payload in [
         json!({"id":"key_reset"}),
         json!({"id":"key_reset", "period":"monthly"}),
-        json!({"id":"key_reset", "period":"all", "amount":0}),
+        json!({"id":"key_reset", "period":"all", "unknownField":true}),
     ] {
         assert!(serde_json::from_value::<ResetClientKeyBudgetRequest>(payload).is_err());
     }
@@ -194,35 +194,29 @@ async fn budget_reset_allows_admin_but_rejects_key_sessions_without_changing_usa
 }
 
 #[test]
-fn custom_client_keys_preserve_migrated_values_and_redact_debug() {
+fn custom_client_keys_preserve_visible_ascii_and_redact_debug() {
     for value in [
-        "q".to_owned(),
-        "sk-old!@/key+=value".to_owned(),
+        "~".to_owned(),
+        "key!@/sample+=value".to_owned(),
         "x".repeat(8192),
     ] {
         let request: CreateClientKeyRequest = serde_json::from_value(json!({
-            "name": "migration", "customKey": value, "groupIds": [],
+            "name": "custom key", "customKey": value, "groupIds": [],
             "maxConcurrency": 2, "requestsPerMinute": 0
         }))
         .unwrap();
         let debug = format!("{request:?}");
         assert!(debug.contains("[REDACTED]"));
+        assert!(!debug.contains(value.as_str()));
         let command = request.into_command().unwrap();
+        assert!(!format!("{command:?}").contains(value.as_str()));
         assert_eq!(command.custom_key.unwrap().expose_for_auth(), value);
     }
-    let secret = "legacy-key-should-not-leak";
-    let request: CreateClientKeyRequest = serde_json::from_value(json!({
-        "name": "migration", "customKey": secret, "groupIds": [],
-        "maxConcurrency": 0, "requestsPerMinute": 0
-    }))
-    .unwrap();
-    assert!(!format!("{request:?}").contains(secret));
-    assert!(!format!("{:?}", request.into_command().unwrap()).contains(secret));
 }
 
 #[test]
 fn custom_client_key_is_optional_and_only_rejects_untransportable_values() {
-    let payload = json!({"name": "migration", "groupIds": [], "maxConcurrency": 0,
+    let payload = json!({"name": "custom key", "groupIds": [], "maxConcurrency": 0,
         "requestsPerMinute": 0});
     for value in [None, Some(json!(null)), Some(json!(""))] {
         let mut payload = payload.clone();
@@ -252,10 +246,6 @@ fn custom_client_key_is_optional_and_only_rejects_untransportable_values() {
         assert_eq!(error.field(), "customKey");
         assert!(!format!("{error:?}").contains(value));
     }
-    let mut update = payload;
-    update["id"] = json!("key_existing");
-    update["customKey"] = json!("replacement-credential");
-    assert!(serde_json::from_value::<UpdateClientKeyRequest>(update).is_err());
 }
 
 #[test]
@@ -386,70 +376,45 @@ fn client_key_name_search_does_not_interpret_names_as_credentials() {
 
 #[test]
 fn client_key_mutations_should_validate_text_limits_and_unknown_fields() {
-    let valid = serde_json::from_value::<CreateClientKeyRequest>(json!({
+    let mut create = json!({
         "name": "terminal key",
         "label": "production",
         "groupIds": [],
         "maxConcurrency": 2,
         "requestsPerMinute": 60
-    }))
-    .expect("deserialize create")
-    .into_command()
-    .expect("validate create");
+    });
+    let valid = serde_json::from_value::<CreateClientKeyRequest>(create.clone())
+        .unwrap()
+        .into_command()
+        .unwrap();
     assert_eq!(valid.name, "terminal key");
 
-    for (payload, field) in [
-        (
-            json!({
-                "name": " ",
-                "groupIds": [],
-                "maxConcurrency": 0,
-                "requestsPerMinute": 0
-            }),
-            "name",
-        ),
-        (
-            json!({
-                "name": "key",
-                "groupIds": [],
-                "maxConcurrency": u64::MAX,
-                "requestsPerMinute": 0
-            }),
-            "maxConcurrency",
-        ),
-    ] {
-        let request = serde_json::from_value::<CreateClientKeyRequest>(payload)
-            .expect("deserialize invalid create shape");
-        assert_eq!(
-            request
-                .into_command()
-                .expect_err("reject invalid create")
-                .field(),
-            field
-        );
+    for (field, value) in [("name", json!(" ")), ("maxConcurrency", json!(u64::MAX))] {
+        let mut invalid = create.clone();
+        invalid[field] = value;
+        let request = serde_json::from_value::<CreateClientKeyRequest>(invalid).unwrap();
+        assert_eq!(request.into_command().unwrap_err().field(), field);
     }
 
-    assert!(
-        serde_json::from_value::<UpdateClientKeyRequest>(json!({
-            "id": "key_1",
-            "name": "key",
-            "groupIds": [],
-            "maxConcurrency": 0,
-            "requestsPerMinute": 0,
-            "unknownField": true
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<CreateClientKeyRequest>(json!({
-            "unknownField": true,
-            "name": "terminal key",
-            "groupIds": [],
-            "maxConcurrency": 2,
-            "requestsPerMinute": 60
-        }))
-        .is_err()
-    );
+    let mut update = create.clone();
+    update["id"] = json!("key_1");
+    serde_json::from_value::<UpdateClientKeyRequest>(update.clone())
+        .unwrap()
+        .into_command()
+        .unwrap();
+    create["unknownField"] = json!(true);
+    assert!(serde_json::from_value::<CreateClientKeyRequest>(create).is_err());
+    for (field, value) in [
+        ("unknownField", json!(true)),
+        ("customKey", json!("replacement-credential")),
+    ] {
+        let mut invalid = update.clone();
+        invalid[field] = value;
+        assert!(
+            serde_json::from_value::<UpdateClientKeyRequest>(invalid).is_err(),
+            "{field}"
+        );
+    }
     let mutation_id = serde_json::from_value::<ClientKeyMutationRequest>(json!({
         "id": "key_1"
     }))

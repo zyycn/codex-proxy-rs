@@ -258,7 +258,7 @@ async fn detail_crud_is_retry_safe_atomic_and_updates_native_statistics() {
 }
 
 #[tokio::test]
-async fn aggregate_import_and_signed_correction_survive_native_rebuild_without_schema_changes() {
+async fn aggregate_import_and_signed_correction_survive_projection_and_bucket_rebuilds() {
     let Some(db) = TestDatabase::create("usage_aggregate_rebuild").await else {
         return;
     };

@@ -74,11 +74,7 @@ fn middleware_request_keeps_body_out_of_json_and_rejects_unknown_fields() {
     assert_eq!(wire["transport"], "http_sse");
     assert_eq!(wire["headers"][0]["value"], "ZW5hYmxlZA==");
     assert!(wire.get("body").is_none());
-    assert!(serde_json::from_value::<MiddlewareRequestHead>(wire.clone()).is_ok());
-
-    let mut unknown = wire;
-    unknown["credential_revision"] = json!(7);
-    assert!(serde_json::from_value::<MiddlewareRequestHead>(unknown).is_err());
+    super::assert_rejects_unknown_field::<MiddlewareRequestHead>(wire);
 }
 
 #[test]
@@ -143,9 +139,13 @@ fn response_body_modes_distinguish_transfer_empty_and_plugin_stream() {
         headers: Vec::new(),
         body: Some(handle.clone()),
     };
-    let next_wire = serde_json::to_value(next).unwrap();
-    assert_eq!(next_wire["body"]["framing"], "sse_event");
-    assert!(next_wire.get("usage").is_none());
+    assert_eq!(
+        serde_json::to_value(next).unwrap(),
+        json!({
+            "response":"opaque-response","protocol":"openai","status":200,"headers":[],
+            "body":{"handle":"opaque-response-body","framing":"sse_event"}
+        })
+    );
 
     let pass_through = MiddlewareResponseHead {
         response: Some("opaque-response".into()),
@@ -155,14 +155,11 @@ fn response_body_modes_distinguish_transfer_empty_and_plugin_stream() {
         body: MiddlewareResponseBody::PassThrough { body: handle },
     };
     let mut extra = serde_json::to_value(&pass_through).unwrap();
+    assert_eq!(extra["body"]["kind"], "pass_through");
     extra["plugin_extra"] = json!(true);
     extra["body"]["plugin_extra"] = json!(true);
     extra["body"]["body"]["plugin_extra"] = json!(true);
     assert!(serde_json::from_value::<MiddlewareResponseHead>(extra).unwrap() == pass_through);
-    assert_eq!(
-        serde_json::to_value(pass_through).unwrap()["body"]["kind"],
-        "pass_through"
-    );
     assert_eq!(
         serde_json::to_value(MiddlewareResponseBody::Empty).unwrap(),
         json!({"kind":"empty"})

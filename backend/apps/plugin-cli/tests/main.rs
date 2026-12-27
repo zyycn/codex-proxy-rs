@@ -76,17 +76,9 @@ fn package_help_does_not_require_inputs() {
 }
 
 #[test]
-fn rejects_missing_subcommand() {
+fn command_errors_identify_missing_or_unknown_arguments() {
     assert_rejected(&[], "Usage: cpr-plugin");
-}
-
-#[test]
-fn rejects_unknown_subcommand() {
     assert_rejected(&["publish"], "unrecognized subcommand");
-}
-
-#[test]
-fn rejects_missing_package_arguments() {
     assert_rejected(&["package"], "--manifest");
 }
 

@@ -89,10 +89,6 @@ async fn generation_preserves_client_rules_and_instruction_metadata() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .mount(&server)
         .await;
-    Mock::given(path("/v1alpha:countTokens"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"totalTokens":42})))
-        .mount(&server)
-        .await;
     let selection = profile::Selection {
         system_prompt: Some("Configured prompt".into()),
         ..Default::default()
@@ -125,17 +121,16 @@ async fn generation_preserves_client_rules_and_instruction_metadata() {
             .await
             .unwrap();
         let requests = server.received_requests().await.unwrap();
-        for request in requests.iter().rev().take(1) {
-            let body: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
-                serde_json::from_slice(&request.body).unwrap();
-            assert_eq!(
-                body["systemInstruction"].get(),
-                format!(
-                    r#"{{"role":"system", "extension":98765432109876543210987654,"parts":[{{"text":"Configured prompt"}},{parts}]}}"#
-                )
-            );
-            assert!(!body.contains_key("system_instruction"));
-        }
+        let request = requests.last().expect("generation request");
+        let body: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+            serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(
+            body["systemInstruction"].get(),
+            format!(
+                r#"{{"role":"system", "extension":98765432109876543210987654,"parts":[{{"text":"Configured prompt"}},{parts}]}}"#
+            )
+        );
+        assert!(!body.contains_key("system_instruction"));
     }
 }
 
@@ -147,9 +142,7 @@ async fn cli_agent_sessions_survive_multiple_steps_without_overwriting_client_va
         .mount(&server)
         .await;
     Mock::given(wiremock::matchers::any())
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"response":{},"totalTokens":1})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .with_priority(10)
         .mount(&server)
         .await;
@@ -181,9 +174,8 @@ async fn cli_agent_sessions_survive_multiple_steps_without_overwriting_client_va
     use crate::transport::GenerateMode::{Json, Stream, WebSearch};
     for index in ["0", "2", "4"] {
         body["labels"]["last_step_index"] = json!(index);
-        let envelope = send(&body, Stream).await;
-        assert!(envelope.get("requestId").is_none());
-        let request = &envelope;
+        let request = send(&body, Stream).await;
+        assert!(request.get("requestId").is_none());
         assert_eq!(request["sessionId"], "-2808184598273927518");
         assert_eq!(request["labels"]["cascade_id"], cascade);
         assert!(request["labels"].get("client").is_none());
@@ -217,9 +209,7 @@ async fn cli_agent_sessions_survive_multiple_steps_without_overwriting_client_va
 async fn oauth_filters_local_fingerprint_state_without_changing_business_data_or_key_upstreams() {
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"response":{},"totalTokens":1})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .mount(&server)
         .await;
     let profile = profile::Selection::default().resolve("8.4.2", Some(1_234_567_890));
@@ -255,18 +245,17 @@ async fn oauth_filters_local_fingerprint_state_without_changing_business_data_or
             .await
             .unwrap();
         let requests = server.received_requests().await.unwrap();
-        let key_request = requests.last().unwrap();
+        let [oauth_request, key_request] = requests
+            .last_chunk::<2>()
+            .expect("OAuth and API key requests");
         assert_eq!(key_request.body, body.as_bytes());
         assert_eq!(key_request.headers["x-goog-api-key"], "upstream-key");
         let original: serde_json::Value = serde_json::from_str(&body).unwrap();
-        for request in requests.iter().rev().skip(1).take(1) {
-            let envelope: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-            let request_body = &envelope;
-            assert!(request_body.get("hasFingerprintSet").is_none());
-            assert!(request_body.get("has_fingerprint_set").is_none());
-            assert_eq!(request_body["contents"], original["contents"]);
-            assert_eq!(request_body["tools"], original["tools"]);
-            assert_eq!(request.headers["authorization"], "Bearer oauth-token");
-        }
+        let request_body: serde_json::Value = serde_json::from_slice(&oauth_request.body).unwrap();
+        assert!(request_body.get("hasFingerprintSet").is_none());
+        assert!(request_body.get("has_fingerprint_set").is_none());
+        assert_eq!(request_body["contents"], original["contents"]);
+        assert_eq!(request_body["tools"], original["tools"]);
+        assert_eq!(oauth_request.headers["authorization"], "Bearer oauth-token");
     }
 }

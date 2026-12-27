@@ -156,74 +156,54 @@ async fn url_preview_computes_digest_and_confirmation_rejects_replaced_content()
 }
 
 #[tokio::test]
-async fn basic_credentials_attach_the_expected_authorization_header() {
-    let server = MockServer::start().await;
-    Mock::given(path("/private/plugin"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"package"))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    transport(&server)
-        .download(
-            RemotePluginLocation::Url {
-                url: format!("{}/private/plugin", server.uri()),
-                sha256: Some(digest(b"package")),
+async fn private_download_sends_only_the_configured_authentication_header() {
+    for (auth, expected, value, absent) in [
+        (
+            SourceAuthentication::Basic {
+                username: "test-user".into(),
+                password: "test-password".into(),
             },
-            vec![credential_with(
-                &server,
-                "/private",
-                SourceAuthentication::Basic {
-                    username: "test-user".into(),
-                    password: "test-password".into(),
-                },
-            )],
-            None,
-        )
-        .await
-        .unwrap();
-
-    let requests = server.received_requests().await.unwrap();
-    assert_eq!(
-        requests[0].headers.get("authorization").unwrap(),
-        "Basic dGVzdC11c2VyOnRlc3QtcGFzc3dvcmQ="
-    );
-}
-
-#[tokio::test]
-async fn custom_credentials_attach_only_the_declared_safe_header() {
-    let server = MockServer::start().await;
-    Mock::given(path("/private/plugin"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"package"))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    transport(&server)
-        .download(
-            RemotePluginLocation::Url {
-                url: format!("{}/private/plugin", server.uri()),
-                sha256: Some(digest(b"package")),
+            "authorization",
+            "Basic dGVzdC11c2VyOnRlc3QtcGFzc3dvcmQ=",
+            "x-plugin-token",
+        ),
+        (
+            SourceAuthentication::Header {
+                name: "X-Plugin-Token".into(),
+                value: "test-header-value".into(),
             },
-            vec![credential_with(
-                &server,
-                "/private",
-                SourceAuthentication::Header {
-                    name: "X-Plugin-Token".into(),
-                    value: "test-header-value".into(),
-                },
-            )],
-            None,
-        )
-        .await
-        .unwrap();
+            "x-plugin-token",
+            "test-header-value",
+            "authorization",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path("/private/plugin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"package"))
+            .expect(1)
+            .mount(&server)
+            .await;
 
-    let requests = server.received_requests().await.unwrap();
-    assert_eq!(
-        requests[0].headers.get("x-plugin-token").unwrap(),
-        "test-header-value"
-    );
-    assert!(!requests[0].headers.contains_key("authorization"));
+        transport(&server)
+            .download(
+                RemotePluginLocation::Url {
+                    url: format!("{}/private/plugin", server.uri()),
+                    sha256: Some(digest(b"package")),
+                },
+                vec![credential_with(&server, "/private", auth)],
+                None,
+            )
+            .await
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests[0].headers.get(expected).unwrap(),
+            value,
+            "{expected}"
+        );
+        assert!(!requests[0].headers.contains_key(absent), "{absent}");
+    }
 }
 
 #[tokio::test]

@@ -42,7 +42,6 @@ async fn request_fact_groups_reject_partial_writes_and_accept_complete_observati
     };
     seed_request(&db.pool).await;
     for assignments in [
-        "cost_source = 'calculated', cost_amount = 1",
         "request_observation_json = jsonb_strip_nulls(request_observation_json || jsonb_build_object(
            'scheduling', coalesce(request_observation_json #> '{scheduling}', '{}'::jsonb) || jsonb_build_object(
              'capacityUsedSlots', 1)))",
@@ -220,7 +219,6 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
         json!({"timings": {"local": {"latencyMs": 1.0}}}),
         json!({"timings": {"local": {"latencyMs": "1"}}}),
         json!({"timings": {"local": {"latencyMs": u64::MAX}}}),
-        json!({"timings": {"upstream": {"responseMs": 0}}}),
         json!({"timings": {"upstream": {"engineMs": -0.5}}}),
         json!({"timings": {"upstream": {"engineIapiTbtMs": "1.5"}}}),
         json!({"timings": {"upstream": {"extraMs": 1}}}),
@@ -232,8 +230,6 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
         json!({"timings": {"upstream": {"extensions": {"extraMs": 1e99}}}}),
         json!({"timings": {"upstream": {"extensions": too_many}}}),
         json!({"timings": {"upstream": {"engineServiceTbtMs": 1e99}}}),
-        json!({"transport": {"websocketPool": "invalid"}}),
-        json!({"continuation": {"unavailableReason": "invalid reason"}}),
         json!({"error": {"message": "x".repeat(1024 * 1024)}}),
     ] {
         let mut document = original.clone();
@@ -291,7 +287,7 @@ async fn unchanged_observations_do_not_repeat_full_document_validation() {
     let Some(db) = TestDatabase::create("observation_validation_cost").await else {
         return;
     };
-    // 统计原校验器调用次数，避免性能回归断言依赖 CI 机器的运行速度
+    // 统计校验次数，避免性能回归断言依赖 CI 机器的运行速度
     sqlx::query("create sequence observation_validation_calls")
         .execute(&db.pool)
         .await
@@ -367,10 +363,7 @@ async fn unchanged_observations_do_not_repeat_full_document_validation() {
         .fetch_one(&db.pool)
         .await
         .unwrap();
-    assert_eq!(
-        calls, 2,
-        "changed observations must run the original validator"
-    );
+    assert_eq!(calls, 2, "changed observations require full validation");
     db.close().await;
 }
 

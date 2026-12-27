@@ -1,21 +1,13 @@
 //! OpenAI 文件格式、代理绑定与 API Key 连接参数的导入导出
 
-use std::sync::Arc;
-
-use provider_openai::credential::{CodexCredentialAdminService, CodexCredentialCodec};
+use provider_openai::credential::{CodexCredentialAdminError, CodexCredentialCodec};
 use secrecy::ExposeSecret as _;
 
-use super::{UnusedRefresher, test_jwt};
-use crate::support::{TestLeaseCoordinator, runtime_policy};
+use super::{direct_import_service, test_jwt};
 
 #[tokio::test]
 async fn sub2api_import_resolves_distinct_proxy_bindings_and_encodes_credentials() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let prepared = service.prepare_import_document_with_proxy(serde_json::json!({"data": {
         "accounts": [
             {"name": "a", "platform": "openai", "type": "oauth", "proxy_key": "a", "credentials": {"access_token": test_jwt(serde_json::json!({"https://api.openai.com/auth": {"chatgpt_user_id": "user-a"}}))}},
@@ -45,12 +37,7 @@ async fn sub2api_import_resolves_distinct_proxy_bindings_and_encodes_credentials
 
 #[tokio::test]
 async fn import_default_proxy_preserves_explicit_account_exits() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let default_proxy =
         gateway_core::account::OutboundProxy::parse("http://default.example:8080").unwrap();
     for (field, value, expected) in [
@@ -94,12 +81,7 @@ async fn import_default_proxy_preserves_explicit_account_exits() {
 
 #[tokio::test]
 async fn sub2api_invalid_proxy_bindings_are_rejected_before_any_token_refresh() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let proxy = serde_json::json!({"proxy_key": "bound", "protocol": "http", "host": "127.0.0.1", "port": 18080, "status": "active"});
     let mut cases = vec![
         serde_json::json!([]),
@@ -128,34 +110,46 @@ async fn sub2api_invalid_proxy_bindings_are_rejected_before_any_token_refresh() 
 
 #[tokio::test]
 async fn direct_import_rejects_unknown_authentication_even_with_oauth_tokens() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
-    for field in ["authentication_kind", "authenticationKind"] {
-        let value = serde_json::json!({
-            (field): "unknown",
-            "access_token": "synthetic-access-token",
-        });
-        assert!(
+    let service = direct_import_service();
+    for (field, mut value) in [
+        (
+            "authentication_kind",
+            serde_json::json!({
+                "authentication_kind": "oauth", "access_token": "synthetic-access-token"
+            }),
+        ),
+        (
+            "authenticationKind",
+            serde_json::json!({
+                "authenticationKind": "oauth",
+                "credentials": {
+                    "schemaVersion": 2,
+                    "installationId": "00000000-0000-4000-8000-000000000001",
+                    "accessToken": "synthetic-access-token"
+                },
+                "connection": {"transport": "http"}
+            }),
+        ),
+    ] {
+        service
+            .prepare_import_document_with_proxy(value.clone(), None)
+            .await
+            .expect("valid OAuth import");
+        value[field] = serde_json::json!("unknown");
+        assert_eq!(
             service
                 .prepare_import_document_with_proxy(value, None)
                 .await
-                .is_err()
+                .expect_err("unknown authentication kind"),
+            CodexCredentialAdminError::InvalidCredential,
+            "{field}"
         );
     }
 }
 
 #[tokio::test]
 async fn direct_import_accepts_snake_case_oauth_token_aliases() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let prepared = service
         .prepare_import_document_with_proxy(
             serde_json::json!({
@@ -198,12 +192,7 @@ async fn direct_import_accepts_snake_case_oauth_token_aliases() {
 async fn api_key_import_export_preserves_target_without_oauth_exchange() {
     use gateway_core::account::LoadedCredential;
     use provider_openai::credential::{CodexCredentialAdmin, CodexCredentialData};
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     for base_url in [
         "https://relay.example/custom/v2",
         "http://10.0.0.7:8080/v1",
@@ -273,12 +262,7 @@ async fn api_key_import_export_preserves_target_without_oauth_exchange() {
 async fn messages_api_key_import_export_preserves_protocol_and_rejects_websocket() {
     use gateway_core::account::LoadedCredential;
     use provider_openai::credential::{ApiKeyProtocol, CodexCredentialAdmin, CodexCredentialData};
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let document = serde_json::json!({"provider":"openai", "authentication_kind":"api_key", "base_url":"https://api.anthropic.com/v1", "protocol":"messages", "api_key":"sk-test-only", "transport":"http"});
     let imported = service
         .prepare_import_document_with_proxy(document.clone(), None)
@@ -325,12 +309,7 @@ async fn messages_api_key_import_export_preserves_protocol_and_rejects_websocket
 
 #[tokio::test]
 async fn api_key_import_rejects_unsafe_urls_and_empty_keys() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     for (url, key) in [
         ("ftp://remote.example/v1", "sk-test"),
         ("http://user:password@relay:8080/v1", "sk-test"),
@@ -342,24 +321,21 @@ async fn api_key_import_rejects_unsafe_urls_and_empty_keys() {
         ("https://example.com", ""),
         ("https://example.com", "sk-test\r\nx-header: value"),
     ] {
-        assert!(service.prepare_import_document_with_proxy(serde_json::json!({"authentication_kind":"api_key","base_url":url,"api_key":key}), None).await.is_err());
+        let document = serde_json::json!({
+            "authentication_kind": "api_key", "base_url": url, "api_key": key
+        });
+        assert!(
+            service
+                .prepare_import_document_with_proxy(document, None)
+                .await
+                .is_err()
+        );
     }
-    let prepared = service.prepare_import_document_with_proxy(serde_json::json!({"platform":"openai","type":"apikey","credentials":{"base_url":"https://example.com","api_key":"sk-test"}}), None).await.unwrap();
-    let value = prepared.accounts()[0].credential.expose_to_provider();
-    assert_eq!(
-        value.get("base_url"),
-        Some(&serde_json::json!("https://example.com/v1"))
-    );
 }
 
 #[tokio::test]
 async fn sub2api_api_key_import_preserves_versioned_and_explicit_responses_paths() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     for (base, expected) in [
         ("https://example.com", "https://example.com/v1"),
         ("http://relay:8080", "http://relay:8080/v1"),
@@ -375,7 +351,14 @@ async fn sub2api_api_key_import_preserves_versioned_and_explicit_responses_paths
         ),
         ("https://example.com/v1beta", "https://example.com/v1beta"),
     ] {
-        let prepared = service.prepare_import_document_with_proxy(serde_json::json!({"platform":"openai","type":"apikey","credentials":{"base_url":base,"api_key":"sk-test","model_mapping":{}}}), None).await.unwrap();
+        let document = serde_json::json!({
+            "platform": "openai", "type": "apikey",
+            "credentials": {"base_url": base, "api_key": "sk-test", "model_mapping": {}}
+        });
+        let prepared = service
+            .prepare_import_document_with_proxy(document, None)
+            .await
+            .unwrap();
         assert_eq!(
             prepared.accounts()[0]
                 .credential
@@ -384,5 +367,33 @@ async fn sub2api_api_key_import_preserves_versioned_and_explicit_responses_paths
             Some(&serde_json::json!(expected))
         );
     }
-    assert!(service.prepare_import_document_with_proxy(serde_json::json!({"platform":"openai","type":"apikey","credentials":{"api_key":"sk-test"},"extra":{"openai_api_key_responses_websockets_v2_mode":"http_bridge"}}), None).await.is_err());
+}
+
+#[tokio::test]
+async fn sub2api_api_key_import_rejects_unsupported_openai_options() {
+    let service = direct_import_service();
+    let mut document = serde_json::json!({
+        "platform": "openai", "type": "apikey", "credentials": {"api_key": "sk-test"}
+    });
+    let prepared = service
+        .prepare_import_document_with_proxy(document.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        prepared.accounts()[0]
+            .credential
+            .expose_to_provider()
+            .get("base_url"),
+        Some(&serde_json::json!("https://api.openai.com/v1"))
+    );
+
+    document["extra"] =
+        serde_json::json!({"openai_api_key_responses_websockets_v2_mode": "http_bridge"});
+    assert_eq!(
+        service
+            .prepare_import_document_with_proxy(document, None)
+            .await
+            .expect_err("unsupported WebSocket mode"),
+        CodexCredentialAdminError::InvalidInput
+    );
 }

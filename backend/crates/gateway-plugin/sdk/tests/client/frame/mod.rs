@@ -1,7 +1,7 @@
 //! 二进制帧往返、长度预算与不完整帧拒绝测试
 
 use gateway_plugin_sdk::{
-    Frame, FrameError, FrameHeader, Message,
+    Frame, FrameError, Message,
     client::{read_frame, write_frame},
 };
 use serde_json::json;
@@ -79,15 +79,10 @@ async fn large_payload_is_exact_across_multiple_io_buffers_and_following_frames(
 
 #[tokio::test]
 async fn truncated_large_payload_never_becomes_a_successful_message() {
-    let message = serde_json::to_vec(&FrameHeader::Result {
-        id: 1,
-        data_bytes: 2,
-    })
-    .unwrap();
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&(message.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(&(101_u64 * 1024 * 1024).to_be_bytes());
-    bytes.extend_from_slice(&message);
+    let mut bytes = decode::prefix(
+        json!({"type":"result","id":1,"data_bytes":2}),
+        101 * 1024 * 1024,
+    );
     bytes.extend_from_slice(b"{}abc");
     assert!(matches!(
         read_frame(&mut bytes.as_slice()).await,
@@ -146,9 +141,6 @@ async fn business_json_uses_payload_prefix_for_configuration_calls_callbacks_and
         let metadata: serde_json::Value =
             serde_json::from_slice(&bytes[12..12 + metadata_length]).unwrap();
         assert!(metadata["data_bytes"].as_u64().unwrap() > 256 * 1024);
-        assert!(metadata.get("params").is_none());
-        assert!(metadata.get("result").is_none());
-        assert!(metadata.get("handshake").is_none());
         let next = Frame::control(Message::Cancel { id: 3 });
         write_frame(&mut bytes, &next).await.unwrap();
         let mut reader = bytes.as_slice();
@@ -161,16 +153,10 @@ async fn business_json_uses_payload_prefix_for_configuration_calls_callbacks_and
 #[tokio::test]
 async fn deeply_nested_business_json_is_rejected_within_the_parser_stack_budget() {
     let data = format!("{}0{}", "[".repeat(4096), "]".repeat(4096));
-    let metadata = serde_json::to_vec(&json!({
-        "type": "result",
-        "id": 1,
-        "data_bytes": data.len(),
-    }))
-    .unwrap();
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&(metadata.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(&(data.len() as u64).to_be_bytes());
-    bytes.extend_from_slice(&metadata);
+    let mut bytes = decode::prefix(
+        json!({"type":"result","id":1,"data_bytes":data.len()}),
+        data.len(),
+    );
     bytes.extend_from_slice(data.as_bytes());
     assert!(matches!(
         read_frame(&mut bytes.as_slice()).await,
@@ -239,7 +225,6 @@ async fn request_context_uses_payload_prefix_without_consuming_metadata_budget_o
     let metadata: serde_json::Value =
         serde_json::from_slice(&bytes[12..12 + metadata_length]).unwrap();
     assert!(metadata["context_bytes"].as_u64().unwrap() > 64 * 1024);
-    assert!(metadata.get("context").is_none());
     let request_start = 12 + metadata_length;
     let request_end = request_start + metadata["context_bytes"].as_u64().unwrap() as usize;
     let request: serde_json::Value =

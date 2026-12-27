@@ -1,6 +1,31 @@
-//! 跨模块行为合同测试
+//! 验证插件 WebSocket 会话的双向传输、回调预算和终态回收
 
 use super::*;
+use tokio::sync::mpsc;
+
+fn upgrade_request() -> (
+    core::Request,
+    mpsc::Sender<ws::Message>,
+    mpsc::Receiver<ws::Message>,
+    Arc<AtomicBool>,
+) {
+    let (send, incoming) = mpsc::channel(1);
+    let (outgoing, receive) = mpsc::channel(1);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let transport = Arc::new(Transport {
+        incoming: tokio::sync::Mutex::new(incoming),
+        outgoing,
+        dropped: dropped.clone(),
+    });
+    let mut request = ::http::Request::builder()
+        .uri("/custom/session")
+        .body(core::empty_body())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(Arc::new(Upgrade(transport)) as Arc<dyn upgrade::WebSocketUpgrade>);
+    (request, send, receive, dropped)
+}
 
 #[tokio::test]
 async fn session_model_and_network_callbacks_outlive_handshake_and_each_execution_has_its_own_budget()
@@ -23,32 +48,14 @@ async fn session_model_and_network_callbacks_outlive_handshake_and_each_executio
         .execution_registry()
         .middleware(snapshot.extensions().unwrap())
         .unwrap();
-    let (send, incoming) = tokio::sync::mpsc::channel(1);
-    let (outgoing, mut receive) = tokio::sync::mpsc::channel(1);
-    let dropped = Arc::new(AtomicBool::new(false));
-    let transport = Arc::new(Transport {
-        incoming: tokio::sync::Mutex::new(incoming),
-        outgoing,
-        dropped: dropped.clone(),
-    });
-    let mut request = ::http::Request::builder()
-        .uri("/custom/session")
-        .body(core::empty_body())
-        .unwrap();
-    request
-        .extensions_mut()
-        .insert(Arc::new(Upgrade(transport)) as Arc<dyn upgrade::WebSocketUpgrade>);
+    let (request, send, mut receive, dropped) = upgrade_request();
     let cancellation = CancellationToken::new();
     let mut response = plan
         .handle_http(
             core::Context {
-                plugin_instance_id: None,
-                call_id: "http-call".into(),
-                parent_call_id: None,
-                extensions: Default::default(),
-                request_id: "session-models".into(),
                 plan: Some(plan.clone()),
                 cancellation: cancellation.clone(),
+                ..context()
             },
             request,
             compose(Vec::new(), |_| {
@@ -136,32 +143,12 @@ async fn real_plugin_controls_upgrade_and_concurrent_duplex_with_large_binary_fr
         PluginFailurePolicy::Reject,
     )
     .await;
-    let (send, incoming) = tokio::sync::mpsc::channel(1);
-    let (outgoing, mut receive) = tokio::sync::mpsc::channel(1);
-    let dropped = Arc::new(AtomicBool::new(false));
-    let transport = Arc::new(Transport {
-        incoming: tokio::sync::Mutex::new(incoming),
-        outgoing,
-        dropped: dropped.clone(),
-    });
-    let mut request = ::http::Request::builder()
-        .uri("/custom/session")
-        .body(core::empty_body())
-        .unwrap();
-    request
-        .extensions_mut()
-        .insert(Arc::new(Upgrade(transport)) as Arc<dyn upgrade::WebSocketUpgrade>);
-    let cancellation = CancellationToken::new();
+    let (request, send, mut receive, dropped) = upgrade_request();
     let mut response = plan
         .handle_http(
             core::Context {
-                plugin_instance_id: None,
-                call_id: "http-call".into(),
-                parent_call_id: None,
-                extensions: Default::default(),
-                request_id: "session-test".into(),
                 plan: Some(plan.clone()),
-                cancellation,
+                ..context()
             },
             request,
             compose(Vec::new(), |_| {
@@ -223,32 +210,13 @@ async fn real_plugin_controls_upgrade_and_concurrent_duplex_with_large_binary_fr
 async fn dropping_an_uncommitted_upgrade_or_cancelling_a_session_reclaims_its_socket() {
     for active in [false, true] {
         let (_cache, runtime, generation, plan) = http_plugin("upgrade").await;
-        let (_send, incoming) = tokio::sync::mpsc::channel(1);
-        let (outgoing, mut receive) = tokio::sync::mpsc::channel(1);
-        let dropped = Arc::new(AtomicBool::new(false));
-        let transport = Arc::new(Transport {
-            incoming: tokio::sync::Mutex::new(incoming),
-            outgoing,
-            dropped: dropped.clone(),
-        });
-        let mut request = ::http::Request::builder()
-            .uri("/custom/session")
-            .body(core::empty_body())
-            .unwrap();
-        request
-            .extensions_mut()
-            .insert(Arc::new(Upgrade(transport)) as Arc<dyn upgrade::WebSocketUpgrade>);
+        let (request, _send, mut receive, dropped) = upgrade_request();
         let cancellation = CancellationToken::new();
         let mut response = plan
             .handle_http(
                 core::Context {
-                    plugin_instance_id: None,
-                    call_id: "http-call".into(),
-                    parent_call_id: None,
-                    extensions: Default::default(),
-                    request_id: "cancel-session".into(),
-                    plan: None,
                     cancellation: cancellation.clone(),
+                    ..context()
                 },
                 request,
                 compose(Vec::new(), |_| {
@@ -295,30 +263,12 @@ async fn dropping_an_uncommitted_upgrade_or_cancelling_a_session_reclaims_its_so
 async fn upgraded_plugin_business_failure_reaches_terminal_owner_with_safe_classification() {
     for mode in ["session-error", "session-cancelled"] {
         let (_cache, runtime, generation, plan) = http_plugin(mode).await;
-        let (_send, incoming) = tokio::sync::mpsc::channel(1);
-        let (outgoing, _receive) = tokio::sync::mpsc::channel(1);
-        let transport = Arc::new(Transport {
-            incoming: tokio::sync::Mutex::new(incoming),
-            outgoing,
-            dropped: Arc::default(),
-        });
-        let mut request = ::http::Request::builder()
-            .uri("/custom/session")
-            .body(core::empty_body())
-            .unwrap();
-        request
-            .extensions_mut()
-            .insert(Arc::new(Upgrade(transport)) as Arc<dyn upgrade::WebSocketUpgrade>);
+        let (request, _send, _receive, _dropped) = upgrade_request();
         let mut response = plan
             .handle_http(
                 core::Context {
-                    plugin_instance_id: None,
-                    request_id: "session-failure".into(),
-                    call_id: "http-call".into(),
-                    parent_call_id: None,
-                    extensions: Default::default(),
                     plan: Some(plan.clone()),
-                    cancellation: CancellationToken::new(),
+                    ..context()
                 },
                 request,
                 compose(Vec::new(), |_| {

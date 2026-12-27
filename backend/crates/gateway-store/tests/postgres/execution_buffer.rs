@@ -267,53 +267,6 @@ async fn full_observation_queue_never_waits_for_the_database() {
 }
 
 #[tokio::test]
-async fn observation_writer_persists_commands_in_enqueue_order() {
-    let inner = Arc::new(RecordingStore::default());
-    let (store, writer) = BufferedExecutionStore::with_capacity(
-        Arc::clone(&inner),
-        NonZeroUsize::new(8).expect("capacity"),
-    );
-    let request_id = ModelRequestId::new("req_queue_order").expect("request id");
-    store
-        .mark_send_state(&request_id, UpstreamSendState::Sent)
-        .await
-        .expect("enqueue send state");
-    store
-        .record_client_status(&request_id, 200)
-        .await
-        .expect("enqueue client status");
-
-    let cancellation = CancellationToken::new();
-    let writer = Arc::new(writer);
-    let task = tokio::spawn({
-        let writer = Arc::clone(&writer);
-        let cancellation = cancellation.clone();
-        async move { writer.run(WorkerDaemonContext::new(cancellation)).await }
-    });
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if inner.operations.lock().expect("operations lock").len() == 2 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("writer should drain queued observations");
-    cancellation.cancel();
-    task.await
-        .expect("writer task")
-        .expect("writer cancellation");
-
-    assert_eq!(
-        *inner.operations.lock().expect("operations lock"),
-        ["send", "status"]
-    );
-    assert_eq!(store.stats().persisted_total, 2);
-    assert_eq!(store.stats().queued_items, 0);
-}
-
-#[tokio::test]
 async fn request_affine_lanes_run_independently_and_preserve_each_request_order() {
     let inner = Arc::new(BlockingStore::default());
     let (store, writer) = BufferedExecutionStore::with_capacity(
@@ -362,6 +315,7 @@ async fn request_affine_lanes_run_independently_and_preserve_each_request_order(
 
     assert_eq!(inner.operations_for(first.as_str()), ["send", "status"]);
     assert_eq!(inner.operations_for(second.as_str()), ["send", "status"]);
+    assert_eq!(store.stats().persisted_total, 4);
     assert_eq!(store.stats().dropped_total, 0);
     assert_eq!(store.stats().queued_items, 0);
 }

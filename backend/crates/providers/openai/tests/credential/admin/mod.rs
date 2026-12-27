@@ -3,11 +3,25 @@
 mod document;
 mod import;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use provider_openai::credential::CodexCredentialAdminService;
 use provider_openai::credential::token_client::{
     RefreshFailure, RefreshReason, TokenPair, TokenRefresher,
 };
+
+use crate::support::{TestLeaseCoordinator, runtime_policy};
+
+fn direct_import_service() -> CodexCredentialAdminService {
+    CodexCredentialAdminService::new(
+        Arc::new(UnusedRefresher),
+        Arc::new(TestLeaseCoordinator::default()),
+        runtime_policy(),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    )
+}
 
 struct UnusedRefresher;
 

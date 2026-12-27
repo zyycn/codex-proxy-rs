@@ -15,10 +15,11 @@ use gateway_core::account::{
 use provider_xai::{
     GROK_SUBSCRIPTION_URL, GrokBillingRequest, GrokBillingTransport, GrokBillingTransportError,
     GrokBillingTransportErrorKind, GrokBillingTransportFuture, GrokBillingTransportResponse,
-    GrokCredentialRepository, GrokQuotaError,
+    GrokQuotaError,
 };
 
-use crate::support::{MemoryProviderAccountStore, account_id, create_input, seed_input};
+use super::repository_with_accounts;
+use crate::support::{MemoryProviderAccountStore, account_id};
 
 struct QueueBillingTransport {
     calls: AtomicUsize,
@@ -111,20 +112,6 @@ impl GrokBillingTransport for MutatingBillingTransport {
             Ok(GrokBillingTransportResponse::new(body))
         })
     }
-}
-
-async fn repository_with_accounts(
-    suffixes: &[(&str, &str)],
-) -> (Arc<MemoryProviderAccountStore>, GrokCredentialRepository) {
-    let store = MemoryProviderAccountStore::shared();
-    let account_store: Arc<dyn ProviderAccountStore> = store.clone();
-    let repository = GrokCredentialRepository::new(account_store);
-    for (suffix, subject) in suffixes {
-        seed_input(&store, &create_input(suffix, subject))
-            .await
-            .expect("create account");
-    }
-    (store, repository)
 }
 
 async fn set_account_state(

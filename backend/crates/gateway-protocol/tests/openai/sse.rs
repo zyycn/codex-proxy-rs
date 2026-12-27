@@ -8,11 +8,6 @@ use gateway_protocol::openai::sse::{
 };
 use serde_json::json;
 
-fn sse_body_has_done(body: &str) -> bool {
-    body.trim_end_matches(['\r', '\n'])
-        .ends_with(DONE_SSE_FRAME.trim_end_matches(['\r', '\n']))
-}
-
 #[test]
 fn borrowed_sse_data_matches_full_parsing_and_rejects_ambiguous_frames() {
     for frame in [
@@ -113,6 +108,7 @@ fn incremental_decoder_should_ignore_bom_only_at_the_stream_start() {
 
 #[test]
 fn parser_should_ignore_done_control_frame() {
+    assert!(sse_frame_is_done(DONE_SSE_FRAME));
     assert!(
         parse_sse_events(DONE_SSE_FRAME)
             .expect("valid done frame")
@@ -572,19 +568,6 @@ fn done_frame_detection_should_require_exact_single_data_field() {
         ]
         .map(sse_frame_is_done),
         [true, true, true, false, false]
-    );
-}
-
-#[test]
-fn body_done_detection_should_only_accept_a_terminal_done_frame() {
-    assert_eq!(
-        [
-            "event: response.completed\ndata: {}\n\ndata: [DONE]\n\n",
-            "data: [DONE]\r\n\r\n",
-            "data: [DONE]\n\nevent: ping\ndata: {}\n\n",
-        ]
-        .map(sse_body_has_done),
-        [true, true, false]
     );
 }
 

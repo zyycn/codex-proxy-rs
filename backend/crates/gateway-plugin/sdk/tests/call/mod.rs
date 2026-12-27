@@ -10,3 +10,13 @@ mod middleware;
 mod observation;
 mod policy;
 mod upstream_adapter;
+
+fn assert_rejects_unknown_field<T: serde::de::DeserializeOwned>(mut wire: serde_json::Value) {
+    serde_json::from_value::<T>(wire.clone()).unwrap();
+    wire["extra"] = serde_json::json!(true);
+    assert!(
+        serde_json::from_value::<T>(wire).is_err(),
+        "{}",
+        std::any::type_name::<T>()
+    );
+}

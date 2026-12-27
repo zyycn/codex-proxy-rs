@@ -76,6 +76,7 @@ fn declared_files_share_one_portable_namespace_with_the_manifest() {
     for path in [
         "Plugin.JSON",
         "Plugin.JSON/logo",
+        "bin",
         "BIN",
         "BIN/Worker",
         "Bin/Worker/icon",
@@ -251,16 +252,7 @@ fn capability_contract_versions_are_checked_independently_of_rpc_version() {
 }
 
 #[test]
-fn package_rejects_file_directory_conflicts_and_missing_declared_files() {
-    let mut manifest = packaged_manifest();
-    manifest
-        .package
-        .as_mut()
-        .unwrap()
-        .files
-        .insert("bin".into(), "b".repeat(64));
-    assert_eq!(manifest.validate(), Err(ManifestError::Invalid));
-
+fn package_requires_declared_resources_and_executable() {
     let mut manifest = packaged_manifest();
     manifest
         .resources
@@ -273,13 +265,17 @@ fn package_rejects_file_directory_conflicts_and_missing_declared_files() {
 }
 
 #[test]
-fn icon_accepts_declared_image_resources_and_rejects_unsafe_shapes() {
+fn icon_requires_declared_resources_for_single_and_themed_paths() {
     let mut manifest = source_manifest();
     manifest
         .resources
         .insert("assets/icon.png".into(), "image/png".into());
     manifest.icon = Some(PluginIcon::Path("assets/icon.png".into()));
     assert!(manifest.validate().is_ok());
+    assert_eq!(
+        serde_json::to_value(&manifest).unwrap()["icon"],
+        "assets/icon.png"
+    );
 
     manifest
         .resources
@@ -289,24 +285,26 @@ fn icon_accepts_declared_image_resources_and_rejects_unsafe_shapes() {
         dark: "assets/icon-dark.webp".into(),
     }));
     assert!(manifest.validate().is_ok());
+    let mut value = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(
+        value["icon"],
+        json!({"light":"assets/icon.png","dark":"assets/icon-dark.webp"})
+    );
+    assert_eq!(
+        serde_json::from_value::<Manifest>(value.clone()).unwrap(),
+        manifest
+    );
+    value["icon"]["extra"] = json!(true);
+    assert!(serde_json::from_value::<Manifest>(value).is_err());
 
     manifest.icon = Some(PluginIcon::Path("assets/missing.png".into()));
-    assert_eq!(manifest.validate(), Err(ManifestError::Invalid));
-    manifest
-        .resources
-        .insert("assets/icon.svg".into(), "image/svg+xml".into());
-    manifest.icon = Some(PluginIcon::Path("assets/icon.svg".into()));
-    assert!(manifest.validate().is_ok());
-    manifest.icon = Some(PluginIcon::Path("assets/icon.png".into()));
-    manifest
-        .resources
-        .insert("assets/icon.png".into(), "image/jpeg".into());
     assert_eq!(manifest.validate(), Err(ManifestError::Invalid));
 }
 
 #[test]
 fn icon_accepts_common_extensions_and_mime_aliases() {
     for (extension, mime) in [
+        ("svg", "image/svg+xml"),
         ("SVG", "image/svg+xml"),
         ("PNG", "image/png"),
         ("jpeg", "image/jpeg"),
@@ -327,37 +325,17 @@ fn icon_accepts_common_extensions_and_mime_aliases() {
 }
 
 #[test]
-fn icon_rejects_non_image_resources_even_when_declared() {
+fn icon_rejects_unsupported_extensions_and_mismatched_mime_types() {
     for (path, mime) in [
         ("assets/icon.html", "text/html"),
         ("assets/icon.svg", "text/xml"),
+        ("assets/icon.png", "image/jpeg"),
     ] {
         let mut manifest = source_manifest();
         manifest.resources.insert(path.into(), mime.into());
         manifest.icon = Some(PluginIcon::Path(path.into()));
         assert_eq!(manifest.validate(), Err(ManifestError::Invalid));
     }
-}
-
-#[test]
-fn icon_wire_is_a_path_or_exact_light_dark_object() {
-    let mut manifest = source_manifest();
-    manifest
-        .resources
-        .insert("assets/icon.png".into(), "image/png".into());
-    manifest.icon = Some(PluginIcon::Path("assets/icon.png".into()));
-    assert_eq!(
-        serde_json::to_value(&manifest).unwrap()["icon"],
-        json!("assets/icon.png")
-    );
-
-    let mut value = serde_json::to_value(&manifest).unwrap();
-    value["icon"] = json!({
-        "light": "assets/icon.png",
-        "dark": "assets/icon.png",
-        "builtin": "puzzle"
-    });
-    assert!(serde_json::from_value::<Manifest>(value).is_err());
 }
 
 #[test]

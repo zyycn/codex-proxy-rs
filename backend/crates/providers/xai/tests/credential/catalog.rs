@@ -20,6 +20,7 @@ use provider_xai::{
     GrokModelCatalogTransportFuture, GrokModelCatalogTransportResponse, GrokPlanCatalog,
 };
 
+use super::repository_with_accounts;
 use crate::support::{
     MemoryGrokCatalogCache, MemoryProviderAccountStore, account_id, create_input, prepare_input,
     seed_input,
@@ -205,20 +206,6 @@ impl ProviderCatalogCachePort for CorruptCatalogCachePort {
             Ok(Some(OpaqueProviderData::new(document)))
         })
     }
-}
-
-async fn repository_with_accounts(
-    suffixes: &[(&str, &str)],
-) -> (Arc<MemoryProviderAccountStore>, GrokCredentialRepository) {
-    let store = MemoryProviderAccountStore::shared();
-    let account_store: Arc<dyn ProviderAccountStore> = store.clone();
-    let repository = GrokCredentialRepository::new(account_store);
-    for (suffix, subject) in suffixes {
-        seed_input(&store, &create_input(suffix, subject))
-            .await
-            .expect("create account");
-    }
-    (store, repository)
 }
 
 #[tokio::test]

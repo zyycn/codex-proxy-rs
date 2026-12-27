@@ -307,10 +307,6 @@ impl MemoryProviderAccountStore {
             .map(|stored| stored.credential.clone())
     }
 
-    pub fn len(&self) -> usize {
-        lock(&self.accounts).len()
-    }
-
     pub fn quota_reads(&self) -> usize {
         self.quota_reads.load(Ordering::SeqCst)
     }

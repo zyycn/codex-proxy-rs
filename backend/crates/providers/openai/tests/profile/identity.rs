@@ -165,7 +165,11 @@ fn custom_known_prefix_derives_headers_and_unknown_identity_requires_them() {
 
 #[test]
 fn raw_identity_rejects_injection_conflicting_headers_and_unknown_modes() {
+    let mut custom = json!({"mode":"custom","userAgent":"codex-tui/0.156.1"});
+    RequestProfileSelection::parse(&document(custom.clone())).expect("valid custom identity");
+    custom["unknownField"] = json!(true);
     for configuration in [
+        custom,
         json!({"mode":"custom","userAgent":"codex-tui/0.156.1\r\nx-injected: yes"}),
         json!({"mode":"custom","userAgent":"codex-tui/0.156.1\tterminal"}),
         json!({"mode":"custom","userAgent":"自定义UA","originator":"custom","codexVersion":"0.156.1"}),
@@ -175,7 +179,6 @@ fn raw_identity_rejects_injection_conflicting_headers_and_unknown_modes() {
         json!({"mode":"custom","userAgent":"codex-tui/latest","originator":"codex-tui","codexVersion":"0.156.1"}),
         json!({"mode":"custom","userAgent":"custom","originator":"agent\r\nx-injected: yes","codexVersion":"0.156.1"}),
         json!({"mode":"custom","userAgent":"custom","originator":"agent","codexVersion":"latest"}),
-        json!({"mode":"custom","userAgent":"codex-tui/0.156.1","extraHeader":"anything"}),
         json!({"mode":"unknown","client":"cli","platform":"linux","versionMode":"latest"}),
         json!({"mode":null,"client":"cli","platform":"linux","versionMode":"latest"}),
     ] {

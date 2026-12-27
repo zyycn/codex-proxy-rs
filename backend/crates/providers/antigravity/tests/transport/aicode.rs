@@ -1,8 +1,6 @@
-//! 新版原生合同直接使用许可证与体验数组，不借助旧目录夹具转换。
-use crate::{
-    profile::{self, ReleaseService},
-    transport::AiCodeClient,
-};
+//! AICode 的许可证选择、体验目录与原生生成请求
+
+use super::aicode_client;
 use gateway_core::error::ProviderErrorKind;
 use serde_json::json;
 use wiremock::{
@@ -10,17 +8,10 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
-fn client(server: &MockServer) -> AiCodeClient {
-    let profile = profile::default_profile(
-        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
-    );
-    AiCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap()
-}
-
 #[tokio::test]
 async fn native_license_keeps_first_entitlement_and_does_not_infer_a_plan() {
     let server = MockServer::start().await;
-    let client = client(&server);
+    let client = aicode_client(&server.uri().parse().unwrap());
     for (licenses, expected) in [
         (
             json!([
@@ -80,7 +71,10 @@ async fn native_experiences_keep_aliases_metadata_and_only_route_enabled_targets
                 "webSearchExperiences":{"experienceNames":["missing","pro-disabled","gemini-alias"]}
             }
         }))).expect(1).mount(&server).await;
-    let catalog = client(&server).catalog("fixture").await.unwrap();
+    let catalog = aicode_client(&server.uri().parse().unwrap())
+        .catalog("fixture")
+        .await
+        .unwrap();
     assert_eq!(catalog.models.len(), 2);
     assert_eq!(
         catalog.models["gemini-lite"].max_output_tokens(),
@@ -122,7 +116,7 @@ async fn generation_uses_selected_entitlement_without_losing_native_aicode_busin
         .expect(1)
         .mount(&server)
         .await;
-    client(&server).generate("free-tier", "gemini-lite", "fixture",
+    aicode_client(&server.uri().parse().unwrap()).generate("free-tier", "gemini-lite", "fixture",
         br#"{"contents":[],"aicode":{"experience":"foreign","enabledCredits":["GOOGLE_ONE_AI"],"files":[{"uri":"files/business"}],"future":98765432109876543210987654},"entitlement":{"userTier":"pro"},"unknown":true}"#,
         false.into(), &[]).await.unwrap();
     let requests = server.received_requests().await.unwrap();

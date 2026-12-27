@@ -26,24 +26,7 @@ use crate::support::{MemoryAccountStore, catalog_cache, profile, secret};
 const OFFICIAL_FIXTURE: &[u8] =
     include_bytes!("../../transport/fixtures/official_models_snapshot.json");
 
-struct ReplacingCatalogResponder {
-    calls: Arc<AtomicUsize>,
-}
-
-impl Respond for ReplacingCatalogResponder {
-    fn respond(&self, _: &Request) -> ResponseTemplate {
-        let body = if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            OFFICIAL_FIXTURE.to_vec()
-        } else {
-            br#"{"models":[{"slug":"gpt-5.5","display_name":"GPT-5.5"}]}"#.to_vec()
-        };
-        ResponseTemplate::new(200)
-            .insert_header("content-type", "application/json")
-            .set_body_raw(body, "application/json")
-    }
-}
-
-/// 按调用顺序为连续读取 返回不同的目录正文
+/// 首次返回初始目录，之后的刷新和重试返回更新后的目录
 struct SequencedCatalogResponder {
     calls: Arc<AtomicUsize>,
     bodies: [&'static [u8]; 2],

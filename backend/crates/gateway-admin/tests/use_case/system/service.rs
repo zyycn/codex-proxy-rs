@@ -157,40 +157,28 @@ async fn system_failure_should_preserve_safe_message_source_and_redaction_marker
 }
 
 #[tokio::test]
-async fn system_update_should_leave_blank_target_validation_to_host() {
-    let operations = std::sync::Arc::new(RecordingSystemOperations::default());
-    let services = super::super::AdminHarness::new()
-        .system(operations.clone())
-        .build()
-        .await;
-    services
-        .system()
-        .perform_update(Some("   ".to_owned()), None)
-        .await
-        .expect("perform update");
+async fn system_update_forwards_target_and_channel_unchanged_for_host_validation() {
+    use gateway_admin::model::system::SystemUpdateChannel;
 
-    assert_eq!(
-        *operations.target.lock().expect("target"),
-        Some(Some("   ".into()))
-    );
-}
+    for (target, channel) in [
+        ("   ", None),
+        (" 1.2.0-beta.1 ", Some(SystemUpdateChannel::Beta)),
+    ] {
+        let operations = std::sync::Arc::new(RecordingSystemOperations::default());
+        let services = super::super::AdminHarness::new()
+            .system(operations.clone())
+            .build()
+            .await;
+        services
+            .system()
+            .perform_update(Some(target.into()), channel)
+            .await
+            .expect("perform update");
 
-#[tokio::test]
-async fn system_update_should_forward_the_confirmed_channel() {
-    let operations = std::sync::Arc::new(RecordingSystemOperations::default());
-    let services = super::super::AdminHarness::new()
-        .system(operations.clone())
-        .build()
-        .await;
-    let channel = gateway_admin::model::system::SystemUpdateChannel::Beta;
-    services
-        .system()
-        .perform_update(Some(" 1.2.0-beta.1 ".into()), Some(channel))
-        .await
-        .expect("accepted");
-    assert_eq!(
-        *operations.target.lock().expect("target"),
-        Some(Some(" 1.2.0-beta.1 ".into()))
-    );
-    assert_eq!(*operations.channel.lock().expect("channel"), Some(channel));
+        assert_eq!(
+            *operations.target.lock().expect("target"),
+            Some(Some(target.into()))
+        );
+        assert_eq!(*operations.channel.lock().expect("channel"), channel);
+    }
 }

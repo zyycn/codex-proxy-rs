@@ -376,11 +376,23 @@ fn smart_selector_should_balance_actual_load_against_remaining_quota() {
 }
 
 #[test]
-fn smart_selector_should_treat_unknown_quota_as_neutral() {
-    let candidates = [
-        candidate("acct_known_low", 0, Some(600)),
-        candidate("acct_unknown", 0, None),
-    ];
-
-    assert_eq!(smart_selection_ids(&candidates), ["acct_unknown"; 20]);
+fn smart_selector_ranks_unknown_quota_between_low_and_high_at_equal_load() {
+    for (quota_a, quota_b, expected) in [
+        (Some(8_000), Some(2_000), "acct_a"),
+        (Some(600), None, "acct_b"),
+        (Some(8_000), None, "acct_a"),
+    ] {
+        let mut candidates = [
+            candidate("acct_a", 0, quota_a),
+            candidate("acct_b", 0, quota_b),
+        ];
+        for _ in 0..2 {
+            assert_eq!(
+                smart_selection_ids(&candidates),
+                [expected; 20],
+                "quota ranks {quota_a:?} and {quota_b:?}"
+            );
+            candidates.reverse();
+        }
+    }
 }

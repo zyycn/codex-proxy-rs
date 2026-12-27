@@ -118,15 +118,23 @@ fn structured_failure_should_preserve_empty_opaque_fields() {
 }
 
 #[test]
-fn transport_should_prefer_websocket_when_requested_without_history() {
-    let mut request = codex_request("gpt-test", "be brief", Vec::new());
-    request.use_websocket = true;
+fn new_chains_allow_pre_send_http_fallback_and_connection_restart() {
+    for prefer_websocket in [false, true] {
+        let mut request = codex_request("gpt-test", "be brief", Vec::new());
+        if prefer_websocket {
+            request.use_websocket = true;
+        }
 
-    assert_eq!(
-        transport_requirement(&request),
-        TransportRequirement::NewChain
-    );
-    assert!(transport_requirement(&request).allows_pre_send_http_fallback());
+        let requirement = transport_requirement(&request);
+        assert_eq!(
+            requirement,
+            TransportRequirement::NewChain,
+            "prefer_websocket={prefer_websocket}"
+        );
+        assert!(!requirement.requires_websocket());
+        assert!(requirement.allows_pre_send_http_fallback());
+        assert!(requirement.allows_connection_restart());
+    }
 }
 
 #[test]
@@ -158,47 +166,14 @@ fn downstream_websocket_new_chain_should_allow_http_when_response_is_stored() {
 }
 
 #[test]
-fn unspecified_transport_without_history_should_still_be_a_new_chain() {
-    let request = codex_request("gpt-test", "be brief", Vec::new());
-
-    assert_eq!(
-        transport_requirement(&request),
-        TransportRequirement::NewChain
-    );
-}
-
-#[test]
-fn new_chain_should_allow_pre_delivery_http_fallback() {
-    let mut request = codex_request("gpt-test", "be brief", Vec::new());
-    request.use_websocket = true;
-
-    assert!(
-        transport_requirement(&request).allows_connection_restart(),
-        "new chains have no connection-bound state to lose on an explicit rejection"
-    );
-}
-
-#[test]
-fn transport_should_mark_unknown_previous_response_as_external() {
+fn external_previous_response_allows_pre_send_http_fallback_but_not_connection_restart() {
     let mut request = codex_request("gpt-test", "be brief", Vec::new());
     request.set_previous_response_id(Some("resp_previous".to_owned()));
 
-    assert_eq!(
-        transport_requirement(&request),
-        TransportRequirement::ExternalUnknown
-    );
-    assert!(transport_requirement(&request).allows_pre_send_http_fallback());
-}
-
-#[test]
-fn previous_response_should_forbid_pre_delivery_http_fallback() {
-    let mut request = codex_request("gpt-test", "be brief", Vec::new());
-    request.set_previous_response_id(Some("resp_previous".to_owned()));
-
-    assert!(
-        !transport_requirement(&request).allows_connection_restart(),
-        "a sent continuation must not be replayed on another transport"
-    );
+    let requirement = transport_requirement(&request);
+    assert_eq!(requirement, TransportRequirement::ExternalUnknown);
+    assert!(requirement.allows_pre_send_http_fallback());
+    assert!(!requirement.allows_connection_restart());
 }
 
 #[test]
@@ -215,35 +190,25 @@ fn transport_should_allow_forced_http_sse() {
 }
 
 #[test]
-fn transport_should_require_exact_websocket_for_connection_local_continuation() {
-    let mut request = codex_request("gpt-test", "be brief", Vec::new());
-    request.set_previous_response_id(Some("resp_previous".to_owned()));
-    request.previous_response_scope = Some(PreviousResponseScope::ConnectionLocal);
+fn connection_local_continuation_requires_the_exact_socket() {
+    for prefer_websocket in [false, true] {
+        let mut request = codex_request("gpt-test", "be brief", Vec::new());
+        if prefer_websocket {
+            request.use_websocket = true;
+        }
+        request.set_previous_response_id(Some("resp_previous".to_owned()));
+        request.previous_response_scope = Some(PreviousResponseScope::ConnectionLocal);
 
-    assert_eq!(
-        transport_requirement(&request),
-        TransportRequirement::ExactWebSocketContinuation
-    );
-    assert!(transport_requirement(&request).requires_websocket());
-}
-
-#[test]
-fn exact_continuation_should_remain_stricter_than_forced_websocket() {
-    let mut preferred = codex_request("gpt-test", "be brief", Vec::new());
-    preferred.use_websocket = true;
-    assert_eq!(
-        transport_requirement(&preferred),
-        TransportRequirement::NewChain
-    );
-    assert!(!transport_requirement(&preferred).requires_websocket());
-
-    preferred.set_previous_response_id(Some("resp_previous".to_owned()));
-    preferred.previous_response_scope = Some(PreviousResponseScope::ConnectionLocal);
-    assert_eq!(
-        transport_requirement(&preferred),
-        TransportRequirement::ExactWebSocketContinuation
-    );
-    assert!(transport_requirement(&preferred).requires_websocket());
+        let requirement = transport_requirement(&request);
+        assert_eq!(
+            requirement,
+            TransportRequirement::ExactWebSocketContinuation,
+            "prefer_websocket={prefer_websocket}"
+        );
+        assert!(requirement.requires_websocket());
+        assert!(!requirement.allows_pre_send_http_fallback());
+        assert!(!requirement.allows_connection_restart());
+    }
 }
 
 #[test]

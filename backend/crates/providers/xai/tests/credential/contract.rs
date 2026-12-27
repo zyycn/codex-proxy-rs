@@ -1,7 +1,5 @@
 //! 验证 xAI 凭据持久化、主体身份与版本比较更新
 
-use std::sync::Arc;
-
 use chrono::Utc;
 use gateway_core::account::{
     AccountErrorReason, CredentialCasOutcome, CredentialRevision, CredentialState,
@@ -10,24 +8,19 @@ use gateway_core::account::{
 use gateway_core::error::StoreErrorKind;
 use gateway_core::routing::ProviderKind;
 use provider_xai::{
-    GrokCredentialAdmin, GrokCredentialRepository, GrokCredentialRepositoryError, GrokOAuthSecret,
+    GrokCredentialAdmin, GrokCredentialRepositoryError, GrokOAuthSecret,
     RotateManagedGrokCredential, SecretValue, UpdateGrokCredentialState,
 };
 
+use super::repository_with_accounts;
 use crate::support::{
     MemoryProviderAccountStore, account_id, create_input, credential_object, prepare_input,
     profile, seed_input,
 };
 
-fn repository() -> (Arc<MemoryProviderAccountStore>, GrokCredentialRepository) {
-    let store = MemoryProviderAccountStore::shared();
-    let account_store: Arc<dyn ProviderAccountStore> = store.clone();
-    (store, GrokCredentialRepository::new(account_store))
-}
-
 #[tokio::test]
 async fn create_persists_oauth_method_and_tokens_in_provider_json() {
-    let (store, _) = repository();
+    let store = MemoryProviderAccountStore::shared();
     let input = create_input("plain", "subject-plain");
     seed_input(&store, &input).await.expect("create account");
 
@@ -51,7 +44,7 @@ async fn create_persists_oauth_method_and_tokens_in_provider_json() {
 
 #[tokio::test]
 async fn create_projects_identity_and_revision_to_common_columns() {
-    let (store, _) = repository();
+    let store = MemoryProviderAccountStore::shared();
     let input = create_input("projection", "subject-projection");
     let prepared = prepare_input(&input).expect("prepare account");
     assert_eq!(prepared.account.id(), &input.account_id);
@@ -69,7 +62,7 @@ async fn create_projects_identity_and_revision_to_common_columns() {
 
 #[tokio::test]
 async fn duplicate_account_is_rejected_by_store_contract() {
-    let (store, _) = repository();
+    let store = MemoryProviderAccountStore::shared();
     let input = create_input("duplicate", "subject-duplicate");
     seed_input(&store, &input).await.expect("first create");
     let error = seed_input(&store, &input).await.expect_err("duplicate");
@@ -78,7 +71,7 @@ async fn duplicate_account_is_rejected_by_store_contract() {
 
 #[tokio::test]
 async fn rotate_uses_revision_cas_and_replaces_plaintext_tokens() {
-    let (store, _) = repository();
+    let store = MemoryProviderAccountStore::shared();
     let input = create_input("rotate", "subject-rotate");
     seed_input(&store, &input).await.expect("create");
     let current = store
@@ -124,7 +117,7 @@ async fn rotate_uses_revision_cas_and_replaces_plaintext_tokens() {
 
 #[tokio::test]
 async fn stale_rotate_does_not_modify_tokens() {
-    let (store, _) = repository();
+    let store = MemoryProviderAccountStore::shared();
     let input = create_input("stale", "subject-stale");
     seed_input(&store, &input).await.expect("create");
     let current = store
@@ -183,7 +176,7 @@ async fn stale_rotate_does_not_modify_tokens() {
 
 #[tokio::test]
 async fn rotate_rejects_verified_identity_rebind() {
-    let (store, _) = repository();
+    let store = MemoryProviderAccountStore::shared();
     let input = create_input("identity", "subject-a");
     seed_input(&store, &input).await.expect("create");
     let current = store
@@ -211,33 +204,43 @@ async fn rotate_rejects_verified_identity_rebind() {
 
 #[tokio::test]
 async fn state_update_uses_credential_revision_fence() {
-    let (store, repository) = repository();
-    let input = create_input("state", "subject-state");
-    seed_input(&store, &input).await.expect("create");
+    let (store, repository) = repository_with_accounts(&[("state", "subject-state")]).await;
+    let id = account_id("state");
+    let mut update = UpdateGrokCredentialState {
+        account_id: id.clone(),
+        expected_revision: CredentialRevision::new(2).unwrap(),
+        credential_state: CredentialState::Ready,
+        error_reason: None,
+        error_message: Some("upstream_rate_limited".to_owned()),
+        observed_at: Utc::now(),
+    };
+    assert!(matches!(
+        repository.update_state(&update).await,
+        Err(GrokCredentialRepositoryError::Conflict(_))
+    ));
+    assert_eq!(
+        store.account(&id).unwrap().credential_state(),
+        CredentialState::Unknown
+    );
+    update.expected_revision = CredentialRevision::new(1).unwrap();
     repository
-        .update_state(&UpdateGrokCredentialState {
-            account_id: input.account_id.clone(),
-            expected_revision: CredentialRevision::new(1).expect("revision"),
-            credential_state: CredentialState::Ready,
-            error_reason: None,
-            error_message: Some("upstream_rate_limited".to_owned()),
-            observed_at: Utc::now(),
-        })
+        .update_state(&update)
         .await
         .expect("state update");
-    let account = store.account(&input.account_id).expect("account");
+    let account = store.account(&id).expect("account");
     assert_eq!(account.credential_state(), CredentialState::Ready);
+    assert!(account.last_error_message().is_none());
 }
 
 #[tokio::test]
 async fn terminal_state_without_upstream_message_uses_stable_error_reason() {
-    let (store, repository) = repository();
-    let input = create_input("state-fallback", "subject-state-fallback");
-    seed_input(&store, &input).await.expect("create");
+    let (store, repository) =
+        repository_with_accounts(&[("state-fallback", "subject-state-fallback")]).await;
+    let id = account_id("state-fallback");
 
     repository
         .update_state(&UpdateGrokCredentialState {
-            account_id: input.account_id.clone(),
+            account_id: id.clone(),
             expected_revision: CredentialRevision::new(1).expect("revision"),
             credential_state: CredentialState::Banned,
             error_reason: Some(AccountErrorReason::AccountBanned),
@@ -248,28 +251,14 @@ async fn terminal_state_without_upstream_message_uses_stable_error_reason() {
         .expect("state update");
 
     assert_eq!(
-        store
-            .account(&input.account_id)
-            .expect("account")
-            .last_error_reason(),
+        store.account(&id).expect("account").last_error_reason(),
         Some(AccountErrorReason::AccountBanned)
     );
 }
 
 #[tokio::test]
-async fn admin_prepare_does_not_mutate_provider_account_store() {
-    let (store, _) = repository();
-    let input = create_input("admin", "subject-admin");
-    let prepared = GrokCredentialAdmin
-        .prepare_import(&input)
-        .expect("prepare import");
-    assert_eq!(prepared.account.id(), &input.account_id);
-    assert!(store.account(&input.account_id).is_none());
-}
-
-#[tokio::test]
 async fn repository_rejects_account_owned_by_another_provider() {
-    let (store, _) = repository();
+    let store = MemoryProviderAccountStore::shared();
     let id = account_id("codex-owned");
     let revision = CredentialRevision::new(1).expect("revision");
     let account = ProviderAccount::new(
@@ -310,9 +299,8 @@ async fn repository_rejects_account_owned_by_another_provider() {
     ));
 }
 
-#[tokio::test]
-async fn invalid_token_lifetime_is_rejected_before_store_write() {
-    let (store, _) = repository();
+#[test]
+fn import_rejects_invalid_token_lifetime() {
     let mut input = create_input("lifetime", "subject-lifetime");
     input.account.refresh_token_expires_at = Some(input.account.access_token_expires_at);
     assert!(matches!(
@@ -321,12 +309,11 @@ async fn invalid_token_lifetime_is_rejected_before_store_write() {
             "token_lifetime"
         ))
     ));
-    assert_eq!(store.len(), 0);
 }
 
 #[tokio::test]
 async fn unknown_refresh_token_expiry_remains_null() {
-    let (store, _) = repository();
+    let store = MemoryProviderAccountStore::shared();
     let mut input = create_input("unknown-rt-expiry", "subject-unknown-rt-expiry");
     input.account.refresh_token_expires_at = None;
 
@@ -340,7 +327,7 @@ async fn unknown_refresh_token_expiry_remains_null() {
 
 #[tokio::test]
 async fn oauth_bundle_export_is_provider_owned_canonical_and_debug_redacted() {
-    let (store, _) = repository();
+    let store = MemoryProviderAccountStore::shared();
     let mut input = create_input("export", "subject-export");
     input.secret.scope =
         "openid profile email offline_access grok-cli:access api:access".to_owned();
@@ -408,7 +395,6 @@ async fn oauth_bundle_export_is_provider_owned_canonical_and_debug_redacted() {
             "api:access"
         ])
     );
-    assert!(value.get("proxies").is_none());
     let imported = provider_xai::GrokOAuthImportDocument::parse_json(
         &serde_json::to_vec(&value).expect("JSON"),
     )

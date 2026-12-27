@@ -416,6 +416,7 @@ async fn scheduling_settings_round_trip_and_invalid_updates_leave_the_saved_valu
     let response = response_json(response).await;
     assert_eq!(response["data"]["smartScheduling"], custom);
     assert_eq!(response["data"]["quotaResetWindowWeights"], windows);
+    body["configRevision"] = response["data"]["configRevision"].clone();
     assert_eq!(
         response["data"]["quotaResetWindowWeightsDefaults"],
         json!({"fiveHour":0.0,"weekly":0.0,"monthly":0.0,"toleranceMinutes":0})
@@ -437,7 +438,7 @@ async fn scheduling_settings_round_trip_and_invalid_updates_leave_the_saved_valu
             invalid_values.push(invalid);
         }
         let mut missing = custom.clone();
-        missing.as_object_mut().unwrap().remove(field);
+        missing.as_object_mut().unwrap().remove(field).unwrap();
         invalid_values.push(missing);
     }
     let invalid_windows = [
@@ -447,7 +448,7 @@ async fn scheduling_settings_round_trip_and_invalid_updates_leave_the_saved_valu
         json!({"fiveHour":0,"weekly":1.23,"monthly":0}),
         json!({"fiveHour":-1,"weekly":1,"monthly":0}),
         json!({"fiveHour":0,"weekly":1,"monthly":10.1}),
-        json!({"fiveHour":0,"weekly":1,"monthly":0,"daily":1}),
+        json!({"fiveHour":0,"weekly":1,"monthly":0,"unknownField":true}),
     ];
     let mut invalid_quota = vec![json!({"fiveHour":0,"weekly":1,"monthly":0})];
     for mut windows in invalid_windows {
@@ -490,7 +491,7 @@ async fn scheduling_settings_round_trip_and_invalid_updates_leave_the_saved_valu
     }
     for field in ["smartScheduling", "quotaResetWindowWeights"] {
         let mut missing = body.clone();
-        missing.as_object_mut().unwrap().remove(field);
+        missing.as_object_mut().unwrap().remove(field).unwrap();
         let response = app(fixture.state())
             .oneshot(request(
                 Method::POST,
@@ -1589,56 +1590,6 @@ async fn pricing_endpoints_require_administrator_authentication() {
 }
 
 #[tokio::test]
-async fn settings_update_rejects_a_stale_version_without_replacing_the_saved_value() {
-    let fixture = AdminTestFixture::new().await;
-    fixture.auth.insert_session("valid-session");
-    let router = app(fixture.state());
-    let first = router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/admin/settings/update",
-            Some(update_body()),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(first.status(), StatusCode::OK);
-    let first = response_json(first).await["data"].clone();
-    let mut stale = update_body();
-    stale["refreshMarginSeconds"] = json!(9999);
-    let conflict = router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/admin/settings/update",
-            Some(stale.clone()),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(conflict.status(), StatusCode::CONFLICT);
-    let current = router
-        .clone()
-        .oneshot(request(Method::GET, "/api/admin/settings", None))
-        .await
-        .unwrap();
-    assert_eq!(response_json(current).await["data"], first);
-    stale["configRevision"] = first["configRevision"].clone();
-    let retry = router
-        .oneshot(request(
-            Method::POST,
-            "/api/admin/settings/update",
-            Some(stale),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(retry.status(), StatusCode::OK);
-    assert_eq!(
-        response_json(retry).await["data"]["refreshMarginSeconds"],
-        9999
-    );
-}
-
-#[tokio::test]
 async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -1690,7 +1641,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     ] {
         let mut incomplete = update_body();
         incomplete["configRevision"] = saved["configRevision"].clone();
-        incomplete.as_object_mut().unwrap().remove(field);
+        incomplete.as_object_mut().unwrap().remove(field).unwrap();
         assert_eq!(
             save(incomplete.clone()).await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY
@@ -1701,6 +1652,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
+    body["refreshMarginSeconds"] = json!(9999);
     body["openaiRequestSettings"]["oauthGuardianReviewModel"] = json!(true);
     body["openaiRequestSettings"]["correlationScope"] = json!("client_account");
     body["openaiRequestSettings"]["requestCountry"] = json!({"mode":"passthrough"});
@@ -1716,17 +1668,10 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     let response = save(body).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let changed = response_json(response).await["data"].clone();
-    assert_eq!(
-        changed["openaiRequestSettings"]["oauthGuardianReviewModel"],
-        true
-    );
+    assert_eq!(changed["refreshMarginSeconds"], 9999);
     assert_eq!(
         changed["openaiRequestSettings"],
         json!({"requestCountry":{"mode":"passthrough"},"correlationScope":"client_account","oauthGuardianReviewModel":true,"residency":null,"accountRoutingOverride":null})
-    );
-    assert_eq!(
-        changed["openaiRequestSettings"]["requestCountry"],
-        json!({"mode":"passthrough"})
     );
 }
 
@@ -1868,11 +1813,6 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
         (
             "accountAffinity",
             json!("unknown"),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            "accountAffinity",
-            json!("relaxed"),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (

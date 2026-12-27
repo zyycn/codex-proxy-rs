@@ -3,32 +3,30 @@
 use super::*;
 use gateway_core::error::GatewayErrorKind;
 
-fn plugin_request() -> core::Request {
+fn plugin_request(uri: &str) -> core::Request {
     ::http::Request::builder()
-        .uri("/v1/responses")
+        .uri(uri)
         .header("authorization", "Bearer fixture-secret")
         .body(core::empty_body())
         .unwrap()
 }
 
 #[tokio::test]
-async fn http_waiting_next_releases_execution_for_delegate_plugin() {
-    assert_capacity(PluginFailurePolicy::Delegate, RpcLimits::default(), false).await;
-}
-
-#[tokio::test]
-async fn http_waiting_next_releases_execution_for_reject_plugin() {
-    assert_capacity(PluginFailurePolicy::Reject, RpcLimits::default(), false).await;
+async fn http_waiting_next_releases_execution_for_both_failure_policies() {
+    for policy in [PluginFailurePolicy::Delegate, PluginFailurePolicy::Reject] {
+        assert_capacity(policy, false).await;
+    }
 }
 
 #[tokio::test]
 async fn http_in_flight_limit_never_delegates_and_recovers_after_cancellation() {
     for policy in [PluginFailurePolicy::Delegate, PluginFailurePolicy::Reject] {
-        assert_capacity(policy, RpcLimits::default(), true).await;
+        assert_capacity(policy, true).await;
     }
 }
 
-async fn assert_capacity(policy: PluginFailurePolicy, limits: RpcLimits, saturated: bool) {
+async fn assert_capacity(policy: PluginFailurePolicy, saturated: bool) {
+    let limits = RpcLimits::default();
     let concurrent_calls = if saturated {
         limits.maximum_calls
     } else {
@@ -46,7 +44,7 @@ async fn assert_capacity(policy: PluginFailurePolicy, limits: RpcLimits, saturat
         slow_calls.spawn(async move {
             plan.handle_http(
                 context(),
-                plugin_request(),
+                plugin_request("/v1/responses"),
                 compose(Vec::new(), move |request: core::Request| {
                     assert_eq!(request.uri(), "/rewritten?encoded=%2F");
                     let release = release.clone();
@@ -71,16 +69,11 @@ async fn assert_capacity(policy: PluginFailurePolicy, limits: RpcLimits, saturat
         "/api/settings",
         "/v1/responses",
     ] {
-        let request = ::http::Request::builder()
-            .uri(uri)
-            .header("authorization", "Bearer fixture-secret")
-            .body(core::empty_body())
-            .unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(3),
             plan.handle_http(
                 context(),
-                request,
+                plugin_request(uri),
                 compose(Vec::new(), move |request: core::Request| {
                     assert!(!saturated, "容量耗尽时不得执行下游");
                     assert_eq!(request.uri(), "/rewritten?encoded=%2F");
@@ -115,7 +108,7 @@ async fn assert_capacity(policy: PluginFailurePolicy, limits: RpcLimits, saturat
             let result = plan
                 .handle_http(
                     context(),
-                    plugin_request(),
+                    plugin_request("/v1/responses"),
                     compose(Vec::new(), |request: core::Request| {
                         Box::pin(async move {
                             assert_eq!(request.uri(), "/rewritten?encoded=%2F");

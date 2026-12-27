@@ -1,7 +1,7 @@
 //! 帧头类型和分段长度必须在分配载荷前通过检查
 
 use gateway_plugin_sdk::{
-    Frame, FrameError, MAX_STREAM_EVENT_BYTES, Message,
+    Frame, FrameError, FrameHeader, MAX_STREAM_EVENT_BYTES, Message,
     client::{read_frame, write_frame},
 };
 use serde_json::json;
@@ -71,14 +71,32 @@ async fn invalid_prefix_lengths_cannot_consume_the_following_frame() {
 
 #[tokio::test]
 async fn metadata_only_accepts_fields_owned_by_the_frame_type() {
+    for (mut header, field) in [
+        (json!({"type":"shutdown"}), "data_bytes"),
+        (json!({"type":"quiesce"}), "id"),
+        (json!({"type":"cancel","id":1}), "data_bytes"),
+        (
+            json!({"type":"result","id":1,"data_bytes":100}),
+            "context_bytes",
+        ),
+        (json!({"type":"error","id":1,"data_bytes":1}), "extra"),
+        (json!({"type":"hello","data_bytes":1}), "extra"),
+    ] {
+        serde_json::from_value::<FrameHeader>(header.clone()).unwrap();
+        header[field] = json!(1);
+        let bytes = prefix(header, 0);
+        assert!(matches!(
+            read_frame(&mut bytes.as_slice()).await,
+            Err(FrameError::Metadata(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn metadata_requires_stream_fragment_flag_and_error_data_length() {
     for header in [
-        json!({"type":"shutdown","data_bytes":100}),
-        json!({"type":"quiesce","id":1}),
-        json!({"type":"cancel","id":1,"data_bytes":100}),
-        json!({"type":"result","id":1,"data_bytes":100,"context_bytes":1}),
         json!({"type":"stream","id":1,"sequence":0}),
-        json!({"type":"error","id":1,"error":{}}),
-        json!({"type":"hello","handshake":{},"data_bytes":1}),
+        json!({"type":"error","id":1}),
     ] {
         let bytes = prefix(header, 0);
         assert!(matches!(

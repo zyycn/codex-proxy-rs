@@ -122,7 +122,7 @@ mod query {
     }
 
     #[test]
-    fn account_query_should_parse_provider_status_and_sort_once() {
+    fn account_query_normalizes_search_and_preserves_filters_and_sort() {
         let query: ListQuery = serde_json::from_value(json!({
             "page": 3,
             "pageSize": 20,
@@ -429,22 +429,19 @@ mod batch_update {
 
     #[test]
     fn batch_update_model_access_preserves_omitted_settings_and_rejects_unknown_fields() {
-        let request: BatchUpdateAccountsRequest = serde_json::from_value(json!({
+        let mut body = json!({
             "accountIds": ["acct_test"], "modelAccess": {"mode":"allowlist","models":["test-luna"]}
-        }))
-        .expect("policy-only update");
+        });
+        let request: BatchUpdateAccountsRequest =
+            serde_json::from_value(body.clone()).expect("policy-only update");
         request.validate().expect("valid update");
         assert!(request.enabled.is_none());
         assert!(request.weight.is_none());
         assert!(request.group_ids.is_none());
         assert!(request.concurrency_limit.is_none());
         assert!(request.rpm_limit.is_none());
-        assert!(
-            serde_json::from_value::<BatchUpdateAccountsRequest>(json!({
-                "accountIds": ["acct_test"], "enabled": true, "unknownField": true
-            }))
-            .is_err()
-        );
+        body["unknownField"] = json!(true);
+        assert!(serde_json::from_value::<BatchUpdateAccountsRequest>(body).is_err());
         let empty: BatchUpdateAccountsRequest =
             serde_json::from_value(json!({"accountIds":["acct_test"]})).expect("empty mutation");
         assert!(empty.validate().is_err());
@@ -716,18 +713,12 @@ mod actions {
         let action: AccountActionRequest =
             serde_json::from_value(json!({ "accountId": "invalid-id" })).expect("decode action");
         assert_eq!(action.validate().unwrap_err().field(), "accountId");
-        let refresh: AccountRefreshRequest = serde_json::from_value(json!({
-            "accountId": "acct_1"
-        }))
-        .expect("decode refresh");
-        assert!(refresh.validate().is_ok());
-        assert!(
-            serde_json::from_value::<AccountRefreshRequest>(json!({
-                "accountId": "acct_1",
-                "unknownField": true
-            }))
-            .is_err()
-        );
+        let mut body = json!({"accountId": "acct_1"});
+        let refresh: AccountRefreshRequest =
+            serde_json::from_value(body.clone()).expect("decode refresh");
+        refresh.validate().unwrap();
+        body["unknownField"] = json!(true);
+        assert!(serde_json::from_value::<AccountRefreshRequest>(body).is_err());
     }
 
     #[test]
@@ -768,9 +759,8 @@ mod actions {
         );
     }
 
-    #[test]
-    fn account_update_validates_connection_and_settings_together() {
-        let mut request = json!({
+    fn account_update_with_connection() -> serde_json::Value {
+        json!({
             "accountId": "acct_api",
             "connection": {
                 "baseUrl": "https://api.example.invalid/v1",
@@ -780,27 +770,25 @@ mod actions {
             "concurrencyLimit": null,
             "weight": 1,
             "groupIds": []
-        });
+        })
+    }
+
+    #[test]
+    fn account_update_validates_connection_and_settings_together() {
+        let mut request = account_update_with_connection();
         serde_json::from_value::<UpdateAccountRequest>(request.clone())
             .expect("decode combined save")
             .validate()
             .expect("omitted replacement key preserves the existing key");
-        request["connection"]["apiKey"] = json!("");
+        request["connection"]["apiKey"] = json!("test-replacement-key");
+        request["concurrencyLimit"] = json!(0);
         assert_eq!(
-            serde_json::from_value::<UpdateAccountRequest>(request.clone())
+            serde_json::from_value::<UpdateAccountRequest>(request)
                 .unwrap()
                 .validate()
                 .unwrap_err()
                 .field(),
-            "connection.apiKey"
-        );
-        request["connection"]["apiKey"] = json!("test-replacement-key");
-        request["concurrencyLimit"] = json!(0);
-        assert!(
-            serde_json::from_value::<UpdateAccountRequest>(request)
-                .unwrap()
-                .validate()
-                .is_err()
+            "concurrencyLimit"
         );
     }
 
@@ -820,17 +808,11 @@ mod actions {
 
     #[test]
     fn account_connection_update_rejects_invalid_fields_and_generic_credentials() {
-        let request = json!({
-            "accountId": "acct_api",
-            "enabled": true,
-            "concurrencyLimit": null,
-            "weight": 1,
-            "groupIds": [],
-            "connection": {"baseUrl": "https://api.example.invalid/v1", "transport": "http"}
-        });
+        let request = account_update_with_connection();
         for (field, value, expected) in [
             ("baseUrl", "", "connection.baseUrl"),
             ("transport", "websocket", "connection.transport"),
+            ("apiKey", "", "connection.apiKey"),
             ("apiKey", "invalid key", "connection.apiKey"),
         ] {
             let mut invalid = request.clone();
@@ -850,7 +832,7 @@ mod actions {
             "accessToken",
             "refreshToken",
             "data",
-            "expectedCredentialRevision",
+            "unknownField",
         ] {
             let mut invalid = request.clone();
             invalid["connection"][field] = json!("unsupported");
@@ -859,7 +841,7 @@ mod actions {
     }
 
     #[test]
-    fn authorization_accepts_optional_names_with_the_same_text_limits() {
+    fn authorization_accepts_blank_names_and_checks_text_limits() {
         for name in ["", " ", "My account"] {
             let request: StartAccountAuthorizationRequest = serde_json::from_value(json!({
                 "provider": "openai", "name": name
@@ -877,27 +859,18 @@ mod actions {
     }
 
     #[test]
-    fn credential_recovery_requests_should_not_accept_client_revision_fences() {
-        let authorization: StartAccountAuthorizationRequest = serde_json::from_value(json!({
-            "provider": "openai",
-            "name": "",
-            "accountId": "acct_1"
-        }))
-        .expect("decode reauthorization");
-        assert!(authorization.validate().is_ok());
-        assert!(
-            serde_json::from_value::<StartAccountAuthorizationRequest>(json!({
-                "provider": "openai",
-                "name": "reauthorize",
-                "accountId": "acct_1",
-                "expectedCredentialRevision": 1
-            }))
-            .is_err()
-        );
+    fn reauthorization_accepts_an_account_id_and_rejects_unknown_fields() {
+        let mut body = json!({"provider": "openai", "name": "", "accountId": "acct_1"});
+        let authorization: StartAccountAuthorizationRequest =
+            serde_json::from_value(body.clone()).expect("decode reauthorization");
+        authorization.validate().unwrap();
+        assert_eq!(authorization.account_id.as_deref(), Some("acct_1"));
+        body["unknownField"] = json!(true);
+        assert!(serde_json::from_value::<StartAccountAuthorizationRequest>(body).is_err());
     }
 
     #[test]
-    fn credential_mutation_response_should_not_expose_internal_revision() {
+    fn credential_mutation_response_contains_only_the_account_id() {
         let response = AccountMutationData::from(CredentialMutationResult {
             config_revision: Revision::new(8).expect("config revision"),
             account_id: ProviderAccountId::new("acct_1").expect("account ID"),
@@ -912,15 +885,16 @@ mod actions {
 
     #[test]
     fn account_import_should_use_provider_and_opaque_data_fields() {
-        let valid: AccountImportRequest = serde_json::from_value(json!({
+        let mut body = json!({
             "provider": "openai",
             "data": {
                 "providerOwnedUnknownField": {"nested": [1, 2, 3]},
                 "accounts": [{"credentials": {"access_token": "provider-validates-this"}}]
             }
-        }))
-        .expect("decode account import");
-        assert!(valid.validate().is_ok());
+        });
+        let valid: AccountImportRequest =
+            serde_json::from_value(body.clone()).expect("decode account import");
+        valid.validate().unwrap();
 
         let invalid: AccountImportRequest = serde_json::from_value(json!({
             "provider": "xai",
@@ -928,20 +902,11 @@ mod actions {
         }))
         .expect("decode invalid account import");
         assert_eq!(invalid.validate().unwrap_err().field(), "data");
-        assert!(
-            serde_json::from_value::<AccountImportRequest>(json!({
-                "provider": "openai"
-            }))
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<AccountImportRequest>(json!({
-                "provider": "openai",
-                "unknownField": true,
-                "data": {}
-            }))
-            .is_err()
-        );
+        let mut incomplete = body.clone();
+        incomplete.as_object_mut().unwrap().remove("data").unwrap();
+        assert!(serde_json::from_value::<AccountImportRequest>(incomplete).is_err());
+        body["unknownField"] = json!(true);
+        assert!(serde_json::from_value::<AccountImportRequest>(body).is_err());
     }
 
     #[test]
@@ -1020,7 +985,7 @@ mod actions {
     }
 
     #[test]
-    fn connection_test_events_should_preserve_the_existing_frontend_contract() {
+    fn connection_test_events_include_display_times_and_upstream_error_details() {
         let mut events = [
             DomainConnectionTestEvent::Started {
                 model: "grok-4.5".to_owned(),

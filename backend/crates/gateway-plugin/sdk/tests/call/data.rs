@@ -80,15 +80,7 @@ fn account_facts_require_name_and_valid_field_types() {
 
 #[test]
 fn facts_queries_reject_unknown_fields() {
-    assert!(serde_json::from_value::<AccountFactsQuery>(json!({"limit":1,"extra":true})).is_err());
-    assert!(
-        serde_json::from_value::<ClientKeyFactsQuery>(
-            json!({"client_key_id":"key_1","instance_id":"forged"})
-        )
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<QuotaFactsQuery>(json!({"account_id":"acct_1","extra":true}))
-            .is_err()
-    );
+    super::assert_rejects_unknown_field::<AccountFactsQuery>(json!({"limit":1}));
+    super::assert_rejects_unknown_field::<ClientKeyFactsQuery>(json!({"client_key_id":"key_1"}));
+    super::assert_rejects_unknown_field::<QuotaFactsQuery>(json!({"account_id":"acct_1"}));
 }

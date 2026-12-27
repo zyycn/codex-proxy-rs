@@ -434,8 +434,12 @@ async fn refreshing_one_account_does_not_replace_a_peers_cached_catalog() {
     let calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("GET"))
         .and(path("/codex/models"))
-        .respond_with(ReplacingCatalogResponder {
+        .respond_with(SequencedCatalogResponder {
             calls: Arc::clone(&calls),
+            bodies: [
+                OFFICIAL_FIXTURE,
+                br#"{"models":[{"slug":"gpt-5.5","display_name":"GPT-5.5"}]}"#,
+            ],
         })
         .expect(2)
         .mount(&server)
@@ -556,66 +560,46 @@ async fn failed_oauth_catalog_does_not_hide_healthy_peers_or_borrow_their_models
 }
 
 #[tokio::test]
-async fn cross_plan_presentation_drift_unions_on_the_first_seen_model() {
-    let store = Arc::new(MemoryAccountStore::default());
-    seed_account_with_plan(&store, "acct_union_plus", "plus").await;
-    seed_account_with_plan(&store, "acct_union_pro", "pro").await;
-    let server = MockServer::start().await;
-    for (account, name) in [
-        ("acct_union_plus", "GPT-5.4 Plus"),
-        ("acct_union_pro", "GPT-5.4 Pro"),
+async fn cross_plan_catalog_keeps_the_first_model_when_name_or_api_support_differs() {
+    use provider_openai::transport::CodexCatalogCapabilityEvidence;
+
+    for (first_name, second_name, second_supported) in [
+        ("GPT-5.4 Plus", "GPT-5.4 Pro", true),
+        ("GPT-5.4", "GPT-5.4", false),
     ] {
-        Mock::given(method("GET"))
-            .and(path("/codex/models"))
-            .and(header("chatgpt-account-id", format!("chatgpt-{account}")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "models":[{"slug":"gpt-5.4","display_name":name,"supported_in_api":true}]
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
+        let store = Arc::new(MemoryAccountStore::default());
+        let server = MockServer::start().await;
+        for (account, plan, name, supported) in [
+            ("acct_union_plus", "plus", first_name, true),
+            ("acct_union_pro", "pro", second_name, second_supported),
+        ] {
+            seed_account_with_plan(&store, account, plan).await;
+            Mock::given(method("GET"))
+                .and(path("/codex/models"))
+                .and(header("chatgpt-account-id", format!("chatgpt-{account}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "models":[{"slug":"gpt-5.4","display_name":name,"supported_in_api":supported}]
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+        service
+            .refresh_catalogs()
+            .await
+            .expect("publish cross-plan catalog");
+        let snapshot = service.cached().unwrap().unwrap();
+        assert_eq!(snapshot.models().len(), 1, "{first_name}");
+        let model = &snapshot.models()[0];
+        assert_eq!(model.display_name(), first_name);
+        assert_eq!(
+            model.capabilities().responses_api(),
+            CodexCatalogCapabilityEvidence::DeclaredNative,
+            "{first_name}"
+        );
+        server.verify().await;
     }
-    let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
-
-    service
-        .refresh_catalogs()
-        .await
-        .expect("presentation drift must not wedge the union");
-    let snapshot = service.cached().unwrap().unwrap();
-
-    assert_eq!(snapshot.models().len(), 1);
-    assert_eq!(snapshot.models()[0].display_name(), "GPT-5.4 Plus");
-    server.verify().await;
-}
-
-#[tokio::test]
-async fn cross_plan_supported_in_api_drift_unions_on_the_first_seen_model() {
-    let store = Arc::new(MemoryAccountStore::default());
-    seed_account_with_plan(&store, "acct_conflict_plus", "plus").await;
-    seed_account_with_plan(&store, "acct_conflict_pro", "pro").await;
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/codex/models"))
-        .respond_with(SequencedCatalogResponder {
-            calls: Arc::new(AtomicUsize::new(0)),
-            bodies: [
-                br#"{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4","supported_in_api":true}]}"#,
-                br#"{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4","supported_in_api":false}]}"#,
-            ],
-        })
-        .expect(2)
-        .mount(&server)
-        .await;
-    let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
-
-    service
-        .refresh_catalogs()
-        .await
-        .expect("supported_in_api drift must not block catalog publication");
-    let snapshot = service.cached().unwrap().unwrap();
-
-    assert_eq!(snapshot.models().len(), 1);
-    server.verify().await;
 }
 
 #[tokio::test]

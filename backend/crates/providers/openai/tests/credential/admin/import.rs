@@ -6,7 +6,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{TimeZone as _, Utc};
 use provider_openai::credential::token_client::{
     OpenAiTokenClient, PersonalAccessTokenError, TokenClientConfig, openai_token_client,
@@ -18,7 +17,7 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
-use super::{SuccessfulImportRefresher, UnusedRefresher, test_jwt};
+use super::{SuccessfulImportRefresher, direct_import_service, test_jwt};
 use crate::support::{TestLeaseCoordinator, runtime_policy};
 
 #[tokio::test]
@@ -30,12 +29,7 @@ async fn access_token_only_import_manages_devices_without_a_workspace_or_refresh
         "exp": (Utc::now() + chrono::Duration::days(1)).timestamp(),
         "https://api.openai.com/auth": {"chatgpt_user_id": "at-only-user"}
     }));
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let prepared = service
         .prepare_import_document_with_proxy(
             serde_json::json!({"accounts": [{"credentials": {"access_token": access_token}}]}),
@@ -153,12 +147,7 @@ async fn refresh_token_only_import_exchanges_and_keeps_original_refresh_token() 
 
 #[tokio::test]
 async fn direct_import_persists_opaque_tokens_without_profile_or_token_validation() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let prepared = service
         .prepare_import_document_with_proxy(
             serde_json::json!({
@@ -202,19 +191,8 @@ async fn direct_import_projects_access_token_jwt_expiry_without_persisting_refre
         .timestamp_opt(2_000_000_000, 0)
         .single()
         .expect("valid test timestamp");
-    let access_token = format!(
-        "unverified-header.{}.unverified-signature",
-        URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&serde_json::json!({"exp": expires_at.timestamp()}))
-                .expect("test JWT payload"),
-        )
-    );
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let access_token = test_jwt(serde_json::json!({"exp": expires_at.timestamp()}));
+    let service = direct_import_service();
     let prepared = service
         .prepare_import_document_with_proxy(
             serde_json::json!({
@@ -243,12 +221,7 @@ async fn expired_access_token_without_refresh_token_is_not_imported() {
         "exp": 1_600_000_000,
         "https://api.openai.com/auth": {"chatgpt_user_id": "expired-user"}
     }));
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let result = service
         .prepare_import_document_with_proxy(serde_json::json!({"accessToken": access_token}), None)
         .await;
@@ -269,13 +242,7 @@ fn pat_service(server: &MockServer) -> CodexCredentialAdminService {
         runtime_policy(),
     )
     .expect("auth client");
-    CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    )
-    .with_personal_access_token_client(Arc::new(client))
+    direct_import_service().with_personal_access_token_client(Arc::new(client))
 }
 
 fn pat_identity() -> serde_json::Value {
@@ -472,13 +439,7 @@ async fn pat_import_times_out_without_falling_back_to_document_identity() {
         provider_openai::profile::CodexWireProfileState::new(Default::default()),
         runtime_policy(),
     );
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    )
-    .with_personal_access_token_client(Arc::new(client));
+    let service = direct_import_service().with_personal_access_token_client(Arc::new(client));
     let error = service
         .prepare_import_document_with_proxy(
             serde_json::json!({
@@ -498,12 +459,7 @@ async fn pat_import_times_out_without_falling_back_to_document_identity() {
 
 #[tokio::test]
 async fn pat_import_requires_a_validation_client() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let error = service
         .prepare_import_document_with_proxy(
             serde_json::json!({
@@ -573,13 +529,12 @@ async fn pat_auth_json_import_and_cpr_round_trip_preserve_a_token_without_email(
             account,
             credential: prepared.credential,
         }])
-        .expect("export PAT using the existing credential schema");
+        .expect("export PAT");
     let document = serde_json::to_value(exported).expect("export JSON");
     assert_eq!(document["accounts"][0]["label"], "");
     let credentials = &document["accounts"][0]["credentials"];
     assert!(credentials.get("patFedramp").is_none());
     assert!(credentials.get("pat_fedramp").is_none());
-    assert!(document["accounts"][0].get("createdAt").is_none());
     let imported = service
         .prepare_import_document_with_proxy(document, None)
         .await
@@ -798,12 +753,7 @@ async fn oauth_import_uses_official_chatgpt_access_token_claims() {
             "chatgpt_account_id": "chatgpt-account"
         }
     }));
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let prepared = service
         .prepare_import_document_with_proxy(
             serde_json::json!({
@@ -830,12 +780,7 @@ async fn oauth_import_uses_official_plan_alias_projection_and_user_id_fallback()
             "chatgpt_account_is_fedramp": false
         }
     }));
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let prepared = service
         .prepare_import_document_with_proxy(
             serde_json::json!({
@@ -853,12 +798,7 @@ async fn oauth_import_uses_official_plan_alias_projection_and_user_id_fallback()
 
 #[tokio::test]
 async fn oauth_import_should_preserve_pro_max_and_future_plan_claims() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     for plan in ["prolite", "pro", "promax", "future_plan"] {
         let access_token = test_jwt(serde_json::json!({"https://api.openai.com/auth":{
             "chatgpt_user_id":"plan-user", "chatgpt_plan_type":plan
@@ -888,12 +828,7 @@ async fn oauth_import_uses_id_token_then_access_token_for_missing_claims() {
             "chatgpt_account_id": "access-token-account"
         }
     }));
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let prepared = service
         .prepare_import_document_with_proxy(
             serde_json::json!({
@@ -915,12 +850,7 @@ async fn oauth_import_uses_id_token_then_access_token_for_missing_claims() {
 #[tokio::test]
 async fn oauth_import_does_not_use_top_level_identity_fields() {
     let access_token = test_jwt(serde_json::json!({"exp": 2_000_000_000_i64}));
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     let prepared = service
         .prepare_import_document_with_proxy(
             serde_json::json!({
@@ -944,12 +874,7 @@ async fn oauth_import_does_not_use_top_level_identity_fields() {
 
 #[tokio::test]
 async fn oauth_import_requires_access_or_refresh_token() {
-    let service = CodexCredentialAdminService::new(
-        Arc::new(UnusedRefresher),
-        Arc::new(TestLeaseCoordinator::default()),
-        runtime_policy(),
-        Arc::new(crate::RecordingDiagnostics::default()),
-    );
+    let service = direct_import_service();
     for document in [
         serde_json::json!({}),
         serde_json::json!({"accessToken": null, "refreshToken": null}),

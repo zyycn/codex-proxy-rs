@@ -285,7 +285,7 @@ async fn cancelling_managed_next_retires_its_late_reply_and_keeps_session_availa
 }
 
 #[tokio::test(start_paused = true)]
-async fn ordinary_callbacks_still_consume_the_parent_budget() {
+async fn ordinary_callbacks_consume_the_parent_budget() {
     let (mut host, task) = start_session(TestHandler::default()).await;
     send_call_with_timeout(
         &mut host,

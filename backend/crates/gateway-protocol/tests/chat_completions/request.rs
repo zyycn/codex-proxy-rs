@@ -18,8 +18,7 @@ fn target_requests(body: &Map<String, Value>) -> [Result<Map<String, Value>, Cha
 fn parsing_retains_original_protocol_and_usage_preference() {
     let value = json!({"model":"m","messages":[{"role":"user","content":"hello"}],"stream":true,"stream_options":{"include_usage":true},"future":{"store":true}});
     let parsed = parse_request(&serde_json::to_vec(&value).unwrap()).unwrap();
-    assert_eq!(parsed, value.as_object().unwrap().clone());
-    assert!(!parsed.contains_key("input"));
+    assert_eq!(&parsed, value.as_object().unwrap());
 }
 
 #[test]

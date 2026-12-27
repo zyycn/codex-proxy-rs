@@ -1,10 +1,7 @@
 //! 通过回环 HTTP 验证授权凭据、原生请求与响应透传
 
-use crate::{
-    credential::refreshed_credential,
-    profile::{self, ReleaseService},
-    transport::{self, AiCodeClient},
-};
+use super::aicode_client;
+use crate::{credential::refreshed_credential, transport};
 use futures::{StreamExt, TryStreamExt};
 use gateway_core::{
     event::{EventSequenceValidator, GatewayEvent},
@@ -16,13 +13,6 @@ use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path, query_param},
 };
-
-fn aicode_client(origin: &url::Url) -> AiCodeClient {
-    let profile = profile::default_profile(
-        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
-    );
-    AiCodeClient::new(origin, None, &profile).unwrap()
-}
 
 #[tokio::test]
 async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_payload() {
@@ -55,9 +45,8 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
     let body=br#"{ "contents":[{"parts":[{"functionResponse":{"name":"lookup","response":{"x":1}},"thoughtSignature":"opaque"}]}],"unknown":98765432109876543210987654,"systemInstruction":{"parts":[{"text":"You are Claude Code."}]},"system_instruction":{"parts":[{"text":"old"}]} }"#;
     let reply = r#"{ "responseId":"r","candidates":[{"content":{"parts":[{"text":"hidden","thought":true},{"text":"ok"},{"functionCall":{"name":"lookup","args":{"text":"not output"}}}]},"finishReason":"STOP"},{"index":1,"content":{"parts":[{"text":"other candidate"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2},"extra":98765432109876543210987654 }"#;
     let received_body = move |r: &wiremock::Request| {
-        let envelope: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+        let request: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
             serde_json::from_slice(&r.body).unwrap();
-        let request = envelope;
         let original: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
             serde_json::from_slice(body).unwrap();
         let system: serde_json::Value =

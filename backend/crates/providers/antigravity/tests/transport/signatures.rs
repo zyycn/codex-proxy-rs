@@ -1,4 +1,4 @@
-//! 原生签名透传、封套识别、模型互切清理和输入计数的历史保留
+//! 原生签名透传、封套识别与模型互切时的历史清理
 
 use crate::{
     profile,
@@ -62,10 +62,6 @@ async fn fixture(reply: &str) -> (MockServer, AiCodeClient) {
             format!("id: signature-frame\ndata: {reply}\n\n"),
             "text/event-stream",
         ))
-        .mount(&server)
-        .await;
-    Mock::given(path("/v1alpha:countTokens"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"totalTokens":42})))
         .mount(&server)
         .await;
     let client = AiCodeClient::new(

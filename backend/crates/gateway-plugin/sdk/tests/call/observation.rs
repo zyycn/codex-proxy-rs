@@ -143,17 +143,14 @@ fn missing_usage_is_not_invented_as_zero_or_derived_totals() {
 
 #[test]
 fn observation_contract_rejects_unrecognized_fields_and_outcomes() {
-    let mut request = serde_json::to_value(observation()).unwrap();
-    request["request_body"] = json!({});
-    assert!(serde_json::from_value::<RequestCompleted>(request).is_err());
-    assert!(serde_json::from_value::<RequestUsage>(json!({"custom_tokens": 1})).is_err());
-    assert!(
-        serde_json::from_value::<RequestTerminal>(json!({
-            "outcome": "succeeded", "send_state": "sent", "attempt_count": 1,
-            "internal_error": "not a public observation field"
-        }))
-        .is_err()
+    let request = observation();
+    super::assert_rejects_unknown_field::<RequestUsage>(
+        serde_json::to_value(&request.usage).unwrap(),
     );
+    super::assert_rejects_unknown_field::<RequestTerminal>(
+        serde_json::to_value(&request.terminal).unwrap(),
+    );
+    super::assert_rejects_unknown_field::<RequestCompleted>(serde_json::to_value(request).unwrap());
     assert!(serde_json::from_value::<RequestOutcome>(json!("running")).is_err());
 }
 

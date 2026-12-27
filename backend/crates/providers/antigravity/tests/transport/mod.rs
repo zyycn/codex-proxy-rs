@@ -1,5 +1,10 @@
 //! AICode HTTP 与原生协议合同测试
 
+use crate::{
+    profile::{self, ReleaseService},
+    transport::AiCodeClient,
+};
+
 mod aicode;
 mod client;
 mod count;
@@ -8,6 +13,13 @@ mod request;
 mod routing;
 mod signatures;
 mod tool_ids;
+
+fn aicode_client(origin: &url::Url) -> AiCodeClient {
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
+    AiCodeClient::new(origin, None, &profile).unwrap()
+}
 
 // 叶子协议测试独立构造客户端，服务路径统一经过账号连接池
 impl crate::transport::AiCodeClient {
