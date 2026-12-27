@@ -265,7 +265,7 @@ async fn frozen_plan_applies_scope_order_and_instance_deduplication() {
         observation("req_observed", RequestObservationOutcome::Succeeded)
             .with_extension_scope(
                 gateway_core::engine::extensions::ExtensionCallScope::default().with_request(
-                    Arc::new(gateway_core::engine::extensions::RequestContext {
+                    gateway_core::engine::extensions::RequestFacts {
                         method: "POST".into(),
                         uri: "/v1/responses?observer=1".into(),
                         http_version: "HTTP/1.1".into(),
@@ -275,7 +275,8 @@ async fn frozen_plan_applies_scope_order_and_instance_deduplication() {
                         )],
                         peer_addr: Some("[2001:db8::1]:42000".parse().unwrap()),
                         client_ip: Some("203.0.113.7".parse().unwrap()),
-                    }),
+                    }
+                    .freeze(),
                 ),
             )
             .with_provider(ProviderKind::new("openai").unwrap()),

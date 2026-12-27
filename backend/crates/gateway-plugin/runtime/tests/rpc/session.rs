@@ -1246,9 +1246,67 @@ async fn sdk_stream_reassembles_a_maximum_event_across_multiple_windows() {
 }
 
 #[tokio::test]
+async fn fragmented_event_can_use_a_non_power_of_two_reassembly_budget() {
+    let (_cache, prepared, mut handshake, processes) = prepared_session();
+    handshake.configuration = json!({"sdk_session": true});
+    // 第三片仍有后续，常规翻倍扩容会越过预算
+    const LIMIT: usize = 3 * 256 * 1024 + 1;
+    let session = Arc::new(
+        RpcSession::start(
+            prepared,
+            handshake,
+            RpcLimits {
+                maximum_reassembly_bytes: LIMIT,
+                ..RpcLimits::default()
+            },
+            &processes,
+            Arc::new(Callbacks::default()),
+        )
+        .await
+        .unwrap(),
+    );
+    for size in [LIMIT + 1, LIMIT] {
+        let event = vec![17; size];
+        let mut stream = session
+            .call_stream(
+                "stream_events",
+                session.context(Stage::Request, Duration::from_secs(5)),
+                json!({}),
+                event.clone(),
+            )
+            .await
+            .unwrap();
+        if size > LIMIT {
+            assert!(matches!(stream.next().await, Err(RpcError::Overloaded)));
+        } else {
+            assert!(stream.next().await.unwrap().unwrap() == event);
+            assert_eq!(stream.next().await.unwrap().unwrap(), b"tail");
+        }
+        assert!(stream.next().await.unwrap().is_none());
+        assert!(session.is_ready());
+    }
+    session.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
 async fn dropping_next_after_credit_is_returned_preserves_the_partial_event() {
     let callbacks = Arc::new(BudgetCallbacks::default());
-    let (_cache, session) = session(callbacks.clone()).await;
+    let (_cache, prepared, handshake, processes) = prepared_session();
+    let session = Arc::new(
+        RpcSession::start(
+            prepared,
+            handshake,
+            RpcLimits {
+                maximum_reassembly_bytes: 256 * 1024 + 1,
+                maximum_queued_payload_bytes: 64,
+                ..RpcLimits::default()
+            },
+            &processes,
+            callbacks.clone(),
+        )
+        .await
+        .unwrap(),
+    );
     let mut stream = session
         .call_stream(
             "stream_partial_resume",
@@ -1262,12 +1320,34 @@ async fn dropping_next_after_credit_is_returned_preserves_the_partial_event() {
         () = callbacks.started.notified() => {}
         _ = stream.next() => panic!("the first fragment is not a complete event"),
     }
+    // 保留首个调用的半个事件，额外的重组无法借用同一份额度
+    let start = || {
+        session.call_stream(
+            "stream_partial_error",
+            session.context(Stage::Request, Duration::from_secs(5)),
+            json!({}),
+            vec![],
+        )
+    };
+    let mut competing = start().await.unwrap();
+    assert!(matches!(competing.next().await, Err(RpcError::Overloaded)));
+    assert!(competing.next().await.unwrap().is_none());
     callbacks.release.notify_one();
     let event = stream.next().await.unwrap().unwrap();
     assert_eq!(event.len(), 256 * 1024 + 1);
     assert!(event[..256 * 1024].iter().all(|&byte| byte == b'x'));
     assert_eq!(event.last(), Some(&b'y'));
     assert!(stream.next().await.unwrap().is_none());
+    // 完整事件交付后立即释放重组额度，不依赖事件或流的析构
+    let mut followup = start().await.unwrap();
+    assert!(matches!(
+        followup.next().await,
+        Err(RpcError::Remote(PluginFault {
+            code: ErrorCode::Timeout,
+            ..
+        }))
+    ));
+    assert!(session.is_ready());
     session.shutdown(Duration::from_secs(1)).await;
 }
 

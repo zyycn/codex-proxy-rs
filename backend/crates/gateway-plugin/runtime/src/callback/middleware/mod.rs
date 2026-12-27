@@ -4,10 +4,11 @@ mod body;
 mod headers;
 
 use futures::future::BoxFuture;
+use gateway_core::routing::request_settings::RequestSettings;
 use std::sync::{Arc, Mutex};
 
 pub(crate) trait MiddlewareCallback: Send + Sync {
-    fn request_settings(&self) -> Option<gateway_core::routing::request_settings::RequestSettings> {
+    fn request_settings(&self) -> Option<RequestSettings> {
         None
     }
 
@@ -24,13 +25,12 @@ pub(crate) trait MiddlewareCallback: Send + Sync {
 }
 
 impl MiddlewareCallback for MiddlewareInvocation {
-    fn request_settings(&self) -> Option<gateway_core::routing::request_settings::RequestSettings> {
+    fn request_settings(&self) -> Option<RequestSettings> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .original_request
-            .settings()
-            .cloned()
+            .settings
+            .clone()
     }
 
     fn invoke(
@@ -100,9 +100,9 @@ pub(crate) struct MiddlewareBinding {
 
 struct InvocationState {
     closed: bool,
-    original_request: MiddlewareRequest,
-    next: Option<MiddlewareNext>,
-    next_consumed: bool,
+    // next 和失败委托只能有一方取走请求，后续宿主回调只需当前设置
+    next: Option<(MiddlewareNext, MiddlewareRequest)>,
+    settings: Option<RequestSettings>,
     response: Option<DownstreamResponse>,
 }
 
@@ -135,14 +135,8 @@ pub(crate) enum MiddlewareCompletionBody {
 
 impl MiddlewareInvocation {
     pub(crate) fn settings(&self) -> Result<serde_json::Value, PluginFault> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         serde_json::to_value(
-            state
-                .original_request
-                .settings()
+            self.request_settings()
                 .and_then(|settings| settings.execution_values()),
         )
         .map_err(|_| invalid())
@@ -166,9 +160,8 @@ impl MiddlewareInvocation {
             transport: context.transport(),
             state: Mutex::new(InvocationState {
                 closed: false,
-                original_request: request,
-                next: Some(next),
-                next_consumed: false,
+                settings: request.settings().cloned(),
+                next: Some((next, request)),
                 response: None,
             }),
             downstream_error: Arc::new(Mutex::new(None)),
@@ -176,36 +169,26 @@ impl MiddlewareInvocation {
     }
 
     pub(crate) fn request_parts(
-        &self,
+        request: &MiddlewareRequest,
         omit_body: bool,
-    ) -> Result<(String, Vec<WireHeader>, Vec<u8>), PluginFault> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ) -> Result<(String, Vec<WireHeader>, Bytes), PluginFault> {
         Ok((
-            state.original_request.protocol().to_owned(),
-            wire_headers(state.original_request.headers())?,
+            request.protocol().to_owned(),
+            wire_headers(request.headers())?,
             if omit_body {
-                Vec::new()
+                Bytes::new()
             } else {
-                state.original_request.body().to_vec()
+                request.body().clone()
             },
         ))
     }
 
     pub(crate) fn take_delegate(&self) -> Option<(MiddlewareNext, MiddlewareRequest)> {
-        let mut state = self
-            .state
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.next_consumed {
-            return None;
-        }
-        state
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next
             .take()
-            .map(|next| (next, state.original_request.clone()))
     }
 
     pub(crate) fn take_downstream_error(&self) -> Option<MiddlewareError> {
@@ -259,23 +242,18 @@ impl MiddlewareInvocation {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.closed || state.next_consumed {
+            if state.closed {
                 return Err(conflict());
             }
-            state.next_consumed = true;
-            let next = state.next.take().ok_or_else(conflict)?;
-            (next, state.original_request.clone())
+            state.next.take().ok_or_else(conflict)?
         };
+        let settings_changed = request.settings.is_some();
         let request = self.apply_next_request(original, request, payload)?;
-        if let Some(settings) = request.settings() {
-            let mut state = self
-                .state
+        if settings_changed {
+            self.state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.original_request = state
-                .original_request
-                .clone()
-                .with_settings(settings.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .settings = request.settings().cloned();
         }
         let response = match next.run(request).await {
             Ok(response) => response,
@@ -352,7 +330,14 @@ impl MiddlewareInvocation {
                 .map_err(|_| invalid())?;
             original = original.with_settings(updated);
         }
-        let (mut protocol, mut headers, original_body) = original.clone().into_parts();
+        if request.body == MiddlewareRequestBody::Preserve
+            && payload.is_empty()
+            && request.protocol.is_none()
+            && request.header_mutations.is_empty()
+            && request.capabilities.is_none()
+        {
+            return Ok(original);
+        }
         let declaration = request
             .capabilities
             .map(|declaration| {
@@ -387,15 +372,18 @@ impl MiddlewareInvocation {
                 )
             })
             .transpose()?;
-        if let Some(replacement) = request.protocol {
+        let protocol = if let Some(replacement) = request.protocol {
             validate_protocol(&replacement)?;
-            protocol = replacement;
-        }
+            replacement
+        } else {
+            original.protocol().to_owned()
+        };
+        let mut headers = original.headers().to_vec();
         if !request.header_mutations.is_empty() {
             apply_header_mutations(&mut headers, &request.header_mutations)?;
         }
         let body = match request.body {
-            MiddlewareRequestBody::Preserve if payload.is_empty() => original_body,
+            MiddlewareRequestBody::Preserve if payload.is_empty() => original.body().clone(),
             MiddlewareRequestBody::Preserve => return Err(invalid()),
             MiddlewareRequestBody::Replace => Bytes::from(payload),
         };

@@ -60,8 +60,14 @@ pub enum MiddlewareBodyFraming {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum MiddlewareHeaderMutation {
-    Remove { name: String },
-    Append { name: String, value: Vec<u8> },
+    Remove {
+        name: String,
+    },
+    Append {
+        name: String,
+        #[serde(with = "crate::http::bytes")]
+        value: Vec<u8>,
+    },
 }
 
 /// `middleware.handle` 的请求头

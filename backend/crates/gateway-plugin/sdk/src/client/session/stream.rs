@@ -2,6 +2,7 @@
 
 use std::{collections::VecDeque, future::Future, num::NonZeroUsize, pin::Pin};
 
+use bytes::Bytes;
 use tokio::sync::mpsc;
 
 use crate::{ErrorCode, MAX_STREAM_EVENT_BYTES, PluginFault};
@@ -125,15 +126,15 @@ pub(super) fn validate_stream_event(payload: &[u8]) -> Result<(), PluginFault> {
     Ok(())
 }
 
-/// 单片事件沿用原缓冲区，跨片事件只按发送进度复制，避免反复移动剩余正文
-pub(super) fn fragments(mut event: Vec<u8>, limit: usize) -> impl Iterator<Item = (Vec<u8>, bool)> {
-    let len = event.len();
-    (0..len).step_by(limit).map(move |start| {
-        if len <= limit {
-            return (std::mem::take(&mut event), false);
+/// 所有分片共享同一份事件正文，最后一片沿用剩余的字节范围
+pub(super) fn fragments(event: Vec<u8>, limit: usize) -> impl Iterator<Item = (Bytes, bool)> {
+    let mut remaining = Bytes::from(event);
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            return None;
         }
-        let end = (start + limit).min(len);
-        (event[start..end].to_vec(), end < len)
+        let fragment = remaining.split_to(remaining.len().min(limit));
+        Some((fragment, !remaining.is_empty()))
     })
 }
 

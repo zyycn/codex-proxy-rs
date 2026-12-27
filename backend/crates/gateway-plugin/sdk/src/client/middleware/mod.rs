@@ -8,6 +8,8 @@ mod plugin;
 mod service;
 mod websocket;
 
+use std::sync::Arc;
+
 pub use body::{MiddlewareBody, MiddlewareBodySender};
 pub use call::{MiddlewareCall, MiddlewareResult};
 pub use http::{HttpBody, HttpCall, HttpFrame, HttpNext, HttpRequest, HttpResponse};
@@ -32,16 +34,16 @@ use super::session::{CallCancellation, CallReply, HostClient, PluginCall, Sessio
 
 /// 作者可读取并修改的一次中间件请求
 ///
-/// 直接修改公开的 `head`/`body` 会由 [`MiddlewareNext::run`] 与原始输入比较；
-/// `replace_body` 还可明确表达“替换为空正文”
+/// [`MiddlewareNext::run`] 保留未修改的请求头与正文
+/// [`Self::replace_body`] 可明确表达替换为空正文
 pub struct MiddlewareRequest {
     pub head: MiddlewareRequestHead,
-    pub body: Vec<u8>,
+    /// 只读时与收到的原文共享缓冲区，修改请用 [`Self::body_mut`] 或 [`Self::replace_body`]
+    pub body: Arc<Vec<u8>>,
     original_protocol: String,
     original_settings: serde_json::Value,
     original_headers: Vec<MiddlewareHeader>,
-    original_body: Vec<u8>,
-    body_replaced: bool,
+    original_body: Option<Arc<Vec<u8>>>,
     header_mutations: Vec<MiddlewareHeaderMutation>,
     capabilities: Option<crate::call::middleware::CapabilityDeclaration>,
 }
@@ -55,10 +57,15 @@ impl MiddlewareRequest {
         self.capabilities = Some(declaration);
     }
 
-    /// 明确替换请求正文；空 Vec 也表示 replace-empty，而不是保留原正文
+    /// 按需复制请求正文，修改后还原为原始字节时仍透传
+    pub fn body_mut(&mut self) -> &mut Vec<u8> {
+        Arc::make_mut(&mut self.body)
+    }
+
+    /// 明确替换请求正文，即使内容相同或为空也提交替换
     pub fn replace_body(&mut self, body: Vec<u8>) {
-        self.body = body;
-        self.body_replaced = true;
+        self.body = Arc::new(body);
+        self.original_body = None;
     }
 
     /// 删除原始集合中同名的全部 header
@@ -86,15 +93,22 @@ impl MiddlewareRequest {
     fn into_next_parts(self) -> (MiddlewareNextRequest, Vec<u8>) {
         let protocol = (self.head.protocol != self.original_protocol).then_some(self.head.protocol);
         let header_mutations = finish_header_mutations(
-            &self.original_headers,
+            self.original_headers,
             self.header_mutations,
             self.head.headers,
         );
-        let changed_body = self.body_replaced || self.body != self.original_body;
-        let (body, payload) = if changed_body {
-            (MiddlewareRequestBody::Replace, self.body)
-        } else {
+        // 只读路径无需比较正文，写过的缓冲区仍可能被作者还原
+        let unchanged = self
+            .original_body
+            .as_ref()
+            .is_some_and(|original| Arc::ptr_eq(original, &self.body) || original == &self.body);
+        let (body, payload) = if unchanged {
             (MiddlewareRequestBody::Preserve, Vec::new())
+        } else {
+            (
+                MiddlewareRequestBody::Replace,
+                Arc::unwrap_or_clone(self.body),
+            )
         };
         (
             MiddlewareNextRequest {
@@ -139,11 +153,10 @@ fn replace_headers(
 }
 
 fn finish_header_mutations(
-    original: &[MiddlewareHeader],
+    mut projected: Vec<MiddlewareHeader>,
     mut mutations: Vec<MiddlewareHeaderMutation>,
     replacement: Vec<MiddlewareHeader>,
 ) -> Vec<MiddlewareHeaderMutation> {
-    let mut projected = original.to_vec();
     for mutation in &mutations {
         match mutation {
             MiddlewareHeaderMutation::Remove { name } => {
@@ -282,7 +295,7 @@ impl MiddlewareResponse {
             return Err(invalid_input());
         }
         let header_mutations =
-            finish_header_mutations(&self.original_headers, self.header_mutations, self.headers);
+            finish_header_mutations(self.original_headers, self.header_mutations, self.headers);
         let protocol = (self.original_protocol.as_deref() != Some(self.protocol.as_str()))
             .then_some(self.protocol);
         let status = (self.original_status != Some(self.status)).then_some(self.status);
@@ -333,7 +346,7 @@ impl RequestCall {
         {
             return Err(invalid_input());
         }
-        let original_body = call.payload.clone();
+        let body = Arc::new(call.payload);
         let original_protocol = head.protocol.clone();
         let original_headers = head.headers.clone();
         let host = call.host;
@@ -341,9 +354,8 @@ impl RequestCall {
             context: call.context,
             request: MiddlewareRequest {
                 original_settings: head.settings.clone(),
-                body: call.payload,
-                original_body,
-                body_replaced: false,
+                original_body: Some(Arc::clone(&body)),
+                body,
                 original_protocol,
                 original_headers,
                 header_mutations: Vec::new(),

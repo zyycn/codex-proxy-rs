@@ -71,6 +71,7 @@ impl ExecutionRequestMetadata {
             return;
         };
         // 执行入口可以是内部调用，客户端来源仍属于原始入口快照
+        let request = request.facts();
         self.client_ip = request.client_ip;
         self.user_agent = request
             .headers

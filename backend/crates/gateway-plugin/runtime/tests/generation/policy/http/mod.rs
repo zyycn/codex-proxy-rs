@@ -735,7 +735,7 @@ async fn benchmark_http_request(
         runtime: Some(settings.clone()),
         timeout: None,
     });
-    let entry = Arc::new(gateway_core::engine::extensions::RequestContext {
+    let entry = gateway_core::engine::extensions::RequestFacts {
         method: request.method().to_string(),
         uri: request.uri().to_string(),
         http_version: format!("{:?}", request.version()),
@@ -751,7 +751,8 @@ async fn benchmark_http_request(
             .collect(),
         peer_addr: None,
         client_ip: None,
-    });
+    }
+    .freeze();
     let next = compose(Vec::new(), |request: core::Request| {
         Box::pin(async { Ok(core::Response::new(request.into_body())) })
     });

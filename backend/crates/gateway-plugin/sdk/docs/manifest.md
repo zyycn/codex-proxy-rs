@@ -34,7 +34,7 @@
 | 版本字段 | 当前值 | 对应合同 |
 | --- | --- | --- |
 | `manifestVersion` / `manifest_schema_versions` | `2` | 插件清单格式 |
-| `package.protocolVersion` / `protocol_versions` | `8` | [插件进程 RPC 封装](../README.md#帧与会话) |
+| `package.protocolVersion` / `protocol_versions` | `9` | [插件进程 RPC 封装](../README.md#帧与会话) |
 | `contributes.<capability>.version` / `capabilities[].versions` | 见[扩展项简写](#扩展项简写) | 指定扩展能力的行为合同 |
 | 宿主声明的 `schema_version` | `2` | 宿主兼容声明自身的格式 |
 

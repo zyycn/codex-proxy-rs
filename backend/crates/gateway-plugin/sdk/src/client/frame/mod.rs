@@ -4,12 +4,14 @@ mod decode;
 mod encode;
 mod fault;
 mod json;
+mod queue;
 
 use crate::{FrameError, FrameHeader, MAX_STREAM_EVENT_BYTES};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 pub use decode::read_frame;
 pub use encode::{EncodedFrame, validate_frame, write_frame};
+pub use queue::FrameBudget;
 
 const MAX_METADATA_BYTES: usize = 64 * 1024;
 const IO_CHUNK_BYTES: usize = 256 * 1024;

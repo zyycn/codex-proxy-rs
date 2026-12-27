@@ -7,15 +7,17 @@ use gateway_plugin_sdk::call::management::{
 use serde_json::json;
 
 #[test]
-fn management_headers_default_to_empty_and_use_byte_lists() {
+fn management_headers_default_to_empty_and_require_base64_values() {
     let mut request =
         json!({"method":"POST","path":"report","query":"","content_type":"application/json"});
     let parsed: ManagementRequest = serde_json::from_value(request.clone()).unwrap();
     assert!(parsed.headers.is_empty());
-    request["headers"] = json!([{"name":"cookie","value":[97,61,49]}]);
+    request["headers"] = json!([{"name":"cookie","value":"YT0x"}]);
     let parsed: ManagementRequest = serde_json::from_value(request.clone()).unwrap();
     assert_eq!(parsed.headers[0].name, "cookie");
     assert_eq!(parsed.headers[0].value, b"a=1");
+    request["headers"][0]["value"] = json!([97, 61, 49]);
+    assert!(serde_json::from_value::<ManagementRequest>(request.clone()).is_err());
     request["headers"] = json!({"cookie":"a=1"});
     assert!(serde_json::from_value::<ManagementRequest>(request).is_err());
 

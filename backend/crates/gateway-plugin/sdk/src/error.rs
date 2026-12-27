@@ -80,7 +80,6 @@ pub struct FaultResponse {
         deserialize_with = "crate::http::bytes::deserialize_optional"
     )]
     pub content_type: Option<Vec<u8>>,
-    #[serde(with = "crate::http::headers")]
     pub headers: Vec<crate::http::MiddlewareHeader>,
     #[serde(with = "crate::http::bytes")]
     pub body: Vec<u8>,

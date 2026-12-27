@@ -2,9 +2,10 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use crate::client::FrameBudget;
 use serde_json::Value;
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, BufReader, BufWriter},
     sync::{Semaphore, mpsc},
     task::{AbortHandle, JoinSet},
     time::Instant,
@@ -29,8 +30,9 @@ use super::{
 
 /// 已读取并校验 Hello、尚未向宿主发送 Ready 的插件会话
 pub struct PluginSession<R, W> {
-    reader: R,
-    writer: W,
+    reader: BufReader<R>,
+    writer: BufWriter<W>,
+    data_bytes: FrameBudget,
     handshake: Handshake,
     config: SessionConfig,
     call_budgets: CallBudgets,
@@ -47,12 +49,12 @@ where
     /// # Errors
     ///
     /// 配置无效、握手超时、传输关闭或 Hello 不符合协议时失败
-    pub async fn accept(
-        mut reader: R,
-        writer: W,
-        config: SessionConfig,
-    ) -> Result<Self, SessionError> {
+    pub async fn accept(reader: R, writer: W, config: SessionConfig) -> Result<Self, SessionError> {
         let config = config.validate()?;
+        let data_bytes = FrameBudget::new(config.maximum_queued_payload_bytes)
+            .ok_or(SessionError::Configuration)?;
+        // 握手和运行阶段共用缓冲区，保留 Hello 后已预读的帧
+        let mut reader = BufReader::new(reader);
         let frame = tokio::time::timeout(config.handshake_timeout, read_frame(&mut reader))
             .await
             .map_err(|_| SessionError::Timeout)??;
@@ -70,7 +72,8 @@ where
         }
         Ok(Self {
             reader,
-            writer,
+            writer: BufWriter::new(writer),
+            data_bytes,
             handshake,
             config,
             call_budgets: CallBudgets::new(),
@@ -123,6 +126,7 @@ where
         let output = Output {
             sender: outbound,
             data_slots: Arc::new(Semaphore::new(data_capacity)),
+            data_bytes: self.data_bytes,
             failed: tokio::sync::watch::channel(false).0,
         };
         let callbacks = Arc::new(CallbackRegistry::new(self.config.maximum_callbacks));
@@ -575,10 +579,7 @@ async fn run_call(
             return Ok(());
         }
         for (payload, more) in fragments(payload, fragment_limit) {
-            let frame = Frame {
-                message: Message::Stream { id, sequence, more },
-                payload,
-            };
+            let frame = EncodedFrame::from_parts(Message::Stream { id, sequence, more }, payload)?;
             if !send_stream_data(
                 &output,
                 frame,
@@ -622,7 +623,7 @@ async fn send_initial(
 
 async fn send_stream_data(
     output: &Output,
-    frame: Frame,
+    frame: EncodedFrame,
     credits: &CreditWindow,
     context: &CallContext,
     lifecycle: &LifecycleHooks,
@@ -631,11 +632,9 @@ async fn send_stream_data(
 ) -> Result<bool, SessionError> {
     let result = async {
         credits
-            .take(frame.payload.len() as u64, deadline, cancellation)
+            .take(frame.payload_bytes(), deadline, cancellation)
             .await?;
-        output
-            .send_data_until(EncodedFrame::new(frame)?, deadline, cancellation)
-            .await
+        output.send_data_until(frame, deadline, cancellation).await
     }
     .await;
     match result {

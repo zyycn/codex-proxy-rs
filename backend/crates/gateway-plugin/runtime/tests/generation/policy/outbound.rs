@@ -104,7 +104,7 @@ async fn outbound_plugins_compose_http_and_websocket_with_full_replacement() {
                 "records":records.path(), "enter_byte":65, "exit_byte":68,
                 "expected_relation":"different",
                 "expected_body":initial_body, "target":target,
-                "headers":[{"name":"x-multi","value":[97]}, {"name":"x-multi","value":[255]}],
+                "headers":[{"name":"x-multi","value":"YQ=="}, {"name":"x-multi","value":"/w=="}],
                 "second_next":true,
             }),
         );

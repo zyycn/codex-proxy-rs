@@ -114,7 +114,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assert_eq!(request.peer_addr.as_deref(), Some("192.0.2.1:42000"));
                     assert_eq!(request.client_ip.as_deref(), Some("203.0.113.7"));
                     assert_eq!(request.headers.len(), 2);
+                    assert_eq!(request.headers[0].value, b"one");
                     assert_eq!(request.headers[1].value, b"two");
+                    if let gateway_plugin_sdk::client::MiddlewareCall::WebSocket(ws) = &call {
+                        assert_eq!(ws.headers.len(), 2);
+                        assert!(ws.headers.iter().all(|header| header.name == "x-repeat"));
+                        assert_eq!(ws.headers[0].value, b"current");
+                        assert_eq!(ws.headers[1].value, [255, 128]);
+                    }
                     let record = |phase| {
                         let mut file = std::fs::OpenOptions::new()
                             .create(true)

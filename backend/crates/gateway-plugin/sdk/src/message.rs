@@ -2,7 +2,7 @@
 
 use crate::{CallBudgets, CallContext, Handshake, PluginFault};
 
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// 通用响应流中单个完整事件的最大字节数，业务协议可施加更小的限制
 pub const MAX_STREAM_EVENT_BYTES: usize = 16 * 1024 * 1024;

@@ -13,10 +13,13 @@ use tokio::{
 
 use super::{CallbackHandler, RpcError, RpcReply, Shared};
 
+// 初始 Credit 与 Call 排在同一队列，只有 Call 的载荷占字节额度
+pub(super) type QueuedFrame = (EncodedFrame, Option<tokio::sync::OwnedSemaphorePermit>);
+
 pub(super) fn start<W, R>(
     writer: W,
     reader: R,
-    data: mpsc::Receiver<EncodedFrame>,
+    data: mpsc::Receiver<QueuedFrame>,
     control: mpsc::Receiver<EncodedFrame>,
     shared: Arc<Shared>,
     callbacks: Arc<dyn CallbackHandler>,
@@ -30,7 +33,7 @@ pub(super) fn start<W, R>(
 
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut data: mpsc::Receiver<EncodedFrame>,
+    mut data: mpsc::Receiver<QueuedFrame>,
     mut control: mpsc::Receiver<EncodedFrame>,
     shared: Arc<Shared>,
 ) {
@@ -42,10 +45,10 @@ async fn write_loop<W: AsyncWrite + Unpin>(
         let frame = tokio::select! {
             biased;
             _ = stopped.changed() => return,
-            frame = control.recv() => frame,
+            frame = control.recv() => frame.map(|frame| (frame, None)),
             frame = data.recv() => frame,
         };
-        let Some(mut frame) = frame else {
+        let Some((mut frame, _bytes)) = frame else {
             shared.fail(RpcError::Closed(None));
             return;
         };

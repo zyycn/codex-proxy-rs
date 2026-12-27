@@ -241,13 +241,14 @@ pub(super) async fn dispatch(
                     return Err(denied());
                 }
                 return Ok(RpcReply {
-                    result: serde_json::json!({
-                        "status": 101,
-                        "http_version": format!("{:?}", connection.handshake_version()),
-                        "headers": connection.handshake_headers(),
-                        "stream": null,
-                        "trailers": [],
-                    }),
+                    result: serde_json::to_value(wire::HttpResponse {
+                        status: 101,
+                        http_version: format!("{:?}", connection.handshake_version()),
+                        headers: connection.handshake_headers().to_vec(),
+                        stream: None,
+                        trailers: Vec::new(),
+                    })
+                    .map_err(|_| invalid())?,
                     payload: vec![],
                 });
             }

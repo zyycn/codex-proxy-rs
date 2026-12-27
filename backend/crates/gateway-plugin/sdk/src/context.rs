@@ -66,8 +66,6 @@ pub struct RequestContext {
     pub method: String,
     pub uri: String,
     pub http_version: String,
-    /// 帧内快照的头值使用 base64 字符串，避免 JSON 数字数组的逐字节开销
-    #[serde(with = "crate::http::headers")]
     pub headers: Vec<crate::http::MiddlewareHeader>,
     pub peer_addr: Option<String>,
     pub client_ip: Option<String>,

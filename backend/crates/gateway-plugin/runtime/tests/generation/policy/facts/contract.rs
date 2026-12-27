@@ -262,7 +262,7 @@ async fn facts_are_readable_without_replacing_or_duplicating_the_original_execut
     assert_eq!(facts["costs"][1]["total"]["amount"], "0.0000000456");
     assert_eq!(
         facts["observation"]["client_headers"][0]["value"],
-        serde_json::json!(b"fixture=secret".to_vec())
+        STANDARD.encode(b"fixture=secret")
     );
     assert_eq!(
         facts["observation"]["provider_metadata"],

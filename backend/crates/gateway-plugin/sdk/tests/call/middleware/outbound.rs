@@ -7,7 +7,7 @@ use serde_json::json;
 fn outbound_websocket_head_keeps_duplicate_header_bytes() {
     let head: RequestHead = serde_json::from_value(json!({
         "target":{"kind":"websocket","uri":"wss://example.test/"},
-        "headers":[{"name":"x-value","value":[128]},{"name":"x-value","value":[255]}]
+        "headers":[{"name":"x-value","value":"gA=="},{"name":"x-value","value":"/w=="}]
     }))
     .unwrap();
     assert!(matches!(head.target, Target::WebSocket { .. }));

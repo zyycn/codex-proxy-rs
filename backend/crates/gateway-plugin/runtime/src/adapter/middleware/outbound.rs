@@ -93,7 +93,7 @@ pub(super) async fn invoke(
             HANDLE_METHOD,
             call,
             serde_json::to_value(input).map_err(|_| MiddlewareError::InvalidState)?,
-            request.body.into(),
+            request.body,
         ) => reply.map_err(crate::callback::error::rpc_middleware)?,
     };
     let head = ports

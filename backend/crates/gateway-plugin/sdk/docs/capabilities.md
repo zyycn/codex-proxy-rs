@@ -44,7 +44,13 @@ session.run(plugin).await?;
 
 `RequestContext` 包含 `method`、`uri`（路径与查询串）、`http_version`、`headers`、`peer_addr` 和 `client_ip`。`headers` 保留重复项和原始字节；`peer_addr` 是直接连接对端的 IP 与端口，`client_ip` 是宿主按入口规则解析的来源 IP。插件可使用解析结果，也可结合地址和原始 headers 自行判断代理来源
 
-快照在中间件修改请求前捕获，内部派生调用沿用原入口；WebSocket 回调使用握手上下文。当前处理阶段的正文、消息和变换后请求继续从各能力参数或正文资源读取，不复制到快照。上下文可能包含认证头等敏感信息，应避免直接记录或输出
+快照在中间件修改请求前捕获，内部派生调用沿用原入口。WebSocket 回调沿用握手时的入口快照。
+当前阶段的头部可能已经改写，请从该阶段的能力参数读取。正文和消息仍由对应的参数或资源提供。
+上下文可能包含认证头等敏感信息，应避免直接记录或输出
+
+入口快照、中间件、管理接口和模型观测使用有序的 `MiddlewareHeader` 列表。Rust 的 `value` 为 `Vec<u8>`，
+JSON 中每项形如 `{"name":"x-example","value":"AP8="}`。追加头部的 `MiddlewareHeaderMutation::Append.value`
+沿用相同的标准带填充 Base64 编码。单个值为空时传 `""`，同名多值按原顺序分别传递
 
 ## 能力与方法
 
@@ -315,7 +321,8 @@ HTTP 和 request 中间件使用有效请求设置。attempt、outbound、路由
 返回 `{ items: [{ id, name, enabled }], total, page, page_size }`，包含禁用代理，不返回连接地址、凭据或账号信息。
 查询和结果使用二进制 JSON 载荷，控制参数及结果均为 `{}`；目录展示不代替发送时的状态校验
 
-请求和响应 `headers` 使用 `(String, Vec<u8>)`，保留重复头与非 UTF-8 值；响应另有 `http_version`。
+受管 HTTP 的请求和响应 `headers` 以及响应 `trailers` 使用有序的 `(String, Vec<u8>)` 二元组列表，保留重复头与非 UTF-8 值。
+JSON 中每项形如 `["x-example","AP8="]`，第二项是标准带填充的 Base64 字符串。响应另有 `http_version`。
 读取至 EOF 后通过 `body.trailers()` 取得完整尾部头，读取中只包含已收到的部分。
 `collect` 只返回正文，需要尾部头时使用 `read`；底层非流式回复携带 `trailers`，流式回复在 `stream_read` 中交付尾部头
 
@@ -581,7 +588,11 @@ Messages 入站的 `protocol` 为 `anthropic`，端点为 `/v1/messages`；计�
 
 默认情况下，`request` 和 `attempt` 均接收完整正文。`omitBodyAt` 可选择这两个挂载中的任意已声明阶段。命中时，宿主保留正文并发送空的 RPC payload，插件看到 `request.head.body_omitted == true` 和空的 `request.body`。真实空正文在完整投递时的标志为 `false`。请求 ID、headers、实际账号、尝试序号等元数据按原阶段提供，响应仍可通过 `next` 读取
 
-默认使用 `MiddlewareRequestBody::Preserve` 将宿主保存的当前正文交给下一层。`replace_body(Vec::new())` 明确清空，包括本层省略正文的情况。
+`request.body` 是只读共享的 `Arc<Vec<u8>>`。用 `request.body.as_slice()` 读取原始字节，按以下方式修改正文
+
+- `request.body_mut()` 返回可修改的 `Vec<u8>` 引用，共享时才复制。修改后还原为原始字节，`next` 仍使用 `MiddlewareRequestBody::Preserve`，由宿主把当前正文交给下一层
+- `request.replace_body(bytes)` 明确提交完整替换，即使新内容与原文相同。`request.replace_body(Vec::new())` 明确清空正文，在本层省略正文时同样生效
+
 模型路由和模型中间件共用请求头大小限制。最多 128 项，头名最多 128 字节，单个原始值最多 16 KiB，名称和值合计最多 64 KiB。
 路由上下文中，标准 Base64 值按解码字节数计，其他值按原字符串字节数计，均保留原文。HTTP 语法由使用头部的边界校验
 
@@ -601,7 +612,7 @@ Header 修改采用增量 remove/append，保留合法多值。`MiddlewareBody::
 公开服务的 `ServiceError.details` 保留跨进程错误详情。嵌入 JSON 的错误响应使用标准 Base64 表示 Content-Type、头值和正文。错误快照供插件读取，宿主继续持有原错误处理重试、发送与账本事实
 
 **不改写就 1:1 保留**：同一网关处理边界上，默认 `next.run(request)` 保留原始正文、未修改的 header 和响应流字节及顺序。
-只解析 `request.body` 不会触发替换；SDK 比较完整原始输入，只发送实际修改。
+只读取正文时，SDK 不复制或逐字节比较原文，调用 `next` 时也不回传正文。
 只观察响应可使用 `response.body.inspect_frames(|frame| { /* 读取，不修改 */ })?`，保留来源信封、背压和取消语义。
 这一保证比较插件前后的同一边界，Provider 自身的协议适配、两次调用的随机值和网络分段不在比较范围内
 
@@ -617,7 +628,7 @@ Responses 与 Messages 的功能声明均按各自协议正文重新提取事实
 ```rust,ignore
 use gateway_plugin_sdk::call::middleware::{CapabilityDeclaration, RequestFeature};
 // 将 JSON Schema 转为提示词前保留原 schema，响应返回时按它验证并还原。
-request.replace_body(convert_schema_to_prompt(&request.body)?);
+request.replace_body(convert_schema_to_prompt(request.body.as_slice())?);
 request.declare_capabilities(CapabilityDeclaration {
     handled: vec![RequestFeature::JsonSchema], required: vec![],
 });

@@ -48,7 +48,7 @@ pub(crate) fn request_context(
     request: Option<&gateway_core::engine::extensions::RequestContext>,
 ) -> Option<std::sync::Arc<gateway_plugin_sdk::RequestContext>> {
     request.map(|request| {
-        std::sync::Arc::new(gateway_plugin_sdk::RequestContext {
+        request.projection(|request| gateway_plugin_sdk::RequestContext {
             method: request.method.clone(),
             uri: request.uri.clone(),
             http_version: request.http_version.clone(),

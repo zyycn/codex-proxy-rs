@@ -1,5 +1,6 @@
 //! 帧入队前只编码一次，写泵逐段写入，避免复制二进制正文
 
+use bytes::Bytes;
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
 use crate::{FaultResponse, Frame, FrameError, FrameHeader, Message};
@@ -9,7 +10,7 @@ use super::{IO_CHUNK_BYTES, body_length, check_metadata_length, fault, json::enc
 /// 排队时释放原始配置、上下文和业务 JSON
 pub struct EncodedFrame {
     sections: Sections,
-    payload: Vec<u8>,
+    payload: Bytes,
     response: Option<Box<FaultResponse>>,
 }
 
@@ -23,8 +24,13 @@ struct Sections {
 
 impl EncodedFrame {
     pub fn new(frame: Frame) -> Result<Self, FrameError> {
-        let sections = Sections::encode(&frame)?;
-        let response = match frame.message {
+        Self::from_parts(frame.message, frame.payload.into())
+    }
+
+    /// 消息与共享正文分别交付，分片共用底层缓冲区，写出时只访问当前范围
+    pub fn from_parts(message: Message, payload: Bytes) -> Result<Self, FrameError> {
+        let sections = Sections::encode(&message, &payload)?;
+        let response = match message {
             Message::Error { error, .. }
             | Message::End {
                 error: Some(error), ..
@@ -33,9 +39,15 @@ impl EncodedFrame {
         };
         Ok(Self {
             sections,
-            payload: frame.payload,
+            payload,
             response,
         })
+    }
+
+    /// 包含上下文、参数及二进制段的已编码载荷字节数，不含帧头
+    #[must_use]
+    pub fn payload_bytes(&self) -> u64 {
+        self.sections.total
     }
 
     /// 写泵按消息类别和关联 ID 处理发送、取消与流控
@@ -55,18 +67,18 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     frame: &Frame,
 ) -> Result<(), FrameError> {
-    Sections::encode(frame)?
-        .write(writer, &frame.payload, response(frame))
+    Sections::encode(&frame.message, &frame.payload)?
+        .write(writer, &frame.payload, response(&frame.message))
         .await
 }
 
 /// 在发送前完成与实际写入相同的校验
 pub fn validate_frame(frame: &Frame) -> Result<(), FrameError> {
-    Sections::encode(frame).map(drop)
+    Sections::encode(&frame.message, &frame.payload).map(drop)
 }
 
-fn response(frame: &Frame) -> Option<&FaultResponse> {
-    match &frame.message {
+fn response(message: &Message) -> Option<&FaultResponse> {
+    match message {
         Message::Error { error, .. }
         | Message::End {
             error: Some(error), ..
@@ -90,10 +102,10 @@ fn binary_parts<'a>(
 }
 
 impl Sections {
-    fn encode(frame: &Frame) -> Result<Self, FrameError> {
+    fn encode(message: &Message, payload: &[u8]) -> Result<Self, FrameError> {
         let mut context = Vec::new();
         let mut data = Vec::new();
-        let header = match &frame.message {
+        let header = match message {
             Message::Hello { handshake } => {
                 data = encode_json(handshake)?;
                 FrameHeader::Hello {
@@ -192,7 +204,7 @@ impl Sections {
             Message::Quiesce => FrameHeader::Quiesce {},
             Message::Shutdown => FrameHeader::Shutdown {},
         };
-        if !frame.payload.is_empty()
+        if !payload.is_empty()
             && matches!(header, FrameHeader::Error { .. } | FrameHeader::End { .. })
         {
             return Err(FrameError::Length);
@@ -201,7 +213,7 @@ impl Sections {
         check_metadata_length(metadata.len())?;
         let total = [context.as_slice(), data.as_slice()]
             .into_iter()
-            .chain(binary_parts(&frame.payload, response(frame)))
+            .chain(binary_parts(payload, response(message)))
             .try_fold(0_usize, |n, part| n.checked_add(part.len()))
             .ok_or(FrameError::Length)?;
         body_length(&header, total)?;

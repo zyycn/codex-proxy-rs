@@ -135,13 +135,6 @@ impl HostHttpBody {
         let Some(stream) = &self.stream else {
             return Ok(None);
         };
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Read {
-            eof: bool,
-            #[serde(default)]
-            trailers: Vec<(String, Vec<u8>)>,
-        }
         let reply = self
             .read
             .run(|| {
@@ -157,7 +150,8 @@ impl HostHttpBody {
             })
             .await
             .map_err(SessionError::into_plugin_fault)?;
-        let result: Read = serde_json::from_value(reply.result).map_err(|_| invalid())?;
+        let result: wire::HttpStreamReadResult =
+            serde_json::from_value(reply.result).map_err(|_| invalid())?;
         let payload = reply.payload;
         if payload.len() > wire::HTTP_CHUNK_BYTES || (result.eof && !payload.is_empty()) {
             let _ = self.close().await;

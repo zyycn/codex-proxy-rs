@@ -22,6 +22,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use gateway_admin::{
@@ -998,7 +999,7 @@ async fn middleware_next_and_lazy_body_mapping_use_one_real_rpc_call() {
             middleware_headers()
                 .iter()
                 .map(|header| serde_json::json!({
-                    "name":header.name(), "value":header.value().to_vec(),
+                    "name":header.name(), "value":STANDARD.encode(header.value()),
                 }))
                 .collect()
         )

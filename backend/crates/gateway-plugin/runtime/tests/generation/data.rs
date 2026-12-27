@@ -445,12 +445,18 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                 None
             };
             let headers = if scenario == "explicit-auth" {
-                vec![("authorization", b"Bearer plugin-fixture".to_vec())]
+                vec![(
+                    "authorization".to_owned(),
+                    b"Bearer plugin-fixture".to_vec(),
+                )]
             } else {
                 vec![]
             };
-            let request =
-                json!({"method":"GET", "url":format!("{}/login", target.uri()), "headers":headers});
+            let request = gateway_plugin_sdk::call::host::HttpRequest {
+                method: "GET".into(),
+                url: format!("{}/login", target.uri()),
+                headers,
+            };
             let results = if selector == "account" {
                 let mut selected = account();
                 selected.outbound_proxy = Some(proxy);

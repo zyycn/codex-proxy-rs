@@ -1934,11 +1934,13 @@ name = "gateway-plugin-sdk"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "semver",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -1682,8 +1682,8 @@ fn scoped_request_policy_snapshot(
 }
 
 fn plugin_origin_scope() -> gateway_core::engine::extensions::ExtensionCallScope {
-    gateway_core::engine::extensions::ExtensionCallScope::default().with_request(Arc::new(
-        gateway_core::engine::extensions::RequestContext {
+    gateway_core::engine::extensions::ExtensionCallScope::default().with_request(
+        gateway_core::engine::extensions::RequestFacts {
             method: "POST".into(),
             uri: "/plugin/proxy".into(),
             http_version: "HTTP/1.1".into(),
@@ -1693,8 +1693,9 @@ fn plugin_origin_scope() -> gateway_core::engine::extensions::ExtensionCallScope
             )],
             peer_addr: None,
             client_ip: Some("192.0.2.49".parse().unwrap()),
-        },
-    ))
+        }
+        .freeze(),
+    )
 }
 
 #[test]

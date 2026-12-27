@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use gateway_plugin_sdk::{MAX_STREAM_EVENT_BYTES, client::CallDeadline};
 
@@ -25,32 +25,64 @@ pub(in crate::rpc) struct StreamReceiver {
     terminal: oneshot::Receiver<Result<(), RpcError>>,
     // 保存在流中，取消单次 next 不能丢弃已经消费并归还信用的分片
     partial: Vec<u8>,
+    reassembly: Arc<Semaphore>,
+    reservation: Option<OwnedSemaphorePermit>,
 }
 
 impl StreamReceiver {
     fn append(&mut self, fragment: Fragment) -> Result<Option<Vec<u8>>, RpcError> {
         let Fragment { payload, more } = fragment;
         if self.partial.is_empty() {
-            self.partial = payload;
-        } else {
-            let required = self.partial.len() + payload.len();
-            // 入口已经校验累计长度，扩容时也不为下一个事件预留空间
-            if required > self.partial.capacity() {
-                let capacity = (self.partial.capacity() * 2)
-                    .max(required)
-                    .min(MAX_STREAM_EVENT_BYTES);
-                self.partial
-                    .try_reserve_exact(capacity - self.partial.len())
-                    .map_err(|_| RpcError::Capacity)?;
+            if !more {
+                return Ok(Some(payload));
             }
-            self.partial.extend_from_slice(&payload);
+            self.reserve(payload.capacity())?;
+            self.partial = payload;
+            return Ok(None);
         }
-        Ok((!more).then(|| std::mem::take(&mut self.partial)))
+        let required = self.partial.len() + payload.len();
+        if required > self.partial.capacity() {
+            // 尽可能按倍数扩容，剩余额度不足时只要能容纳当前分片即可
+            let capacity = if more {
+                let current = self.partial.capacity();
+                (current * 2)
+                    .min(MAX_STREAM_EVENT_BYTES)
+                    .min(current + self.reassembly.available_permits())
+                    .max(required)
+            } else {
+                required
+            };
+            self.reserve(capacity - self.partial.capacity())?;
+            self.partial
+                .try_reserve_exact(capacity - self.partial.len())
+                .map_err(|_| RpcError::Capacity)?;
+        }
+        self.partial.extend_from_slice(&payload);
+        if more {
+            Ok(None)
+        } else {
+            self.reservation.take();
+            Ok(Some(std::mem::take(&mut self.partial)))
+        }
+    }
+
+    // 部分事件已经持有额度，彼此等待扩容会死锁，只撤销无法继续重组的调用
+    fn reserve(&mut self, bytes: usize) -> Result<(), RpcError> {
+        let extra = self
+            .reassembly
+            .clone()
+            .try_acquire_many_owned(bytes as u32)
+            .map_err(|_| RpcError::Overloaded)?;
+        match &mut self.reservation {
+            Some(held) => held.merge(extra),
+            None => self.reservation = Some(extra),
+        }
+        Ok(())
     }
 }
 
 impl StreamIngress {
-    pub fn new(bytes: u32, frames: u32) -> (Self, StreamReceiver) {
+    pub fn new(bytes: u32, frames: u32, reassembly: Arc<Semaphore>) -> (Self, StreamReceiver) {
         let (chunks, received) = mpsc::channel(frames as usize);
         let (terminal, ended) = oneshot::channel();
         (
@@ -63,6 +95,8 @@ impl StreamIngress {
                 chunks: received,
                 terminal: ended,
                 partial: Vec::new(),
+                reassembly,
+                reservation: None,
             },
         )
     }

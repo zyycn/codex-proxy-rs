@@ -168,7 +168,10 @@ impl FrontendAuthenticationPlan for ParentAwareAuthentication {
             assert!(origin.extensions.contains("authentication-plugin"));
             assert!(origin.effects.is_some());
             assert!(!origin.cancellation.is_cancelled());
-            assert_eq!(request.request_context().unwrap().uri, "/plugin/proxy");
+            assert_eq!(
+                request.request_context().unwrap().facts().uri,
+                "/plugin/proxy"
+            );
             assert!(request.settings().is_some());
             Ok(FrontendAuthenticationDecision::Authenticated {
                 principal: "external-principal".into(),

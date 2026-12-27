@@ -8,6 +8,7 @@ use serde_json::json;
 
 mod decode;
 mod fault;
+mod queue;
 
 const METADATA_LIMIT: usize = 64 * 1024;
 
@@ -276,10 +277,9 @@ fn request_context_header_values_accept_json_escapes_and_reject_invalid_base64()
     assert_eq!(request.headers[0].value, [0, 255]);
     let invalid = json.replace("\\u0041P8=", "not base64");
     assert!(serde_json::from_str::<gateway_plugin_sdk::RequestContext>(&invalid).is_err());
-    // 入口快照的紧凑表示不改变中间件业务数据的头值合同
     assert_eq!(
         serde_json::to_value(&request.headers[0]).unwrap()["value"],
-        json!([0, 255])
+        "AP8="
     );
 }
 
