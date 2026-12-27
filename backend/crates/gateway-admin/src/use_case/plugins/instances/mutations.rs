@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use super::{
     PluginsService,
     configuration::{apply_replacements, next_revision, same_creation_request, validate_input},
+    migration::MigrationTarget,
 };
 use crate::{
     model::{
@@ -112,8 +113,13 @@ impl PluginsService {
                 "宿主、插件包或配置已变化，请重新确认启动风险",
             ));
         }
+        let mut change = self
+            .preparation
+            .configuration_change(&input.artifact_sha256);
         if input.enabled {
-            let status = self.package_status(&input.artifact_sha256).await?;
+            let status = self
+                .check_package(&input.artifact_sha256, Some(change.as_mut()))
+                .await?;
             if let Some(reason) = status.load_error {
                 return Err(AdminError::invalid(format!(
                     "{reason}，无法启动，请安装兼容版本"
@@ -242,15 +248,18 @@ impl PluginsService {
                 }
             }
         }
-        let state = self.preparation.validate(instance.clone()).await?;
+        let state = change.validate(instance.clone()).await?;
         if let Some(existing) = &existing
             && self.state.transition_required(&existing.id, &state).await?
         {
             return self
                 .configure_instance_with_state_transition(
                     snapshot,
-                    instance,
-                    state,
+                    MigrationTarget {
+                        instance,
+                        state,
+                        change,
+                    },
                     &replacements,
                     confirmation,
                     context,
@@ -261,9 +270,8 @@ impl PluginsService {
         snapshot.instances.push(instance.clone());
         snapshot.config_revision = candidate_revision;
         apply_replacements(&mut snapshot, &replacements);
-        let prepared = self
-            .prepare_instance_candidate(snapshot.clone(), confirmation)
-            .await?;
+        let prepared = change.prepare(snapshot.clone(), confirmation).await?;
+        drop(change);
         let result = self
             .store
             .save_instance_replacing(

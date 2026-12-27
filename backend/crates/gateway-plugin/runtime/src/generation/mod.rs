@@ -1,5 +1,6 @@
 //! 插件发布代次的配置校验、实例生命周期与运行时端口入口
 
+mod change;
 mod configuration;
 mod diagnostics;
 mod instance;

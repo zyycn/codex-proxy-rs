@@ -58,81 +58,89 @@ impl PackageInspector {
             let _permit = permit;
             let package = ValidatedPackage::read(archive, expected_sha256.as_deref(), limits)
                 .map_err(inspection_error)?;
-            let manifest = package.manifest();
-            let target = manifest
-                .package_for_platform(std::env::consts::OS, std::env::consts::ARCH)
-                .map_err(|_| AdminError::invalid("插件不支持当前运行平台"))?;
-            // 只校验声明本身，实例配置在实际创建或切换时验证
-            configuration_validator(&manifest.configuration_schema)?;
-            let metadata = PluginArtifactMetadata {
-                plugin_id: manifest
-                    .plugin_id()
-                    .map_err(|_| AdminError::invalid("插件身份不合法"))?,
-                version: manifest.version.to_string(),
-                name: manifest.name.clone(),
-                display_name: manifest.display_name.clone(),
-                publisher: manifest.publisher.clone(),
-                author: manifest.author.clone(),
-                description: manifest.description.clone(),
-                license: manifest.license.clone(),
-                sha256: package.digest().into(),
-                platforms: vec![format!(
-                    "{}-{}",
-                    target.target.os, target.target.architecture
-                )],
-                icon: manifest.icon.as_ref().map(|icon| match icon {
-                    gateway_plugin_sdk::PluginIcon::Path(path) => {
-                        PluginArtifactIcon::Path(path.clone())
-                    }
-                    gateway_plugin_sdk::PluginIcon::Themed(variants) => {
-                        PluginArtifactIcon::Themed(PluginArtifactIconVariants {
-                            light: variants.light.clone(),
-                            dark: variants.dark.clone(),
-                        })
-                    }
-                }),
-                contributes: manifest
-                    .contributes
-                    .iter()
-                    .map(|(capability, declaration)| {
-                        Ok((
-                            identifier(*capability)?,
-                            PluginContribution {
-                                id: declaration.id.clone(),
-                                version: declaration.version,
-                                stages: declaration
-                                    .stages
-                                    .iter()
-                                    .map(|stage| identifier(*stage))
-                                    .collect::<Result<_, _>>()?,
-                                input_formats: declaration.input_formats.clone(),
-                                output_formats: declaration.output_formats.clone(),
-                                omit_body_at: declaration
-                                    .omit_body_at
-                                    .iter()
-                                    .map(|stage| identifier(*stage))
-                                    .collect::<Result<_, _>>()?,
-                                http_paths: declaration.http_paths.clone(),
-                                websocket_error_codes: declaration.websocket_error_codes.clone(),
-                            },
-                        ))
-                    })
-                    .collect::<Result<_, _>>()?,
-                configuration_schema: manifest.configuration_schema.clone(),
-                secret_fields: manifest.secret_fields.iter().cloned().collect(),
-                state_namespaces: super::state_configuration(manifest)?.namespaces,
-            };
-            let requirements = super::compatibility::requirements(manifest)?;
-            Ok((
-                InspectedPluginArtifact {
-                    metadata,
-                    archive: package.archive(),
-                },
-                requirements,
-            ))
+            package.inspect()
         })
         .await
         .map_err(|_| AdminError::internal("插件包校验任务失败"))?
+    }
+}
+
+impl ValidatedPackage {
+    pub(crate) fn inspect(
+        &self,
+    ) -> Result<(InspectedPluginArtifact, PluginCompatibilityRequirements), AdminError> {
+        let manifest = self.manifest();
+        let target = manifest
+            .package_for_platform(std::env::consts::OS, std::env::consts::ARCH)
+            .map_err(|_| AdminError::invalid("插件不支持当前运行平台"))?;
+        // 只校验声明本身，实例配置在实际创建或切换时验证
+        configuration_validator(&manifest.configuration_schema)?;
+        let metadata = PluginArtifactMetadata {
+            plugin_id: manifest
+                .plugin_id()
+                .map_err(|_| AdminError::invalid("插件身份不合法"))?,
+            version: manifest.version.to_string(),
+            name: manifest.name.clone(),
+            display_name: manifest.display_name.clone(),
+            publisher: manifest.publisher.clone(),
+            author: manifest.author.clone(),
+            description: manifest.description.clone(),
+            license: manifest.license.clone(),
+            sha256: self.digest().into(),
+            platforms: vec![format!(
+                "{}-{}",
+                target.target.os, target.target.architecture
+            )],
+            icon: manifest.icon.as_ref().map(|icon| match icon {
+                gateway_plugin_sdk::PluginIcon::Path(path) => {
+                    PluginArtifactIcon::Path(path.clone())
+                }
+                gateway_plugin_sdk::PluginIcon::Themed(variants) => {
+                    PluginArtifactIcon::Themed(PluginArtifactIconVariants {
+                        light: variants.light.clone(),
+                        dark: variants.dark.clone(),
+                    })
+                }
+            }),
+            contributes: manifest
+                .contributes
+                .iter()
+                .map(|(capability, declaration)| {
+                    Ok((
+                        identifier(*capability)?,
+                        PluginContribution {
+                            id: declaration.id.clone(),
+                            version: declaration.version,
+                            stages: declaration
+                                .stages
+                                .iter()
+                                .map(|stage| identifier(*stage))
+                                .collect::<Result<_, _>>()?,
+                            input_formats: declaration.input_formats.clone(),
+                            output_formats: declaration.output_formats.clone(),
+                            omit_body_at: declaration
+                                .omit_body_at
+                                .iter()
+                                .map(|stage| identifier(*stage))
+                                .collect::<Result<_, _>>()?,
+                            http_paths: declaration.http_paths.clone(),
+                            websocket_error_codes: declaration.websocket_error_codes.clone(),
+                        },
+                    ))
+                })
+                .collect::<Result<_, _>>()?,
+            configuration_schema: manifest.configuration_schema.clone(),
+            secret_fields: manifest.secret_fields.iter().cloned().collect(),
+            state_namespaces: super::state_configuration(manifest)?.namespaces,
+        };
+        let requirements = super::compatibility::requirements(manifest)?;
+        Ok((
+            InspectedPluginArtifact {
+                metadata,
+                archive: self.archive(),
+            },
+            requirements,
+        ))
     }
 }
 

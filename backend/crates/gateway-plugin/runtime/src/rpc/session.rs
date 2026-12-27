@@ -235,6 +235,8 @@ impl RpcSession {
             callbacks.clone(),
         );
         let monitor = Arc::clone(&shared);
+        // 进程只需要私有目录，注册完成后即可释放归档和解包字节
+        let directory = package.directory_lease();
         let instance_id = handshake.instance_id.clone();
         tokio::spawn(async move {
             let reason = monitor.process.exited().await;
@@ -243,7 +245,7 @@ impl RpcSession {
             }
             monitor.fail(RpcError::Closed(None));
             // 等进程退出后再回收其文件，避免 Windows 上删除正在执行的制品
-            drop(package);
+            drop(directory);
         });
         Ok(Self {
             shared,

@@ -8,19 +8,16 @@ use super::{
 };
 use crate::ValidatedPackage;
 use async_trait::async_trait;
-use futures::{StreamExt as _, future::BoxFuture};
+use futures::{StreamExt as _, TryStreamExt as _, future::BoxFuture};
 use gateway_admin::{
     model::{
-        AdminError, Revision,
-        plugins::{
-            instances::{
-                PluginCompatibilityConfirmation, PluginInstance, PluginInstanceRuntimeFailure,
-                PluginInstanceSnapshot,
-            },
-            state::PluginStateConfiguration,
+        AdminError,
+        plugins::instances::{
+            PluginCompatibilityConfirmation, PluginInstance, PluginInstanceRuntimeFailure,
+            PluginInstanceSnapshot,
         },
     },
-    ports::plugins::PluginPreparation,
+    ports::plugins::{PluginConfigurationChange, PluginPreparation},
 };
 use gateway_core::{
     routing::ConfigRevision,
@@ -33,20 +30,26 @@ use std::{
     sync::{Arc, Weak},
 };
 
+/// 仅提交前的候选需要强制本次修改的实例成功，恢复已发布快照时允许隔离故障实例
+#[derive(Default)]
+pub(super) struct Candidate<'a> {
+    pub(super) confirmation: Option<&'a PluginCompatibilityConfirmation>,
+    pub(super) checked: Option<&'a Arc<ValidatedPackage>>,
+}
+
 impl PluginRuntime {
     pub(super) async fn prepare_snapshot(
         &self,
         snapshot: PluginInstanceSnapshot,
-        required_revision: Option<Revision>,
         request_body_limit: Option<usize>,
-        confirmation: Option<&PluginCompatibilityConfirmation>,
+        candidate: Option<Candidate<'_>>,
     ) -> Result<ExtensionSetReference, AdminError> {
         let target_revision = snapshot.config_revision.get();
         self.record_preparation(target_revision, PreparationDiagnostic::Preparing);
         let result = tokio::select! {
             biased;
             () = self.shutting_down.cancelled() => Err(AdminError::unavailable("插件运行时正在关闭")),
-            result = self.prepare_inner(snapshot, required_revision, request_body_limit, confirmation) => result,
+            result = self.prepare_inner(snapshot, request_body_limit, candidate) => result,
         };
         match &result {
             Ok(reference) => self.record_preparation(
@@ -66,9 +69,8 @@ impl PluginRuntime {
     async fn prepare_inner(
         &self,
         snapshot: PluginInstanceSnapshot,
-        required_revision: Option<Revision>,
         request_body_limit: Option<usize>,
-        confirmation: Option<&PluginCompatibilityConfirmation>,
+        candidate: Option<Candidate<'_>>,
     ) -> Result<ExtensionSetReference, AdminError> {
         if self.shutting_down.is_cancelled() {
             return Err(AdminError::unavailable("插件运行时正在关闭"));
@@ -76,6 +78,11 @@ impl PluginRuntime {
         if snapshot.instances.len() > 64 {
             return Err(AdminError::invalid("最多配置 64 个插件实例"));
         }
+        let required_revision = candidate.as_ref().map(|_| snapshot.config_revision);
+        let Candidate {
+            confirmation,
+            checked,
+        } = candidate.unwrap_or_default();
         if let Some(confirmation) = confirmation
             && (confirmation.host_fingerprint
                 != crate::package::compatibility_host_fingerprint(&self.config.host_version)?
@@ -127,18 +134,19 @@ impl PluginRuntime {
         let mut instances = Vec::new();
         for instance in snapshot
             .instances
-            .iter()
+            .into_iter()
             .filter(|instance| instance.enabled)
         {
             if !identities.insert(instance.id.clone()) {
                 return Err(AdminError::invalid("插件实例 ID 重复"));
             }
-            let identity = instance_fingerprint(instance)?;
-            instances.push((instance.clone(), identity));
+            let identity = instance_fingerprint(&instance)?;
+            instances.push((instance, identity));
         }
-        // 沿用包校验的并发容量；按快照顺序消费结果，能力组合顺序不随启动快慢变化
-        let mut preparing = futures::stream::iter(instances.into_iter().map(
-            |(instance, identity)| async move {
+        // 先完成的实例立即让出并发名额，同名别名等能力仍按快照顺序组合
+        let prepared = futures::stream::iter(instances.into_iter().enumerate().map(
+            |(index, (instance, identity))| async move {
+                let confirmed = confirmation.is_some_and(|item| item.instance_id == instance.id);
                 let reusable = {
                     let instances = self.prepared_instances.lock().await;
                     instances
@@ -152,18 +160,32 @@ impl PluginRuntime {
                 } else {
                     self.prepare_instance(
                         instance.clone(),
-                        snapshot.config_revision,
-                        request_body_limit,
-                        confirmation.is_some_and(|confirmed| confirmed.instance_id == instance.id),
+                        super::instance::Preparation {
+                            authorization_binding: identity.clone(),
+                            revision: snapshot.config_revision,
+                            request_body_limit,
+                            allow_incompatible: confirmed,
+                            checked: checked.filter(|package| {
+                                required_revision == Some(instance.revision)
+                                    && instance.artifact_sha256 == package.digest()
+                            }),
+                        },
                         &mut middleware,
                     )
                     .await
                 };
-                (instance, identity, middleware, result)
+                if (required_revision == Some(instance.revision) || confirmed)
+                    && let Err(error) = result
+                {
+                    return Err(error.into_admin_error());
+                }
+                Ok((index, (instance, identity, middleware, result)))
             },
         ))
-        .buffered(super::runtime::MAXIMUM_PARALLEL_PREPARATIONS);
-        while let Some((instance, identity, middleware, result)) = preparing.next().await {
+        .buffer_unordered(super::runtime::MAXIMUM_PARALLEL_PREPARATIONS)
+        .try_collect::<BTreeMap<_, _>>()
+        .await?;
+        for (instance, identity, middleware, result) in prepared.into_values() {
             match result {
                 Ok(candidate) => {
                     self.prepared_instances
@@ -172,13 +194,6 @@ impl PluginRuntime {
                         .insert(identity, Arc::downgrade(&candidate));
                     contributions.append(candidate.contributions.clone());
                     sessions.push(candidate);
-                }
-                Err(error)
-                    if required_revision == Some(instance.revision)
-                        || confirmation
-                            .is_some_and(|confirmed| confirmed.instance_id == instance.id) =>
-                {
-                    return Err(error.into_admin_error());
                 }
                 Err(
                     error @ (InstancePreparationError::UnloadablePackage(_)
@@ -355,53 +370,15 @@ impl PluginPreparation for PluginRuntime {
         .map_err(|_| AdminError::internal("插件校验任务失败"))?
     }
 
-    async fn validate(
-        &self,
-        instance: PluginInstance,
-    ) -> Result<PluginStateConfiguration, AdminError> {
-        let slot = self
-            .validators
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| AdminError::unavailable("插件校验已停止"))?;
-        let artifact = self
-            .store
-            .load_artifact(&instance.artifact_sha256)
-            .await
-            .map_err(|_| AdminError::not_found("插件制品不存在"))?;
-        let limits = self.config.package_limits;
-        let schemas = Arc::clone(&self.configuration_schemas);
-        tokio::task::spawn_blocking(move || {
-            let _slot = slot;
-            let package =
-                ValidatedPackage::read(artifact.archive, Some(&instance.artifact_sha256), limits)
-                    .map_err(|_| AdminError::invalid("插件制品校验失败"))?;
-            let (_, state) =
-                super::configuration::validate(&instance, package.manifest(), &schemas)?;
-            crate::adapter::observer::validate_bindings(package.manifest(), &instance.bindings)?;
-            crate::adapter::policy::validate_bindings(package.manifest(), &instance.bindings)?;
-            crate::adapter::middleware::validate_bindings(package.manifest(), &instance.bindings)?;
-            crate::adapter::catalog::validate_bindings(package.manifest(), &instance.bindings)?;
-            crate::adapter::upstream_adapter::validate_bindings(
-                package.manifest(),
-                &instance.bindings,
-            )?;
-            crate::adapter::frontend_authentication::validate_bindings(
-                package.manifest(),
-                &instance.bindings,
-            )?;
-            Ok(state)
-        })
-        .await
-        .map_err(|_| AdminError::internal("插件校验任务失败"))?
+    fn configuration_change(&self, digest: &str) -> Box<dyn PluginConfigurationChange + '_> {
+        Box::new(super::change::ConfigurationChange::new(self, digest))
     }
+
     async fn prepare(
         &self,
         snapshot: PluginInstanceSnapshot,
     ) -> Result<ExtensionSetReference, AdminError> {
-        let required_revision = snapshot.config_revision;
-        self.prepare_snapshot(snapshot, Some(required_revision), None, None)
+        self.prepare_snapshot(snapshot, None, Some(Candidate::default()))
             .await
     }
 
@@ -410,9 +387,15 @@ impl PluginPreparation for PluginRuntime {
         snapshot: PluginInstanceSnapshot,
         confirmation: PluginCompatibilityConfirmation,
     ) -> Result<ExtensionSetReference, AdminError> {
-        let required_revision = snapshot.config_revision;
-        self.prepare_snapshot(snapshot, Some(required_revision), None, Some(&confirmation))
-            .await
+        self.prepare_snapshot(
+            snapshot,
+            None,
+            Some(Candidate {
+                confirmation: Some(&confirmation),
+                checked: None,
+            }),
+        )
+        .await
     }
 }
 
@@ -448,7 +431,7 @@ impl PluginRuntime {
             if snapshot.config_revision.get() != revision.get() {
                 return Err(ExtensionPreparationError);
             }
-            self.prepare_snapshot(snapshot, None, request_body_limit, None)
+            self.prepare_snapshot(snapshot, request_body_limit, None)
                 .await
                 .map_err(|_| ExtensionPreparationError)
         })

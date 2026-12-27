@@ -10,6 +10,7 @@ use crate::{
             PluginInstanceRuntime, PluginInstanceRuntimeStatus, PluginInstanceView,
         },
     },
+    ports::plugins::PluginConfigurationChange,
     use_case::map_store_error,
 };
 
@@ -18,6 +19,14 @@ impl PluginsService {
     pub(in crate::use_case::plugins) async fn package_status(
         &self,
         digest: &str,
+    ) -> Result<PackageStatus, AdminError> {
+        self.check_package(digest, None).await
+    }
+
+    pub(super) async fn check_package(
+        &self,
+        digest: &str,
+        change: Option<&mut dyn PluginConfigurationChange>,
     ) -> Result<PackageStatus, AdminError> {
         // 运行宿主和摘要固定，缓存纯静态结论，避免管理页轮询反复解包
         // 只缓存有限数量的确定结果，暂时性错误仍可重试
@@ -29,11 +38,14 @@ impl PluginsService {
             .load_artifact(digest)
             .await
             .map_err(|error| map_store_error(error, "plugin"))?;
-        let status = match self
-            .inspector
-            .compatibility_warning(artifact.archive, digest.to_owned())
-            .await
-        {
+        let warning = if let Some(change) = change {
+            change.compatibility_warning(artifact.archive).await
+        } else {
+            self.inspector
+                .compatibility_warning(artifact.archive, digest.to_owned())
+                .await
+        };
+        let status = match warning {
             Ok(warning) => PackageStatus {
                 warning,
                 load_error: None,

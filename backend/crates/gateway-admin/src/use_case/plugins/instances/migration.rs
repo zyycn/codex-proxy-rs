@@ -15,26 +15,41 @@ use crate::{
             state::{PluginStateCommit, PluginStateConfiguration},
         },
     },
+    ports::plugins::PluginConfigurationChange,
     use_case::{map_store_error, publish_committed},
 };
+
+pub(super) struct MigrationTarget<'a> {
+    pub(super) instance: PluginInstance,
+    pub(super) state: PluginStateConfiguration,
+    pub(super) change: Box<dyn PluginConfigurationChange + 'a>,
+}
 
 impl PluginsService {
     pub(super) async fn configure_instance_with_state_transition(
         &self,
         mut snapshot: PluginInstanceSnapshot,
-        mut target: PluginInstance,
-        target_state: PluginStateConfiguration,
+        target: MigrationTarget<'_>,
         replacements: &[PluginInstanceReplacement],
         confirmation: Option<&PluginCompatibilityConfirmation>,
         context: &MutationContext,
     ) -> Result<PluginInstanceMutation, AdminError> {
+        let MigrationTarget {
+            instance: mut target,
+            state: target_state,
+            mut change,
+        } = target;
         let previous = snapshot
             .instances
             .iter()
             .find(|instance| instance.id == target.id)
             .cloned()
             .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
-        let previous_state = self.preparation.validate(previous.clone()).await?;
+        let previous_state = if previous.artifact_sha256 == target.artifact_sha256 {
+            change.validate(previous.clone()).await?
+        } else {
+            self.preparation.validate(previous.clone()).await?
+        };
         let original_revision = snapshot.config_revision;
         // 即使最终保持停用，迁移也必须由目标制品的受控候选执行
         let mut migration_instance = target.clone();
@@ -45,9 +60,7 @@ impl PluginsService {
             .retain(|instance| instance.id != migration_instance.id);
         snapshot.instances.push(migration_instance);
         apply_replacements(&mut snapshot, replacements);
-        let migration_prepared = self
-            .prepare_instance_candidate(snapshot, confirmation)
-            .await?;
+        let migration_prepared = change.prepare(snapshot, confirmation).await?;
 
         let mut disabled_revision = None;
         let disabled = if previous.enabled {
@@ -120,9 +133,8 @@ impl PluginsService {
             current.instances.push(target.clone());
             current.config_revision = candidate_revision;
             apply_replacements(&mut current, replacements);
-            let prepared = self
-                .prepare_instance_candidate(current.clone(), confirmation)
-                .await?;
+            let prepared = change.prepare(current.clone(), confirmation).await?;
+            drop(change);
             let result = self
                 .store
                 .save_instance_replacing(

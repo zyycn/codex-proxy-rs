@@ -28,6 +28,24 @@ use crate::model::{
 };
 use gateway_core::routing::extensions::ExtensionSetReference;
 
+/// 一次配置变更内复用同一摘要的制品，实例权限、状态及发布资格仍由各阶段独立检查
+#[async_trait]
+pub trait PluginConfigurationChange: Send + Sync {
+    async fn compatibility_warning(
+        &mut self,
+        archive: Arc<[u8]>,
+    ) -> Result<Option<String>, AdminError>;
+    async fn validate(
+        &mut self,
+        instance: PluginInstance,
+    ) -> Result<PluginStateConfiguration, AdminError>;
+    async fn prepare(
+        &self,
+        snapshot: PluginInstanceSnapshot,
+        confirmation: Option<&crate::model::plugins::instances::PluginCompatibilityConfirmation>,
+    ) -> Result<ExtensionSetReference, AdminError>;
+}
+
 /// Admin 准备完整候选并保活到提交后的发布结束；进程状态不能代替持久启用状态
 #[async_trait]
 pub trait PluginPreparation: PluginRuntimeDiagnostics + PluginStateLifecycle {
@@ -37,10 +55,15 @@ pub trait PluginPreparation: PluginRuntimeDiagnostics + PluginStateLifecycle {
         instance: PluginInstance,
         metadata: &crate::model::plugins::PluginArtifactMetadata,
     ) -> Result<bool, AdminError>;
+    fn configuration_change(&self, digest: &str) -> Box<dyn PluginConfigurationChange + '_>;
     async fn validate(
         &self,
         instance: PluginInstance,
-    ) -> Result<PluginStateConfiguration, AdminError>;
+    ) -> Result<PluginStateConfiguration, AdminError> {
+        self.configuration_change(&instance.artifact_sha256)
+            .validate(instance)
+            .await
+    }
     /// 本次修改的实例 revision 必须等于候选 config_revision，准备失败时拒绝提交；历史故障可隔离
     async fn prepare(
         &self,
