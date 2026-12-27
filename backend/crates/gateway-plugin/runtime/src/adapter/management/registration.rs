@@ -31,20 +31,8 @@ pub(crate) async fn prepare(
     if declaration.stages != [Stage::Management] {
         return Err(AdminError::invalid("管理扩展必须声明 management 阶段"));
     }
-    let reply = session
-        .call(
-            "management.register",
-            session.context(Stage::Registration, session.budget(Stage::Registration)),
-            serde_json::json!({}),
-            Vec::new(),
-        )
-        .await
-        .map_err(|_| AdminError::invalid("插件管理扩展注册失败"))?;
-    if reply.payload.len() > 64 * 1024 {
-        return Err(AdminError::invalid("插件管理注册信封无效或过大"));
-    }
-    let registration: ManagementRegistration = serde_json::from_slice(&reply.payload)
-        .map_err(|_| AdminError::invalid("插件管理声明无效"))?;
+    let registration: ManagementRegistration =
+        crate::adapter::read_registration(&session, "management.register", "插件管理扩展").await?;
     validation::registration(&registration)?;
     let mut resources = BTreeMap::new();
     let mut resource_views = Vec::new();

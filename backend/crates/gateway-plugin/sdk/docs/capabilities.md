@@ -28,6 +28,7 @@ session.run(plugin).await?;
 ```
 
 `PluginBuilder::from_json` 与打包 CLI 共用[作者清单入口](manifest.md)，按清单响应 `plugin.register`，并在 `build()` 时核对必需处理器。
+模型目录、上游适配器、管理和命令行各自的注册结果 JSON 最多 64 KiB，按原始载荷字节数校验。
 构建器在分派前检查阶段、解码控制参数与载荷。`TypedCall` 携带上下文、宿主客户端及取消信号，结果编码为 `TypedReply`，流式结果使用有界 `ResponseStream`
 
 `management`、`command_line` 和 `middleware` 是常用组合入口；其余能力使用

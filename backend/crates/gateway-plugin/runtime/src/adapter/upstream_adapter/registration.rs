@@ -7,7 +7,7 @@ use gateway_admin::model::{
     plugins::instances::{PluginCapabilityBinding, PluginFailurePolicy, PluginInstance},
 };
 use gateway_plugin_sdk::{
-    Capability, Manifest, Stage,
+    Capability, Manifest,
     call::upstream_adapter::{REGISTER_METHOD, UpstreamAdapterRegistration},
 };
 
@@ -56,20 +56,8 @@ pub(crate) async fn prepare(
         return Ok(Vec::new());
     };
     validate_bindings(manifest, &instance.bindings)?;
-    let reply = session
-        .call(
-            REGISTER_METHOD,
-            session.context(Stage::Registration, session.budget(Stage::Registration)),
-            serde_json::json!({}),
-            vec![],
-        )
-        .await
-        .map_err(|_| AdminError::invalid("上游适配器注册失败"))?;
-    if reply.payload.len() > 64 * 1024 {
-        return Err(AdminError::invalid("上游适配器注册信封无效或过大"));
-    }
-    let registration: UpstreamAdapterRegistration = serde_json::from_slice(&reply.payload)
-        .map_err(|_| AdminError::invalid("上游适配器声明无效"))?;
+    let registration: UpstreamAdapterRegistration =
+        crate::adapter::read_registration(&session, REGISTER_METHOD, "上游适配器").await?;
     if registration.adapters.len() > 16 {
         return Err(AdminError::invalid("单个插件最多声明 16 个上游适配器"));
     }
