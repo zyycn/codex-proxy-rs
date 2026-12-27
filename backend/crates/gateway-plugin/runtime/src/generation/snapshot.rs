@@ -249,7 +249,7 @@ impl PluginRuntime {
                 .rpc_limits
                 .maximum_calls
                 .min(self.config.rpc_limits.maximum_executing_calls),
-            self.config.rpc_limits.maximum_buffered_body_bytes,
+            self.config.rpc_limits.maximum_observer_queue_bytes,
         )
         .map(|plan| {
             self.observers

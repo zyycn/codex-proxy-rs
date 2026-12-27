@@ -744,6 +744,8 @@ middleware 的 `next` 最多调用一次，重试与额外模型执行通过独�
 - `Event::WebSocketResponse` 观察实际上游 WS 事件，原始帧放在 `TypedCall.payload`，元数据放在 `request`；序号在请求内单调递增，有界队列丢弃可能产生间隔
 
 两类事件共用 `observer.observe` 方法及同一处理器。观察计划在请求开始时冻结；完成事件最多派发一次，WebSocket 事件按请求保序；完成通知不等待 WebSocket 观察队列排空。
+同一代次的 WebSocket 观察队列共享独立字节预算 `RpcLimits.maximum_observer_queue_bytes`，默认 1 MiB，范围为 1 字节至 16 MiB。
+队列按原始消息字节数占用额度，同批订阅交付完毕后释放额度。容量不足时丢弃并累计次数，宿主按 1、2、4、8 等累计次数记录原因与限额。
 观察超时、过载或插件失败不改变业务响应，返回值不用于修改帧或重新计价。需要改写响应时使用洋葱中间件
 
 ```rust,ignore

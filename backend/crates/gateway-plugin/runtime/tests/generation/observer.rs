@@ -489,6 +489,10 @@ async fn websocket_observer_bounds_event_count_and_payload_bytes_without_blockin
     let byte_started = marker_directory.path().join("byte-started.jsonl");
     let fault_completed = marker_directory.path().join("fault-completed.jsonl");
     let healthy_completed = marker_directory.path().join("healthy-completed.jsonl");
+    let body =
+        |length: usize| serde_json::json!({"type":"response.delta","content":"x".repeat(length)});
+    let exact = body(4096);
+    let maximum_observer_queue_bytes = serde_json::to_vec(&exact).unwrap().len();
     let (byte_cache, _byte_store, byte_runtime) = setup_instances(
         vec![
             InstanceFixture {
@@ -511,7 +515,11 @@ async fn websocket_observer_bounds_event_count_and_payload_bytes_without_blockin
                 bindings: vec![binding(EventKind::WebSocketResponse, 2)],
             },
         ],
-        RpcLimits::default(),
+        RpcLimits {
+            maximum_buffered_body_bytes: 1024,
+            maximum_observer_queue_bytes,
+            ..RpcLimits::default()
+        },
     )
     .await;
     let byte_generation = gateway_core::routing::extensions::ExtensionPreparationPort::prepare(
@@ -524,20 +532,20 @@ async fn websocket_observer_bounds_event_count_and_payload_bytes_without_blockin
         .observer_registry()
         .resolve(&byte_generation)
         .unwrap();
-    let large_body = || {
-        serde_json::json!({
-            "type":"response.delta",
-            "content":"x".repeat(600_000),
-        })
-    };
+    // 超出队列预算一字节的消息直接丢弃，恰好填满预算的消息不受非流式正文上限影响
     byte_plan.dispatch_websocket_response(
         byte_generation.clone(),
-        websocket_observation("req_websocket_bytes", 1, large_body()),
+        websocket_observation("req_websocket_bytes", 1, body(4097)),
+    );
+    byte_plan.dispatch_websocket_response(
+        byte_generation.clone(),
+        websocket_observation("req_websocket_bytes", 2, exact),
     );
     wait_for_lines(&byte_started, 1).await;
+    // 首条投递还在执行，队列的字节预算尚未归还
     byte_plan.dispatch_websocket_response(
         byte_generation.clone(),
-        websocket_observation("req_websocket_bytes", 2, large_body()),
+        websocket_observation("req_websocket_bytes", 3, body(1)),
     );
     byte_plan.dispatch(
         byte_generation.clone(),
@@ -548,10 +556,10 @@ async fn websocket_observer_bounds_event_count_and_payload_bytes_without_blockin
     assert_eq!(wait_for_lines(&fault_completed, 1).await.len(), 1);
     let healthy = wait_for_lines(&healthy_completed, 1).await;
     assert_eq!(healthy.len(), 1, "观察失败不能阻断同批后续订阅者");
-    assert_eq!(healthy[0]["observation"]["sequence"], 1);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(wait_for_lines(&healthy_completed, 1).await.len(), 1);
+    assert_eq!(healthy[0]["observation"]["sequence"], 2);
+    assert_eq!(healthy[0]["payload_bytes"], maximum_observer_queue_bytes);
     super::wait_until_empty(byte_cache.path()).await;
+    assert_eq!(wait_for_lines(&healthy_completed, 1).await.len(), 1);
 }
 
 #[tokio::test]

@@ -1,8 +1,12 @@
 //! 编译插件观察订阅，投影请求事实并调度有界事件通知
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -11,6 +15,7 @@ use gateway_admin::model::{
     plugins::instances::{PluginCapabilityBinding, PluginFailurePolicy},
 };
 use gateway_core::{
+    engine::extensions::ExtensionCallScope,
     engine::observation::{
         RequestObservation, RequestObservationOutcome, RequestObserverPlan,
         WebSocketResponseObservation,
@@ -31,8 +36,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{RpcSession, adapter::scope::BindingScope};
 
-const OBSERVATION_ENVELOPE_RESERVE: usize = 16 * 1024;
-
 #[derive(Clone)]
 pub(crate) struct ObserverEntry {
     order: i32,
@@ -51,12 +54,7 @@ impl ObserverEntry {
             .is_some_and(|scope| scope.matches_observation(observation))
     }
 
-    async fn observe(
-        &self,
-        event: Event,
-        payload: Vec<u8>,
-        extensions: gateway_core::engine::extensions::ExtensionCallScope,
-    ) {
+    async fn observe(&self, event: Event, payload: Vec<u8>, extensions: ExtensionCallScope) {
         let request_id = event.request_id();
         let mut context = self
             .session
@@ -165,12 +163,14 @@ pub(crate) struct PluginObserverPlan {
     websocket_payload_slots: Arc<Semaphore>,
     websocket_queues: Arc<Mutex<BTreeMap<String, mpsc::Sender<QueuedWebSocketObservation>>>>,
     websocket_queue_capacity: usize,
-    maximum_websocket_payload_bytes: usize,
+    maximum_observer_queue_bytes: usize,
+    websocket_dropped_total: AtomicU64,
 }
 
 struct QueuedWebSocketObservation {
-    observation: WebSocketResponseObservation,
-    payload: Arc<[u8]>,
+    event: Event,
+    extensions: ExtensionCallScope,
+    payload: Vec<u8>,
     entry_indexes: Vec<usize>,
     _payload_slot: OwnedSemaphorePermit,
 }
@@ -179,7 +179,7 @@ impl PluginObserverPlan {
     pub(crate) fn compile(
         mut entries: Vec<ObserverEntry>,
         maximum_calls: usize,
-        maximum_buffered_body_bytes: usize,
+        maximum_observer_queue_bytes: usize,
     ) -> Option<Arc<Self>> {
         if entries.is_empty() {
             return None;
@@ -191,19 +191,41 @@ impl PluginObserverPlan {
                 &right.instance_id,
             ))
         });
-        let maximum_websocket_payload_bytes = maximum_buffered_body_bytes
-            .saturating_sub(OBSERVATION_ENVELOPE_RESERVE.min(maximum_buffered_body_bytes));
         Some(Arc::new(Self {
             entries: entries.into(),
             slots: Arc::new(Semaphore::new(maximum_calls)),
             websocket_worker_slots: Arc::new(Semaphore::new(maximum_calls)),
-            websocket_payload_slots: Arc::new(Semaphore::new(
-                maximum_websocket_payload_bytes.max(1),
-            )),
+            websocket_payload_slots: Arc::new(Semaphore::new(maximum_observer_queue_bytes)),
             websocket_queues: Arc::new(Mutex::new(BTreeMap::new())),
             websocket_queue_capacity: maximum_calls.clamp(1, 256),
-            maximum_websocket_payload_bytes,
+            maximum_observer_queue_bytes,
+            websocket_dropped_total: AtomicU64::new(0),
         }))
+    }
+
+    fn record_websocket_drop(
+        &self,
+        generation: &ExtensionSetReference,
+        observation: &WebSocketResponseObservation,
+        reason: &'static str,
+        payload_bytes: Option<usize>,
+    ) {
+        let dropped_total = self.websocket_dropped_total.fetch_add(1, Ordering::Relaxed) + 1;
+        // 持续过载时仍统计每一次丢弃，按指数间隔告警
+        if dropped_total.is_power_of_two() {
+            tracing::warn!(
+                event = "plugin.observer.websocket.dropped",
+                reason,
+                generation_id = generation.id().as_str(),
+                config_revision = observation.config_revision().get(),
+                sequence = observation.sequence(),
+                payload_bytes,
+                maximum_queue_bytes = self.maximum_observer_queue_bytes,
+                maximum_queue_events = self.websocket_queue_capacity,
+                dropped_total,
+                "插件 WebSocket 响应观察已丢弃"
+            );
+        }
     }
 
     fn close_websocket_queue(&self, request_id: &str) {
@@ -235,69 +257,60 @@ impl RequestObserverPlan for PluginObserverPlan {
         if entry_indexes.is_empty() {
             return;
         }
-        let payload = match websocket_payload(&observation) {
-            Ok(payload) => payload,
-            Err(()) => {
-                tracing::warn!(
-                    request_id = observation.request_id().as_str(),
-                    sequence = observation.sequence(),
-                    "插件 WebSocket 响应观察编码失败，已丢弃"
-                );
+        let Ok(payload) = websocket_payload(&observation) else {
+            self.record_websocket_drop(&generation, &observation, "encoding_failed", None);
+            return;
+        };
+        let record_drop = |reason| {
+            self.record_websocket_drop(&generation, &observation, reason, Some(payload.len()));
+        };
+        let payload_permits = match u32::try_from(payload.len().max(1)) {
+            Ok(bytes) if payload.len() <= self.maximum_observer_queue_bytes => bytes,
+            _ => {
+                record_drop("payload_too_large");
                 return;
             }
-        };
-        if payload.len() > self.maximum_websocket_payload_bytes {
-            tracing::warn!(
-                request_id = observation.request_id().as_str(),
-                sequence = observation.sequence(),
-                payload_bytes = payload.len(),
-                "插件 WebSocket 响应观察载荷超过上限，已丢弃"
-            );
-            return;
-        }
-        let Ok(payload_permits) = u32::try_from(payload.len().max(1)) else {
-            return;
         };
         let Ok(payload_slot) = self
             .websocket_payload_slots
             .clone()
             .try_acquire_many_owned(payload_permits)
         else {
-            tracing::warn!(
-                request_id = observation.request_id().as_str(),
-                sequence = observation.sequence(),
-                "插件 WebSocket 响应观察载荷队列已满，已丢弃"
-            );
+            record_drop("queue_bytes_exhausted");
             return;
         };
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(
-                request_id = observation.request_id().as_str(),
-                "插件 WebSocket 响应观察缺少异步运行时，已丢弃"
-            );
+            record_drop("runtime_unavailable");
             return;
         };
-        let request_id = observation.request_id().as_str().to_owned();
-        let Some(sender) = self.websocket_sender(&handle, &request_id, generation) else {
-            tracing::warn!(request_id, "插件 WebSocket 响应观察并发已满，已丢弃");
+        let Some(sender) =
+            self.websocket_sender(&handle, observation.request_id().as_str(), &generation)
+        else {
+            record_drop("workers_exhausted");
             return;
         };
-        let sequence = observation.sequence();
-        if sender
-            .try_send(QueuedWebSocketObservation {
-                observation,
-                payload: payload.into(),
-                entry_indexes,
-                _payload_slot: payload_slot,
-            })
-            .is_err()
-        {
-            tracing::warn!(
-                request_id,
-                sequence,
-                "插件 WebSocket 响应观察事件队列已满，已丢弃"
-            );
-        }
+        let slot = match sender.try_reserve() {
+            Ok(slot) => slot,
+            Err(mpsc::error::TrySendError::Full(())) => {
+                record_drop("queue_full");
+                return;
+            }
+            Err(mpsc::error::TrySendError::Closed(())) => {
+                record_drop("queue_closed");
+                return;
+            }
+        };
+        // 获得配额后只保留插件需要的投影，避免排队时同时持有原始事件和序列化正文
+        slot.send(QueuedWebSocketObservation {
+            event: Event::WebSocketResponse(Box::new(wire_websocket_response(
+                &observation,
+                !payload.is_empty(),
+            ))),
+            extensions: observation.extension_scope().clone(),
+            payload: payload.into_owned(),
+            entry_indexes,
+            _payload_slot: payload_slot,
+        });
     }
 
     fn dispatch(&self, generation: ExtensionSetReference, observation: RequestObservation) {
@@ -350,7 +363,7 @@ impl PluginObserverPlan {
         &self,
         handle: &tokio::runtime::Handle,
         request_id: &str,
-        generation: ExtensionSetReference,
+        generation: &ExtensionSetReference,
     ) -> Option<mpsc::Sender<QueuedWebSocketObservation>> {
         let mut queues = self
             .websocket_queues
@@ -369,7 +382,7 @@ impl PluginObserverPlan {
         let entries = Arc::clone(&self.entries);
         handle.spawn(dispatch_websocket_queue(
             entries,
-            generation,
+            generation.clone(),
             worker_slot,
             receiver,
         ));
@@ -386,51 +399,62 @@ async fn dispatch_websocket_queue(
     let _generation = generation;
     let _worker_slot = worker_slot;
     while let Some(queued) = receiver.recv().await {
-        for index in queued.entry_indexes.iter().copied() {
-            let entry = &entries[index];
-            let include_payload = !queued.payload.is_empty();
-            let request = WebSocketResponse {
-                event_id: queued.observation.event_id().to_owned(),
-                request_id: queued.observation.request_id().as_str().to_owned(),
-                config_revision: queued.observation.config_revision().get(),
-                operation: queued.observation.operation().as_str().to_owned(),
-                protocol: queued.observation.wire().protocol().to_owned(),
-                provider: queued.observation.provider().as_str().to_owned(),
-                attempt_index: queued.observation.attempt_index().get(),
-                sequence: queued.observation.sequence(),
-                payload_included: include_payload,
-                requested_model: queued
-                    .observation
-                    .requested_model()
-                    .map(|model| model.as_str().to_owned()),
-                account_id: Some(queued.observation.account_id().as_str().to_owned()),
-                event_type: include_payload
-                    .then(|| queued.observation.wire().event_type())
-                    .flatten()
-                    .map(str::to_owned),
-            };
-            entry
+        let Some((&last, others)) = queued.entry_indexes.split_last() else {
+            continue;
+        };
+        for &index in others {
+            entries[index]
                 .observe(
-                    Event::WebSocketResponse(Box::new(request)),
-                    queued.payload.to_vec(),
-                    queued.observation.extension_scope().clone(),
+                    queued.event.clone(),
+                    queued.payload.clone(),
+                    queued.extensions.clone(),
                 )
                 .await;
         }
+        entries[last]
+            .observe(queued.event, queued.payload, queued.extensions)
+            .await;
     }
 }
 
-fn websocket_payload(observation: &WebSocketResponseObservation) -> Result<Vec<u8>, ()> {
+fn wire_websocket_response(
+    observation: &WebSocketResponseObservation,
+    include_payload: bool,
+) -> WebSocketResponse {
+    WebSocketResponse {
+        event_id: observation.event_id().to_owned(),
+        request_id: observation.request_id().as_str().to_owned(),
+        config_revision: observation.config_revision().get(),
+        operation: observation.operation().as_str().to_owned(),
+        protocol: observation.wire().protocol().to_owned(),
+        provider: observation.provider().as_str().to_owned(),
+        attempt_index: observation.attempt_index().get(),
+        sequence: observation.sequence(),
+        payload_included: include_payload,
+        requested_model: observation
+            .requested_model()
+            .map(|model| model.as_str().to_owned()),
+        account_id: Some(observation.account_id().as_str().to_owned()),
+        event_type: include_payload
+            .then(|| observation.wire().event_type())
+            .flatten()
+            .map(str::to_owned),
+    }
+}
+
+fn websocket_payload(observation: &WebSocketResponseObservation) -> Result<Cow<'_, [u8]>, ()> {
     if let Some(raw) = observation.wire().raw_websocket_message() {
-        return Ok(raw.as_bytes().to_vec());
+        return Ok(Cow::Borrowed(raw.as_bytes()));
     }
     if let Some(raw) = observation.wire().raw_json_body() {
-        return Ok(raw.to_vec());
+        return Ok(Cow::Borrowed(raw));
     }
     if observation.wire().has_json_data() {
-        return serde_json::to_vec(observation.wire().data()).map_err(|_| ());
+        return serde_json::to_vec(observation.wire().data())
+            .map(Cow::Owned)
+            .map_err(|_| ());
     }
-    Ok(Vec::new())
+    Ok(Cow::Borrowed(&[]))
 }
 
 fn wire_observation(observation: &RequestObservation) -> RequestCompleted {

@@ -118,6 +118,7 @@ impl RpcSession {
             || limits.maximum_callbacks > 512
             || limits.maximum_buffered_body_bytes < 1024
             || limits.maximum_buffered_body_bytes > 16 * 1024 * 1024
+            || !(1..=16 * 1024 * 1024).contains(&limits.maximum_observer_queue_bytes)
             || limits.handshake_timeout.is_zero()
         {
             return Err(RpcError::Context(None));
