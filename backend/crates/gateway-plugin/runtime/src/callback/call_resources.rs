@@ -6,7 +6,7 @@ use gateway_host::outbound::{HttpBody, HttpClient};
 use gateway_plugin_sdk::{CallContext, ErrorCode, PluginFault, client::CallDeadline};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     time::Duration,
 };
 
@@ -145,6 +145,17 @@ impl CallResources {
 
     pub(super) fn observe_dispatch(&self) -> Result<(), PluginFault> {
         self.check_dispatch(true)
+    }
+
+    pub(super) fn active_state(&self) -> Result<MutexGuard<'_, CallState>, PluginFault> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closed || self.deadline.is_elapsed() {
+            return Err(denied());
+        }
+        Ok(state)
     }
 
     pub(super) fn check_dispatch(&self, observe_effect: bool) -> Result<(), PluginFault> {

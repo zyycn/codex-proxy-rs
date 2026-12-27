@@ -112,10 +112,20 @@ async fn real_worker_logs_are_correlated_sanitized_validated_and_bounded() {
             "fixture-private-key-name":"fixture-private-value"
         }}
     })).to_vec();
+    // 按转义后的 JSON 字节数验证边界，省略可选级别时不能把默认值算进输入
+    let sized_log = |bytes: usize| {
+        let mut params = json!({"event":"fixture.log","fields":{"tag":"中文\n\"","message":""}});
+        let padding = bytes - serde_json::to_vec(&params).unwrap().len();
+        params["fields"]["message"] = json!("x".repeat(padding));
+        params
+    };
+    entries.push(json!({"params": sized_log(8192)}));
+    let valid = entries.len();
     for params in [
         json!({"event":"bad\nline"}),
         json!({"event":"x".repeat(65)}),
-        json!({"event":"fixture.log","fields":{"message":"x".repeat(9000)}}),
+        sized_log(8193),
+        json!({"event":"fixture.log","fields":{"message":"x".repeat(256 * 1024)}}),
         json!({"event":"fixture.log","fields": (0..33).map(|i| (format!("f{i}"),json!(1))).collect::<BTreeMap<_,_>>()}),
         json!({"event":"fixture.log","instance_id":"forged"}),
         json!({"event":"fixture.log","level":"trace"}),
@@ -123,6 +133,7 @@ async fn real_worker_logs_are_correlated_sanitized_validated_and_bounded() {
         entries.push(json!({"params":params}));
     }
     entries.push(json!({"params":{"event":"fixture.log"},"with_payload":true}));
+    let invalid_end = entries.len();
     entries.push(json!({"params":{"event":"fixture.flood"},"repeat":128}));
     entries.push(json!({"params":{"event":"fixture.resumed"},"delay_ms":1100}));
 
@@ -175,12 +186,14 @@ async fn real_worker_logs_are_correlated_sanitized_validated_and_bounded() {
     let results: Vec<Value> =
         serde_json::from_str(std::fs::read_to_string(&marker).unwrap().trim()).unwrap();
     assert!(
-        results[..4].iter().all(|result| result["recorded"] == true),
+        results[..valid]
+            .iter()
+            .all(|result| result["recorded"] == true),
         "{:?}",
-        &results[..4]
+        &results[..valid]
     );
     assert!(
-        results[4..11]
+        results[valid..invalid_end]
             .iter()
             .all(|result| result["error"] == "invalid_input")
     );
