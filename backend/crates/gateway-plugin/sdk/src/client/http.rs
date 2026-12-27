@@ -142,13 +142,12 @@ impl HostHttpBody {
             #[serde(default)]
             trailers: Vec<(String, Vec<u8>)>,
         }
-        let maximum_bytes = u32::try_from(self.host.maximum_stream_chunk_bytes().min(64 * 1024))
-            .map_err(|_| invalid())?;
         let reply = self
             .read
             .run(|| {
                 let host = self.host.clone();
-                let params = serde_json::json!({"stream": stream, "maximum_bytes": maximum_bytes});
+                let params =
+                    serde_json::json!({"stream": stream, "maximum_bytes": wire::HTTP_CHUNK_BYTES});
                 let method = if self.upstream {
                     upstream_adapter::HTTP_STREAM_READ
                 } else {
@@ -160,7 +159,7 @@ impl HostHttpBody {
             .map_err(SessionError::into_plugin_fault)?;
         let result: Read = serde_json::from_value(reply.result).map_err(|_| invalid())?;
         let payload = reply.payload;
-        if payload.len() > maximum_bytes as usize || (result.eof && !payload.is_empty()) {
+        if payload.len() > wire::HTTP_CHUNK_BYTES || (result.eof && !payload.is_empty()) {
             let _ = self.close().await;
             return Err(invalid());
         }

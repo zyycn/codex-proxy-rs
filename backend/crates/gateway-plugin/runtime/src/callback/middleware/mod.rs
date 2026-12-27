@@ -20,7 +20,6 @@ pub(crate) trait MiddlewareCallback: Send + Sync {
         method: String,
         params: serde_json::Value,
         payload: Vec<u8>,
-        maximum_payload: usize,
     ) -> BoxFuture<'static, Result<crate::RpcReply, gateway_plugin_sdk::PluginFault>>;
 }
 
@@ -39,9 +38,8 @@ impl MiddlewareCallback for MiddlewareInvocation {
         method: String,
         params: serde_json::Value,
         payload: Vec<u8>,
-        maximum_payload: usize,
     ) -> BoxFuture<'static, Result<crate::RpcReply, gateway_plugin_sdk::PluginFault>> {
-        Box::pin(async move { self.call(&method, params, payload, maximum_payload).await })
+        Box::pin(async move { self.call(&method, params, payload).await })
     }
 }
 
@@ -62,6 +60,7 @@ use gateway_plugin_sdk::{
         MiddlewareHeader as WireHeader, MiddlewareNextRequest, MiddlewareNextResponse,
         MiddlewareRequestBody, MiddlewareResponseBody, MiddlewareResponseHead, NEXT_METHOD,
     },
+    call::model::MAX_EXECUTION_PAYLOAD_BYTES,
 };
 
 use crate::RpcReply;
@@ -235,12 +234,11 @@ impl MiddlewareInvocation {
         method: &str,
         params: serde_json::Value,
         payload: Vec<u8>,
-        maximum_payload: usize,
     ) -> Result<RpcReply, PluginFault> {
         match method {
             NEXT_METHOD => self.call_next(params, payload).await,
-            BODY_READ_METHOD => self.call_body_read(params, payload, maximum_payload).await,
-            BODY_FACTS_METHOD => self.call_body_facts(params, payload, maximum_payload).await,
+            BODY_READ_METHOD => self.call_body_read(params, payload).await,
+            BODY_FACTS_METHOD => self.call_body_facts(params, payload).await,
             BODY_CLOSE_METHOD => self.call_body_close(params, payload).await,
             _ => Err(PluginFault::new(
                 ErrorCode::Unsupported,
@@ -410,7 +408,6 @@ impl MiddlewareInvocation {
         &self,
         params: serde_json::Value,
         payload: Vec<u8>,
-        maximum_payload: usize,
     ) -> Result<RpcReply, PluginFault> {
         if !payload.is_empty() {
             return Err(invalid());
@@ -418,17 +415,10 @@ impl MiddlewareInvocation {
         let request: MiddlewareBodyFacts = serde_json::from_value(params).map_err(|_| invalid())?;
         let facts = self.body(&request.handle)?.facts(request.source_id).await?;
         let present = facts.is_some();
-        let payload = facts.unwrap_or_default();
-        if payload.len() > maximum_payload {
-            return Err(PluginFault::new(
-                ErrorCode::Capacity,
-                "middleware facts exceed the payload limit",
-            ));
-        }
         Ok(RpcReply {
             result: serde_json::to_value(MiddlewareBodyFactsResult { present })
                 .map_err(|_| invalid())?,
-            payload,
+            payload: facts.unwrap_or_default(),
         })
     }
 
@@ -436,14 +426,13 @@ impl MiddlewareInvocation {
         &self,
         params: serde_json::Value,
         payload: Vec<u8>,
-        maximum_payload: usize,
     ) -> Result<RpcReply, PluginFault> {
         if !payload.is_empty() {
             return Err(invalid());
         }
         let request: MiddlewareBodyRead = serde_json::from_value(params).map_err(|_| invalid())?;
         let maximum = usize::try_from(request.maximum_bytes).map_err(|_| invalid())?;
-        if maximum == 0 || maximum > maximum_payload {
+        if !(1..=MAX_EXECUTION_PAYLOAD_BYTES).contains(&maximum) {
             return Err(invalid());
         }
         let body = self.body(&request.handle)?;

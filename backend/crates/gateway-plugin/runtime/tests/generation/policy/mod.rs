@@ -2,6 +2,7 @@
 
 mod compatibility;
 mod facts;
+mod headers;
 mod http;
 mod lifecycle;
 mod mounts;
@@ -206,19 +207,18 @@ fn policy_context(
 }
 
 fn operation() -> Operation {
-    let context = serde_json::json!({
-        "opaque_request_headers": [
-            ["x-feature", "b24="],
-            ["authorization", "c2VjcmV0"],
-            ["session_id", "c2VjcmV0"],
-            ["thread_id", "c2VjcmV0"],
-            ["X_Extension!#$%&'*+-.^_`|~", "b24="],
-            ["x-plugin opaque", "not-base64?"],
-        ]
-    })
-    .as_object()
-    .unwrap()
-    .clone();
+    operation_with_headers(serde_json::json!([
+        ["x-feature", "b24="],
+        ["authorization", "c2VjcmV0"],
+        ["session_id", "c2VjcmV0"],
+        ["thread_id", "c2VjcmV0"],
+        ["X_Extension!#$%&'*+-.^_`|~", "b24="],
+        ["x-plugin opaque", "not-base64?"],
+    ]))
+}
+
+fn operation_with_headers(headers: serde_json::Value) -> Operation {
+    let context = serde_json::Map::from_iter([("opaque_request_headers".into(), headers)]);
     Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
             "openai",
@@ -936,6 +936,7 @@ async fn middleware_next_and_lazy_body_mapping_use_one_real_rpc_call() {
         configuration: serde_json::json!({
             "middleware_marker":marker,
             "middleware_map_body":true,
+            "middleware_retry_small_read":true,
         }),
 
         bindings: vec![binding(
@@ -1219,10 +1220,24 @@ async fn outer_plugin_receives_inner_rejection_details_and_preserves_rejection_s
             vec!["openai".into()],
         )]),
     );
-    let details = serde_json::json!({"reason":"fixture","disabled":false});
-    let (cache,runtime) = setup_package(vec![
-        InstanceFixture {id:"outer-error", configuration:serde_json::json!({"mode":"downstream_error","remote_error":true,"expected_message":"plugin rejection details","expected_details":details}), bindings:vec![binding(MIDDLEWARE_CONTRIBUTION,"request",0,PluginFailurePolicy::Reject)]},
-        InstanceFixture {id:"inner-error", configuration:serde_json::json!({"mode":"rejected"}), bindings:vec![binding(MIDDLEWARE_CONTRIBUTION,"request",1,PluginFailurePolicy::Reject)]},
+    let details =
+        serde_json::json!({"reason":"fixture","disabled":false,"data":"x".repeat(512 * 1024)});
+    let records = tempfile::tempdir().unwrap();
+    let checked = records.path().join("checked");
+    let (cache, runtime) = setup_package(vec![
+        InstanceFixture {
+            id:"outer-error",
+            configuration:serde_json::json!({
+                "mode":"downstream_error","remote_error":true,
+                "expected_message":"plugin rejection details","expected_details":details,"checked":checked
+            }),
+            bindings:vec![binding(MIDDLEWARE_CONTRIBUTION,"request",0,PluginFailurePolicy::Reject)],
+        },
+        InstanceFixture {
+            id:"inner-error",
+            configuration:serde_json::json!({"mode":"rejected"}),
+            bindings:vec![binding(MIDDLEWARE_CONTRIBUTION,"request",1,PluginFailurePolicy::Delegate)],
+        },
     ],package).await;
     let generation = prepare(&runtime).await;
     let plan = runtime
@@ -1252,6 +1267,8 @@ async fn outer_plugin_receives_inner_rejection_details_and_preserves_rejection_s
         panic!("expected plugin error")
     };
     assert_eq!(fault.details.as_ref(), Some(&details));
+    assert_eq!(fault.http_status, Some(403));
+    assert_eq!(std::fs::read(checked).unwrap(), b"verified");
     drop(plan);
     drop(generation);
     super::wait_until_empty(cache.path()).await;
@@ -1264,6 +1281,7 @@ async fn real_request_plugin_receives_downstream_error_details_without_consuming
             ClientVisibleUpstreamError, ClientVisibleUpstreamResponse, ProviderError,
             ProviderErrorKind,
         },
+        event::ProviderResponseHeader,
         upstream::UpstreamSendState,
     };
     let worker = std::fs::read(env!("CARGO_BIN_EXE_gateway-plugin-test-middleware")).unwrap();
@@ -1277,9 +1295,13 @@ async fn real_request_plugin_receives_downstream_error_details_without_consuming
         )]),
     );
     let message = "upstream fixture details: request exceeds quota";
-    let bytes = b"\0opaque upstream error\xff";
+    let bytes = Bytes::from(b"\0opaque upstream error\xff".repeat(16 * 1024));
+    let body = bytes.clone();
+    let records = tempfile::tempdir().unwrap();
+    let checked = records.path().join("checked");
     let (cache,runtime) = setup_package(vec![InstanceFixture {
-        id:"error-details",configuration:serde_json::json!({"mode":"downstream_error","expected_message":message,"expected_body":bytes.as_slice()}),
+        id:"error-details",
+        configuration:serde_json::json!({"mode":"downstream_error","expected_message":message,"checked":checked}),
         bindings:vec![binding(MIDDLEWARE_CONTRIBUTION,"request",0,PluginFailurePolicy::Reject)],
     }],package).await;
     let generation = prepare(&runtime).await;
@@ -1305,8 +1327,18 @@ async fn real_request_plugin_receives_downstream_error_details_without_consuming
                                 ClientVisibleUpstreamResponse::new(
                                     429,
                                     Some(b"application/octet-stream".to_vec()),
-                                    Bytes::from_static(bytes),
-                                ),
+                                    body,
+                                )
+                                .with_headers(vec![
+                                    ProviderResponseHeader::new(
+                                        "x-repeat",
+                                        Bytes::from_static(&[0xff, 0x80]),
+                                    ),
+                                    ProviderResponseHeader::new(
+                                        "x-repeat",
+                                        Bytes::from_static(b"second"),
+                                    ),
+                                ]),
                             ),
                     ))
                 })
@@ -1316,6 +1348,8 @@ async fn real_request_plugin_receives_downstream_error_details_without_consuming
     let Err(MiddlewareError::Provider(error)) = result else {
         panic!("native Provider failure must survive the plugin boundary");
     };
+    assert_eq!(std::fs::read(checked).unwrap(), b"verified");
+    assert!(generation.is_ready());
     assert_eq!(error.send_state(), UpstreamSendState::Sent);
     assert_eq!(
         error
@@ -1323,7 +1357,7 @@ async fn real_request_plugin_receives_downstream_error_details_without_consuming
             .unwrap()
             .body()
             .as_ref(),
-        bytes
+        bytes.as_ref()
     );
     assert_eq!(
         error.client_visible_upstream_error().unwrap().message(),
@@ -1826,7 +1860,7 @@ impl MiddlewareBody for TransparencyBody {
     }
 }
 
-async fn assert_sdk_transparency(mode: &'static str) {
+async fn sdk_transparency_plugin(mode: &'static str) -> (tempfile::TempDir, PluginRuntime) {
     let worker = std::fs::read(env!("CARGO_BIN_EXE_gateway-plugin-test-middleware")).unwrap();
 
     let package = crate::support::package_with_contributions(
@@ -1838,7 +1872,7 @@ async fn assert_sdk_transparency(mode: &'static str) {
             vec!["openai".into()],
         )]),
     );
-    let (cache, runtime) = setup_package(
+    setup_package(
         vec![InstanceFixture {
             id: "transparency",
             configuration: serde_json::json!({"mode": mode}),
@@ -1852,7 +1886,11 @@ async fn assert_sdk_transparency(mode: &'static str) {
         }],
         package,
     )
-    .await;
+    .await
+}
+
+async fn assert_sdk_transparency(mode: &'static str) {
+    let (cache, runtime) = sdk_transparency_plugin(mode).await;
     let generation = prepare(&runtime).await;
     let plan = runtime
         .execution_registry()
@@ -1960,6 +1998,71 @@ async fn sdk_passthrough_preserves_original_bytes_and_all_headers() {
 #[tokio::test]
 async fn sdk_read_only_inspection_preserves_original_bytes_and_event_order() {
     assert_sdk_transparency("inspect").await;
+}
+
+#[tokio::test]
+async fn sdk_inspection_preserves_complete_frames_across_credit_and_buffer_limits() {
+    use gateway_plugin_sdk::call::model::MAX_EXECUTION_PAYLOAD_BYTES;
+
+    let (_cache, runtime) = sdk_transparency_plugin("inspect").await;
+    let generation = prepare(&runtime).await;
+    let plan = runtime
+        .execution_registry()
+        .middleware(&generation)
+        .unwrap();
+    // GMB1 的 14 字节前缀可能刚好让输出跨过初始流控窗口
+    let window = 256 * 1024;
+    for size in [
+        window - 14,
+        window - 13,
+        window,
+        window + 1,
+        1024 * 1024 + 1,
+        MAX_EXECUTION_PAYLOAD_BYTES,
+        MAX_EXECUTION_PAYLOAD_BYTES + 1,
+        2,
+    ] {
+        let mut bytes = vec![b' '; size];
+        bytes[..2].copy_from_slice(b"{}");
+        let payload = Bytes::from(bytes);
+        let request = MiddlewareRequest::new("openai", middleware_headers(), Bytes::new());
+        let next = TransparencyNext {
+            status: 200,
+            expected: request.clone(),
+            headers: vec![],
+            frames: VecDeque::from([MiddlewareFrame::new(
+                payload.clone(),
+                MiddlewareFraming::JsonDocument,
+                true,
+            )]),
+        };
+        let response = plan
+            .handle(
+                middleware_context(ClientTransport::HttpJson),
+                request,
+                next.into_next(),
+            )
+            .await
+            .unwrap();
+        let mut body = response.into_parts().3;
+        let read = body.next_frame().await;
+        if size > MAX_EXECUTION_PAYLOAD_BYTES {
+            assert!(matches!(
+                read, Err(MiddlewareError::Gateway(error))
+                    if error.kind() == gateway_core::error::GatewayErrorKind::MiddlewareCapacityUnavailable
+            ));
+        } else {
+            let frame = read.unwrap().unwrap();
+            assert!(frame.terminal() && !frame.transformed());
+            assert_eq!(frame.bytes().len(), size);
+            assert!(frame.into_bytes() == payload);
+            assert!(body.next_frame().await.unwrap().is_none());
+        }
+        body.close().await;
+    }
+    drop(plan);
+    drop(generation);
+    runtime.shutdown().await;
 }
 
 #[tokio::test]

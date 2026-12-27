@@ -1,10 +1,10 @@
-//! 插件响应流的有界生产、拉取与分块校验
+//! 插件响应流的有界生产、拉取、事件校验与传输分片
 
 use std::{collections::VecDeque, future::Future, num::NonZeroUsize, pin::Pin};
 
 use tokio::sync::mpsc;
 
-use crate::{ErrorCode, PluginFault};
+use crate::{ErrorCode, MAX_STREAM_EVENT_BYTES, PluginFault};
 
 use super::SessionError;
 
@@ -28,7 +28,7 @@ pub struct ResponseStream {
 }
 
 impl ResponseStream {
-    /// 从已完成业务校验的有限分块构造流；SDK 会在发送 `Result` 前预检全部分块
+    /// 每个元素是一个完整事件，SDK 在发送 `Result` 前预检全部事件
     #[must_use]
     pub fn from_chunks(chunks: Vec<Vec<u8>>) -> Self {
         let declared_capacity = chunks.len().max(1);
@@ -59,12 +59,7 @@ impl ResponseStream {
         }
     }
 
-    pub(super) fn validate_buffered(
-        &self,
-        maximum_chunks: usize,
-        maximum_stream_chunk_bytes: usize,
-        window_bytes: u64,
-    ) -> Result<(), PluginFault> {
+    pub(super) fn validate_buffered(&self, maximum_chunks: usize) -> Result<(), PluginFault> {
         if self.declared_capacity > maximum_chunks {
             return Err(capacity_fault(
                 "response stream exceeds the local queue limit",
@@ -72,7 +67,7 @@ impl ResponseStream {
         }
         if let StreamSource::Buffered(chunks) = &self.source {
             for chunk in chunks {
-                validate_stream_chunk(chunk, maximum_stream_chunk_bytes, window_bytes)?;
+                validate_stream_event(chunk)?;
             }
         }
         Ok(())
@@ -94,7 +89,7 @@ pub struct StreamSender {
 }
 
 impl StreamSender {
-    /// 排队一个业务分块；实际线协议流控由会话完成
+    /// 排队一个完整事件，传输分片和流控由会话完成
     pub async fn send(&self, payload: Vec<u8>) -> Result<(), SessionError> {
         self.sender
             .send(Ok(payload))
@@ -111,30 +106,35 @@ impl StreamSender {
     }
 }
 
-pub(super) fn validate_stream_chunk(
-    payload: &[u8],
-    maximum_stream_chunk_bytes: usize,
-    window_bytes: u64,
-) -> Result<(), PluginFault> {
+pub(super) fn validate_stream_event(payload: &[u8]) -> Result<(), PluginFault> {
     if payload.is_empty() {
         return Err(PluginFault::new(
             ErrorCode::InvalidInput,
-            "stream chunks must not be empty",
+            "stream events must not be empty",
         ));
     }
-    if payload.len() as u64 > window_bytes {
+    if payload.len() > MAX_STREAM_EVENT_BYTES {
         return Err(PluginFault::new(
-            ErrorCode::InvalidInput,
-            "response event exceeds the host stream credit window",
-        ));
-    }
-    if payload.len() > maximum_stream_chunk_bytes {
-        return Err(PluginFault::new(
-            ErrorCode::InvalidInput,
-            "response event exceeds the stream chunk budget",
+            ErrorCode::Capacity,
+            format!(
+                "response event has {} bytes, limit is {MAX_STREAM_EVENT_BYTES}",
+                payload.len()
+            ),
         ));
     }
     Ok(())
+}
+
+/// 单片事件沿用原缓冲区，跨片事件只按发送进度复制，避免反复移动剩余正文
+pub(super) fn fragments(mut event: Vec<u8>, limit: usize) -> impl Iterator<Item = (Vec<u8>, bool)> {
+    let len = event.len();
+    (0..len).step_by(limit).map(move |start| {
+        if len <= limit {
+            return (std::mem::take(&mut event), false);
+        }
+        let end = (start + limit).min(len);
+        (event[start..end].to_vec(), end < len)
+    })
 }
 
 fn capacity_fault(message: &'static str) -> PluginFault {

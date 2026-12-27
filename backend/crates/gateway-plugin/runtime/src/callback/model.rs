@@ -30,6 +30,7 @@ use gateway_plugin_sdk::{
         ModelListResult, ModelOperation, ModelStreamCloseRequest, ModelStreamReadRequest,
         ModelStreamReadResult, ModelStreamResult,
     },
+    call::model::MAX_EXECUTION_PAYLOAD_BYTES,
 };
 
 use super::{CallResources, denied, invalid};
@@ -63,7 +64,7 @@ pub(super) struct PluginModels {
     slot: Arc<PluginModelPortSlot>,
     clients: Arc<super::client::PluginClients>,
     request_limits: Arc<super::request_limits::RequestLimits>,
-    maximum_payload: usize,
+    maximum_buffered_body_bytes: usize,
 }
 
 impl PluginModels {
@@ -71,13 +72,13 @@ impl PluginModels {
         slot: Arc<PluginModelPortSlot>,
         clients: Arc<super::client::PluginClients>,
         request_limits: Arc<super::request_limits::RequestLimits>,
-        maximum_payload: usize,
+        maximum_buffered_body_bytes: usize,
     ) -> Self {
         Self {
             slot,
             clients,
             request_limits,
-            maximum_payload,
+            maximum_buffered_body_bytes,
         }
     }
 
@@ -156,9 +157,9 @@ impl PluginModels {
                     port.start(request).await.map_err(super::error::gateway)?
                 };
                 if method == wire::MODEL_EXECUTE {
-                    execute_buffered(started, self.maximum_payload).await
+                    execute_buffered(started, self.maximum_buffered_body_bytes).await
                 } else {
-                    let stream = Arc::new(ModelStream::new(started.session, self.maximum_payload));
+                    let stream = Arc::new(ModelStream::new(started.session));
                     let id = uuid::Uuid::new_v4().to_string();
                     let mut state = call
                         .state
@@ -185,10 +186,8 @@ impl PluginModels {
                 }
                 let request: ModelStreamReadRequest =
                     serde_json::from_value(params).map_err(|_| invalid())?;
-                if request.maximum_bytes == 0
-                    || usize::try_from(request.maximum_bytes)
-                        .map_or(true, |maximum| maximum > self.maximum_payload)
-                {
+                let maximum = usize::try_from(request.maximum_bytes).map_err(|_| invalid())?;
+                if !(1..=MAX_EXECUTION_PAYLOAD_BYTES).contains(&maximum) {
                     return Err(invalid());
                 }
                 let stream = call
@@ -199,9 +198,7 @@ impl PluginModels {
                     .get(&request.stream)
                     .cloned()
                     .ok_or_else(denied)?;
-                let read = stream
-                    .read(usize::try_from(request.maximum_bytes).map_err(|_| invalid())?)
-                    .await?;
+                let read = stream.read(maximum).await?;
                 if read.end {
                     call.state
                         .lock()
@@ -392,7 +389,7 @@ fn decode_operation(
 
 async fn execute_buffered(
     mut started: gateway_core::engine::execution::StartedExecution,
-    maximum_payload: usize,
+    maximum_buffered_body_bytes: usize,
 ) -> Result<RpcReply, PluginFault> {
     let events = match started.session.collect_uncommitted().await {
         Ok(events) => events,
@@ -409,7 +406,7 @@ async fn execute_buffered(
             return Err(error);
         }
     };
-    if payload.len() > maximum_payload {
+    if payload.len() > maximum_buffered_body_bytes {
         started.session.detach_finalize().await;
         return Err(PluginFault::new(
             ErrorCode::Capacity,
@@ -452,7 +449,6 @@ struct ModelStreamState {
 pub(super) struct ModelStream {
     state: tokio::sync::Mutex<ModelStreamState>,
     closed: tokio::sync::watch::Sender<bool>,
-    maximum_payload: usize,
 }
 
 struct ModelRead {
@@ -462,14 +458,13 @@ struct ModelRead {
 }
 
 impl ModelStream {
-    fn new(session: Box<dyn ExecutionSession>, maximum_payload: usize) -> Self {
+    fn new(session: Box<dyn ExecutionSession>) -> Self {
         Self {
             state: tokio::sync::Mutex::new(ModelStreamState {
                 session: Some(session),
                 pending: None,
             }),
             closed: tokio::sync::watch::channel(false).0,
-            maximum_payload,
         }
     }
 
@@ -586,18 +581,6 @@ impl ModelStream {
                             }
                         }
                         continue;
-                    }
-                    if payload.len() > self.maximum_payload {
-                        let session = state.session.take();
-                        drop(state);
-                        if let Some(session) = session {
-                            session.cancel();
-                            session.detach_finalize().await;
-                        }
-                        return Err(PluginFault::new(
-                            ErrorCode::Capacity,
-                            "model event exceeds the stream payload limit",
-                        ));
                     }
                     state.pending = Some(PendingBatch {
                         payload,

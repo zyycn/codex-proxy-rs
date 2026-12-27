@@ -41,7 +41,6 @@ pub(super) async fn call(
     method: &str,
     params: serde_json::Value,
     payload: &[u8],
-    maximum_payload: usize,
 ) -> Result<RpcReply, PluginFault> {
     if !payload.is_empty() {
         return Err(invalid());
@@ -97,9 +96,7 @@ pub(super) async fn call(
                 .as_mut()
                 .filter(|a| a.source.backup_id == request.stream)
                 .ok_or_else(denied)?;
-            let maximum = (request.maximum_bytes as usize)
-                .min(wire::BACKUP_CHUNK_BYTES)
-                .min(maximum_payload);
+            let maximum = (request.maximum_bytes as usize).min(wire::BACKUP_CHUNK_BYTES);
             if maximum == 0 {
                 return Err(invalid());
             }

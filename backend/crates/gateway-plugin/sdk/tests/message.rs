@@ -23,6 +23,29 @@ fn diagnostics_do_not_render_peer_payloads_or_error_details() {
     assert!(!format!("{frame:?} {fault:?}").contains(secret));
 }
 
+#[test]
+fn nested_fault_json_uses_compact_bytes_and_preserves_explicit_null() {
+    use gateway_plugin_sdk::{
+        ErrorCode, FaultResponse, PluginFault, call::middleware::MiddlewareHeader,
+    };
+    let mut fault = PluginFault::new(ErrorCode::Upstream, "upstream failure");
+    fault.details = Some(serde_json::Value::Null);
+    fault.response = Some(Box::new(FaultResponse {
+        status: 429,
+        content_type: Some(vec![0xff, 0]),
+        headers: vec![MiddlewareHeader {
+            name: "x-extra".into(),
+            value: vec![0, 255],
+        }],
+        body: vec![255; 1024 * 1024],
+    }));
+    let value = serde_json::to_value(&fault).unwrap();
+    assert_eq!(value["response"]["body"].as_str().unwrap().len(), 1_398_104);
+    assert_eq!(value["response"]["headers"][0]["value"], "AP8=");
+    assert_eq!(value["response"]["content_type"], "/wA=");
+    assert_eq!(serde_json::from_value::<PluginFault>(value).unwrap(), fault);
+}
+
 #[cfg(feature = "io")]
 #[tokio::test]
 async fn malformed_frame_metadata_retains_the_native_json_location() {

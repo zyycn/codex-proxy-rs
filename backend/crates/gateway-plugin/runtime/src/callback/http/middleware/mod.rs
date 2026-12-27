@@ -188,13 +188,10 @@ impl MiddlewareCallback for Invocation {
         method: String,
         params: serde_json::Value,
         payload: Vec<u8>,
-        maximum_payload: usize,
     ) -> BoxFuture<'static, Result<RpcReply, PluginFault>> {
         Box::pin(async move {
             if self.is_session_method(&method, &params) {
-                return self
-                    .session_call(method, params, payload, maximum_payload)
-                    .await;
+                return self.session_call(method, params, payload).await;
             }
             match method.as_str() {
                 wire::UPGRADE_METHOD if payload.is_empty() => {

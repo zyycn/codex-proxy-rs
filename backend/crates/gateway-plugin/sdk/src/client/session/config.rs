@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
+use crate::MAX_STREAM_EVENT_BYTES;
+
 use super::SessionError;
 
-const MAXIMUM_STREAM_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 const MAXIMUM_CONCURRENCY: usize = 256;
 const MAXIMUM_CALLBACKS: usize = 512;
 const MAXIMUM_BUFFERED_STREAM_CHUNKS: usize = 65_536;
@@ -12,7 +13,7 @@ const MAXIMUM_BUFFERED_STREAM_CHUNKS: usize = 65_536;
 /// 插件侧会话的内存、并发与期限边界
 #[derive(Debug, Clone, Copy)]
 pub struct SessionConfig {
-    /// 单个业务流分块的预算，不限制普通调用正文的总长度
+    /// 单个传输分片的上限，完整事件由 SDK 按信用窗口分片
     pub maximum_stream_chunk_bytes: usize,
     pub maximum_calls: usize,
     /// 包含等待下游与尚未消费结果的全部宿主回调
@@ -37,7 +38,7 @@ impl Default for SessionConfig {
 impl SessionConfig {
     pub(super) fn validate(self) -> Result<Self, SessionError> {
         if self.maximum_stream_chunk_bytes < 1_024
-            || self.maximum_stream_chunk_bytes > MAXIMUM_STREAM_CHUNK_BYTES
+            || self.maximum_stream_chunk_bytes > MAX_STREAM_EVENT_BYTES
             || self.maximum_calls == 0
             || self.maximum_calls > MAXIMUM_CONCURRENCY
             || self.maximum_callbacks == 0

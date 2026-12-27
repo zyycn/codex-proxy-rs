@@ -307,7 +307,8 @@ async fn http_paths_scope_short_circuits_timeouts_and_failed_startup() {
 }
 
 #[tokio::test]
-async fn transformed_http_body_respects_a_smaller_host_credit_window() {
+async fn transformed_http_body_keeps_read_boundaries_and_trailers_with_a_small_buffer() {
+    const CHUNK: usize = 256 * 1024;
     let (_cache, runtime, generation, plan) = http_plugin_with_limits(
         "map",
         RpcLimits {
@@ -323,12 +324,15 @@ async fn transformed_http_body_respects_a_smaller_host_credit_window() {
         .unwrap();
     let next = compose(Vec::new(), |_: core::Request| {
         Box::pin(async {
-            // 单个源帧大于窗口，HTTP 转换应按可用信用拆分，而不要求业务更改源帧大小
-            Ok(core::Response::new(
-                http_body_util::Full::new(Bytes::from(vec![b'a'; 65536]))
-                    .map_err(|never| match never {})
-                    .boxed_unsync(),
-            ))
+            let mut trailers = ::http::HeaderMap::new();
+            trailers.insert("x-end", "complete".parse().unwrap());
+            let body = StreamBody::new(futures::stream::iter([
+                Ok::<_, std::io::Error>(Frame::data(Bytes::from(vec![b'a'; CHUNK + 1]))),
+                Ok(Frame::trailers(trailers)),
+            ]))
+            .map_err(|error| Box::new(error) as _)
+            .boxed_unsync();
+            Ok(core::Response::new(body))
         })
     });
     let response = plan
@@ -347,8 +351,21 @@ async fn transformed_http_body_respects_a_smaller_host_credit_window() {
         )
         .await
         .unwrap();
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(body, Bytes::from(vec![b'A'; 65536]));
+    let mut body = response.into_body();
+    for length in [CHUNK, 1] {
+        let bytes = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(bytes.len(), length);
+        assert!(bytes.iter().all(|byte| *byte == b'A'));
+    }
+    let trailers = body
+        .frame()
+        .await
+        .unwrap()
+        .unwrap()
+        .into_trailers()
+        .unwrap();
+    assert_eq!(trailers["x-end"], "complete");
+    assert!(body.frame().await.is_none());
     drop(plan);
     drop(generation);
     runtime.shutdown().await;

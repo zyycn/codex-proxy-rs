@@ -16,6 +16,7 @@ use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::{
         host as wire,
+        model::MAX_EXECUTION_PAYLOAD_BYTES,
         upstream_adapter::{self as adapter, UpstreamPathPurpose},
     },
 };
@@ -183,7 +184,7 @@ pub(super) async fn dispatch(
         network,
         scope,
         call,
-        maximum_payload,
+        maximum_buffered_body_bytes,
         ..
     } = *http;
     let managed = scope.upstream.as_ref().ok_or_else(denied)?;
@@ -272,11 +273,11 @@ pub(super) async fn dispatch(
             let mut payload = Vec::new();
             if let Some(body) = response.body.as_mut() {
                 while let Some(chunk) = body
-                    .read(64 * 1024)
+                    .read(wire::HTTP_CHUNK_BYTES)
                     .await
                     .map_err(super::http::http_error)?
                 {
-                    if payload.len() + chunk.len() > maximum_payload {
+                    if payload.len() + chunk.len() > maximum_buffered_body_bytes {
                         return Err(invalid());
                     }
                     payload.extend_from_slice(&chunk);
@@ -339,10 +340,13 @@ pub(super) async fn dispatch(
                 }
                 None => (None, vec![]),
             };
-            if payload.len() > maximum_payload {
+            if payload.len() > MAX_EXECUTION_PAYLOAD_BYTES {
                 connection.close().await;
                 managed.remove_closed_connection(&connection).await;
-                return Err(invalid());
+                return Err(PluginFault::new(
+                    ErrorCode::Capacity,
+                    "upstream websocket message exceeds the payload limit",
+                ));
             }
             Ok(RpcReply {
                 result: serde_json::to_value(adapter::UpstreamWebSocketRead {

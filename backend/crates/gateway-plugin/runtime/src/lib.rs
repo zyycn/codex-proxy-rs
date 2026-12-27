@@ -5,6 +5,7 @@ mod callback;
 mod contribution;
 mod deprecation;
 mod generation;
+mod model_headers;
 mod package;
 mod rpc;
 mod upstream_target;

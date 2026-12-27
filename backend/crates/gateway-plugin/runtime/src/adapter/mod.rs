@@ -1,5 +1,11 @@
 //! 将插件贡献适配为宿主认证、目录、策略、管理与执行能力
 
+use gateway_admin::model::AdminError;
+use gateway_plugin_sdk::Stage;
+use serde::de::DeserializeOwned;
+
+use crate::RpcSession;
+
 pub(super) mod catalog;
 pub(super) mod command_line;
 pub(super) mod frontend_authentication;
@@ -9,6 +15,33 @@ pub(super) mod observer;
 pub(super) mod policy;
 pub(super) mod scope;
 pub(super) mod upstream_adapter;
+
+const MAXIMUM_REGISTRATION_BYTES: usize = 64 * 1024;
+
+/// 能力注册只限制 JSON 载荷，条目数量和引用关系由各适配器校验
+async fn read_registration<T: DeserializeOwned>(
+    session: &RpcSession,
+    method: &'static str,
+    capability: &'static str,
+) -> Result<T, AdminError> {
+    let reply = session
+        .call(
+            method,
+            session.context(Stage::Registration, session.budget(Stage::Registration)),
+            serde_json::json!({}),
+            Vec::new(),
+        )
+        .await
+        .map_err(|_| AdminError::invalid(format!("{capability}注册失败")))?;
+    let bytes = reply.payload.len();
+    if bytes > MAXIMUM_REGISTRATION_BYTES {
+        return Err(AdminError::invalid(format!(
+            "{capability}注册数据为 {bytes} 字节，最多允许 {MAXIMUM_REGISTRATION_BYTES} 字节"
+        )));
+    }
+    serde_json::from_slice(&reply.payload)
+        .map_err(|_| AdminError::invalid(format!("{capability}注册数据无效")))
+}
 
 /// 公共 RPC 上下文统一投影入口快照，不按能力版本裁剪字段
 pub(crate) fn request_context(

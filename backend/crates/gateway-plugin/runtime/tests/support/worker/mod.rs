@@ -55,15 +55,16 @@ struct Credits {
 }
 
 impl Credits {
-    async fn take(&self, bytes: u64) {
+    async fn take_up_to(&self, maximum: usize) -> usize {
         loop {
             let changed = self.changed.notified();
             {
                 let mut available = self.available.lock().await;
-                if available.0 >= bytes && available.1 > 0 {
+                if available.0 > 0 && available.1 > 0 {
+                    let bytes = available.0.min(maximum as u64);
                     available.0 -= bytes;
                     available.1 -= 1;
-                    return;
+                    return bytes as usize;
                 }
             }
             changed.await;
@@ -360,6 +361,17 @@ impl Peer {
                 "nested_stream_trace_marker",
                 &json!({"phase":"opened","request_id":stream.request_id.as_str()}),
             );
+            if let Some(maximum) = fixture["retry_small_read"].as_u64() {
+                let error = self
+                    .callback(
+                        parent,
+                        "host.model.stream_read",
+                        json!({"stream":stream.stream.as_str(),"maximum_bytes":maximum}),
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, ErrorCode::Capacity);
+            }
             let mut event_count = 0_u64;
             loop {
                 self.append_observation_marker(
@@ -370,7 +382,10 @@ impl Peer {
                     .callback(
                         parent,
                         "host.model.stream_read",
-                        json!({"stream":stream.stream.as_str(),"maximum_bytes":65536}),
+                        json!({
+                            "stream":stream.stream.as_str(),
+                            "maximum_bytes":gateway_plugin_sdk::call::model::MAX_EXECUTION_PAYLOAD_BYTES,
+                        }),
                     )
                     .await?;
                 let result: gateway_plugin_sdk::call::host::ModelStreamReadResult =
@@ -451,6 +466,25 @@ impl Peer {
         self.output.send(Frame { message, payload }).await.unwrap();
     }
 
+    async fn send_event(&self, id: u64, sequence: &mut u64, mut payload: &[u8]) {
+        let credits = self.streams.lock().await.get(&id).unwrap().clone();
+        while !payload.is_empty() {
+            let size = credits.take_up_to(payload.len()).await;
+            let (fragment, remaining) = payload.split_at(size);
+            self.send(
+                Message::Stream {
+                    id,
+                    sequence: *sequence,
+                    more: !remaining.is_empty(),
+                },
+                fragment.to_vec(),
+            )
+            .await;
+            *sequence += 1;
+            payload = remaining;
+        }
+    }
+
     async fn respond(&self, id: u64, method: String, params: Value, payload: Vec<u8>) {
         if self.configuration["dispatch_on_method"].as_str() == Some(method.as_str()) {
             self.callback(
@@ -489,6 +523,51 @@ impl Peer {
             )
             .await;
             let credits = self.streams.lock().await.get(&id).unwrap().clone();
+            if method == "stream_event_overflow" {
+                let mut sequence = 0;
+                self.send_event(
+                    id,
+                    &mut sequence,
+                    &vec![0; gateway_plugin_sdk::MAX_STREAM_EVENT_BYTES + 1],
+                )
+                .await;
+                self.send(Message::End { id, error: None }, vec![]).await;
+                return;
+            }
+            if method.starts_with("stream_partial") {
+                const WINDOW: usize = 256 * 1024;
+                assert_eq!(credits.take_up_to(WINDOW).await, WINDOW);
+                self.send(
+                    Message::Stream {
+                        id,
+                        sequence: 0,
+                        more: true,
+                    },
+                    vec![b'x'; WINDOW],
+                )
+                .await;
+                if method == "stream_partial_resume" {
+                    // 完整窗口已被消费，此时读取 future 尚未拿到事件尾片
+                    assert_eq!(credits.take_up_to(1).await, 1);
+                    self.callback(id, "test.stream_ready", json!({}))
+                        .await
+                        .unwrap();
+                    self.send(
+                        Message::Stream {
+                            id,
+                            sequence: 1,
+                            more: false,
+                        },
+                        vec![b'y'],
+                    )
+                    .await;
+                }
+                let error = (method == "stream_partial_error").then(|| {
+                    PluginFault::new(ErrorCode::Timeout, "stream timed out between fragments")
+                });
+                self.send(Message::End { id, error }, vec![]).await;
+                return;
+            }
             let chunks = if method.starts_with("stream_single") {
                 self.callback(id, "test.stream_ready", json!({}))
                     .await
@@ -498,14 +577,22 @@ impl Peer {
                 128
             };
             for sequence in 0..chunks {
-                credits.take(8192).await;
+                assert_eq!(credits.take_up_to(8192).await, 8192);
                 let payload = if method == "stream_overflow" {
                     vec![b'x'; 256 * 1024 + 1]
                 } else {
                     vec![sequence as u8; 8192]
                 };
                 let sequence = sequence + u64::from(method == "stream_sequence");
-                self.send(Message::Stream { id, sequence }, payload).await;
+                self.send(
+                    Message::Stream {
+                        id,
+                        sequence,
+                        more: false,
+                    },
+                    payload,
+                )
+                .await;
             }
             if method == "stream_single_crash" {
                 std::process::exit(7);
@@ -738,7 +825,7 @@ impl Peer {
                     serde_json::from_value(params).unwrap();
                 self.append_observation_marker(
                     "management_marker",
-                    &json!({"method":request.method,"path":request.path}),
+                    &json!({"method":request.method,"path":request.path,"bytes":payload.len()}),
                 );
                 if let Some(results) = self.data_queries(id).await {
                     self.send(
@@ -1102,6 +1189,17 @@ impl Peer {
                 let downstream: MiddlewareNextResponse = serde_json::from_value(result).unwrap();
                 if self.configuration["middleware_map_body"] == true {
                     let body = downstream.body.clone().unwrap();
+                    if self.configuration["middleware_retry_small_read"] == true {
+                        let error = self
+                            .callback(
+                                id,
+                                BODY_READ_METHOD,
+                                json!({"handle":body.handle, "maximum_bytes":1}),
+                            )
+                            .await
+                            .unwrap_err();
+                        assert_eq!(error.code, ErrorCode::Capacity);
+                    }
                     let (result, mut source) = self
                         .callback_payload(
                             id,
@@ -1145,13 +1243,10 @@ impl Peer {
                     mapped.extend_from_slice(&read.source_id.to_be_bytes());
                     mapped.push(0); // mapped frame 的 terminal 由 Runtime 从源事实恢复
                     mapped.extend_from_slice(&source);
-                    let credits = self.streams.lock().await.get(&id).unwrap().clone();
-                    credits.take(mapped.len() as u64).await;
-                    self.send(Message::Stream { id, sequence: 0 }, mapped).await;
+                    let mut sequence = 0;
+                    self.send_event(id, &mut sequence, &mapped).await;
                     if self.configuration["middleware_chunk_after_terminal"] == true {
-                        credits.take(1).await;
-                        self.send(Message::Stream { id, sequence: 1 }, vec![0])
-                            .await;
+                        self.send_event(id, &mut sequence, &[0]).await;
                     }
                     let error = self.configuration["middleware_error_after_terminal"]
                         .as_bool()
@@ -1617,27 +1712,26 @@ async fn main() {
                 );
                 if matches!(
                     method.as_str(),
-                    "malformed_truncated_frame" | "malformed_frame_length" | "malformed_metadata"
+                    "malformed_truncated_frame"
+                        | "malformed_frame_length"
+                        | "malformed_metadata"
+                        | "malformed_empty_stream"
                 ) {
-                    let mut malformed_metadata = Vec::new();
-                    if method == "malformed_metadata" {
-                        let metadata = br#"{"type":"PRIVATE_INVALID_FRAME_KIND"}"#;
-                        malformed_metadata
-                            .extend_from_slice(&(metadata.len() as u32).to_be_bytes());
-                        malformed_metadata.extend_from_slice(&0_u64.to_be_bytes());
-                        malformed_metadata.extend_from_slice(metadata);
-                    }
-                    let bytes: &[u8] = if method == "malformed_metadata" {
-                        &malformed_metadata
+                    let (length, metadata): (u32, &[u8]) = if method == "malformed_metadata" {
+                        let bytes = br#"{"type":"PRIVATE_INVALID_FRAME_KIND"}"#;
+                        (bytes.len() as u32, bytes)
+                    } else if method == "malformed_empty_stream" {
+                        let bytes = br#"{"type":"stream","id":1,"sequence":0,"more":false}"#;
+                        (bytes.len() as u32, bytes)
                     } else if method == "malformed_truncated_frame" {
-                        // 声明 16 字节元数据，却只写入一个字节后退出
-                        &[0, 0, 0, 16, 0, 0, 0, 0, b'{']
+                        (16, b"{")
                     } else {
-                        // 元数据长度超过公开的 64 KiB 上限，读取端必须在分配前拒绝
-                        &[0, 1, 0, 1, 0, 0, 0, 0]
+                        (64 * 1024 + 1, &[])
                     };
                     let mut output = tokio::io::stdout();
-                    output.write_all(bytes).await.unwrap();
+                    output.write_u32(length).await.unwrap();
+                    output.write_u64(0).await.unwrap();
+                    output.write_all(metadata).await.unwrap();
                     output.flush().await.unwrap();
                     std::process::exit(42);
                 }
@@ -1805,6 +1899,9 @@ impl Peer {
             }))
             .await?;
             for (callback, (result, payload)) in callbacks.iter().zip(results) {
+                if let Some(expected) = callback["expected_payload_bytes"].as_u64() {
+                    assert_eq!(payload.len(), usize::try_from(expected).unwrap());
+                }
                 self.append_observation_marker("upstream_http_marker", &result);
                 if let Some(stream) = result["stream"].as_str() {
                     response_body.clear();
@@ -1838,8 +1935,8 @@ impl Peer {
             .unwrap_or(&self.configuration["upstream_events"])
             .as_array()
             .unwrap();
-        let credits = self.streams.lock().await.get(&id).unwrap().clone();
-        for (sequence, event) in events.iter().enumerate() {
+        let mut sequence = 0;
+        for event in events {
             let mut message = UpstreamAdapterEvent::new(
                 serde_json::from_value::<ExecutionEvent>(event["event"].clone()).unwrap(),
             );
@@ -1868,15 +1965,7 @@ impl Peer {
                 });
             }
             let payload = message.encode().unwrap();
-            credits.take(payload.len() as u64).await;
-            self.send(
-                Message::Stream {
-                    id,
-                    sequence: sequence as u64,
-                },
-                payload,
-            )
-            .await;
+            self.send_event(id, &mut sequence, &payload).await;
         }
         let error = (self.configuration["upstream_tail_error"] == true)
             .then(|| PluginFault::new(ErrorCode::Fault, "fixture terminal fault"));

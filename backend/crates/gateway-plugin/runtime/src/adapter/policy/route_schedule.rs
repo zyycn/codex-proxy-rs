@@ -26,11 +26,8 @@ use gateway_plugin_sdk::{
 };
 
 use super::{AccountSchedulerEntry, ModelRouterEntry, PluginRequestPolicyPlan};
+use crate::model_headers::{HeaderBudget, MAX_HEADER_VALUE_BYTES};
 
-const MAX_HEADERS: usize = 128;
-const MAX_HEADER_NAME_BYTES: usize = 128;
-const MAX_HEADER_VALUE_BYTES: usize = 16 * 1024;
-const MAX_HEADER_TOTAL_BYTES: usize = 64 * 1024;
 const OPAQUE_HEADERS_KEY: &str = "opaque_request_headers";
 
 impl RequestPolicyPlan for PluginRequestPolicyPlan {
@@ -336,25 +333,14 @@ fn project_request_headers(
 }
 
 fn project_provider_http_headers(headers: &[ProviderHttpHeader]) -> Result<Vec<PolicyHeader>, ()> {
-    if headers.len() > MAX_HEADERS {
-        return Err(());
-    }
+    let mut budget = HeaderBudget::new(headers.len())?;
     let mut projected = Vec::with_capacity(headers.len());
-    let mut total_bytes = 0_usize;
     for header in headers {
-        let name = normalized_header_name(header.name())?;
-        let value_base64 = BASE64.encode(header.value());
-        if value_base64.len() > MAX_HEADER_VALUE_BYTES {
-            return Err(());
-        }
-        total_bytes = total_bytes
-            .checked_add(name.len())
-            .and_then(|total| total.checked_add(value_base64.len()))
-            .ok_or(())?;
-        if total_bytes > MAX_HEADER_TOTAL_BYTES {
-            return Err(());
-        }
-        projected.push(PolicyHeader { name, value_base64 });
+        budget.consume(header.name(), header.value().len())?;
+        projected.push(PolicyHeader {
+            name: header.name().to_ascii_lowercase(),
+            value_base64: BASE64.encode(header.value()),
+        });
     }
     Ok(projected)
 }
@@ -366,39 +352,24 @@ fn project_headers(
         return Ok(Vec::new());
     };
     let entries = value.as_array().ok_or(())?;
-    if entries.len() > MAX_HEADERS {
-        return Err(());
-    }
+    let mut budget = HeaderBudget::new(entries.len())?;
     let mut projected = Vec::with_capacity(entries.len());
-    let mut total_bytes = 0_usize;
+    let mut decoded = [0; MAX_HEADER_VALUE_BYTES];
     for entry in entries {
         let pair = entry.as_array().filter(|pair| pair.len() == 2).ok_or(())?;
-        let name = normalized_header_name(pair[0].as_str().ok_or(())?)?;
+        let name = pair[0].as_str().ok_or(())?;
         let value_base64 = pair[1].as_str().ok_or(())?;
-        if value_base64.len() > MAX_HEADER_VALUE_BYTES {
-            return Err(());
-        }
-        total_bytes = total_bytes
-            .checked_add(name.len())
-            .and_then(|total| total.checked_add(value_base64.len()))
-            .ok_or(())?;
-        if total_bytes > MAX_HEADER_TOTAL_BYTES {
-            return Err(());
-        }
+        // 非标准值仍按原文透传并计量。解码超出缓冲区时，编码长度也必然超限。
+        let value_bytes = BASE64
+            .decode_slice(value_base64, &mut decoded)
+            .unwrap_or(value_base64.len());
+        budget.consume(name, value_bytes)?;
         projected.push(PolicyHeader {
-            name,
+            name: name.to_ascii_lowercase(),
             value_base64: value_base64.to_owned(),
         });
     }
     Ok(projected)
-}
-
-fn normalized_header_name(name: &str) -> Result<String, ()> {
-    let name = name.to_ascii_lowercase();
-    if name.len() > MAX_HEADER_NAME_BYTES {
-        return Err(());
-    }
-    Ok(name)
 }
 
 fn system_time_millis(value: Option<SystemTime>) -> Option<u64> {

@@ -141,6 +141,31 @@ fn model_and_affinity_callbacks_keep_targets_explicit_and_closed() {
 }
 
 #[test]
+fn model_batch_budget_includes_its_index_and_binary_payload() {
+    use gateway_plugin_sdk::call::model::MAX_EXECUTION_PAYLOAD_BYTES;
+
+    let batch = |size| ModelEventBatch {
+        events: vec![ExecutionEvent {
+            host: None,
+            facts: vec![],
+            wire: Some(WireEvent {
+                protocol: "openai".to_owned(),
+                payload: WirePayload::RawJson {
+                    body: vec![b' '; size],
+                },
+            }),
+        }],
+    };
+    let available = MAX_EXECUTION_PAYLOAD_BYTES - batch(0).encode().unwrap().len();
+    let mut encoded = batch(available).encode().unwrap();
+    assert_eq!(encoded.len(), MAX_EXECUTION_PAYLOAD_BYTES);
+    assert_eq!(ModelEventBatch::decode(&encoded).unwrap().events.len(), 1);
+    assert!(batch(available + 1).encode().is_err());
+    encoded.push(b' ');
+    assert!(ModelEventBatch::decode(&encoded).is_err());
+}
+
+#[test]
 fn model_event_batch_preserves_binary_wire_and_rejects_trailing_data() {
     let batch = ModelEventBatch {
         events: vec![ExecutionEvent {

@@ -39,12 +39,15 @@ use serde_json::json;
 
 pub const MODEL: &str = "native-fixture-model";
 
-struct NativeProvider(&'static str);
+struct NativeProvider {
+    name: &'static str,
+    event_padding: usize,
+}
 
 #[async_trait]
 impl Provider for NativeProvider {
     fn name(&self) -> &'static str {
-        self.0
+        self.name
     }
 
     fn catalog_generation(&self) -> ProviderCatalogGeneration {
@@ -54,7 +57,7 @@ impl Provider for NativeProvider {
     async fn query_model_capabilities(
         &self,
     ) -> Result<Vec<ProviderModelCapabilities>, ProviderError> {
-        if self.0 != "openai" {
+        if self.name != "openai" {
             return Ok(Vec::new());
         }
         Ok(vec![ProviderModelCapabilities::new(
@@ -103,14 +106,13 @@ impl Provider for NativeProvider {
         }
         let response = ResponseMeta::new("fixture-response", MODEL);
         let event = |name: &str, fact| {
+            let mut data = json!({"type":name,"response":{"id":"fixture-response","model":MODEL}});
+            if self.event_padding > 0 {
+                data["padding"] = json!("x".repeat(self.event_padding));
+            }
             ProviderEvent::canonical_with_wire(
                 vec![fact],
-                ProtocolWireEvent::json(
-                    "openai",
-                    Some(name.to_owned()),
-                    json!({"type":name,"response":{"id":"fixture-response","model":MODEL}}),
-                )
-                .unwrap(),
+                ProtocolWireEvent::json("openai", Some(name.to_owned()), data).unwrap(),
             )
         };
         Ok(ProviderStream::new(
@@ -172,10 +174,16 @@ impl gateway_core::engine::upstream_adapter::UpstreamAccountConnection for Fixtu
 }
 
 pub fn provider_registry() -> ProviderRegistry {
-    ProviderRegistry::new([
-        Arc::new(NativeProvider("openai")) as Arc<dyn Provider>,
-        Arc::new(NativeProvider("xai")) as Arc<dyn Provider>,
-    ])
+    provider_registry_with_event_padding(0)
+}
+
+pub fn provider_registry_with_event_padding(event_padding: usize) -> ProviderRegistry {
+    ProviderRegistry::new(["openai", "xai"].map(|name| {
+        Arc::new(NativeProvider {
+            name,
+            event_padding,
+        }) as Arc<dyn Provider>
+    }))
     .unwrap()
 }
 

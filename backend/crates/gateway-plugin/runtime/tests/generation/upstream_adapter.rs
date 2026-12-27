@@ -890,12 +890,13 @@ async fn adapter_failure_preserves_upstream_diagnostics_and_native_feedback() {
         .mount(&server)
         .await;
     let mut config = configuration(&server.uri(), false);
+    let message = format!("fixture rate limit {}", "x".repeat(64 * 1024));
     config["upstream_events"] = json!([{
         "event": {"facts": []},
         "observation":{"transport":"http_json","status_code":429,"timings":{"upstream_response_ms":230}},
         "failure": {
             "kind": "rate_limited", "status": 429, "retry_after_ms": 1500,
-            "message": "fixture rate limit", "code": "rate_limit_exceeded"
+            "message": message, "code": "rate_limit_exceeded"
         }
     }]);
     let (cache, _, runtime) = setup(config).await;
@@ -917,13 +918,21 @@ async fn adapter_failure_preserves_upstream_diagnostics_and_native_feedback() {
         "rate_limit_exceeded"
     );
     assert_eq!(error.retry_after(), Some(Duration::from_millis(1500)));
+    assert_eq!(
+        error.client_visible_upstream_error().unwrap().message(),
+        message
+    );
+    assert_eq!(
+        error.upstream_failure_fields().unwrap().message.as_deref(),
+        Some(message.as_str())
+    );
     let observations = error.take_atomic_client_events();
     let observation = observations[0].response_observation().unwrap();
     assert_eq!(observation.status_code(), Some(429));
     assert_eq!(observation.timings().upstream_response_ms, Some(230));
     let snapshot = error.stable_snapshot();
     let raw: Value = serde_json::from_str(snapshot.raw_upstream_error().unwrap().as_str()).unwrap();
-    assert_eq!(raw["message"], "fixture rate limit");
+    assert_eq!(raw["message"], message);
     assert_eq!(raw["code"], "rate_limit_exceeded");
     assert_eq!(raw["status"], 429);
     let diagnostic = snapshot.diagnostic().unwrap();
@@ -1021,6 +1030,10 @@ async fn adapter_replay_requires_a_single_managed_http_rejection_before_output()
         }
         if scenario == "wrong_kind" {
             failure["failure"]["kind"] = json!("unavailable");
+        }
+        if scenario == "text" {
+            // 长错误仍保留分类，但已有部分输出时不能据此重放请求
+            failure["failure"]["message"] = json!("x".repeat(64 * 1024 + 1));
         }
         if scenario == "failure_wire" {
             failure["wire"] = json!("http");
@@ -1507,7 +1520,8 @@ async fn websocket_adapter_can_send_while_a_read_callback_is_pending() {
             socket.next().await.unwrap().unwrap(),
             Message::Text("control".into())
         );
-        socket.send(Message::Text("{}".into())).await.unwrap();
+        let payload = format!("{{}}{}", " ".repeat(1024 * 1024));
+        socket.send(Message::Text(payload.into())).await.unwrap();
         assert!(socket.next().await.is_none_or(|result| result.is_err()));
     });
     let mut config = configuration(&base, false);
@@ -1516,7 +1530,7 @@ async fn websocket_adapter_can_send_while_a_read_callback_is_pending() {
     config["upstream_callbacks"] = json!([
         {"method":"host.upstream.websocket.open","params":{"path":"responses","headers":[]}},
         [
-            {"method":"host.upstream.websocket.read","params":{}},
+            {"method":"host.upstream.websocket.read","params":{}, "expected_payload_bytes":1024 * 1024 + 2},
             {"method":"host.upstream.websocket.send","params":{"kind":"text"},"body":"control"}
         ]
     ]);

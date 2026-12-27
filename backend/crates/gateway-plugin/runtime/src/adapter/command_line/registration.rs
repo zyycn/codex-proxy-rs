@@ -6,8 +6,6 @@ use gateway_admin::model::{AdminError, plugins::instances::PluginInstance};
 use gateway_plugin_sdk::{Capability, Manifest, Stage, call::management::CommandRegistration};
 use std::sync::Arc;
 
-const MAXIMUM_REGISTRATION_BYTES: usize = 64 * 1024;
-
 pub(crate) async fn prepare(
     instance: &PluginInstance,
     manifest: &Manifest,
@@ -20,20 +18,8 @@ pub(crate) async fn prepare(
     if declaration.stages != [Stage::CommandLine] {
         return Err(AdminError::invalid("命令行能力必须声明 command_line 阶段"));
     }
-    let reply = session
-        .call(
-            "command_line.register",
-            session.context(Stage::Registration, session.budget(Stage::Registration)),
-            serde_json::json!({}),
-            Vec::new(),
-        )
-        .await
-        .map_err(|_| AdminError::invalid("插件命令注册失败"))?;
-    if reply.payload.len() > MAXIMUM_REGISTRATION_BYTES {
-        return Err(AdminError::invalid("插件命令注册信封无效或过大"));
-    }
-    let registration: CommandRegistration = serde_json::from_slice(&reply.payload)
-        .map_err(|_| AdminError::invalid("插件命令注册数据无效"))?;
+    let registration: CommandRegistration =
+        crate::adapter::read_registration(&session, "command_line.register", "插件命令").await?;
     if registration.commands.len() > 32 {
         return Err(AdminError::invalid("每个插件最多注册 32 个命令"));
     }

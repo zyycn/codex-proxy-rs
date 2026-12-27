@@ -51,14 +51,14 @@ pub(crate) struct PluginCallbacks {
     pub(super) scopes: Mutex<BTreeMap<String, Weak<CallbackScope>>>,
     pub(super) pending_middleware: Mutex<BTreeMap<String, Arc<dyn MiddlewareCallback>>>,
     pub(super) calls: Mutex<BTreeMap<u64, Arc<CallResources>>>,
-    pub(super) maximum_payload: usize,
+    pub(super) maximum_buffered_body_bytes: usize,
     pub(super) request_limits: Arc<request_limits::RequestLimits>,
 }
 
 impl PluginCallbacks {
     pub(crate) fn new(
         instance: &gateway_admin::model::plugins::instances::PluginInstance,
-        maximum_payload: usize,
+        maximum_buffered_body_bytes: usize,
         manifest: &gateway_plugin_sdk::Manifest,
         log_slots: Arc<tokio::sync::Semaphore>,
         private_state: Arc<private_state::PluginPrivateState>,
@@ -93,7 +93,7 @@ impl PluginCallbacks {
                 ports.models,
                 clients,
                 request_limits.clone(),
-                maximum_payload,
+                maximum_buffered_body_bytes,
             )),
             private_state,
             http: ports.http,
@@ -101,7 +101,7 @@ impl PluginCallbacks {
             scopes: Mutex::new(BTreeMap::new()),
             pending_middleware: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(BTreeMap::new()),
-            maximum_payload,
+            maximum_buffered_body_bytes,
             request_limits,
         })
     }

@@ -1,9 +1,9 @@
-//! 流信用等待、迟到信用、分块上限与资源流期限测试
+//! 流信用等待、迟到信用、事件上限与资源流期限测试
 
 use super::*;
 
 #[tokio::test(start_paused = true)]
-async fn stream_waits_for_credit_and_rejects_uncreditable_buffered_chunk_before_result() {
+async fn stream_waits_for_each_fragment_credit_and_numbers_across_events() {
     let (mut host, task) = start_session(TestHandler::default()).await;
     send_call(&mut host, 1, "stream", json!({}), Vec::new()).await;
     assert!(
@@ -11,95 +11,179 @@ async fn stream_waits_for_credit_and_rejects_uncreditable_buffered_chunk_before_
             .await
             .is_err()
     );
-    send_control(
-        &mut host,
-        Message::Credit {
-            id: 1,
-            bytes: 4,
-            frames: 1,
-        },
-    )
-    .await;
-
-    assert!(matches!(
-        receive(&mut host).await.message,
-        Message::Result { id: 1, .. }
-    ));
-    assert!(matches!(
-        receive(&mut host).await,
-        Frame {
-            message: Message::Stream { id: 1, sequence: 0 },
-            payload,
-        } if payload == b"abcd"
-    ));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(25), read_frame(&mut host.reader))
-            .await
-            .is_err()
-    );
-    send_control(
-        &mut host,
-        Message::Credit {
-            id: 1,
-            bytes: 4,
-            frames: 1,
-        },
-    )
-    .await;
-    assert!(matches!(
-        receive(&mut host).await,
-        Frame {
-            message: Message::Stream { id: 1, sequence: 1 },
-            payload,
-        } if payload == b"efgh"
-    ));
+    let mut bytes = 3;
+    for (sequence, (expected, more)) in [
+        (&b"abc"[..], true),
+        (b"d", false),
+        (b"efg", true),
+        (b"h", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if sequence != 0 {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(25), read_frame(&mut host.reader))
+                    .await
+                    .is_err()
+            );
+        }
+        send_control(
+            &mut host,
+            Message::Credit {
+                id: 1,
+                bytes,
+                frames: 1,
+            },
+        )
+        .await;
+        if sequence == 0 {
+            assert!(matches!(
+                receive(&mut host).await.message,
+                Message::Result { id: 1, .. }
+            ));
+        }
+        assert_eq!(
+            receive(&mut host).await,
+            Frame {
+                message: Message::Stream {
+                    id: 1,
+                    sequence: sequence as u64,
+                    more
+                },
+                payload: expected.to_vec(),
+            }
+        );
+        bytes = expected.len() as u32;
+    }
     assert!(matches!(
         receive(&mut host).await.message,
         Message::End { id: 1, error: None }
     ));
 
-    send_call(&mut host, 3, "oversized_stream", json!({}), Vec::new()).await;
+    shutdown(&mut host, task).await;
+}
+
+#[tokio::test]
+async fn buffered_stream_validates_event_size_and_count_before_result() {
+    let (mut host, task) = start_session(TestHandler::default()).await;
+    for (id, method, expected) in [
+        (1, "oversized_stream", ErrorCode::Capacity),
+        (3, "too_many_chunks", ErrorCode::Capacity),
+        (5, "payload_stream", ErrorCode::InvalidInput),
+    ] {
+        send_call(&mut host, id, method, json!({}), Vec::new()).await;
+        send_control(
+            &mut host,
+            Message::Credit {
+                id,
+                bytes: 4,
+                frames: 1,
+            },
+        )
+        .await;
+        assert!(matches!(
+            receive(&mut host).await.message,
+            Message::Error { id: observed, error } if observed == id && error.code == expected
+        ));
+    }
+    shutdown(&mut host, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_or_deadline_interrupts_an_event_waiting_for_more_credit() {
+    let (mut host, task) = start_session(TestHandler::default()).await;
+    for id in [1, 3] {
+        send_call_with_timeout(
+            &mut host,
+            id,
+            "stream",
+            json!({}),
+            Vec::new(),
+            Duration::from_millis(200),
+        )
+        .await;
+        send_control(
+            &mut host,
+            Message::Credit {
+                id,
+                bytes: 3,
+                frames: 1,
+            },
+        )
+        .await;
+        assert!(matches!(
+            receive(&mut host).await.message,
+            Message::Result { id: observed, .. } if observed == id
+        ));
+        assert!(matches!(
+            receive(&mut host).await.message,
+            Message::Stream { id: observed, sequence: 0, more: true } if observed == id
+        ));
+        if id == 1 {
+            send_control(&mut host, Message::Cancel { id }).await;
+            assert!(matches!(
+                receive(&mut host).await.message,
+                Message::Cancelled { id: 1 }
+            ));
+        } else {
+            assert!(matches!(
+                receive(&mut host).await.message,
+                Message::End {
+                    id: 3,
+                    error: Some(PluginFault {
+                        code: ErrorCode::Timeout,
+                        ..
+                    })
+                }
+            ));
+        }
+    }
+    send_call(&mut host, 5, "echo", json!(5), Vec::new()).await;
+    assert!(matches!(
+        receive(&mut host).await.message,
+        Message::Result { id: 5, .. }
+    ));
+    shutdown(&mut host, task).await;
+}
+
+#[tokio::test]
+async fn configured_chunk_limit_splits_an_event_even_with_spare_credit() {
+    let (mut host, task) = start_session(TestHandler::default()).await;
+    let size = MAXIMUM_STREAM_CHUNK_BYTES;
+    let event = vec![0x42; size * 2 + 1];
+    let bytes = event.len() as u32;
+    send_call(&mut host, 1, "payload_stream", json!({}), event).await;
     send_control(
         &mut host,
         Message::Credit {
-            id: 3,
-            bytes: 4,
-            frames: 1,
+            id: 1,
+            bytes,
+            frames: 3,
         },
     )
     .await;
     assert!(matches!(
         receive(&mut host).await.message,
-        Message::Error {
-            id: 3,
-            error: PluginFault {
-                code: ErrorCode::InvalidInput,
-                ..
-            },
-        }
+        Message::Result { id: 1, .. }
     ));
-
-    send_call(&mut host, 5, "too_many_chunks", json!({}), Vec::new()).await;
-    send_control(
-        &mut host,
-        Message::Credit {
-            id: 5,
-            bytes: 4,
-            frames: 1,
-        },
-    )
-    .await;
+    for (sequence, length) in [size, size, 1].into_iter().enumerate() {
+        assert_eq!(
+            receive(&mut host).await,
+            Frame {
+                message: Message::Stream {
+                    id: 1,
+                    sequence: sequence as u64,
+                    more: sequence < 2
+                },
+                payload: vec![0x42; length],
+            }
+        );
+    }
     assert!(matches!(
         receive(&mut host).await.message,
-        Message::Error {
-            id: 5,
-            error: PluginFault {
-                code: ErrorCode::Capacity,
-                ..
-            },
-        }
+        Message::End { id: 1, error: None }
     ));
-
     shutdown(&mut host, task).await;
 }
 
@@ -124,7 +208,7 @@ async fn late_credit_after_a_long_stream_terminal_does_not_close_the_session() {
         assert!(matches!(
             receive(&mut host).await,
             Frame {
-                message: Message::Stream { id: 1, sequence: observed },
+                message: Message::Stream { id: 1, sequence: observed, more: false },
                 payload,
             } if observed == sequence && payload == b"x"
         ));
@@ -179,7 +263,7 @@ async fn malformed_late_credit_remains_a_protocol_error() {
 }
 
 #[tokio::test]
-async fn dynamic_stream_ends_with_one_error_when_a_later_chunk_cannot_fit_credit() {
+async fn dynamic_stream_ends_with_one_error_when_an_event_exceeds_the_limit() {
     let (mut host, task) = start_session(TestHandler::default()).await;
     send_call(
         &mut host,
@@ -208,7 +292,7 @@ async fn dynamic_stream_ends_with_one_error_when_a_later_chunk_cannot_fit_credit
         Message::End {
             id: 1,
             error: Some(PluginFault {
-                code: ErrorCode::InvalidInput,
+                code: ErrorCode::Capacity,
                 ..
             }),
         }
@@ -261,7 +345,7 @@ async fn resource_stream_keeps_callbacks_and_credit_alive_after_the_initial_dead
     )
     .await;
     assert!(
-        matches!(receive(&mut host).await, Frame { message: Message::Stream { id: 1, sequence: 0 }, payload } if payload == b"live")
+        matches!(receive(&mut host).await, Frame { message: Message::Stream { id: 1, sequence: 0, more: false }, payload } if payload == b"live")
     );
     assert!(matches!(
         receive(&mut host).await.message,

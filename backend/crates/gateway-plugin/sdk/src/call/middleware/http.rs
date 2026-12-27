@@ -73,6 +73,7 @@ pub struct BodyRead {
 
 pub const DISPATCH_METHOD: &str = "host.http.dispatch";
 pub const BODY_READ_METHOD: &str = "host.http.body_read";
+pub const BODY_CHUNK_BYTES: usize = 256 * 1024;
 pub const BODY_CLOSE_METHOD: &str = "host.http.body_close";
 pub const BODY_CREATE_METHOD: &str = "host.http.body_create";
 pub const BODY_WRITE_METHOD: &str = "host.http.body_write";

@@ -91,6 +91,77 @@ async fn registration_with_a_changed_contribution_id_is_rejected() {
 }
 
 #[tokio::test]
+async fn capability_registration_checks_json_bytes_before_decoding_and_redacts_contents() {
+    use crate::support::contribution;
+    use serde_json::json;
+
+    let (cache, store, runtime) = super::setup_with_contributions(Contributions::from([
+        contribution(
+            Capability::CommandLine,
+            vec![Stage::CommandLine],
+            vec![],
+            vec![],
+        ),
+        contribution(
+            Capability::Management,
+            vec![Stage::Management],
+            vec![],
+            vec![],
+        ),
+        contribution(
+            Capability::ModelCatalog,
+            vec![Stage::Registration],
+            vec![],
+            vec![],
+        ),
+        contribution(
+            Capability::UpstreamAdapter,
+            vec![Stage::Upstream],
+            vec!["openai".into()],
+            vec!["openai".into()],
+        ),
+    ]))
+    .await;
+    let mut snapshot = store.snapshot.lock().unwrap().clone();
+    let mut command = json!({"commands":[{"name":"list", "description":""}]});
+    let remaining = 64 * 1024 - serde_json::to_vec(&command).unwrap().len();
+    command["commands"][0]["description"] = json!("x".repeat(remaining));
+    snapshot.instances[0].configuration = json!({
+        "command_registration": command,
+        "management_registration": {"routes":[{
+            "method":"GET","path":"facts","response_content_types":["application/json"]
+        }]},
+        "model_catalog": {"aliases":[],"models":[]},
+        "upstream_registration": {"adapters":[]},
+    });
+    let candidate = PluginPreparation::prepare(&runtime, snapshot.clone())
+        .await
+        .expect("a 64 KiB registration is valid");
+    drop(candidate);
+    super::wait_until_empty(cache.path()).await;
+
+    snapshot.instances[0].configuration["command_registration"] = json!({"commands":[]});
+    let marker = "敏感内容";
+    let oversized = json!(format!("{marker}{}", "x".repeat(65537 - marker.len() - 2)));
+    for (field, capability) in [
+        ("command_registration", "插件命令"),
+        ("management_registration", "插件管理扩展"),
+        ("model_catalog", "插件模型目录"),
+        ("upstream_registration", "上游适配器"),
+    ] {
+        let mut invalid = snapshot.clone();
+        invalid.instances[0].configuration[field] = oversized.clone();
+        let error = PluginPreparation::prepare(&runtime, invalid)
+            .await
+            .expect_err("oversized registration must fail before decoding");
+        assert!(error.message().contains(capability), "{error}");
+        assert!(error.message().contains("65537"), "{error}");
+        assert!(error.message().contains("65536"), "{error}");
+        assert!(!error.message().contains(marker));
+    }
+}
+
+#[tokio::test]
 async fn restart_circuit_caps_short_lived_crashes_and_a_new_revision_recovers() {
     let restart_circuit = gateway_plugin_runtime::PluginRestartCircuitConfig {
         maximum_failures: NonZeroUsize::new(3).unwrap(),

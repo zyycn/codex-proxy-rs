@@ -16,7 +16,7 @@ pub(in crate::callback) struct HttpCallbacks<'a> {
     pub(in crate::callback) network: &'a NetworkPolicy,
     pub(in crate::callback) scope: &'a Arc<CallbackScope>,
     pub(in crate::callback) call: &'a CallResources,
-    pub(in crate::callback) maximum_payload: usize,
+    pub(in crate::callback) maximum_buffered_body_bytes: usize,
     pub(in crate::callback) request_limits: &'a crate::callback::request_limits::RequestLimits,
 }
 
@@ -90,7 +90,7 @@ impl HttpCallbacks<'_> {
             client,
             network,
             call,
-            maximum_payload,
+            maximum_buffered_body_bytes,
             ..
         } = *self;
         if request.body.len() > request.maximum_body_bytes {
@@ -139,8 +139,12 @@ impl HttpCallbacks<'_> {
             );
             result.stream = Some(id);
         } else {
-            while let Some(chunk) = body.read(64 * 1024).await.map_err(http_error)? {
-                if payload.len() + chunk.len() > maximum_payload {
+            while let Some(chunk) = body
+                .read(wire::HTTP_CHUNK_BYTES)
+                .await
+                .map_err(http_error)?
+            {
+                if payload.len() + chunk.len() > maximum_buffered_body_bytes {
                     return Err(sent_fault(
                         ErrorCode::Capacity,
                         "HTTP body requires streaming",
@@ -185,7 +189,8 @@ impl HttpCallbacks<'_> {
                     return Err(invalid());
                 }
                 let request: wire::StreamRead = decode(params)?;
-                if request.maximum_bytes == 0 || request.maximum_bytes > 64 * 1024 {
+                let maximum = usize::try_from(request.maximum_bytes).map_err(|_| invalid())?;
+                if !(1..=wire::HTTP_CHUNK_BYTES).contains(&maximum) {
                     return Err(invalid());
                 }
                 let stream = call
@@ -204,7 +209,7 @@ impl HttpCallbacks<'_> {
                 let result = tokio::select! {
                     biased;
                     _ = closed.wait_for(|closed| *closed) => Err(denied()),
-                    result = body.as_mut().ok_or_else(denied)?.read_with_timeout(request.maximum_bytes as usize, timeout) => result.map_err(http_error),
+                    result = body.as_mut().ok_or_else(denied)?.read_with_timeout(maximum, timeout) => result.map_err(http_error),
                 };
                 let trailers = body
                     .as_mut()

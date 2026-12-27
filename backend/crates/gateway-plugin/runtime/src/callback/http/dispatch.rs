@@ -11,13 +11,9 @@ pub(in crate::callback) async fn call(
     method: &str,
     params: serde_json::Value,
     payload: Vec<u8>,
-    maximum_payload: usize,
 ) -> Result<RpcReply, PluginFault> {
     if method != wire::DISPATCH_METHOD {
-        return call
-            .http_resources
-            .call(method, params, payload, maximum_payload)
-            .await;
+        return call.http_resources.call(method, params, payload).await;
     }
     let request: wire::Request = serde_json::from_value(params).map_err(|_| invalid())?;
     let method = request.method.parse().map_err(|_| invalid())?;

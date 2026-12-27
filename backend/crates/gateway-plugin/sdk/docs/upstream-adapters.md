@@ -69,6 +69,7 @@ WebSocket 使用 `call.host.upstream_websocket(request).await?`，返回
 `UpstreamWebSocketUpgrade::Connected { http_version, headers, connection }` 或 `Rejected { status, http_version, headers, body, trailers }`。
 连接提供 `send(kind, body)`、`read()`、`close()`，支持完整文本与二进制消息，Ping/Pong 由宿主处理。
 读写可同时进行，等待上游输出时可以发送控制消息；有先后依赖的消息须顺序等待 `send`。
+上游单条消息读取上限为 8 MiB。超过上限时宿主关闭连接并返回 `capacity`。
 同一时刻只允许一个读取者；取消一次 `read()` 等待后，再次读取继续同一次接收，不跳过消息。
 `close` 会唤醒在途操作并释放连接，并发关闭等待同一次完成；读取超时或连接错误也会关闭连接。
 握手拒绝保留 HTTP 状态、正文和 trailers；连接复用返回该连接最初的握手版本和响应头。底层 `host.upstream.*` 是 SDK 使用的资源协议
@@ -95,7 +96,7 @@ WebSocket 握手只接受 `inference` 用途的路径。
 
 ### 失败与重试
 
-错误使用 `UpstreamFailure`。`status`、`code`、可选 `error_type` 和 `message` 保留实际上游错误字段，缺失类型保持空值。流内失败不能使用成功握手状态或从业务码推导状态。发送状态以宿主网络观测为准，插件不能将其降为未发送。
+错误使用 `UpstreamFailure`。`message` 与同一事件的其他字段共用 8 MiB 编码预算。`status`、`code`、可选 `error_type` 和 `message` 保留实际上游错误字段，缺失类型保持空值。流内失败不能使用成功握手状态或从业务码推导状态。发送状态以宿主网络观测为准，插件不能将其降为未发送。
 
 宿主只对一次受管 `inference` HTTP 调用明确返回的 429 提供有限重放证明：插件必须报告
 `rate_limited` 和 `status: 429`，且此前及失败事件中均无业务事实、wire 或续接材料。

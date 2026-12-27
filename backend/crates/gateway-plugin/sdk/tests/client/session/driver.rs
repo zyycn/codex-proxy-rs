@@ -388,7 +388,11 @@ async fn completed_call_does_not_discard_a_partially_read_next_frame() {
             host.writer.write_all(&encoded[..split]).await.unwrap();
             assert!(matches!(
                 receive(&mut host).await.message,
-                Message::Stream { id: 1, sequence: 0 }
+                Message::Stream {
+                    id: 1,
+                    sequence: 0,
+                    more: false
+                }
             ));
             assert!(matches!(
                 receive(&mut host).await.message,
@@ -544,7 +548,12 @@ async fn middleware_next_and_body_mapping_reuse_callback_and_credit_flow() {
     .unwrap();
     let mapped = receive(&mut host).await;
     let Frame {
-        message: Message::Stream { id: 1, sequence: 0 },
+        message:
+            Message::Stream {
+                id: 1,
+                sequence: 0,
+                more: false,
+            },
         payload,
     } = mapped
     else {
@@ -676,36 +685,25 @@ async fn untouched_middleware_response_transfers_opaque_body_without_reading_it(
 }
 
 #[tokio::test]
-async fn large_handler_results_succeed_and_oversized_faults_keep_the_session_available() {
+async fn large_results_and_faults_preserve_semantics_and_keep_the_session_available() {
     let (mut host, task) = start_session(TestHandler::default()).await;
     send_call(&mut host, 1, "large_result", json!({}), Vec::new()).await;
     assert!(matches!(
         receive(&mut host).await.message,
         Message::Result { id: 1, result }
-            if result == json!("x".repeat(MAXIMUM_STREAM_CHUNK_BYTES))
+            if result == json!("x".repeat(LARGE_JSON_BYTES))
     ));
 
-    send_call(&mut host, 3, "oversized_fault", json!({}), Vec::new()).await;
-    assert!(matches!(
+    send_call(&mut host, 3, "large_fault", json!({}), Vec::new()).await;
+    assert_eq!(
         receive(&mut host).await.message,
         Message::Error {
             id: 3,
-            error: PluginFault {
-                code: ErrorCode::Fault,
-                ref message,
-                ..
-            },
-        } if message == "plugin error metadata exceeds its limit"
-    ));
+            error: large_fault()
+        }
+    );
 
-    send_call(
-        &mut host,
-        5,
-        "dynamic_oversized_fault",
-        json!({}),
-        Vec::new(),
-    )
-    .await;
+    send_call(&mut host, 5, "dynamic_large_fault", json!({}), Vec::new()).await;
     send_control(
         &mut host,
         Message::Credit {
@@ -719,17 +717,13 @@ async fn large_handler_results_succeed_and_oversized_faults_keep_the_session_ava
         receive(&mut host).await.message,
         Message::Result { id: 5, .. }
     ));
-    assert!(matches!(
+    assert_eq!(
         receive(&mut host).await.message,
         Message::End {
             id: 5,
-            error: Some(PluginFault {
-                code: ErrorCode::Fault,
-                ref message,
-                ..
-            }),
-        } if message == "plugin stream error metadata exceeds its limit"
-    ));
+            error: Some(large_fault())
+        }
+    );
 
     send_call(&mut host, 7, "echo", json!("still-ready"), Vec::new()).await;
     assert!(matches!(

@@ -65,16 +65,17 @@ async fn real_plugin_consumes_unknown_control_and_sends_a_binary_reply() {
 #[tokio::test]
 async fn real_plugin_rewrites_payload_before_next() {
     let (_cache, runtime, generation, plan) = websocket_plugin("map").await;
+    let bytes = 1024 * 1024 + 1;
     let result = plan
         .handle_websocket(
             context(core::Direction::Outgoing, Arc::default()),
             core::Message {
                 kind: core::Kind::Text,
-                payload: Bytes::from_static(b"opaque output"),
+                payload: Bytes::from(vec![b'x'; bytes]),
             },
             compose(Vec::new(), |message: core::Message| {
                 Box::pin(async {
-                    assert_eq!(message.payload, "OPAQUE OUTPUT");
+                    assert!(message.payload.iter().all(|byte| *byte == b'X'));
                     Ok(Some(message))
                 })
             }),
@@ -82,7 +83,7 @@ async fn real_plugin_rewrites_payload_before_next() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(result.payload, "OPAQUE OUTPUT");
+    assert_eq!(result.payload.len(), bytes);
     drop(plan);
     drop(generation);
     runtime.shutdown().await;

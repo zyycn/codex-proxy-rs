@@ -69,10 +69,20 @@ impl PluginHandler for Reader {
 }
 async fn callback_id(host: &mut session::HostPeer, expected: &str) -> u64 {
     let frame = session::receive(host).await;
-    let Message::Callback { id, method, .. } = frame.message else {
+    let Message::Callback {
+        id, method, params, ..
+    } = frame.message
+    else {
         panic!("没有收到回调：{:?}", frame.message)
     };
     assert_eq!(method, expected);
+    match method.as_str() {
+        "host.backup.stream_read" | "host.http.body_read" => {
+            assert_eq!(params["maximum_bytes"], 256 * 1024);
+        }
+        "host.http.stream_read" => assert_eq!(params["maximum_bytes"], 64 * 1024),
+        _ => {}
+    }
     id
 }
 async fn reply(host: &mut session::HostPeer, id: u64, result: Value, bytes: &[u8]) {
@@ -111,6 +121,17 @@ async fn verify_cancelled_read(method: &str) {
         ),
     };
     let id = callback_id(&mut host, open).await;
+    // 响应流窗口小于任一字节读取预算，不能影响回调请求的分块大小
+    write_frame(
+        &mut host.writer,
+        &Frame::control(Message::Credit {
+            id: 1,
+            bytes: 1024,
+            frames: 2,
+        }),
+    )
+    .await
+    .unwrap();
     reply(&mut host, id, metadata, b"").await;
     let first = callback_id(&mut host, read).await;
     signals.cancel.notify_one();
@@ -341,7 +362,11 @@ async fn http_forwarding_retains_a_pending_read_under_output_backpressure() {
     let frame = session::receive(&mut host).await;
     assert!(matches!(
         frame.message,
-        Message::Stream { id: 1, sequence: 0 }
+        Message::Stream {
+            id: 1,
+            sequence: 0,
+            more: false
+        }
     ));
     assert_eq!(frame.payload, b"\0first");
     let id = callback_id(
@@ -358,7 +383,7 @@ async fn http_forwarding_retains_a_pending_read_under_output_backpressure() {
 }
 
 #[tokio::test]
-async fn pending_http_read_is_split_when_credit_arrives_after_the_callback() {
+async fn pending_http_read_remains_one_event_when_credit_arrives_after_the_callback() {
     let (mut host, task, signals) = start_middleware(Action::HttpForward).await;
     let id = callback_id(
         &mut host,
@@ -384,14 +409,16 @@ async fn pending_http_read_is_split_when_credit_arrives_after_the_callback() {
         session::receive(&mut host).await.message,
         Message::Result { id: 1, .. }
     ));
-    let mut body = Vec::new();
+    let mut encoded = Vec::new();
+    let mut complete = false;
     loop {
         let frame = session::receive(&mut host).await;
         match frame.message {
-            Message::Stream { id: 1, .. } => {
+            Message::Stream { id: 1, more, .. } => {
+                assert!(!complete);
                 assert!(frame.payload.len() <= 1024);
-                assert_eq!(frame.payload[0], 0);
-                body.extend_from_slice(&frame.payload[1..]);
+                encoded.extend_from_slice(&frame.payload);
+                complete = !more;
                 write_frame(
                     &mut host.writer,
                     &Frame::control(Message::Credit {
@@ -408,14 +435,16 @@ async fn pending_http_read_is_split_when_credit_arrives_after_the_callback() {
                     method,
                     gateway_plugin_sdk::call::middleware::http::BODY_READ_METHOD
                 );
-                assert_eq!(body, expected);
+                assert!(complete);
                 reply(&mut host, id, json!({"eof":true}), b"").await;
             }
             Message::End { id: 1, error: None } => break,
             message => panic!("unexpected stream message: {message:?}"),
         }
     }
-    assert_eq!(body, expected);
+    assert!(complete);
+    assert_eq!(encoded.first(), Some(&0));
+    assert_eq!(&encoded[1..], expected);
     session::shutdown(&mut host, task).await;
 }
 

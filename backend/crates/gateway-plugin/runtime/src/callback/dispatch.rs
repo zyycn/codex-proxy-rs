@@ -67,7 +67,7 @@ impl CallbackHandler for PluginCallbacks {
             .cloned();
         let http = self.http.clone();
         let network = self.network.clone();
-        let maximum_payload = self.maximum_payload;
+        let maximum_buffered_body_bytes = self.maximum_buffered_body_bytes;
         let log = self.log.clone();
         let private_state = self.private_state.clone();
         let accounts = self.accounts.clone();
@@ -139,13 +139,11 @@ impl CallbackHandler for PluginCallbacks {
                 return tokio::select! {
                     biased;
                     () = call.cancellation.cancelled() => Err(PluginFault::new(ErrorCode::Cancelled, "HTTP callback cancelled")),
-                    result = http::call(&services, &context, &call, &method, params, payload, maximum_payload) => result,
+                    result = http::call(&services, &context, &call, &method, params, payload) => result,
                 };
             }
             if let Some(middleware) = middleware {
-                return middleware
-                    .invoke(method, params, payload, maximum_payload)
-                    .await;
+                return middleware.invoke(method, params, payload).await;
             }
             if method == gateway_plugin_sdk::call::services::CALL_METHOD {
                 return services
@@ -232,7 +230,6 @@ impl CallbackHandler for PluginCallbacks {
                     &method,
                     params,
                     &payload,
-                    maximum_payload,
                 )
                 .await;
             }
@@ -249,7 +246,7 @@ impl CallbackHandler for PluginCallbacks {
                 network: &network,
                 scope,
                 call: &call,
-                maximum_payload,
+                maximum_buffered_body_bytes,
                 request_limits: &request_limits,
             };
             if method == host::PROXIES_LIST {

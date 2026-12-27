@@ -8,11 +8,7 @@ use gateway_plugin_sdk::{
 };
 
 use super::invalid;
-
-const MAX_HEADERS: usize = 128;
-const MAX_HEADER_NAME_BYTES: usize = 128;
-const MAX_HEADER_VALUE_BYTES: usize = 16 * 1024;
-const MAX_HEADER_TOTAL_BYTES: usize = 64 * 1024;
+use crate::model_headers::{HeaderBudget, MAX_HEADERS, check_header_size};
 
 pub(super) fn apply_header_mutations(
     headers: &mut Vec<MiddlewareHeader>,
@@ -25,17 +21,17 @@ pub(super) fn apply_header_mutations(
     validate_headers(headers)?;
     for mutation in mutations {
         let (name, value) = match mutation {
-            MiddlewareHeaderMutation::Remove { name } => (validated_header_name(name)?, None),
-            MiddlewareHeaderMutation::Append { name, value } => {
-                if value.len() > MAX_HEADER_VALUE_BYTES {
-                    return Err(invalid());
-                }
-                (validated_header_name(name)?, Some(value.clone()))
-            }
+            MiddlewareHeaderMutation::Remove { name } => (name, None),
+            MiddlewareHeaderMutation::Append { name, value } => (name, Some(value)),
         };
+        check_header_size(name, value.map_or(0, Vec::len)).map_err(|()| invalid())?;
+        validate_header_name(name)?;
         match value {
             None => headers.retain(|header| !header.name().eq_ignore_ascii_case(name)),
-            Some(value) => headers.push(MiddlewareHeader::new(name.to_owned(), Bytes::from(value))),
+            Some(value) => headers.push(MiddlewareHeader::new(
+                name.clone(),
+                Bytes::copy_from_slice(value),
+            )),
         }
     }
     validate_headers(headers)
@@ -43,25 +39,17 @@ pub(super) fn apply_header_mutations(
 
 /// 保留完整 header 集合，只检查传输格式与资源大小
 pub(super) fn validate_headers(headers: &[MiddlewareHeader]) -> Result<(), PluginFault> {
-    if headers.len() > MAX_HEADERS {
-        return Err(invalid());
-    }
-    let mut total = 0_usize;
+    let mut budget = HeaderBudget::new(headers.len()).map_err(|()| invalid())?;
     for header in headers {
-        let name = validated_header_name(header.name())?;
-        if header.value().len() > MAX_HEADER_VALUE_BYTES
-            || header
-                .value()
-                .iter()
-                .any(|byte| *byte != b'\t' && (*byte < b' ' || *byte == 0x7f))
+        budget
+            .consume(header.name(), header.value().len())
+            .map_err(|()| invalid())?;
+        validate_header_name(header.name())?;
+        if header
+            .value()
+            .iter()
+            .any(|byte| *byte != b'\t' && (*byte < b' ' || *byte == 0x7f))
         {
-            return Err(invalid());
-        }
-        total = total
-            .checked_add(name.len())
-            .and_then(|value| value.checked_add(header.value().len()))
-            .ok_or_else(invalid)?;
-        if total > MAX_HEADER_TOTAL_BYTES {
             return Err(invalid());
         }
     }
@@ -79,14 +67,13 @@ pub(super) fn wire_headers(headers: &[MiddlewareHeader]) -> Result<Vec<WireHeade
         .collect())
 }
 
-fn validated_header_name(name: &str) -> Result<&str, PluginFault> {
+fn validate_header_name(name: &str) -> Result<(), PluginFault> {
     if name.is_empty()
-        || name.len() > MAX_HEADER_NAME_BYTES
         || !name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
     {
         return Err(invalid());
     }
-    Ok(name)
+    Ok(())
 }

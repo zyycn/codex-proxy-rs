@@ -8,8 +8,10 @@ use gateway_plugin_sdk::{CallBudgetError, CallContext, PluginFault, Stage, clien
 
 #[derive(Debug, Clone, Copy)]
 pub struct RpcLimits {
-    /// 受管回调与观察队列的缓冲预算，不是请求正文或 IPC 消息总量上限
+    /// 非流式响应的收集预算，不限制请求正文和流式事件总量
     pub maximum_buffered_body_bytes: usize,
+    /// 每代 WebSocket 观察队列可持有的原始消息字节数
+    pub maximum_observer_queue_bytes: usize,
     /// 包含初次排队、下游等待、取消确认和未消费流的总在途上限
     pub maximum_calls: usize,
     pub maximum_executing_calls: usize,
@@ -25,6 +27,7 @@ impl Default for RpcLimits {
     fn default() -> Self {
         Self {
             maximum_buffered_body_bytes: 1024 * 1024,
+            maximum_observer_queue_bytes: 1024 * 1024,
             maximum_calls: 256,
             maximum_executing_calls: 64,
             maximum_queued_calls: 64,

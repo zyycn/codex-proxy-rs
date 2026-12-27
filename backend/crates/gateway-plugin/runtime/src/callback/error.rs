@@ -8,7 +8,9 @@ use gateway_core::{
     },
     upstream::UpstreamSendState,
 };
-use gateway_plugin_sdk::{ErrorCode, PluginFault, SendState};
+use gateway_plugin_sdk::{
+    ErrorCode, FaultResponse, PluginFault, SendState, call::middleware::MiddlewareHeader,
+};
 use serde_json::json;
 
 pub(super) fn gateway(error: GatewayError) -> PluginFault {
@@ -57,17 +59,27 @@ fn provider(error: &ProviderError) -> PluginFault {
         UpstreamSendState::Ambiguous => SendState::Ambiguous,
     };
     fault.http_status = error.upstream_status();
+    fault.response = error.client_visible_upstream_response().map(|value| {
+        Box::new(FaultResponse {
+            status: value.status(),
+            content_type: value.content_type().map(<[u8]>::to_vec),
+            headers: value
+                .headers()
+                .iter()
+                .map(|header| MiddlewareHeader {
+                    name: header.name().to_owned(),
+                    value: header.value().to_vec(),
+                })
+                .collect(),
+            body: value.body().to_vec(),
+        })
+    });
     fault.details.get_or_insert_with(|| json!({}))["provider"] = json!({
         "kind": error.kind().as_str(),
         "code": error.upstream_code().map(|value| value.as_str()),
         "request_id": error.upstream_request_id().map(|value| value.as_str()),
         "retry_after_ms": error.retry_after().map(|value| value.as_millis()),
         "raw_upstream_error": error.raw_upstream_error().map(|value| value.as_str()),
-        "response": error.client_visible_upstream_response().map(|value| json!({
-            "status": value.status(), "content_type": value.content_type(),
-            "headers": value.headers().iter().map(|header| json!({"name":header.name(), "value":header.value().as_ref()})).collect::<Vec<_>>(),
-            "body": value.body().as_ref(),
-        })),
         "connection": error.connection_observation().map(|value| json!({
             "connection_id": value.connection_id(), "exit_reason": value.exit_reason(),
             "age_ms": value.age_ms(), "idle_ms": value.idle_ms(),

@@ -37,7 +37,11 @@ pub struct PluginFault {
     pub http_status: Option<u16>,
     /// 原始边界错误详情；按合同完整传递，不作为诊断日志输出
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_details")]
     pub details: Option<serde_json::Value>,
+    /// 上游原始响应独立于结构化错误详情，RPC 直接传输字节
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<Box<FaultResponse>>,
 }
 
 impl std::fmt::Debug for PluginFault {
@@ -60,6 +64,31 @@ impl PluginFault {
             send_state: SendState::NotSent,
             http_status: None,
             details: None,
+            response: None,
         }
     }
+}
+
+/// 对插件可见的上游响应，保留可重复的原始头和非 UTF-8 字节
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FaultResponse {
+    pub status: u16,
+    #[serde(
+        default,
+        serialize_with = "crate::http::bytes::serialize_optional",
+        deserialize_with = "crate::http::bytes::deserialize_optional"
+    )]
+    pub content_type: Option<Vec<u8>>,
+    #[serde(with = "crate::http::headers")]
+    pub headers: Vec<crate::http::MiddlewareHeader>,
+    #[serde(with = "crate::http::bytes")]
+    pub body: Vec<u8>,
+}
+
+// 区分未提供详情和显式的 JSON null
+pub(crate) fn deserialize_details<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }

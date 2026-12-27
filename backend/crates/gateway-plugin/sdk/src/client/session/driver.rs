@@ -24,7 +24,7 @@ use super::{
     output::{Output, writer_loop},
     registry::CallbackRegistry,
     scheduling::CallSchedule,
-    stream::validate_stream_chunk,
+    stream::{fragments, validate_stream_event},
 };
 
 /// 已读取并校验 Hello、尚未向宿主发送 Ready 的插件会话
@@ -354,8 +354,6 @@ impl SessionDriver {
             cancellation: cancellation_signal.clone(),
             callbacks: Arc::clone(&self.callbacks),
             output: self.output.clone(),
-            maximum_stream_chunk_bytes: self.config.maximum_stream_chunk_bytes,
-            credits: credits.clone(),
             schedule: schedule.clone(),
         };
         let call = PluginCall {
@@ -472,7 +470,7 @@ async fn run_call(
         Err(error) => {
             let _ = send_initial(
                 &output,
-                bounded_fault_frame(id, error)?,
+                EncodedFrame::new(fault_frame(id, error))?,
                 &context,
                 &lifecycle,
                 &deadline,
@@ -511,7 +509,10 @@ async fn run_call(
         .await?;
         return Ok(());
     };
-    let window_bytes = match credits.initial_window(&deadline, &cancellation).await {
+    let fragment_limit = match credits
+        .fragment_limit(maximum_stream_chunk_bytes, &deadline, &cancellation)
+        .await
+    {
         Ok(window) => window,
         Err(SessionError::Timeout) => {
             lifecycle.cancel(context.clone());
@@ -524,9 +525,7 @@ async fn run_call(
         Err(SessionError::Cancelled) => return Ok(()),
         Err(error) => return Err(error),
     };
-    if let Err(fault) =
-        stream.validate_buffered(maximum_chunks, maximum_stream_chunk_bytes, window_bytes)
-    {
+    if let Err(fault) = stream.validate_buffered(maximum_chunks) {
         output.send_control(fault_frame(id, fault))?;
         return Ok(());
     }
@@ -567,53 +566,34 @@ async fn run_call(
         let payload = match item {
             Ok(payload) => payload,
             Err(fault) => {
-                output.send_encoded_control(bounded_end_frame(id, fault)?)?;
+                output.send_encoded_control(EncodedFrame::new(end_frame(id, Some(fault)))?)?;
                 return Ok(());
             }
         };
-        if let Err(fault) =
-            validate_stream_chunk(&payload, maximum_stream_chunk_bytes, window_bytes)
-        {
+        if let Err(fault) = validate_stream_event(&payload) {
             output.send_control(end_frame(id, Some(fault)))?;
             return Ok(());
         }
-        match credits
-            .take(payload.len() as u64, &deadline, &cancellation)
-            .await
-        {
-            Ok(()) => {}
-            Err(SessionError::Timeout) => {
-                lifecycle.cancel(context.clone());
-                output.send_control(end_frame(
-                    id,
-                    Some(PluginFault::new(
-                        ErrorCode::Timeout,
-                        "stream credit timed out",
-                    )),
-                ))?;
+        for (payload, more) in fragments(payload, fragment_limit) {
+            let frame = Frame {
+                message: Message::Stream { id, sequence, more },
+                payload,
+            };
+            if !send_stream_data(
+                &output,
+                frame,
+                &credits,
+                &context,
+                &lifecycle,
+                &deadline,
+                &cancellation,
+            )
+            .await?
+            {
                 return Ok(());
             }
-            Err(SessionError::Cancelled) => return Ok(()),
-            Err(error) => return Err(error),
+            sequence = sequence.checked_add(1).ok_or(SessionError::Protocol)?;
         }
-        let frame = Frame {
-            message: Message::Stream { id, sequence },
-            payload,
-        };
-        if !send_stream_data(
-            &output,
-            frame,
-            id,
-            &context,
-            &lifecycle,
-            &deadline,
-            &cancellation,
-        )
-        .await?
-        {
-            return Ok(());
-        }
-        sequence = sequence.checked_add(1).ok_or(SessionError::Protocol)?;
     }
 }
 
@@ -643,22 +623,28 @@ async fn send_initial(
 async fn send_stream_data(
     output: &Output,
     frame: Frame,
-    id: u64,
+    credits: &CreditWindow,
     context: &CallContext,
     lifecycle: &LifecycleHooks,
     deadline: &CallDeadline,
     cancellation: &CallCancellation,
 ) -> Result<bool, SessionError> {
-    match output
-        .send_data_until(EncodedFrame::new(frame)?, deadline, cancellation)
-        .await
-    {
+    let result = async {
+        credits
+            .take(frame.payload.len() as u64, deadline, cancellation)
+            .await?;
+        output
+            .send_data_until(EncodedFrame::new(frame)?, deadline, cancellation)
+            .await
+    }
+    .await;
+    match result {
         Ok(()) => Ok(true),
         Err(SessionError::Cancelled) => Ok(false),
         Err(SessionError::Timeout) => {
             lifecycle.cancel(context.clone());
             output.send_control(end_frame(
-                id,
+                context.call_id,
                 Some(PluginFault::new(
                     ErrorCode::Timeout,
                     "plugin stream timed out",
@@ -676,29 +662,4 @@ fn fault_frame(id: u64, error: PluginFault) -> Frame {
 
 fn end_frame(id: u64, error: Option<PluginFault>) -> Frame {
     Frame::control(Message::End { id, error })
-}
-
-fn bounded_fault_frame(id: u64, error: PluginFault) -> Result<EncodedFrame, SessionError> {
-    EncodedFrame::new(fault_frame(id, error))
-        .or_else(|_| {
-            EncodedFrame::new(fault_frame(
-                id,
-                PluginFault::new(ErrorCode::Fault, "plugin error metadata exceeds its limit"),
-            ))
-        })
-        .map_err(SessionError::from)
-}
-
-fn bounded_end_frame(id: u64, error: PluginFault) -> Result<EncodedFrame, SessionError> {
-    EncodedFrame::new(end_frame(id, Some(error)))
-        .or_else(|_| {
-            EncodedFrame::new(end_frame(
-                id,
-                Some(PluginFault::new(
-                    ErrorCode::Fault,
-                    "plugin stream error metadata exceeds its limit",
-                )),
-            ))
-        })
-        .map_err(SessionError::from)
 }

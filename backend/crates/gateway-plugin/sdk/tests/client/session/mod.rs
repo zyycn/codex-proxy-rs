@@ -38,6 +38,16 @@ use tokio::{
     task::JoinHandle,
 };
 
+const LARGE_JSON_BYTES: usize = 1024 * 1024;
+
+fn large_fault() -> PluginFault {
+    let mut fault = PluginFault::new(ErrorCode::Upstream, "x".repeat(LARGE_JSON_BYTES));
+    fault.send_state = gateway_plugin_sdk::SendState::Sent;
+    fault.http_status = Some(502);
+    fault.details = Some(json!({"upstream": "y".repeat(300 * 1024)}));
+    fault
+}
+
 const MAXIMUM_STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Default)]
@@ -190,10 +200,19 @@ impl PluginHandler for TestHandler {
                     Vec::new(),
                     ResponseStream::from_chunks(vec![b"x".to_vec(); 16]),
                 )),
+                "payload_stream" => Ok(CallReply::stream(
+                    json!({"stream": true}),
+                    Vec::new(),
+                    ResponseStream::from_chunks(vec![call.payload]),
+                )),
                 "oversized_stream" => Ok(CallReply::stream(
                     json!({"stream": true}),
                     Vec::new(),
-                    ResponseStream::from_chunks(vec![b"abcde".to_vec()]),
+                    ResponseStream::from_chunks(vec![vec![
+                        0;
+                        gateway_plugin_sdk::MAX_STREAM_EVENT_BYTES
+                            + 1
+                    ]]),
                 )),
                 "too_many_chunks" => Ok(CallReply::stream(
                     json!({"stream": true}),
@@ -203,7 +222,9 @@ impl PluginHandler for TestHandler {
                 "dynamic_oversized_stream" => {
                     let (sender, stream) = ResponseStream::channel(NonZeroUsize::new(1).unwrap());
                     tokio::spawn(async move {
-                        let _ = sender.send(b"abcde".to_vec()).await;
+                        let _ = sender
+                            .send(vec![0; gateway_plugin_sdk::MAX_STREAM_EVENT_BYTES + 1])
+                            .await;
                     });
                     Ok(CallReply::stream(
                         json!({"stream": true}),
@@ -211,23 +232,15 @@ impl PluginHandler for TestHandler {
                         stream,
                     ))
                 }
-                "oversized_fault" => Err(PluginFault::new(
-                    ErrorCode::Upstream,
-                    "x".repeat(MAXIMUM_STREAM_CHUNK_BYTES),
-                )),
+                "large_fault" => Err(large_fault()),
                 "large_result" => Ok(CallReply::unary(
-                    Value::String("x".repeat(MAXIMUM_STREAM_CHUNK_BYTES)),
+                    Value::String("x".repeat(LARGE_JSON_BYTES)),
                     Vec::new(),
                 )),
-                "dynamic_oversized_fault" => {
+                "dynamic_large_fault" => {
                     let (sender, stream) = ResponseStream::channel(NonZeroUsize::new(1).unwrap());
                     tokio::spawn(async move {
-                        let _ = sender
-                            .fail(PluginFault::new(
-                                ErrorCode::Upstream,
-                                "x".repeat(MAXIMUM_STREAM_CHUNK_BYTES),
-                            ))
-                            .await;
+                        let _ = sender.fail(large_fault()).await;
                     });
                     Ok(CallReply::stream(
                         json!({"stream": true}),

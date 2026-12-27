@@ -1,6 +1,6 @@
 //! 插件 HTTP 中间件的类型化请求、响应、正文流与后续调用接口
 
-use std::{collections::VecDeque, future::Future, pin::Pin};
+use std::{future::Future, pin::Pin};
 
 use super::super::session::{
     CallCancellation, CallReply, HostClient, PluginCall, PullResponseFuture, PullResponseStream,
@@ -52,7 +52,6 @@ enum Source {
         handle: String,
         host: HostClient,
         read: PendingRead<Result<HostReply, SessionError>>,
-        pending: VecDeque<u8>,
     },
     Stream(ResponseStream),
     Producing {
@@ -72,7 +71,7 @@ impl HttpBody {
     }
 
     pub async fn read(&mut self) -> Result<Option<HttpFrame>, PluginFault> {
-        match &mut self.0 {
+        let (handle, host, read) = match &mut self.0 {
             Source::Empty => return Ok(None),
             Source::Bytes(bytes) => {
                 let bytes = std::mem::take(bytes);
@@ -105,39 +104,19 @@ impl HttpBody {
                     produced = active => { produced?; producer.take(); read.await }
                 };
             }
-            Source::Host { .. } => {}
-        }
-        let Source::Host {
-            handle,
-            host,
-            read,
-            pending,
-        } = &mut self.0
-        else {
-            return Err(invalid_input());
+            Source::Host { handle, host, read } => (handle, host, read),
         };
-        if !pending.is_empty() {
-            let count = pending
-                .len()
-                .min(host.maximum_stream_chunk_bytes().saturating_sub(1));
-            if count == 0 {
-                return Err(invalid_input());
-            }
-            return Ok(Some(HttpFrame::Data(pending.drain(..count).collect())));
-        }
         let reply = read
             .run(|| {
                 let host = host.clone();
                 let handle = handle.clone();
                 async move {
-                    let maximum_bytes =
-                        u32::try_from(host.maximum_stream_chunk_bytes().saturating_sub(1))
-                            .map_err(|_| SessionError::Protocol)?;
                     host.call(
                         wire::BODY_READ_METHOD,
                         serde_json::to_value(MiddlewareBodyRead {
                             handle,
-                            maximum_bytes,
+                            maximum_bytes: u32::try_from(wire::BODY_CHUNK_BYTES)
+                                .map_err(|_| SessionError::Protocol)?,
                         })
                         .map_err(|_| SessionError::Protocol)?,
                         Vec::new(),
@@ -158,20 +137,10 @@ impl HttpBody {
         }
         match read.trailers {
             Some(headers) if reply.payload.is_empty() => Ok(Some(HttpFrame::Trailers(headers))),
-            Some(_) => Err(invalid_input()),
-            None => {
-                // 读取可能早于初始 Credit 发出；返回路径仍须遵守实际窗口，并为帧标记留一字节
-                let maximum = host.maximum_stream_chunk_bytes().saturating_sub(1);
-                if maximum == 0 {
-                    return Err(invalid_input());
-                }
-                if reply.payload.len() <= maximum {
-                    Ok(Some(HttpFrame::Data(reply.payload)))
-                } else {
-                    *pending = reply.payload.into();
-                    Ok(Some(HttpFrame::Data(pending.drain(..maximum).collect())))
-                }
+            None if reply.payload.len() <= wire::BODY_CHUNK_BYTES => {
+                Ok(Some(HttpFrame::Data(reply.payload)))
             }
+            _ => Err(invalid_input()),
         }
     }
 
@@ -217,7 +186,6 @@ impl HttpBody {
                 handle,
                 host,
                 read: PendingRead::default(),
-                pending: VecDeque::new(),
             })),
             _ => Err(invalid_input()),
         }
@@ -228,35 +196,13 @@ impl HttpBody {
             Source::Empty => (wire::Body::Empty, Vec::new(), None),
             Source::Bytes(bytes) => (wire::Body::Bytes, bytes, None),
             Source::Host {
-                handle,
-                host,
-                read,
-                pending,
-            } => {
-                if read.is_pending() || !pending.is_empty() {
-                    (
-                        wire::Body::Stream,
-                        Vec::new(),
-                        Some(ResponseStream::pull(Box::new(ForwardBody(Self(
-                            Source::Host {
-                                handle,
-                                host,
-                                read,
-                                pending,
-                            },
-                        ))))),
-                    )
-                } else {
-                    (wire::Body::Handle { handle }, Vec::new(), None)
-                }
-            }
+                handle, ref read, ..
+            } if !read.is_pending() => (wire::Body::Handle { handle }, Vec::new(), None),
             Source::Stream(stream) => (wire::Body::Stream, Vec::new(), Some(stream)),
-            Source::Producing { body, producer } => (
+            source @ (Source::Host { .. } | Source::Producing { .. }) => (
                 wire::Body::Stream,
                 Vec::new(),
-                Some(ResponseStream::pull(Box::new(ForwardBody(HttpBody(
-                    Source::Producing { body, producer },
-                ))))),
+                Some(ResponseStream::pull(Box::new(ForwardBody(Self(source))))),
             ),
         }
     }
