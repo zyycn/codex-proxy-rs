@@ -3,6 +3,7 @@
 use super::{AccountModelAccess, FastMode, GroupFeature, GroupPermissions, ProviderAccountId};
 use crate::identity::ProviderKind;
 use crate::validation::{IdentifierError, RoutingError};
+use indexmap::IndexMap;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -105,7 +106,8 @@ impl RuntimeAccount {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeAccountDirectory {
     pub schedules: super::duty::AccountSchedules,
-    accounts: BTreeMap<ProviderAccountId, RuntimeAccount>,
+    // 从有序输入一次性构造，冻结后保留原遍历顺序并支持按 ID 常数期望时间查找
+    accounts: IndexMap<ProviderAccountId, RuntimeAccount>,
     providers_with_accounts: BTreeSet<ProviderKind>,
     providers_by_group: BTreeMap<AccountGroupId, BTreeSet<ProviderKind>>,
     group_model_access: BTreeMap<AccountGroupId, AccountModelAccess>,
@@ -129,7 +131,7 @@ impl RuntimeAccountDirectory {
         }
         Self {
             schedules: Default::default(),
-            accounts,
+            accounts: accounts.into_iter().collect(),
             providers_with_accounts,
             providers_by_group,
             group_model_access: BTreeMap::new(),
@@ -334,9 +336,24 @@ pub struct FrozenAccountScope {
 }
 
 impl FrozenAccountScope {
+    /// 仅用于判断是否值得缩小重查范围，不代替分组、模型与排除条件的实际授权
+    #[must_use]
+    pub fn account_count_upper_bound(&self) -> usize {
+        let count = self.directory.accounts.len();
+        self.allowed_account_ids
+            .as_ref()
+            .map_or(count, |ids| count.min(ids.len()))
+    }
+
     /// 枚举冻结权限实际允许的账号，保留所有分组和请求局部约束
     pub fn allowed_account_ids(&self) -> impl Iterator<Item = &ProviderAccountId> {
-        self.directory.accounts.keys().filter(|id| self.allows(id))
+        let restricted = self.allowed_account_ids.as_deref();
+        let all = restricted.is_none().then(|| self.directory.accounts.keys());
+        restricted
+            .into_iter()
+            .flatten()
+            .chain(all.into_iter().flatten())
+            .filter(|id| self.allows(id))
     }
 
     /// 共享 Key 删除最后一个分组后保持空池，不得回退到全池

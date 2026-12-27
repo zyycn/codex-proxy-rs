@@ -300,6 +300,26 @@ async fn catalog_query_checks_refresh_expiry_and_keeps_sources_across_batches() 
 }
 
 #[tokio::test]
+async fn catalog_query_does_not_publish_a_partial_batch_after_a_revision_conflict() {
+    let (store, repository) =
+        repository_with_accounts(&[("catalog-a", "subject-a"), ("catalog-b", "subject-b")]).await;
+    *store.stale_credential.lock().unwrap() = Some(account_id("catalog-b"));
+    let transport = QueueCatalogTransport::from_bodies([CLI_PROXY_FIXTURE.to_vec()]);
+    let service = crate::support::grok_catalog_service(
+        repository,
+        transport.clone(),
+        MemoryGrokCatalogCache::shared(),
+    );
+
+    assert!(matches!(
+        service.query_models().await,
+        Err(GrokCredentialCatalogError::Store)
+    ));
+    assert_eq!(transport.calls(), 0);
+    assert_eq!(service.catalog_generation().get(), 0);
+}
+
+#[tokio::test]
 async fn single_account_catalog_refresh_and_read_use_provider_cache_boundary() {
     let (store, repository) =
         repository_with_accounts(&[("account-models", "subject-models")]).await;

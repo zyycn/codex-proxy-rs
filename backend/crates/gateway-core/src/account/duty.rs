@@ -145,6 +145,10 @@ pub struct AccountSchedules {
 }
 
 impl AccountSchedules {
+    pub(super) fn is_active(&self) -> bool {
+        self.policy.enabled && (!self.accounts.is_empty() || !self.groups.is_empty())
+    }
+
     /// 没有任何班表的账号沿用默认调度；个人和所在组有任一有效时段即可在班
     pub fn duty(
         &self,
@@ -153,7 +157,7 @@ impl AccountSchedules {
         now: SystemTime,
         shift_usage: Option<ShiftUsage>,
     ) -> Option<ScheduleDuty> {
-        if !self.policy.enabled || (self.accounts.is_empty() && self.groups.is_empty()) {
+        if !self.is_active() {
             return None;
         }
         let mut sources = self

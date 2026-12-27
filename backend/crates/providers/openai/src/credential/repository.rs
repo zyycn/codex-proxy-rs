@@ -222,11 +222,19 @@ impl CodexCredentialRepository {
             .store
             .load_credential(account.id(), account.revision())
             .await?;
+        let runtime = self.decode_selected_credential(account, &loaded)?;
+        Ok((loaded.account, runtime))
+    }
+
+    pub(super) fn decode_selected_credential(
+        &self,
+        account: &ProviderAccount,
+        loaded: &LoadedCredential,
+    ) -> Result<CodexRuntimeCredential, CredentialRepositoryError> {
         if !only_quota_observation_advanced(account, &loaded.account) {
             return Err(CredentialRepositoryError::RevisionConflict(None));
         }
-        let runtime = self.decode_runtime_credential(&loaded)?;
-        Ok((loaded.account, runtime))
+        self.decode_runtime_credential(loaded)
     }
 
     pub async fn load_complete_data(

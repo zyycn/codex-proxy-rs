@@ -74,6 +74,23 @@ pub struct QuotaWarmupStateUpdate<'a> {
     pub data: serde_json::Map<String, serde_json::Value>,
 }
 
+/// 按输入顺序成功读出的凭据，以及紧接其后的首个单项错误
+#[derive(Debug)]
+pub struct CredentialBatch {
+    pub loaded: Vec<LoadedCredential>,
+    pub first_error: Option<StoreError>,
+}
+
+impl CredentialBatch {
+    /// 要求整批成功的调用方在解码前检查读取结果
+    pub fn into_complete(self) -> Result<Vec<LoadedCredential>, StoreError> {
+        match self.first_error {
+            Some(error) => Err(error),
+            None => Ok(self.loaded),
+        }
+    }
+}
+
 /// `provider_accounts` 的数据库中立端口
 #[async_trait]
 pub trait ProviderAccountStore: Send + Sync {
@@ -167,21 +184,30 @@ pub trait ProviderAccountStore: Send + Sync {
     ) -> Result<LoadedCredential, StoreError>;
 
     /// 按输入顺序读取同一 Provider 已选定的凭据，重复项也独立校验版本
-    /// 缺失、归属不符或版本冲突均使整次读取失败
+    /// 遇到缺行、归属不符或版本冲突等单项错误即停止，保留此前的快照供调用方按序复核
+    /// 无法定位到具体输入的整批故障直接返回 Err
     async fn load_credentials(
         &self,
         provider: &ProviderKind,
         accounts: &[(&ProviderAccountId, CredentialRevision)],
-    ) -> Result<Vec<LoadedCredential>, StoreError> {
-        let mut credentials = Vec::with_capacity(accounts.len());
+    ) -> Result<CredentialBatch, StoreError> {
+        let mut batch = CredentialBatch {
+            loaded: Vec::with_capacity(accounts.len()),
+            first_error: None,
+        };
         for &(id, revision) in accounts {
-            let loaded = self.load_credential(id, revision).await?;
-            if loaded.account.provider() != provider || loaded.account.id() != id {
-                return Err(StoreError::new(crate::error::StoreErrorKind::InvalidData));
-            }
-            credentials.push(loaded);
+            let error = match self.load_credential(id, revision).await {
+                Ok(row) if row.account.provider() == provider && row.account.id() == id => {
+                    batch.loaded.push(row);
+                    continue;
+                }
+                Ok(_) => StoreError::new(crate::error::StoreErrorKind::InvalidData),
+                Err(error) => error,
+            };
+            batch.first_error = Some(error);
+            break;
         }
-        Ok(credentials)
+        Ok(batch)
     }
 
     /// 读取账号当前 credential 及其 revision，不做任何版本比对

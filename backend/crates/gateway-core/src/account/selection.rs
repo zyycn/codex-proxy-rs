@@ -813,6 +813,9 @@ impl AccountSelectionContext {
         let directory = self.account_scope.as_ref()?.directory();
         let id = candidate.account.id();
         let schedules = &directory.schedules;
+        if !schedules.is_active() {
+            return None;
+        }
         schedules
             .duty(
                 id,
@@ -842,6 +845,13 @@ impl AccountSelectionContext {
         let Some(id) = &self.bound_session_account else {
             return;
         };
+        if self
+            .account_scope
+            .as_ref()
+            .is_none_or(|scope| !scope.directory().schedules.is_active())
+        {
+            return;
+        }
         if let Some(candidate) = candidates.iter().find(|c| c.account.id() == id)
             && self.off_shift_policy(candidate) == Some(super::duty::OffShiftSession::Keep)
         {
@@ -1037,32 +1047,31 @@ impl AccountSelector {
         candidates: &'a [AccountCandidate],
         context: &AccountSelectionContext,
     ) -> Option<AccountSelection<'a>> {
-        let mut eligible = candidates
-            .iter()
-            .filter(|candidate| self.scheduling_blocker(candidate, context).is_none())
-            .collect::<Vec<_>>();
-        if eligible.is_empty() {
-            return None;
-        }
-        let highest_weight = eligible
-            .iter()
-            .map(|candidate| candidate.account.weight())
-            .max()?;
         let (mut preferred, preferred_candidate) = self.preferred_decision(candidates, context);
         if let Some(candidate) = preferred_candidate {
-            if !context.preferred_account_overrides_weight
-                && candidate.account.weight() < highest_weight
+            // 强绑定命中即可选定，软亲和只需排除仍可调度的更高权重账号
+            if context.preferred_account_overrides_weight
+                || !candidates.iter().any(|other| {
+                    other.account.weight() > candidate.account.weight()
+                        && self.scheduling_blocker(other, context).is_none()
+                })
             {
-                preferred =
-                    PreferredAccountSelection::Blocked(AccountSchedulingBlocker::LowerWeight);
-            } else {
                 return Some(AccountSelection {
                     candidate,
                     preferred: PreferredAccountSelection::Hit,
                     policy_choice: false,
                 });
             }
+            preferred = PreferredAccountSelection::Blocked(AccountSchedulingBlocker::LowerWeight);
         }
+        let mut eligible = candidates
+            .iter()
+            .filter(|candidate| self.scheduling_blocker(candidate, context).is_none())
+            .collect::<Vec<_>>();
+        let highest_weight = eligible
+            .iter()
+            .map(|candidate| candidate.account.weight())
+            .max()?;
         eligible.retain(|candidate| candidate.account.weight() == highest_weight);
 
         let candidate = match context.policy.strategy() {

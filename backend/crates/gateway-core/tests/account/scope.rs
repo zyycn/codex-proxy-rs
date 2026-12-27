@@ -136,3 +136,35 @@ fn feature_filter_keeps_the_model_and_fast_policy_in_the_granting_group() {
     assert_eq!(selected.routing_snapshot(), scope.routing_snapshot());
     assert!(!selected.excluding_account(shared).allows(&other));
 }
+
+#[test]
+fn frozen_directory_keeps_account_order_and_filters_sparse_restrictions() {
+    let provider = ProviderKind::new("openai").unwrap();
+    let ids = (0..128)
+        .map(|n| ProviderAccountId::new(format!("acct_{n:03}")).unwrap())
+        .collect::<Vec<_>>();
+    let directory = RuntimeAccountDirectory::new(
+        ids.iter()
+            .rev()
+            .map(|id| {
+                (
+                    id.clone(),
+                    RuntimeAccount::new(provider.clone(), BTreeSet::new()),
+                )
+            })
+            .collect(),
+    );
+    let scope = FrozenAccountScope::new(Arc::new(directory), ClientRoutingScope::all_accounts());
+    assert!(scope.allowed_account_ids().eq(ids.iter()));
+    let requested = [
+        ids[127].clone(),
+        ids[5].clone(),
+        ids[48].clone(),
+        ProviderAccountId::new("acct_absent").unwrap(),
+    ];
+    let restricted = scope
+        .restricted_to(&BTreeSet::new(), &requested.into())
+        .excluding_account(ids[48].clone());
+    assert!(restricted.allowed_account_ids().eq([&ids[5], &ids[127]]));
+    assert!(scope.allowed_account_ids().eq(ids.iter()));
+}

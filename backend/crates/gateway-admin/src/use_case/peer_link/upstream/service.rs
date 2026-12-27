@@ -421,14 +421,13 @@ impl UpstreamInfoSource for PeerInfoService {
         if !self.supported(account) {
             return false;
         }
-        let connection = UpstreamConnection::for_account(account);
         self.observations
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(account.id())
             .is_some_and(|cached| {
-                cached.connection == connection
-                    && snapshot::is_discovered(cached.summary.as_deref(), cached.stored_failure)
+                snapshot::is_discovered(cached.summary.as_deref(), cached.stored_failure)
+                    && cached.connection == UpstreamConnection::for_account(account)
             })
     }
 
@@ -441,18 +440,19 @@ impl UpstreamInfoSource for PeerInfoService {
         if !account.enabled() {
             return None;
         }
-        let connection = UpstreamConnection::for_account(account);
-        let scheduling = {
+        let (connection, scheduling) = {
             let observations = self
                 .observations
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let cached = observations.get(account.id())?;
-            if cached.connection != connection {
-                return None;
-            }
-            Arc::clone(cached.scheduling.as_ref()?)
+            // 多数普通账号没有互联调度观测，无需为未命中项计算连接摘要
+            let scheduling = cached.scheduling.as_ref()?;
+            (cached.connection.clone(), Arc::clone(scheduling))
         };
+        if connection != UpstreamConnection::for_account(account) {
+            return None;
+        }
         scheduling.signal(model, now)
     }
 }

@@ -49,6 +49,14 @@ use crate::credential::{
     CODEX_AUTHENTICATION_KIND_API_KEY, ResponsesTransport, SESSION_AFFINITY_TIMEOUT,
 };
 
+// 限制一次资格复核持有的凭据数量，最终入选账号仍单独重读
+const TRANSPORT_CHECK_BATCH: usize = 128;
+
+struct TransportCheck {
+    index: usize,
+    protocol: Option<ApiKeyProtocol>,
+}
+
 const PLANNED_RESET_LOOKUP_TIMEOUT: Duration = Duration::from_millis(50);
 
 pub struct SelectCodexCredential<'a> {
@@ -756,6 +764,106 @@ impl CodexCredentialSelector {
         (active, model_rate_limited_accounts)
     }
 
+    /// 只批量读取通过路由筛选且未命中协议缓存的账号，保留原候选顺序
+    async fn check_transports(
+        &self,
+        request: &CredentialSelectionInput<'_>,
+        accounts: &mut Vec<ProviderAccount>,
+        checks: &[TransportCheck],
+        pinned: bool,
+    ) -> Result<bool, (CredentialRepositoryError, Option<usize>)> {
+        if checks.is_empty() {
+            return Ok(false);
+        }
+        let mut rejected = BTreeSet::new();
+        let mut websocket_rejected = false;
+        for batch in checks.chunks(TRANSPORT_CHECK_BATCH) {
+            let (prefix, loaded, first_error) = if batch.len() == 1 {
+                (batch, None, None)
+            } else {
+                let expected = batch
+                    .iter()
+                    .map(|check| {
+                        let account = &accounts[check.index];
+                        (account.id(), account.revision())
+                    })
+                    .collect::<Vec<_>>();
+                let result = self
+                    .repository
+                    .store()
+                    .load_credentials(&self.provider_kind, &expected)
+                    .await
+                    .map_err(|error| (CredentialRepositoryError::from(error), None))?;
+                let prefix_len = result.loaded.len();
+                let failure = match result.first_error {
+                    Some(error) if prefix_len < batch.len() => {
+                        Some((error, batch[prefix_len].index))
+                    }
+                    None if prefix_len == batch.len() => None,
+                    _ => {
+                        return Err((CredentialRepositoryError::InvalidCredentialData(None), None));
+                    }
+                };
+                (&batch[..prefix_len], Some(result.loaded), failure)
+            };
+            // 前项可能在凭据版本不变时停用，按输入顺序复核同一次读取的快照再处理首错
+            for (position, check) in prefix.iter().enumerate() {
+                let account = &accounts[check.index];
+                let credential = match &loaded {
+                    Some(rows) => self
+                        .repository
+                        .decode_selected_credential(account, &rows[position]),
+                    None => self
+                        .repository
+                        .reload_selected_credential(account)
+                        .await
+                        .map(|(_, runtime)| runtime),
+                };
+                let runtime = match credential {
+                    Ok(runtime) => runtime,
+                    // 非固定账号的损坏凭据不能阻断其余账号的传输资格检查
+                    Err(CredentialRepositoryError::InvalidCredentialData(_)) if !pinned => {
+                        rejected.insert(account.id().clone());
+                        continue;
+                    }
+                    Err(error) => return Err((error, Some(check.index))),
+                };
+                let protocol = runtime.authentication.api_protocol();
+                if check.protocol.is_some()
+                    && account.authentication_kind() == CODEX_AUTHENTICATION_KIND_API_KEY
+                {
+                    self.endpoint_protocols
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .put(account.id().clone(), (account.revision(), protocol));
+                }
+                if check.protocol.is_some_and(|required| required != protocol) {
+                    rejected.insert(account.id().clone());
+                } else if request.requires_websocket
+                    && runtime.transport == ResponsesTransport::Http
+                {
+                    // 仅记录基础状态正常的 HTTP 账号，失效或已耗尽账号不能掩盖真实额度失败
+                    websocket_rejected |= (request
+                        .attempt
+                        .account_eligibility()
+                        .bypasses_local_eligibility()
+                        || account.status_projection(SystemTime::now(), None).status
+                            == AccountStatus::Normal)
+                        && !request.attempt.excluded_accounts().contains(account.id())
+                        && !request.attempt.excludes_proxy(account.outbound_proxy());
+                    rejected.insert(account.id().clone());
+                }
+            }
+            if let Some((error, index)) = first_error {
+                return Err((error.into(), Some(index)));
+            }
+        }
+        if !rejected.is_empty() {
+            accounts.retain(|account| !rejected.contains(account.id()));
+        }
+        Ok(websocket_rejected)
+    }
+
     // 资格变化时先回到完整候选评估，避免占用即将放弃的租约
     async fn reload_for_lease(
         &self,
@@ -775,7 +883,7 @@ impl CodexCredentialSelector {
                 if let Some(key) = projection_key {
                     self.scheduling_projection.invalidate(key);
                 }
-                retry_account_snapshot(attempt, &selected.account, snapshot_retries)?;
+                retry_account_snapshot(attempt, Some(&selected.account), snapshot_retries)?;
                 return Ok(None);
             }
             Err(error) => return Err(error.into()),
@@ -882,6 +990,11 @@ impl CodexCredentialSelector {
         } else {
             WaitPriority::Normal
         });
+        // 单账号出队复核已覆盖完整范围，热绑定仍保留投影冲突后的完整重试
+        let single_account = request
+            .attempt
+            .account_scope()
+            .is_some_and(|scope| scope.account_count_upper_bound() <= 1);
         let projection_key = match (model, request.attempt.account_scope()) {
             (CodexSelectionModel::Requested(model), Some(scope))
                 if !diagnostic
@@ -928,6 +1041,7 @@ impl CodexCredentialSelector {
                 .queued_key()
                 .filter(|&queued| {
                     !force_full
+                        && !single_account
                         && queued_binding == binding
                         && request.attempt.request_policy_context().is_none()
                         && (pinned_account == Some(queued)
@@ -1000,7 +1114,7 @@ impl CodexCredentialSelector {
                 .flatten();
             let catalog_time = SystemTime::now();
             let mut catalog_rejected = 0_usize;
-            let mut websocket_rejected = false;
+            let mut checks = Vec::new();
             let mut native_accounts = BTreeSet::new();
             for account in accounts {
                 let adapter = if let Some(model) = adapter_model.as_ref() {
@@ -1058,54 +1172,30 @@ impl CodexCredentialSelector {
                             continue;
                         }
                     }
-                    let runtime = match self.repository.reload_selected_credential(&account).await {
-                        Ok((_, runtime)) => runtime,
-                        Err(CredentialRepositoryError::RevisionConflict(_)) => {
-                            if let Some(key) = projection_key.as_ref() {
-                                self.scheduling_projection.invalidate(key);
-                            }
-                            refresh_candidates = true;
-                            retry_account_snapshot(
-                                request.attempt,
-                                &account,
-                                &mut snapshot_retries,
-                            )?;
-                            continue 'capacity;
-                        }
-                        // 非固定账号的损坏凭据不能阻断其余账号的传输资格检查
-                        Err(CredentialRepositoryError::InvalidCredentialData(_))
-                            if pinned_account.is_none() =>
-                        {
-                            continue;
-                        }
-                        Err(error) => return Err(error.into()),
-                    };
-                    if check_protocol {
-                        self.endpoint_protocols
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .put(
-                                account.id().clone(),
-                                (account.revision(), runtime.authentication.api_protocol()),
-                            );
-                    }
-                    if required_protocol
-                        .is_some_and(|protocol| runtime.authentication.api_protocol() != protocol)
-                    {
-                        continue;
-                    }
-                    if request.requires_websocket && runtime.transport == ResponsesTransport::Http {
-                        // 仅记录基础状态正常的 HTTP 账号，失效或已耗尽账号不能掩盖真实额度失败
-                        websocket_rejected |= (diagnostic
-                            || account.status_projection(SystemTime::now(), None).status
-                                == AccountStatus::Normal)
-                            && !request.attempt.excluded_accounts().contains(account.id())
-                            && !request.attempt.excludes_proxy(account.outbound_proxy());
-                        continue;
-                    }
+                    checks.push(TransportCheck {
+                        index: eligible.len(),
+                        protocol: required_protocol,
+                    });
                 }
                 eligible.push(account);
             }
+            let websocket_rejected = match self
+                .check_transports(request, &mut eligible, &checks, pinned_account.is_some())
+                .await
+            {
+                Ok(rejected) => rejected,
+                Err((CredentialRepositoryError::RevisionConflict(_), index)) => {
+                    if let Some(key) = projection_key.as_ref() {
+                        self.scheduling_projection.invalidate(key);
+                    }
+                    refresh_candidates = true;
+                    // 整批故障不能推断冲突账号
+                    let changed = index.map(|i| &eligible[i]);
+                    retry_account_snapshot(request.attempt, changed, &mut snapshot_retries)?;
+                    continue 'capacity;
+                }
+                Err((error, _)) => return Err(error.into()),
+            };
             let accounts = eligible;
             if catalog_rejected > 0 && request.attempt.trace().is_enabled() {
                 request.attempt.trace().record(
@@ -1134,19 +1224,26 @@ impl CodexCredentialSelector {
                 continue 'capacity;
             }
             let follow_only = follow_only && image_primary_to_keep.is_none();
-            let (rate_limits, model_rate_limited_accounts) = if diagnostic {
-                Default::default()
-            } else {
-                self.load_candidate_cooldowns(&accounts, &account_ids, &native_accounts, model)
-                    .await
-            };
             let client_key = request.attempt.client_api_key_ref();
             let use_assignment_cursor = policy.strategy() == RotationStrategy::RoundRobin
                 && pinned_account.is_none()
                 && !(binding.is_some()
                     && (follow_only || affinity_mode == AccountAffinity::Preferred))
                 && queued_account.is_none();
-            let (scheduling, assignment_cursor, planned_resets) = futures::try_join!(
+            let (
+                (rate_limits, model_rate_limited_accounts),
+                scheduling,
+                assignment_cursor,
+                planned_resets,
+            ) = futures::try_join!(
+                async {
+                    if diagnostic {
+                        return Ok(Default::default());
+                    }
+                    Ok(self
+                        .load_candidate_cooldowns(&accounts, &account_ids, &native_accounts, model)
+                        .await)
+                },
                 self.leases.load_state(
                     client_key,
                     &self.provider_kind,
@@ -1361,9 +1458,11 @@ impl CodexCredentialSelector {
                     return Err(CredentialSelectionError::ContinuationOwnerChanged);
                 }
                 let binding_off_shift = bound_account.is_some_and(off_shift);
-                for candidate in &candidates {
-                    if !waiting.can_try(candidate.account.id()) {
-                        context.busy_accounts.insert(candidate.account.id().clone());
+                if candidates.len() == 1 || waiting.may_block() {
+                    for candidate in &candidates {
+                        if !waiting.can_try(candidate.account.id()) {
+                            context.busy_accounts.insert(candidate.account.id().clone());
+                        }
                     }
                 }
                 // 混合池优先用可用的付费账号发现完整目录，其余账号仍可发现视频工具
@@ -1433,7 +1532,6 @@ impl CodexCredentialSelector {
                         && queue_policy.max_waiting > 0
                         && can_wait_for(account)
                 });
-                let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
                 let selection = affinity.apply_preference(
                     selection,
                     &candidates,
@@ -1457,8 +1555,13 @@ impl CodexCredentialSelector {
                     &context,
                     selection.as_ref(),
                 );
-                // 缓存候选只用于健康绑定命中；需要分流或等待时先刷新完整池
+                // 严格绑定只允许等待刚复核的目标，入队前无需重复展开，空位出现后仍全量复核
+                let wait_for_owner = selection.is_none()
+                    && !follow_only
+                    && preferred_wait.is_some()
+                    && preferred_wait == projected_account;
                 if projection.is_some()
+                    && !wait_for_owner
                     && selection.is_none_or(|selection| {
                         Some(selection.candidate().account.id()) != projected_account
                     })
@@ -1532,6 +1635,7 @@ impl CodexCredentialSelector {
                 };
                 affinity.observe_preferred_selection(selection.preferred());
                 let selected = selection.candidate();
+                let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
                 let Some((account, runtime)) = self
                     .reload_for_lease(
                         request.attempt,
@@ -2159,7 +2263,7 @@ fn no_candidate_error(
 
 fn retry_account_snapshot(
     attempt: &AttemptContext,
-    account: &ProviderAccount,
+    account: Option<&ProviderAccount>,
     retries: &mut u32,
 ) -> Result<(), CredentialSelectionError> {
     let retry = *retries < MAX_ACCOUNT_SNAPSHOT_RETRIES;
@@ -2169,8 +2273,8 @@ fn retry_account_snapshot(
     attempt.trace().record(
         "account.snapshot_conflict",
         serde_json::json!({
-            "accountId": account.id().as_str(),
-            "credentialRevision": account.revision().get(),
+            "accountId": account.map(|a| a.id().as_str()),
+            "credentialRevision": account.map(|a| a.revision().get()),
             "retry": retry,
             "retryCount": *retries,
             "maxRetries": MAX_ACCOUNT_SNAPSHOT_RETRIES,
