@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, time::SystemTime};
 
 use super::*;
 use crate::core_store_error;
-use gateway_core::account::SessionDataRevision;
+use gateway_core::account::{CredentialBatch, SessionDataRevision};
 
 const CREDENTIAL_READ_BATCH_SIZE: usize = 128;
 
@@ -235,8 +235,11 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         provider: &ProviderKind,
         accounts: &[(&CoreProviderAccountId, CoreCredentialRevision)],
-    ) -> Result<Vec<LoadedCredential>, CoreStoreError> {
-        let mut loaded = Vec::with_capacity(accounts.len());
+    ) -> Result<CredentialBatch, CoreStoreError> {
+        let mut result = CredentialBatch {
+            loaded: Vec::with_capacity(accounts.len()),
+            first_error: None,
+        };
         for batch in accounts.chunks(CREDENTIAL_READ_BATCH_SIZE) {
             let ids = batch.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
             let mut rows = sqlx::query(CORE_CREDENTIALS_BY_IDS)
@@ -249,7 +252,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                 })?
                 .into_iter();
             // 按输入顺序核对身份，缺项时不能把下一行当作当前账号的凭据
-            for &(id, revision) in batch {
+            let read = batch.iter().try_for_each(|&(id, revision)| {
                 let row = rows
                     .next()
                     .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
@@ -260,10 +263,15 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                 if credential.account.revision() != revision {
                     return Err(CoreStoreError::new(CoreStoreErrorKind::Conflict));
                 }
-                loaded.push(credential);
+                result.loaded.push(credential);
+                Ok(())
+            });
+            if let Err(error) = read {
+                result.first_error = Some(error);
+                break;
             }
         }
-        Ok(loaded)
+        Ok(result)
     }
 
     async fn load_current_credential(

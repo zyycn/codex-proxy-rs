@@ -23,10 +23,23 @@ pub(crate) async fn provider_account_usage(
             .push_bind(account_ids.clone())
             .push("::text[])");
     } else {
-        statement.push(" join lateral (select mr.started_at from model_requests mr where mr.provider_account_ref=pa.id and mr.started_at >= ").push_bind(query.range.start)
-            .push(" and mr.started_at < ").push_bind(query.range.end);
+        // 历史集中在一个账号时，普通等值连接会让规划器误以为每个账号都能在时间索引上立即命中
+        // 单元素 ANY 保留账号排序键，使空闲账号也能在 delivered_account 联合索引上直接定位
+        statement
+            .push(
+                " join lateral (select mr.started_at from model_requests mr
+                 where mr.provider_account_ref=any(array[pa.id]::text[]) and mr.started_at >= ",
+            )
+            .push_bind(query.range.start)
+            .push(" and mr.started_at < ")
+            .push_bind(query.range.end);
         push_completed_usage_fact_filter(&mut statement, "mr");
-        statement.push(" order by mr.started_at desc,mr.id desc limit 1) latest on true order by latest.started_at desc,pa.name,pa.id limit ").push_bind(i64::from(query.limit));
+        statement
+            .push(
+                " order by mr.provider_account_ref desc,mr.started_at desc,mr.id desc limit 1)
+                 latest on true order by latest.started_at desc,pa.name,pa.id limit ",
+            )
+            .push_bind(i64::from(query.limit));
     }
     let rows = statement
         .build()

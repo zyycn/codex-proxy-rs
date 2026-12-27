@@ -1,10 +1,25 @@
 //! Usage 明细、诊断与过滤查询族
 
+use super::super::analytics::UsagePageCounts;
 use super::super::*;
 use serde_json::Value;
 
 const MODEL_DIAGNOSTIC_DIMENSION_SQL: &str =
     "coalesce(mr.upstream_model_id, mr.requested_model_id)";
+
+pub(crate) fn push_either_contains(
+    query: &mut QueryBuilder<Postgres>,
+    first: &str,
+    second: &str,
+    value: &str,
+) {
+    let pattern = literal_contains_pattern(value);
+    query.push(format!(" and ({first} like "));
+    query.push_bind(pattern.clone());
+    query.push(format!(" escape '\\' or {second} like "));
+    query.push_bind(pattern);
+    query.push(" escape '\\')");
+}
 
 pub(crate) fn push_usage_filter(
     query: &mut QueryBuilder<Postgres>,
@@ -56,12 +71,12 @@ pub(crate) fn push_usage_filter(
         ),
     ] {
         let Some(value) = value else { continue };
-        let pattern = literal_contains_pattern(value);
-        query.push(format!(" and ({alias}.{first} like "));
-        query.push_bind(pattern.clone());
-        query.push(format!(" escape '\\' or {alias}.{second} like "));
-        query.push_bind(pattern);
-        query.push(" escape '\\')");
+        push_either_contains(
+            query,
+            &format!("{alias}.{first}"),
+            &format!("{alias}.{second}"),
+            value,
+        );
     }
     if let Some(value) = &filter.outcome {
         query.push(format!(" and {alias}.outcome = "));
@@ -231,13 +246,22 @@ pub(crate) async fn list_usage_records(
 ) -> StoreResult<UsageRecordPage> {
     query.filter.validate()?;
     let mut snapshot = AnalyticsSnapshot::new_for_accounts(connection).await?;
-    // 第一页未填满时，当前快照中的行数已是精确总数，无需再次扫描计数
-    let (total, items) = if query.current_page == 1 {
+    // 模型包含筛选可能整段无命中，先用精确计数定位，避免首页候选扫描整个保留期
+    let locate_first = query.filter.model_contains.is_some();
+    let counts = if query.current_page > 1 || locate_first {
+        projected_usage_counts(&mut snapshot, &query).await?
+    } else {
+        None
+    };
+    // 不支持投影时保留首页未填满直接计数的路径
+    let (total, items) = if query.current_page == 1 && counts.is_none() {
         let items = list_usage_record_items(&mut *snapshot.tx, &query, None).await?;
         let total = if items.len() < usize::from(query.page_size.get()) {
             items.len() as u64
-        } else if let Some(counts) = projected_usage_counts(&mut snapshot, &query).await? {
-            counts.values().try_fold(0_u64, |sum, count| {
+        } else if !locate_first
+            && let Some(counts) = projected_usage_counts(&mut snapshot, &query).await?
+        {
+            counts.buckets.values().try_fold(0_u64, |sum, count| {
                 sum.checked_add(*count)
                     .ok_or_else(|| invalid("usage count overflows u64"))
             })?
@@ -246,20 +270,23 @@ pub(crate) async fn list_usage_records(
         };
         (total, items)
     } else {
-        let (total, page) =
-            if let Some(counts) = projected_usage_counts(&mut snapshot, &query).await? {
-                time_page_from_segments(
-                    counts.into_iter().rev(),
-                    query.range,
-                    observability_page_offset(query.current_page, query.page_size)?,
-                    query.page_size,
-                    TimeDelta::minutes(15),
-                )?
-            } else {
-                usage_time_page(&mut snapshot.tx, &query).await?
-            };
+        let (total, page) = if let Some(counts) = &counts {
+            time_page_from_segments(
+                counts
+                    .buckets
+                    .iter()
+                    .rev()
+                    .map(|(&bucket, &count)| (bucket, count)),
+                query.range,
+                observability_page_offset(query.current_page, query.page_size)?,
+                query.page_size,
+                TimeDelta::minutes(15),
+            )?
+        } else {
+            usage_time_page(&mut snapshot.tx, &query).await?
+        };
         let items = match page {
-            Some(page) => list_usage_record_items_at(&mut *snapshot.tx, &query, page).await?,
+            Some(page) => list_usage_page(&mut snapshot.tx, &query, page, counts.as_ref()).await?,
             None => Vec::new(),
         };
         (total, items)
@@ -273,10 +300,34 @@ pub(crate) async fn list_usage_records(
     })
 }
 
+async fn list_usage_page(
+    connection: &mut PgConnection,
+    query: &UsageRecordQuery,
+    page: TimePage,
+    counts: Option<&UsagePageCounts>,
+) -> StoreResult<Vec<UsageListRecord>> {
+    // 模型全名可走已有索引。保留原筛选得到子集，且仅当同快照整个区间的条数相等时才直接返回
+    // 汇总中的模型可能过期或不完整，漏掉别名、临时请求等任一项都要回到原始筛选
+    if query.filter.model.is_none()
+        && page
+            .total
+            .is_some_and(|n| n <= u64::from(ObservabilityPageSize::MAX))
+        && let Some(counts) = counts
+        && !counts.model_hints.is_empty()
+    {
+        let items =
+            list_usage_record_items_at(&mut *connection, query, page, &counts.model_hints).await?;
+        if !items.is_empty() {
+            return Ok(items);
+        }
+    }
+    list_usage_record_items_at(connection, query, page, &[]).await
+}
+
 async fn projected_usage_counts(
     snapshot: &mut AnalyticsSnapshot<'_>,
     query: &UsageRecordQuery,
-) -> StoreResult<Option<BTreeMap<DateTime<Utc>, u64>>> {
+) -> StoreResult<Option<UsagePageCounts>> {
     use admin_observability::UsageRecordStatus;
     if matches!(query.status, UsageRecordStatus::Error(_)) {
         return Ok(None);
@@ -306,7 +357,10 @@ async fn projected_usage_counts(
             .await
             .map_err(|source| postgres_unavailable("count non-success usage records", source))?;
         for row in rows {
-            let count = counts.entry(get(&row, "bucket_start")?).or_default();
+            let count = counts
+                .buckets
+                .entry(get(&row, "bucket_start")?)
+                .or_default();
             *count = count
                 .checked_add(to_u64(get(&row, "request_count")?)?)
                 .ok_or_else(|| invalid("usage count overflows u64"))?;
@@ -325,20 +379,25 @@ pub(crate) async fn list_usage_record_items<'e, E: sqlx::Executor<'e, Database =
         offset: observability_page_offset(query.current_page, query.page_size)?,
         total,
     };
-    list_usage_record_items_at(executor, query, page).await
+    list_usage_record_items_at(executor, query, page, &[]).await
 }
 
 async fn list_usage_record_items_at<'e, E: sqlx::Executor<'e, Database = Postgres>>(
     executor: E,
     query: &UsageRecordQuery,
     page: TimePage,
+    model_hints: &[String],
 ) -> StoreResult<Vec<UsageListRecord>> {
     query.filter.validate()?;
     let mut offset = page.offset;
     let mut limit = i64::from(query.page_size.get());
     let mut ascending = false;
-    if let Some(total) = page.total {
-        let total = i64::try_from(total).map_err(|_| invalid("usage count overflows i64"))?;
+    let total = page
+        .total
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| invalid("usage count overflows i64"))?;
+    if let Some(total) = total {
         if offset >= total {
             return Ok(Vec::new());
         }
@@ -351,14 +410,26 @@ async fn list_usage_record_items_at<'e, E: sqlx::Executor<'e, Database = Postgre
         }
     }
     let mut statement = QueryBuilder::<Postgres>::new(
-        "with candidate_page as materialized (select mr.id, mr.started_at from model_request_observations mr",
+        "with candidate_page as materialized (select mr.id, mr.started_at",
     );
-    statement.push(" where mr.started_at >= ");
+    if !model_hints.is_empty() {
+        // 在分页截断前校验整个区间，防止部分命中的子集恰好填满一页却漏掉更靠前的行
+        statement.push(", count(*) over () as matched");
+    }
+    statement.push(" from model_request_observations mr where mr.started_at >= ");
     statement.push_bind(page.range.start);
     statement.push(" and mr.started_at < ");
     statement.push_bind(page.range.end);
     push_usage_record_status(&mut statement, query.status);
     push_usage_filter(&mut statement, &query.filter, "mr");
+    if !model_hints.is_empty() {
+        statement
+            .push(" and (mr.requested_model_id = any(")
+            .push_bind(model_hints)
+            .push(") or mr.upstream_model_id = any(")
+            .push_bind(model_hints)
+            .push("))");
+    }
     statement.push(if ascending {
         " order by mr.started_at, mr.id limit "
     } else {
@@ -373,9 +444,11 @@ async fn list_usage_record_items_at<'e, E: sqlx::Executor<'e, Database = Postgre
         .push(USAGE_TIMINGS_FROM)
         .push(" cross join lateral ")
         .push(SAVED_ERROR_FACTS);
-    statement.push(
-        " join candidate_page page on page.id = mr.id order by page.started_at desc, page.id desc",
-    );
+    statement.push(" join candidate_page page on page.id = mr.id");
+    if !model_hints.is_empty() {
+        statement.push(" and page.matched = ").push_bind(total);
+    }
+    statement.push(" order by page.started_at desc, page.id desc");
     let rows = statement
         .build()
         .fetch_all(executor)
@@ -389,6 +462,7 @@ async fn list_usage_record_items_at<'e, E: sqlx::Executor<'e, Database = Postgre
 }
 
 // 页码保持全局精确排名，实际明细读取只落在覆盖该页的时间区间
+#[derive(Clone, Copy)]
 pub(crate) struct TimePage {
     pub(crate) range: ObservabilityRange,
     pub(crate) offset: i64,
@@ -428,6 +502,9 @@ fn time_page_from_segments(
     let mut page = None;
     let mut selected_count = 0_u64;
     for (bucket, count) in counts {
+        if count == 0 {
+            continue;
+        }
         let next = total
             .checked_add(count)
             .ok_or_else(|| invalid("request count overflows u64"))?;
@@ -435,7 +512,10 @@ fn time_page_from_segments(
             let selected = page.get_or_insert_with(|| TimePage {
                 range: ObservabilityRange {
                     start: bucket.max(range.start),
-                    end: (bucket + width).min(range.end),
+                    end: bucket
+                        .checked_add_signed(width)
+                        .unwrap_or(range.end)
+                        .min(range.end),
                 },
                 offset: (offset - total) as i64,
                 total: None,

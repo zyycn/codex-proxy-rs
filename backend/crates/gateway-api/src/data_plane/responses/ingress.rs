@@ -1,4 +1,4 @@
-//! Responses HTTP 正文接收，在已鉴权的上传过程中预计算长字段摘要
+//! Responses HTTP 正文接收，在鉴权后为分块上传的长字符串建立索引
 
 use std::{
     borrow::Cow,

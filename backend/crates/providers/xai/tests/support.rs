@@ -257,6 +257,7 @@ pub struct MemoryProviderAccountStore {
     accounts: Mutex<BTreeMap<ProviderAccountId, StoredAccount>>,
     quota_reads: AtomicUsize,
     fail_provider_listing: AtomicBool,
+    pub stale_credential: Mutex<Option<ProviderAccountId>>,
 }
 
 impl MemoryProviderAccountStore {
@@ -432,7 +433,9 @@ impl ProviderAccountStore for MemoryProviderAccountStore {
         expected_revision: CredentialRevision,
     ) -> Result<LoadedCredential, StoreError> {
         let loaded = self.load_current_credential(account).await?;
-        if loaded.account.revision() != expected_revision {
+        if loaded.account.revision() != expected_revision
+            || lock(&self.stale_credential).as_ref() == Some(account)
+        {
             return Err(conflict());
         }
         Ok(loaded)

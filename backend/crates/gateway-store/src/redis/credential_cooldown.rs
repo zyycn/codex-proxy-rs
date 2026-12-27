@@ -18,6 +18,31 @@ use crate::{Revision, StoreError, StoreResult, redis_unavailable, require_nonemp
 use super::{namespace, resource_fingerprint};
 
 pub(super) const COOLDOWN_READ_BATCH_SIZE: usize = 128;
+const COOLDOWN_READ_IN_FLIGHT: usize = 4;
+
+/// 复用同一条 Redis 连接，批次按输入顺序收集，单项错误仍留在原位置
+pub(super) async fn read_account_batches<'a, R, F>(
+    accounts: &'a [ProviderAccountId],
+    read: impl Fn(&'a [ProviderAccountId]) -> F,
+) -> Vec<StoreResult<Option<R>>>
+where
+    F: Future<Output = Vec<StoreResult<Option<R>>>>,
+{
+    if accounts.is_empty() {
+        return Vec::new();
+    }
+    if accounts.len() <= COOLDOWN_READ_BATCH_SIZE {
+        return read(accounts).await;
+    }
+    let mut results = Vec::with_capacity(accounts.len());
+    for group in accounts.chunks(COOLDOWN_READ_BATCH_SIZE * COOLDOWN_READ_IN_FLIGHT) {
+        let batches = group.chunks(COOLDOWN_READ_BATCH_SIZE).map(&read);
+        for values in futures::future::join_all(batches).await {
+            results.extend(values);
+        }
+    }
+    results
+}
 
 const WRITE_SCRIPT: &str = r#"
 local current = tonumber(redis.call('HGET', KEYS[1], 'revision') or '0')
@@ -184,7 +209,11 @@ impl RedisCredentialCooldownRepository {
 
     pub(super) fn key(&self, provider_account_id: &str) -> StoreResult<String> {
         let fingerprint = resource_fingerprint("credential cooldown", provider_account_id)?;
-        Ok(format!("{}:account:{fingerprint}:cooldown", self.namespace))
+        Ok(self.cooldown_key(&fingerprint))
+    }
+
+    pub(super) fn cooldown_key(&self, fingerprint: &str) -> String {
+        format!("{}:account:{fingerprint}:cooldown", self.namespace)
     }
 
     pub(super) fn active_index_key(&self) -> String {
@@ -277,8 +306,17 @@ impl RedisCredentialCooldownRepository {
         provider_account_id: &str,
         scope: &ProviderCooldownScope,
     ) -> StoreResult<String> {
-        let account_fingerprint = resource_fingerprint("credential cooldown", provider_account_id)?;
         let scope_fingerprint = resource_fingerprint("credential cooldown scope", scope.value())?;
+        self.scoped_key_for_digest(provider_account_id, scope, &scope_fingerprint)
+    }
+
+    fn scoped_key_for_digest(
+        &self,
+        provider_account_id: &str,
+        scope: &ProviderCooldownScope,
+        scope_fingerprint: &str,
+    ) -> StoreResult<String> {
+        let account_fingerprint = resource_fingerprint("credential cooldown", provider_account_id)?;
         Ok(format!(
             "{}:account:{account_fingerprint}:cooldown:{}:{scope_fingerprint}",
             self.namespace,
@@ -838,31 +876,32 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
         Vec<Result<Option<ProviderScopedCooldown>, ProviderStoreError>>,
     > {
         Box::pin(async move {
-            let mut results = Vec::with_capacity(account_ids.len());
-            for batch in account_ids.chunks(COOLDOWN_READ_BATCH_SIZE) {
-                let values = self
-                    .read_script_batch(
-                        READ_MODELS.prepare_invoke(),
-                        batch,
-                        |command, account| {
-                            command.key(self.scoped_key(account.as_str(), scope)?);
-                            Ok(())
-                        },
-                        |account, value| {
-                            let value = redis::from_redis_value(value).map_err(|source| {
-                                redis_unavailable("decode scoped cooldown", source)
-                            })?;
-                            parse_scoped_cooldown(value, account, scope)
-                        },
-                    )
-                    .await;
-                results.extend(values.into_iter().map(|value| {
-                    value.map_err(|source| {
-                        crate::provider_unavailable("read scoped credential cooldown", source)
-                    })
-                }));
-            }
-            results
+            let digest = resource_fingerprint("credential cooldown scope", scope.value());
+            read_account_batches(account_ids, |batch| {
+                self.read_script_batch(
+                    READ_MODELS.prepare_invoke(),
+                    batch,
+                    |command, account| {
+                        let digest = digest.as_ref().map_err(Clone::clone)?;
+                        command.key(self.scoped_key_for_digest(account.as_str(), scope, digest)?);
+                        Ok(())
+                    },
+                    |account, value| {
+                        let value = redis::from_redis_value(value).map_err(|source| {
+                            redis_unavailable("decode scoped cooldown", source)
+                        })?;
+                        parse_scoped_cooldown(value, account, scope)
+                    },
+                )
+            })
+            .await
+            .into_iter()
+            .map(|value| {
+                value.map_err(|source| {
+                    crate::provider_unavailable("read scoped credential cooldown", source)
+                })
+            })
+            .collect()
         })
     }
 

@@ -312,7 +312,8 @@ impl CodexCanonicalDecoder {
         self.timing_signals = ResponseEventSignals::default();
         let mut output = Vec::new();
         for frame in frames {
-            let done = std::str::from_utf8(frame.raw()).is_ok_and(sse_frame_is_done);
+            let done = frame.raw().contains(&b'[')
+                && std::str::from_utf8(frame.raw()).is_ok_and(sse_frame_is_done);
             let (raw, events) = frame.into_parts();
             if done {
                 continue;
@@ -324,8 +325,9 @@ impl CodexCanonicalDecoder {
                 }
                 continue;
             }
-            for (index, event) in events.into_iter().enumerate() {
-                let frame = ResponseFrame::Sse(event, (index == 0).then(|| raw.clone()));
+            let mut raw = Some(raw);
+            for event in events {
+                let frame = ResponseFrame::Sse(event, raw.take());
                 if let Err(error) = self.decode_one(frame, &mut output) {
                     return self.failure(output, error);
                 }

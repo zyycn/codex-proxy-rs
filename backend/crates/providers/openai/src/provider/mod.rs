@@ -80,7 +80,7 @@ use crate::transport::diagnostics::{
 };
 use crate::transport::protocol::responses::{
     CodexResponsesRequest, HistoryProtocol, PreviousResponseScope, ResponseEventSignals,
-    TransportRequirement, fast_policy_tier, transport_requirement,
+    ResponseFields, TransportRequirement, fast_policy_tier, transport_requirement,
 };
 use crate::transport::request::{
     CodexRequestEncodeError, RequestAccountScope, align_structured_location_fields,
@@ -159,72 +159,56 @@ pub struct CodexProvider {
     live_gateway: Option<Arc<CodexLiveGateway>>,
 }
 
-struct PreparedGenerateRequest<'a> {
-    upstream: CodexResponsesRequest,
-    previous_session: Option<&'a OpenAiSessionState>,
+fn checked_native_continuation_scope(
+    previous_session: Option<&OpenAiSessionState>,
     continuation_requested: bool,
-    session_affinity: Option<CodexSessionAffinity>,
-    cyber_policy_session_key: Option<ProviderSessionAffinityKey>,
-}
-
-impl PreparedGenerateRequest<'_> {
-    fn checked_native_continuation_scope(
-        &self,
-        context: &AttemptContext,
-        direct_model: bool,
-    ) -> Result<PreviousResponseScope, ProviderError> {
-        if self.continuation_requested
-            && !guardian::continuation_model_matches(
-                self.previous_session
-                    .as_ref()
-                    .and_then(|state| state.reviewer_model.as_deref()),
-                self.upstream.model(),
-                direct_model,
-            )
-        {
-            return Err(continuation_replay_required_error("review_model_changed"));
-        }
-        let pin = context.continuation().and_then(ContinuationBinding::pinned);
-        let scope = match self
-            .previous_session
-            .as_ref()
-            .map(|state| state.continuation_scope)
-        {
-            Some(OpenAiContinuationScope::Persisted) => PreviousResponseScope::Persisted,
-            Some(OpenAiContinuationScope::ConnectionLocal) => {
+    upstream_model: &str,
+    context: &AttemptContext,
+    direct_model: bool,
+) -> Result<PreviousResponseScope, ProviderError> {
+    if continuation_requested
+        && !guardian::continuation_model_matches(
+            previous_session.and_then(|state| state.reviewer_model.as_deref()),
+            upstream_model,
+            direct_model,
+        )
+    {
+        return Err(continuation_replay_required_error("review_model_changed"));
+    }
+    let pin = context.continuation().and_then(ContinuationBinding::pinned);
+    let scope = match previous_session.map(|state| state.continuation_scope) {
+        Some(OpenAiContinuationScope::Persisted) => PreviousResponseScope::Persisted,
+        Some(OpenAiContinuationScope::ConnectionLocal) => PreviousResponseScope::ConnectionLocal,
+        Some(OpenAiContinuationScope::ReplayRequired) => PreviousResponseScope::ExternalUnknown,
+        None => match pin.map(|pin| pin.scope()) {
+            Some(NativeContinuationScope::Persisted) => PreviousResponseScope::Persisted,
+            Some(NativeContinuationScope::ConnectionLocal) => {
                 PreviousResponseScope::ConnectionLocal
             }
-            Some(OpenAiContinuationScope::ReplayRequired) => PreviousResponseScope::ExternalUnknown,
-            None => match pin.map(|pin| pin.scope()) {
-                Some(NativeContinuationScope::Persisted) => PreviousResponseScope::Persisted,
-                Some(NativeContinuationScope::ConnectionLocal) => {
-                    PreviousResponseScope::ConnectionLocal
-                }
-                None => PreviousResponseScope::ExternalUnknown,
-            },
-        };
-        // 已知不能脱离原连接的重放必须在选号前拒绝，避免失败请求先改写共享绑定
-        // Native 仍交给连接池核对原连接；此处不推测连接是否存活或上游状态是否可用
-        if pin.is_some()
-            && matches!(
-                context.continuation_attempt(),
-                ContinuationAttempt::ReplayOwner | ContinuationAttempt::ReplayAny
-            )
-            && scope == PreviousResponseScope::ConnectionLocal
-        {
-            tracing::warn!(
-                request_id = context.request_id().as_str(),
-                attempt_index = context.attempt_index().get(),
-                continuation_scope = "connection_local",
-                continuation_attempt = context.continuation_attempt().as_str(),
-                continuation_recovery_disposition = "client_replay_required",
-                continuation_recovery_action = "stop_proxy_recovery",
-                "OpenAI connection-local continuation replay was rejected before send"
-            );
-            return Err(continuation_replay_required_error("scope_unavailable"));
-        }
-        Ok(scope)
+            None => PreviousResponseScope::ExternalUnknown,
+        },
+    };
+    // 已知不能脱离原连接的重放必须在选号前拒绝，避免失败请求先改写共享绑定
+    // Native 仍交给连接池核对原连接；此处不推测连接是否存活或上游状态是否可用
+    if pin.is_some()
+        && matches!(
+            context.continuation_attempt(),
+            ContinuationAttempt::ReplayOwner | ContinuationAttempt::ReplayAny
+        )
+        && scope == PreviousResponseScope::ConnectionLocal
+    {
+        tracing::warn!(
+            request_id = context.request_id().as_str(),
+            attempt_index = context.attempt_index().get(),
+            continuation_scope = "connection_local",
+            continuation_attempt = context.continuation_attempt().as_str(),
+            continuation_recovery_disposition = "client_replay_required",
+            continuation_recovery_action = "stop_proxy_recovery",
+            "OpenAI connection-local continuation replay was rejected before send"
+        );
+        return Err(continuation_replay_required_error("scope_unavailable"));
     }
+    Ok(scope)
 }
 
 struct SelectedGenerate {
@@ -238,36 +222,6 @@ struct SelectedGenerate {
 }
 
 impl CodexProvider {
-    fn prepare_generate_request<'a>(
-        &self,
-        previous_session: Option<&'a OpenAiSessionState>,
-        generate: &GenerateRequest,
-        mut upstream: CodexResponsesRequest,
-        context: &AttemptContext,
-    ) -> PreparedGenerateRequest<'a> {
-        let continuation_requested = generate.native_continuation_requested();
-        if let Some(conversation_id) = previous_session
-            .as_ref()
-            .and_then(|state| state.conversation_id.as_ref())
-        {
-            upstream.local_conversation_id = Some(conversation_id.clone());
-        }
-        if let Some(identity) = &self.session_identity {
-            identity.prepare_local_conversation(&mut upstream);
-        }
-        let session_affinity =
-            derive_codex_session_affinity(&upstream, context.client_api_key_ref());
-        let cyber_policy_session_key =
-            derive_codex_cyber_policy_session_key(&upstream, context.client_api_key_ref());
-        PreparedGenerateRequest {
-            upstream,
-            previous_session,
-            continuation_requested,
-            session_affinity,
-            cyber_policy_session_key,
-        }
-    }
-
     async fn remember_generate_turn(
         &self,
         generate: &GenerateRequest,
@@ -630,24 +584,27 @@ impl Provider for CodexProvider {
                 ..Default::default()
             };
         };
-        let Ok(encoded) = encode_generate_payload(request, "observability", || false) else {
+        let payload = request.protocol_payload();
+        if payload.protocol() != OPENAI_PROTOCOL {
             return ProviderRequestObservation::default();
-        };
+        }
         let previous_reasoning_effort_override = request
             .provider_session_state(PROVIDER_NAME)
             .filter(|state| state.extension_owner().is_none())
             .and_then(|_| decode_openai_session_state(request))
             .and_then(|state| state.reasoning_effort_override);
-        let previous_response_id = encoded.previous_response_id();
+        let previous_response_id = ResponseFields(payload.body()).previous_response_id();
+        let session =
+            gateway_protocol::openai::codex_account_session_id(payload.body(), payload.context());
         let continuation = ContinuationRequestObservation {
-            affinity_hash: derive_codex_session_affinity(&encoded, client_api_key_id)
-                .map(|affinity| affinity.persistence_hash().to_owned()),
-            turn_hash: gateway_protocol::openai::codex_turn_id(
-                request.protocol_payload().body(),
-                request.protocol_payload().context(),
+            affinity_hash: crate::credential::root_session_affinity(
+                session.as_deref(),
+                client_api_key_id,
             )
-            .and_then(|turn| derive_turn_alias(&turn, client_api_key_id))
-            .map(|key| key.expose_to_store().to_owned()),
+            .map(|affinity| affinity.persistence_hash().to_owned()),
+            turn_hash: gateway_protocol::openai::codex_turn_id(payload.body(), payload.context())
+                .and_then(|turn| derive_turn_alias(&turn, client_api_key_id))
+                .map(|key| key.expose_to_store().to_owned()),
             previous_response_id_hash: previous_response_id.map(|response_id| {
                 gateway_core::diagnostics::response_id_hash(
                     response_id.as_bytes(),
@@ -792,64 +749,63 @@ impl Provider for CodexProvider {
         {
             return Err(continuation_replay_required_error("scope_unavailable"));
         }
-        // 跨协议转换必须在选号后执行，选号前只读取入站协议的会话身份和选号提示
-        let upstream = (generate.protocol_payload().protocol() == OPENAI_PROTOCOL)
-            .then(|| encode_generate_payload(generate, upstream_model.as_str(), || false))
-            .transpose()
-            .map_err(map_request_error)?;
-        // 固定调度约束：Guardian 分类先于选号，不能随原生/适配器发送路径改变
-        // 复用编码器的权威 metadata 解析，但只为原生路径准备续接与传输状态
-        let guardian = upstream
+        // 选号只借用入站字段，完整编码与本地传输身份在中间件改写后生成
+        let payload = generate.protocol_payload();
+        let responses =
+            (payload.protocol() == OPENAI_PROTOCOL).then_some(ResponseFields(payload.body()));
+        let guardian = responses
             .as_ref()
-            .is_some_and(CodexResponsesRequest::is_guardian);
-        let adapter_affinity = upstream.as_ref().filter(|_| adapted).map(|request| {
-            (
-                derive_codex_session_affinity(request, context.client_api_key_ref()),
-                derive_codex_cyber_policy_session_key(request, context.client_api_key_ref()),
-                false,
-            )
-        });
+            .is_some_and(|fields| fields.incoming_guardian(payload.context()));
         let direct_model = candidate.requires_direct_authentication();
-        // 中间件只能改写 wire，Provider 会话归属在选号前解码一次
         let previous_session = if adapted {
             None
         } else {
             decode_openai_session_state(generate)
         };
-        let preselection = upstream.filter(|_| !adapted).map(|upstream| {
-            self.prepare_generate_request(previous_session.as_ref(), generate, upstream, &context)
-        });
-        if let Some(prepared) = preselection.as_ref() {
-            prepared.checked_native_continuation_scope(&context, direct_model)?;
+        let native = responses.as_ref().filter(|_| !adapted);
+        if native.is_some() {
+            checked_native_continuation_scope(
+                previous_session.as_ref(),
+                generate.native_continuation_requested(),
+                upstream_model.as_str(),
+                &context,
+                direct_model,
+            )?;
         }
+        let selection_session_affinity = responses.as_ref().and_then(|_| {
+            crate::credential::session_affinity_with_headers(
+                payload.body(),
+                payload.context(),
+                &[],
+                context.client_api_key_ref(),
+            )
+        });
+        let selection_cyber_policy_key = responses.as_ref().and_then(|_| {
+            derive_codex_cyber_policy_session_key(payload, context.client_api_key_ref())
+        });
         let allow_preference =
             context.continuation_attempt() == ContinuationAttempt::None && !guardian;
-        let cache_preference = preselection
-            .as_ref()
-            .filter(|prepared| {
+        let cache_preference = native
+            .filter(|_| {
                 allow_preference
-                    && prepared.session_affinity.is_none()
-                    && prepared.previous_session.is_none()
+                    && selection_session_affinity.is_none()
+                    && previous_session.is_none()
             })
-            .and_then(|prepared| {
-                derive_cache_preference(&prepared.upstream, context.client_api_key_ref())
-            });
-        let (selection_session_affinity, selection_cyber_policy_key, requires_websocket) =
-            preselection.map_or(adapter_affinity.unwrap_or((None, None, false)), |prepared| {
-                let requires_websocket =
-                    transport_requirement(&prepared.upstream).requires_websocket()
-                        || (context.continuation_attempt() == ContinuationAttempt::Native
-                            && (prepared.previous_session.as_ref().is_some_and(|state| {
-                                state.continuation_scope
-                                    == OpenAiContinuationScope::ConnectionLocal
-                            }) || matches!(context.continuation(), Some(ContinuationBinding::Pinned(binding))
-                                    if binding.scope() == NativeContinuationScope::ConnectionLocal)));
-                (
-                    prepared.session_affinity,
-                    prepared.cyber_policy_session_key,
-                    requires_websocket,
+            .and_then(|_| {
+                derive_cache_preference(
+                    payload,
+                    upstream_model.as_str(),
+                    context.client_api_key_ref(),
                 )
             });
+        let requires_websocket = native.is_some_and(|fields| {
+            fields.incoming_transport(payload.context()).requires_websocket()
+                || (context.continuation_attempt() == ContinuationAttempt::Native
+                    && (previous_session.as_ref().is_some_and(|state| {
+                        state.continuation_scope == OpenAiContinuationScope::ConnectionLocal
+                    }) || matches!(context.continuation(), Some(ContinuationBinding::Pinned(binding))
+                        if binding.scope() == NativeContinuationScope::ConnectionLocal)))
+        });
         if let ContinuationAttempt::RotateForClientReplay(_) = context.continuation_attempt()
             && selection_session_affinity.is_none()
         {
@@ -859,7 +815,6 @@ impl Provider for CodexProvider {
                 UpstreamSendState::NotSent,
             ));
         }
-        let payload = generate.protocol_payload();
         let protocol_affinity = if !adapted
             && payload.protocol() == gateway_protocol::chat_completions::CHAT_PROTOCOL
         {

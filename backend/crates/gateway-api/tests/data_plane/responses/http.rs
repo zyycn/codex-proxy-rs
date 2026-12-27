@@ -52,10 +52,18 @@ async fn execute_session(
     session: Box<dyn ExecutionSession>,
     streaming: bool,
 ) -> axum::response::Response {
+    execute_session_with_plan(session, streaming, None).await
+}
+
+async fn execute_session_with_plan(
+    session: Box<dyn ExecutionSession>,
+    streaming: bool,
+    middleware: Option<FrozenMiddlewarePlan>,
+) -> axum::response::Response {
     let execution = Arc::new(SessionExecution {
         client: authenticated_client_for_provider("sk_delivery_test", "openai"),
         session: Mutex::new(Some(session)),
-        middleware: None,
+        middleware,
     });
     api_router(execution)
         .await
@@ -1161,10 +1169,7 @@ async fn streaming_modified_sse_rejects_wrong_tool_association_without_replay() 
     );
 }
 
-#[tokio::test]
-async fn streaming_modified_sse_cannot_change_terminal_classification() {
-    let admin = crate::admin::AdminTestFixture::new().await.services;
-    let trace = Arc::new(Trace::default());
+fn terminal_rewriting_middleware() -> RequestMiddleware {
     let incomplete = encode_sse_event(
         "response.incomplete",
         &json!({
@@ -1176,6 +1181,16 @@ async fn streaming_modified_sse_cannot_change_terminal_classification() {
         })
         .to_string(),
     );
+    responses_middleware().with_response_actions(vec![
+        ResponseFrameAction::Continue,
+        ResponseFrameAction::Replace(Bytes::from(incomplete)),
+    ])
+}
+
+#[tokio::test]
+async fn streaming_modified_sse_cannot_change_terminal_classification() {
+    let admin = crate::admin::AdminTestFixture::new().await.services;
+    let trace = Arc::new(Trace::default());
     let session = FakeSession::streaming(
         Arc::clone(&trace),
         vec![
@@ -1184,10 +1199,7 @@ async fn streaming_modified_sse_cannot_change_terminal_classification() {
             NextStep::FinalizeSuccess,
         ],
     );
-    let middleware = Arc::new(responses_middleware().with_response_actions(vec![
-        ResponseFrameAction::Continue,
-        ResponseFrameAction::Replace(Bytes::from(incomplete)),
-    ]));
+    let middleware = Arc::new(terminal_rewriting_middleware());
 
     let response =
         response_with_middleware(&admin, "openai", session, true, Some(middleware)).await;
@@ -1205,6 +1217,91 @@ async fn streaming_modified_sse_cannot_change_terminal_classification() {
         vec!["next_event", "commit", "next_event", "next_end"]
     );
     assert!(!trace.is_cancelled());
+}
+
+#[tokio::test]
+async fn streaming_attempt_only_middleware_cannot_change_terminal_classification() {
+    use futures::TryStreamExt as _;
+    use gateway_core::{
+        account::ProviderAccountId,
+        engine::{
+            execution::ClientTransport,
+            middleware::{
+                MiddlewareAuthority, MiddlewareContext, MiddlewareMount, MiddlewareTarget,
+            },
+            provider::{ProviderCallMetadata, ProviderStream, execute_attempt_middleware},
+        },
+        identity::ProviderKind,
+        policy::ClientApiKeyId,
+        routing::UpstreamModelId,
+        upstream::UpstreamTransport,
+    };
+
+    let plan = Arc::new(RequestMiddleware {
+        mount: Some(MiddlewareMount::Attempt),
+        ..terminal_rewriting_middleware()
+    })
+    .frozen();
+    let metadata = ProviderCallMetadata::new(
+        ProviderKind::new("openai").unwrap(),
+        UpstreamModelId::new("public-model").unwrap(),
+        ProviderAccountId::new("acct_attempt").unwrap(),
+        UpstreamTransport::new("http_sse").unwrap(),
+    );
+    let context = MiddlewareContext::new(
+        MiddlewareTarget {
+            request_id: ModelRequestId::new(MODEL_REQUEST_ID).unwrap(),
+            mount: MiddlewareMount::Attempt,
+            attempt_index: std::num::NonZeroU32::new(1),
+            operation: Some(OperationKind::Generate),
+            endpoint: "/v1/responses".to_owned(),
+            transport: ClientTransport::HttpSse,
+            provider: Some(metadata.provider().clone()),
+            model: Some("public-model".to_owned()),
+            account_id: Some(metadata.provider_account_id().clone()),
+        },
+        MiddlewareAuthority {
+            client_key_id: ClientApiKeyId::new("key_attempt").unwrap(),
+            account_group_ids: Arc::default(),
+            cancellation: Default::default(),
+            deadline: Default::default(),
+            extension_scope: Default::default(),
+            execution_effects: None,
+        },
+    );
+    // 经由 Core 改写以保留原始终态和宿主标记，HTTP 入口使用同一份冻结计划
+    let request =
+        super::generate_request(json!({"model":"model-a", "input":"synthetic", "stream":true}));
+    let upstream = [started(), completed()]
+        .map(provider_event_for_fact)
+        .map(Ok);
+    let stream = ProviderStream::new(metadata, futures::stream::iter(upstream), ());
+    let events = execute_attempt_middleware(
+        Some(&plan),
+        context,
+        request.into_parts().0,
+        ClientTransport::HttpSse,
+        Box::new(move |_, _| Box::pin(async move { Ok(stream) })),
+    )
+    .await
+    .unwrap()
+    .try_collect::<Vec<_>>()
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events[1].middleware_transformed());
+    let session = crate::support::generation::Session::new(events);
+    let response = execute_session_with_plan(Box::new(session), true, Some(plan)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body = std::str::from_utf8(&body).unwrap();
+    let events = parse_sse_events(body).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].event.as_deref(), Some("response.created"));
+    assert_eq!(events[1].event.as_deref(), Some("response.failed"));
+    let failure: Value = serde_json::from_str(&events[1].data).unwrap();
+    assert_eq!(failure["response"]["error"]["code"], "middleware_failed");
+    assert!(body.ends_with("data: [DONE]\n\n"));
 }
 
 #[tokio::test]
@@ -1293,6 +1390,55 @@ async fn streaming_should_keep_alive_during_silent_compaction_without_restarting
         ]
     );
     assert!(!trace.is_cancelled());
+}
+
+#[tokio::test(start_paused = true)]
+async fn streaming_retry_keeps_the_latest_id_when_failing_after_a_heartbeat() {
+    let trace = Arc::new(Trace::default());
+    let session = FakeSession::streaming(
+        Arc::clone(&trace),
+        vec![
+            NextStep::Event(delivery(started(), CommitRequirement::CommitBeforeDelivery)),
+            NextStep::Event(delivery(
+                GatewayEvent::Started(ResponseMeta::new("resp_retry", "public-model")),
+                CommitRequirement::AlreadyCommitted,
+            )),
+            NextStep::DelayedError(Duration::from_secs(16), EngineError::Deadline),
+        ],
+    );
+    let response = execute_session(Box::new(session), true).await;
+    let mut body = response.into_body().into_data_stream();
+    for id in ["resp_test", "resp_retry"] {
+        let created = body.next().await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&created).contains(id));
+    }
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        body.next().await.unwrap().unwrap(),
+        Bytes::from_static(b": keep-alive\n\n")
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(15));
+    let failed = body.next().await.unwrap().unwrap();
+    let events = parse_sse_events(std::str::from_utf8(&failed).unwrap()).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event.as_deref(), Some("response.failed"));
+    let failure: Value = serde_json::from_str(&events[0].data).unwrap();
+    assert_eq!(failure["response"]["id"], "resp_retry");
+    assert_eq!(failure["response"]["error"]["code"], "request_timeout");
+    assert_eq!(
+        body.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"data: [DONE]\n\n")
+    );
+    assert!(body.next().await.is_none());
+    assert_eq!(trace.client_statuses(), vec![200]);
+    assert_eq!(
+        trace
+            .snapshot()
+            .iter()
+            .filter(|step| **step == "commit")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test(start_paused = true)]

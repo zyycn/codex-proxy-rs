@@ -11,7 +11,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use gateway_core::account::{AccountRuntimeSignals, ProviderAccountId};
-use gateway_core::concurrency::{ConcurrencyWaitQueue, QueueClaim};
+use gateway_core::concurrency::{ConcurrencyWaitQueue, LocalCapacityNotifications, QueueClaim};
 use gateway_core::lifecycle::REQUEST_LEASE_TTL;
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{
@@ -457,12 +457,18 @@ pub struct RedisCredentialLeaseRepository {
     connection: ConnectionManager,
     namespace: String,
     leases: LeaseCommands,
-    cluster: Option<std::sync::Arc<ClusterQueues>>,
+    queues: std::sync::Arc<AccountQueues>,
 }
 
-struct ClusterQueues {
-    ordinary: ConcurrencyWaitQueue<ProviderAccountId>,
-    reserved: ConcurrencyWaitQueue<ProviderAccountId>,
+enum AccountQueues {
+    Local {
+        ordinary: LocalCapacityNotifications<ProviderAccountId>,
+        reserved: LocalCapacityNotifications<ProviderAccountId>,
+    },
+    Cluster {
+        ordinary: ConcurrencyWaitQueue<ProviderAccountId>,
+        reserved: ConcurrencyWaitQueue<ProviderAccountId>,
+    },
 }
 
 impl RedisCredentialLeaseRepository {
@@ -486,10 +492,10 @@ impl RedisCredentialLeaseRepository {
             )
         };
         self.leases = LEASES.bind(Some(instance));
-        self.cluster = Some(std::sync::Arc::new(ClusterQueues {
+        self.queues = std::sync::Arc::new(AccountQueues::Cluster {
             ordinary: queue(CredentialLeaseScope::ProviderAccount),
             reserved: queue(CredentialLeaseScope::ProviderAccountReserved),
-        }));
+        });
         self
     }
 
@@ -498,10 +504,15 @@ impl RedisCredentialLeaseRepository {
         &self,
         pool: ProviderConcurrencyPool,
     ) -> ConcurrencyWaitQueue<ProviderAccountId> {
-        match (&self.cluster, pool) {
-            (Some(queues), ProviderConcurrencyPool::Shared) => queues.ordinary.clone(),
-            (Some(queues), ProviderConcurrencyPool::Reserved) => queues.reserved.clone(),
-            (None, _) => ConcurrencyWaitQueue::default(),
+        match self.queues.as_ref() {
+            AccountQueues::Local { ordinary, reserved } => match pool {
+                ProviderConcurrencyPool::Shared => ordinary.subscribe(),
+                ProviderConcurrencyPool::Reserved => reserved.subscribe(),
+            },
+            AccountQueues::Cluster { ordinary, reserved } => match pool {
+                ProviderConcurrencyPool::Shared => ordinary.clone(),
+                ProviderConcurrencyPool::Reserved => reserved.clone(),
+            },
         }
     }
 
@@ -553,7 +564,10 @@ impl RedisCredentialLeaseRepository {
             connection,
             namespace: namespace(key_namespace)?,
             leases: LEASES.bind(None),
-            cluster: None,
+            queues: std::sync::Arc::new(AccountQueues::Local {
+                ordinary: LocalCapacityNotifications::default(),
+                reserved: LocalCapacityNotifications::default(),
+            }),
         })
     }
 
@@ -1103,7 +1117,8 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
         let active = self.active_key(request.scope, &request.resource_id)?;
         let member = Self::lease_member(request, grant)?;
         let mut connection = self.connection.clone();
-        self.leases
+        let released = self
+            .leases
             .release(
                 &mut connection,
                 &self.namespace,
@@ -1113,7 +1128,19 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
                 Some(&details::detail_key(&active, &grant.lease_id)),
             )
             .await
-            .map_err(|source| redis_unavailable("release credential lease", source))
+            .map_err(|source| redis_unavailable("release credential lease", source))?;
+        // 集群队首由 Redis 原子释放脚本通知，单机只在实际移除成员后唤醒
+        if released && let AccountQueues::Local { ordinary, reserved } = self.queues.as_ref() {
+            let notifications = match request.scope {
+                CredentialLeaseScope::ProviderAccount => ordinary,
+                CredentialLeaseScope::ProviderAccountReserved => reserved,
+                _ => return Ok(released),
+            };
+            if let Ok(account) = ProviderAccountId::new(request.resource_id.clone()) {
+                notifications.notify_capacity_available(&account);
+            }
+        }
+        Ok(released)
     }
 
     async fn credential_runtime_signals(

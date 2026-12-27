@@ -43,7 +43,8 @@ pub use scheduling::{
 pub(crate) use selection::smart_score;
 pub use selection::*;
 pub use store::{
-    AccountCatalogObservation, AccountCatalogOmissions, ProviderAccountStore, QuotaWarmupState,
-    QuotaWarmupStateUpdate, RecentRequestStore, SessionDataRevision, StoredAccountCatalog,
+    AccountCatalogObservation, AccountCatalogOmissions, CredentialBatch, ProviderAccountStore,
+    QuotaWarmupState, QuotaWarmupStateUpdate, RecentRequestStore, SessionDataRevision,
+    StoredAccountCatalog,
 };
 pub use upstream::*;

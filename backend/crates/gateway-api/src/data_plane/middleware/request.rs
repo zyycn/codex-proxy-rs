@@ -98,57 +98,91 @@ pub(crate) type RequestTerminal = Box<
 
 pub(crate) async fn invoke_request(
     execution: Arc<dyn ExecutionService>,
-    mut prepared: PreparedRootExecution,
+    prepared: PreparedRootExecution,
     input: RequestInput,
     terminal: RequestTerminal,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
-    let origin = crate::middleware::current();
-    if let Some(origin) = &origin {
-        prepared = prepared.with_extension_scope(origin.extensions.clone());
+    RequestInvocation::new(execution.as_ref(), prepared)
+        .invoke(input, terminal)
+        .await
+}
+
+pub(in crate::data_plane) struct RequestInvocation {
+    prepared: PreparedRootExecution,
+    lifetime: RequestLifetime,
+}
+
+impl RequestInvocation {
+    pub(in crate::data_plane) fn new(
+        execution: &dyn ExecutionService,
+        mut prepared: PreparedRootExecution,
+    ) -> Self {
+        let origin = crate::middleware::current();
+        if let Some(origin) = &origin {
+            prepared = prepared.with_extension_scope(origin.extensions.clone());
+        }
+        let lifetime = RequestLifetime {
+            cancellation: prepared.cancellation(),
+            plan: origin
+                .and_then(|origin| origin.plan)
+                .or_else(|| execution.middleware_plan(&prepared)),
+        };
+        Self { prepared, lifetime }
     }
-    let plan = origin
-        .and_then(|origin| origin.plan)
-        .or_else(|| execution.middleware_plan(&prepared));
-    let lifetime = RequestLifetime {
-        cancellation: prepared.cancellation(),
-        _plan: plan.clone(),
-    };
-    let context = prepared.middleware_context(
-        MiddlewareTarget {
-            request_id: prepared.request_id().clone(),
-            mount: MiddlewareMount::Request,
-            attempt_index: None,
-            operation: input.operation,
-            endpoint: input.endpoint,
-            transport: input.transport,
-            provider: None,
-            model: input.model_hint,
-            account_id: None,
-        },
-        prepared.extension_scope(),
-    );
-    let plan = plan.filter(|plan| plan.matches_request(&context));
-    let mut request = MiddlewareRequest::new(input.protocol, input.headers, input.body);
-    if plan.is_some() {
-        request = request.with_settings(prepared.request_settings());
+
+    /// 即使没有匹配 Request 挂载，冻结计划仍可能改写 Attempt 事件
+    pub(in crate::data_plane) fn has_middleware(&self) -> bool {
+        self.lifetime.plan.is_some()
     }
-    let next = gateway_core::middleware::compose(Vec::new(), move |request: MiddlewareRequest| {
-        Box::pin(async move {
-            if let Some(settings) = request.settings() {
-                prepared
-                    .apply_settings(settings)
-                    .map_err(MiddlewareError::Gateway)?;
-            }
-            terminal(prepared, request).await
-        })
-    });
-    let response = match plan {
-        Some(plan) => plan.handle(context, request, next).await?,
-        None => next.run(request).await?,
-    };
-    Ok(wrap_response_body(response, |body| {
-        Box::new(RequestBody { body, lifetime })
-    }))
+
+    pub(in crate::data_plane) async fn invoke(
+        self,
+        input: RequestInput,
+        terminal: RequestTerminal,
+    ) -> Result<MiddlewareResponse, MiddlewareError> {
+        let Self {
+            mut prepared,
+            lifetime,
+        } = self;
+        let matched = lifetime.plan.as_ref().and_then(|plan| {
+            let context = prepared.middleware_context(
+                MiddlewareTarget {
+                    request_id: prepared.request_id().clone(),
+                    mount: MiddlewareMount::Request,
+                    attempt_index: None,
+                    operation: input.operation,
+                    endpoint: input.endpoint,
+                    transport: input.transport,
+                    provider: None,
+                    model: input.model_hint,
+                    account_id: None,
+                },
+                prepared.extension_scope(),
+            );
+            plan.matches_request(&context).then_some((plan, context))
+        });
+        let request = MiddlewareRequest::new(input.protocol, input.headers, input.body);
+        let response = if let Some((plan, context)) = matched {
+            let request = request.with_settings(prepared.request_settings());
+            let next =
+                gateway_core::middleware::compose(Vec::new(), move |request: MiddlewareRequest| {
+                    Box::pin(async move {
+                        if let Some(settings) = request.settings() {
+                            prepared
+                                .apply_settings(settings)
+                                .map_err(MiddlewareError::Gateway)?;
+                        }
+                        terminal(prepared, request).await
+                    })
+                });
+            plan.handle(context, request, next).await?
+        } else {
+            terminal(prepared, request).await?
+        };
+        Ok(wrap_response_body(response, |body| {
+            Box::new(RequestBody { body, lifetime })
+        }))
+    }
 }
 
 /// 包装惰性正文时保留响应头和宿主来源事实，执行守卫随原正文转交
@@ -166,7 +200,7 @@ pub(in crate::data_plane) fn wrap_response_body(
 
 struct RequestLifetime {
     cancellation: CancellationToken,
-    _plan: Option<FrozenMiddlewarePlan>,
+    plan: Option<FrozenMiddlewarePlan>,
 }
 
 impl Drop for RequestLifetime {

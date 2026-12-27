@@ -760,6 +760,62 @@ async fn usage_summary_keeps_sparse_history_and_dirty_quarters_disjoint() {
 }
 
 #[tokio::test]
+async fn recent_account_usage_limits_tied_successes_by_name_then_id() {
+    use gateway_store::postgres::{PgProviderAccountRepository, ProviderAccountRepository};
+
+    let Some(database) = TestDatabase::create("recent_account_usage").await else {
+        return;
+    };
+    let start = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let range = ObservabilityRange::new(start, start + TimeDelta::hours(1)).unwrap();
+    let accounts = PgProviderAccountRepository::new(database.pool.clone());
+    for (id, name, request) in [
+        ("acct_idle", "idle", None),
+        ("acct_before", "before", Some((-1, "succeeded"))),
+        ("acct_end", "end", Some((60, "succeeded"))),
+        ("acct_failed", "failed", Some((59, "failed"))),
+        ("acct_a", "beta", Some((0, "succeeded"))),
+        ("acct_c", "alpha", Some((0, "succeeded"))),
+        ("acct_b", "alpha", Some((0, "succeeded"))),
+        ("acct_latest", "zulu", Some((30, "succeeded"))),
+    ] {
+        let mut account = super::provider_accounts::account(id, id);
+        account.name = name.to_owned();
+        accounts.insert_provider_account(account).await.unwrap();
+        let Some((minute, outcome)) = request else {
+            continue;
+        };
+        super::analytics::seed(&database.pool, id, start + TimeDelta::minutes(minute), &[]).await;
+        sqlx::query(
+            "update model_requests set provider_kind='openai',provider_account_ref=$1,outcome=$2 where id=$1",
+        )
+        .bind(id)
+        .bind(outcome)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    }
+    super::drain_analytics(&database.pool).await;
+    let repository = observability_repository(&database.pool);
+    let ranked = ["acct_latest", "acct_b", "acct_c", "acct_a"];
+    // 在同名账号之间截断，另用足够大的上限检查无有效请求的账号不会补位
+    for (limit, expected) in [(2, &ranked[..2]), (8, &ranked[..])] {
+        let recent = repository
+            .provider_account_usage(ProviderAccountUsageQuery::recent(range, limit).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            recent
+                .iter()
+                .map(|account| account.account_id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn account_usage_merges_imported_and_native_tokens_for_precise_ranges() {
     let Some(database) = TestDatabase::create("precise_usage_contribution").await else {
         return;

@@ -512,6 +512,7 @@ impl GrokCredentialRepository {
         self.store
             .load_credentials(first.provider(), &selected)
             .await
+            .and_then(gateway_core::account::CredentialBatch::into_complete)
             .map_err(map_store_error)?
             .into_iter()
             .map(runtime_from_core)

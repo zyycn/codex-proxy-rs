@@ -67,7 +67,18 @@ async fn scoped_account_list_empty_scope_does_not_use_database() {
             .load_credentials(&provider, &[])
             .await
             .unwrap()
+            .into_complete()
+            .unwrap()
             .is_empty()
+    );
+    let id = ProviderAccountId::new("acct_closed").unwrap();
+    let error = repository
+        .load_credentials(&provider, &[(&id, CredentialRevision::new(1).unwrap())])
+        .await
+        .expect_err("pool failure cannot be attributed to an account");
+    assert_eq!(
+        error.kind(),
+        gateway_core::error::StoreErrorKind::Unavailable
     );
     assert!(
         repository
@@ -162,6 +173,8 @@ async fn credential_batches_preserve_order_duplicates_provider_and_revision() {
     let loaded = repository
         .load_credentials(&provider, &selected)
         .await
+        .unwrap()
+        .into_complete()
         .unwrap();
     assert_eq!(loaded.len(), selected.len());
     for (loaded, (id, expected)) in loaded.iter().zip(&selected) {
@@ -175,21 +188,48 @@ async fn credential_batches_preserve_order_duplicates_provider_and_revision() {
         assert!(loaded.credential == plaintext_credential(marker));
     }
     selected[128] = (&last, revision.next().unwrap());
-    let error = repository
+    let partial = repository
         .load_credentials(&provider, &selected)
         .await
-        .expect_err("stale duplicate");
+        .unwrap();
+    assert_eq!(partial.loaded, loaded[..128]);
+    let error = partial.into_complete().expect_err("stale duplicate");
     assert_eq!(error.kind(), StoreErrorKind::Conflict);
     for rejected in [&other, &missing] {
-        let error = repository
+        let partial = repository
             .load_credentials(
                 &provider,
                 &[(&first, revision), (rejected, revision), (&last, revision)],
             )
             .await
+            .unwrap();
+        assert_eq!(partial.loaded, loaded[1..2]);
+        let error = partial
+            .into_complete()
             .expect_err("out-of-scope or missing account must fail the batch");
         assert_eq!(error.kind(), StoreErrorKind::InvalidData);
     }
+    let partial = repository
+        .load_credentials(&provider, &[(&first, revision), (&missing, revision)])
+        .await
+        .unwrap();
+    assert_eq!(partial.loaded, loaded[1..2]);
+    assert_eq!(
+        partial.first_error.unwrap().kind(),
+        StoreErrorKind::InvalidData
+    );
+    let partial = repository
+        .load_credentials(
+            &provider,
+            &[(&first, revision.next().unwrap()), (&missing, revision)],
+        )
+        .await
+        .unwrap();
+    assert!(partial.loaded.is_empty());
+    assert_eq!(
+        partial.first_error.unwrap().kind(),
+        StoreErrorKind::Conflict
+    );
     database.close().await;
 }
 
@@ -249,6 +289,8 @@ async fn candidates_and_credentials_follow_account_changes_without_rotation() {
     let batch = repo
         .load_credentials(&provider, &[(&id, revision)])
         .await
+        .unwrap()
+        .into_complete()
         .unwrap();
     assert_eq!(batch, std::slice::from_ref(&single));
     let refresh = repo

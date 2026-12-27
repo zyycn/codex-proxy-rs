@@ -1816,6 +1816,7 @@ dependencies = [
  "gateway-protocol",
  "http",
  "http-body-util",
+ "indexmap",
  "regex-automata",
  "semver",
  "serde",

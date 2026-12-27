@@ -3,6 +3,7 @@
 use super::*;
 use crate::transport::privacy::{policy, rule, workspace_rule};
 use gateway_core::settings::privacy::{CodexPrivacyPolicy, PrivacyAction, PrivacyScope};
+use gateway_protocol::request::{JsonBodyBuffer, StringDigests};
 
 fn privacy_context(policy: &CodexPrivacyPolicy, fallback: bool) -> AttemptContext {
     let context = AttemptContext::new(
@@ -266,8 +267,8 @@ async fn privacy_workspace_alias_matches_websocket_opening_and_reused_frames() {
     captured.await.unwrap();
 }
 
-fn index_upload(request: &mut GenerateRequest) -> Arc<gateway_protocol::request::StringDigests> {
-    let mut upload = gateway_protocol::request::JsonBodyBuffer::default();
+fn index_upload(request: &mut GenerateRequest) -> Arc<StringDigests> {
+    let mut upload = JsonBodyBuffer::default();
     for chunk in serde_json::to_vec(request.protocol_payload().body())
         .unwrap()
         .chunks(4096)
@@ -536,7 +537,7 @@ async fn privacy_history_matching_uses_the_sanitized_request() {
             .with_provider_session_state(
                 original.provider_session_state("openai").unwrap().clone(),
             );
-            // 输入相同但隐私规则变化时，预计算的原文字段不能使旧前缀继续命中
+            // 同一原文经不同规则改写时，上传索引不能使旧前缀继续命中
             let _index = index_upload(&mut request);
             let mut stream = provider
                 .clone()

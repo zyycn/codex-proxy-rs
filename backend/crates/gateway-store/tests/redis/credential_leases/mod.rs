@@ -39,6 +39,80 @@ fn only_account_scheduling_leases_allow_unlimited_concurrency() {
 }
 
 #[tokio::test]
+async fn local_release_only_notifies_the_matching_account_and_pool_after_removal() {
+    use futures::FutureExt;
+    use gateway_core::{account::ProviderAccountId, provider_ports::ProviderConcurrencyPool};
+
+    let Some((repository, _, _)) = repository().await else {
+        return;
+    };
+    let request = scheduling_request("acct_wait", "worker", 1);
+    let guard = acquired(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+    );
+    let grant = guard.grant().unwrap().clone();
+    let account = ProviderAccountId::new(&request.resource_id).unwrap();
+    let ordinary = repository.wait_queue(ProviderConcurrencyPool::Shared);
+    let reserved = repository.wait_queue(ProviderConcurrencyPool::Reserved);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let head = ordinary
+        .enqueue(std::slice::from_ref(&account), 1, deadline)
+        .unwrap();
+    let other_pool = reserved
+        .enqueue(std::slice::from_ref(&account), 1, deadline)
+        .unwrap();
+    let other_account = ordinary
+        .enqueue(
+            &[ProviderAccountId::new("acct_other").unwrap()],
+            1,
+            deadline,
+        )
+        .unwrap();
+    // 各选择器的等待上限与队位仍独立
+    let second = repository.wait_queue(ProviderConcurrencyPool::Shared);
+    assert!(!second.has_waiters(&account));
+    let second_head = second
+        .enqueue(std::slice::from_ref(&account), 1, deadline)
+        .unwrap();
+    assert!(head.retry().now_or_never().is_none());
+    assert!(second_head.retry().now_or_never().is_none());
+    assert!(guard.release().await.unwrap());
+    assert_eq!(head.retry().now_or_never(), Some(Ok(())));
+    assert_eq!(second_head.retry().now_or_never(), Some(Ok(())));
+    assert!(other_account.retry().now_or_never().is_none());
+    assert!(other_pool.retry().now_or_never().is_none());
+    let raw = CredentialLeaseRequest {
+        scope: request.scope,
+        resource_id: request.resource_id.clone(),
+        owner_id: request.owner_id.clone(),
+        ttl: request.ttl,
+    };
+    assert!(
+        !repository
+            .release_credential_lease(&raw, &grant)
+            .await
+            .unwrap()
+    );
+    assert!(head.retry().now_or_never().is_none());
+    let guard = acquired(
+        repository
+            .try_acquire_bounded_lease(&CredentialBoundedLeaseRequest {
+                scope: CredentialLeaseScope::ProviderAccountReserved,
+                ..request
+            })
+            .await
+            .unwrap(),
+    );
+    assert!(guard.release().await.unwrap());
+    assert_eq!(other_pool.retry().now_or_never(), Some(Ok(())));
+    assert!(head.retry().now_or_never().is_none());
+    assert!(second_head.retry().now_or_never().is_none());
+}
+
+#[tokio::test]
 async fn reserved_and_normal_leases_enforce_independent_atomic_limits_and_release() {
     let Some((repository, _, _)) = repository().await else {
         return;

@@ -169,10 +169,14 @@ pub(crate) async fn into_http_response(
         Body::from_stream(futures::stream::unfold(
             Box::pin(stream),
             |mut stream| async move {
+                // 首次读帧的耗时也计入心跳间隔，帧已就绪时无需创建定时器
+                let deadline = tokio::time::Instant::now() + SSE_KEEPALIVE_INTERVAL;
                 let chunk = tokio::select! {
                     biased;
                     chunk = stream.next() => chunk?,
-                    () = tokio::time::sleep(SSE_KEEPALIVE_INTERVAL) => Ok(SSE_KEEPALIVE_FRAME),
+                    () = async { tokio::time::sleep_until(deadline).await } => {
+                        Ok(SSE_KEEPALIVE_FRAME)
+                    }
                 };
                 Some((chunk, stream))
             },

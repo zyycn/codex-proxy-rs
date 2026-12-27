@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::FutureExt;
 use gateway_core::account::{AccountAffinity, AccountRuntimeSignals};
+use gateway_core::error::{StoreError, StoreErrorKind};
 use gateway_core::provider_ports::ProviderCooldown;
+use provider_openai::credential::{ApiKeyProtocol, ResponsesTransport};
 use tokio::sync::Notify;
 
 use super::*;
@@ -326,6 +328,246 @@ async fn projection_fill_merges_equal_keys_and_releases_cancelled_owners() {
 }
 
 #[tokio::test]
+async fn transport_checks_retry_conflicts_and_isolate_invalid_and_other_protocol_accounts() {
+    check_transport_conflict(false, StoreErrorKind::Conflict, "acct_other").await;
+}
+
+#[tokio::test]
+async fn later_revision_conflict_does_not_mask_an_earlier_snapshot_change() {
+    check_transport_conflict(true, StoreErrorKind::Conflict, "acct_first").await;
+}
+
+#[tokio::test]
+async fn later_store_failure_does_not_mask_an_earlier_snapshot_change() {
+    check_transport_conflict(true, StoreErrorKind::Unavailable, "acct_first").await;
+}
+
+async fn transport_store(first_protocol: ApiKeyProtocol) -> Arc<MemoryAccountStore> {
+    let store = Arc::new(MemoryAccountStore::default());
+    for (id, protocol) in [
+        ("acct_first", first_protocol),
+        ("acct_other", ApiKeyProtocol::Responses),
+        ("acct_second", ApiKeyProtocol::Responses),
+    ] {
+        store
+            .seed_api_key_for_protocol(
+                id,
+                "https://example.com/v1".to_owned(),
+                ResponsesTransport::Http,
+                protocol,
+            )
+            .await;
+    }
+    store
+}
+
+async fn corrupt_api_key(store: &MemoryAccountStore, id: &str) {
+    use gateway_core::account::{NewProviderAccount, PlaintextCredential};
+
+    let account = store.account(id).unwrap();
+    store.delete_account(account.id()).await.unwrap();
+    store
+        .create_account(NewProviderAccount {
+            account,
+            credential: PlaintextCredential::new(serde_json::Map::new()),
+            model_access: None,
+        })
+        .await
+        .unwrap();
+}
+
+async fn check_transport_conflict(
+    disable_first: bool,
+    later_error: StoreErrorKind,
+    expected_conflict: &str,
+) {
+    let store = transport_store(ApiKeyProtocol::Messages).await;
+    corrupt_api_key(&store, "acct_other").await;
+    store.on_credential_load(Arc::new(move |store, id, count| {
+        Box::pin(async move {
+            if count == 1 && disable_first {
+                // 停用不改变凭据版本，只有首轮批读会遇到第二项的错误
+                store.set_enabled(id, false).await?;
+            } else if count == 2 && store.provider_list_reads() == 1 {
+                return Err(StoreError::new(later_error));
+            }
+            Ok(())
+        })
+    }));
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let key = ProviderSessionAffinityKey::try_new("transport-checks").unwrap();
+    let attempt = projection_attempt(
+        "key_codex_contract",
+        contract_account_scope(),
+        account_policy(),
+    );
+    let lease = select(&selector, &attempt, &key, "gpt-5.4").await.unwrap();
+    assert_eq!(lease.account_id().as_str(), "acct_second");
+    assert_eq!(store.provider_list_reads(), 2);
+    // 初次读到第二项失败，重选复核剩余两项，最后单独重读入选账号
+    assert_eq!(store.credential_loads(), 5);
+    assert_eq!(leases.requests.lock().unwrap().len(), 1);
+    assert_eq!(lease.capacity_snapshot().unwrap().total_slots(), 2);
+    let trace = attempt.trace().snapshot().unwrap();
+    let conflict = trace["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["stage"] == "account.snapshot_conflict")
+        .unwrap();
+    assert_eq!(conflict["data"]["accountId"], expected_conflict);
+    assert_eq!(conflict["data"]["credentialRevision"], 1);
+}
+
+#[tokio::test]
+async fn transport_checks_preserve_the_first_store_failure_without_rereading_the_prefix() {
+    use gateway_core::error::StoreErrorKind::{InvalidData, InvalidState, Unavailable};
+
+    for original in [InvalidData, InvalidState, Unavailable] {
+        let store = transport_store(ApiKeyProtocol::Responses).await;
+        store.on_credential_load(Arc::new(move |store, id, count| {
+            Box::pin(async move {
+                if count == 2 {
+                    assert_eq!(id.as_str(), "acct_other");
+                    // 首项在读回后才停用，补读会把本次错误误报成先前的快照冲突
+                    let first = ProviderAccountId::new("acct_first").unwrap();
+                    store.set_enabled(&first, false).await?;
+                    return Err(StoreError::new(original));
+                }
+                Ok(())
+            })
+        }));
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let selector = selector(&store, leases.clone());
+        let key = ProviderSessionAffinityKey::try_new("transport-store-failure").unwrap();
+        let attempt = attempt(BTreeSet::new());
+        let error = select(&selector, &attempt, &key, "gpt-5.4")
+            .await
+            .unwrap_err();
+        let CredentialSelectionError::Store(source) = error else {
+            panic!("expected the original store failure");
+        };
+        let failure = source
+            .source()
+            .unwrap()
+            .downcast_ref::<StoreError>()
+            .unwrap();
+        assert_eq!(failure.kind(), original);
+        assert_eq!(store.credential_loads(), 2);
+        assert_eq!(store.provider_list_reads(), 1);
+        assert!(leases.requests.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn pinned_transport_check_reports_invalid_data_without_rotating() {
+    let store = transport_store(ApiKeyProtocol::Responses).await;
+    let id = ProviderAccountId::new("acct_first").unwrap();
+    corrupt_api_key(&store, id.as_str()).await;
+    let attempt = attempt_with_required(BTreeSet::new(), Some(id));
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let key = ProviderSessionAffinityKey::try_new("transport-pinned").unwrap();
+    assert!(matches!(
+        select(&selector, &attempt, &key, "gpt-5.4").await,
+        Err(CredentialSelectionError::InvalidCredential(_))
+    ));
+    assert_eq!(store.credential_loads(), 1);
+    assert_eq!(store.provider_list_reads(), 0);
+    assert!(leases.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn missing_later_row_does_not_mask_an_earlier_snapshot_change() {
+    let store = transport_store(ApiKeyProtocol::Responses).await;
+    store.on_credential_load(Arc::new(|store, id, count| {
+        Box::pin(async move {
+            if count == 1 {
+                store.set_enabled(id, false).await?;
+            } else if count == 2 {
+                store.delete_account(id).await?;
+            }
+            Ok(())
+        })
+    }));
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let key = ProviderSessionAffinityKey::try_new("transport-deleted").unwrap();
+    let attempt = attempt(BTreeSet::new());
+    let lease = select(&selector, &attempt, &key, "gpt-5.4").await.unwrap();
+    assert!(lease.account().enabled());
+    assert_eq!(lease.account_id().as_str(), "acct_second");
+    assert_eq!(store.provider_list_reads(), 2);
+    assert_eq!(store.credential_loads(), 4);
+    assert_eq!(leases.requests.lock().unwrap().len(), 1);
+    assert_eq!(lease.capacity_snapshot().unwrap().total_slots(), 2);
+}
+
+#[tokio::test]
+async fn single_bound_account_retries_lease_contention_without_a_queue() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = ProviderAccountId::new("acct_first").unwrap();
+    create_account(&store, id.as_str(), "test-first");
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let scope =
+        contract_account_scope().restricted_to(&BTreeSet::new(), &BTreeSet::from([id.clone()]));
+    let attempt = projection_attempt(
+        "key_codex_contract",
+        Arc::new(scope),
+        account_policy().with_queue(gateway_core::concurrency::ConcurrencyQueuePolicy {
+            max_waiting: 0,
+            timeout: Duration::ZERO,
+        }),
+    );
+    let key = ProviderSessionAffinityKey::try_new("single-account-contention").unwrap();
+    drop(select(&selector, &attempt, &key, "gpt-5.4").await.unwrap());
+    // 模拟热绑定首次准入与其他请求竞争，重新读取凭据时名额已经释放
+    *leases.busy.lock().unwrap() = true;
+    let admissions = leases.clone();
+    store.on_credential_load(Arc::new(move |_, _, _| {
+        if admissions.requests.lock().unwrap().len() == 2 {
+            *admissions.busy.lock().unwrap() = false;
+        }
+        Box::pin(async { Ok(()) })
+    }));
+    let lease = select(&selector, &attempt, &key, "gpt-5.4").await.unwrap();
+    assert_eq!(lease.account_id(), &id);
+    assert_eq!(leases.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn single_account_wait_does_not_expand_the_same_pool_twice() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = ProviderAccountId::new("acct_first").unwrap();
+    create_account(&store, id.as_str(), "test-first");
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let scope =
+        contract_account_scope().restricted_to(&BTreeSet::new(), &BTreeSet::from([id.clone()]));
+    let attempt = projection_attempt(
+        "key_codex_contract",
+        Arc::new(scope),
+        account_policy().with_queue(gateway_core::concurrency::ConcurrencyQueuePolicy {
+            max_waiting: 2,
+            timeout: Duration::from_secs(3),
+        }),
+    );
+    let key = ProviderSessionAffinityKey::try_new("single-account-queue").unwrap();
+    drop(select(&selector, &attempt, &key, "gpt-5.4").await.unwrap());
+    leases.signals.lock().unwrap().insert(id.clone(), signal(2));
+    let mut waiting = Box::pin(select(&selector, &attempt, &key, "gpt-5.4"));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    assert_eq!(store.provider_list_reads() + store.account_reads(), 2);
+    leases.signals.lock().unwrap().clear();
+    let lease = waiting.await.unwrap();
+    assert_eq!(lease.account_id(), &id);
+    assert_eq!(lease.capacity_snapshot().unwrap().total_slots(), 2);
+    assert_eq!(store.provider_list_reads() + store.account_reads(), 3);
+}
+
+#[tokio::test]
 async fn strict_bound_waiters_recheck_only_their_account_until_capacity_opens() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_first", "test-first");
@@ -365,6 +607,7 @@ async fn strict_bound_waiters_recheck_only_their_account_until_capacity_opens() 
     let mut second = Box::pin(select(&selector, &second_attempt, &key, "gpt-5.4"));
     assert!(second.as_mut().now_or_never().is_none());
     let initial_reads = store.provider_list_reads();
+    assert_eq!(initial_reads, 1);
     let release = async {
         tokio::time::sleep(Duration::from_millis(650)).await;
         assert_eq!(store.provider_list_reads(), initial_reads);

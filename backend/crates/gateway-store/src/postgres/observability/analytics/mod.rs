@@ -14,6 +14,7 @@ mod query;
 mod reset;
 mod usage_query;
 mod worker;
+pub(crate) use counts::UsagePageCounts;
 pub(crate) use usage_query::{declare_usage_statistics, decode_usage_statistics};
 
 pub(crate) use query::*;

@@ -4,13 +4,45 @@ use gateway_protocol::openai::sse::{
     DONE_SSE_FRAME, MAX_SSE_EVENT_BUFFER_BYTES, SseError, SseEvent, SseEventDecoder,
     encode_sse_event, encode_sse_event_with_metadata, parse_sse_events,
     response_failed_sse_data_from_error_event, response_failed_sse_event,
-    response_failed_sse_event_with_id, sse_frame_end, sse_frame_is_done,
+    response_failed_sse_event_with_id, single_line_sse_data, sse_frame_end, sse_frame_is_done,
 };
 use serde_json::json;
 
 fn sse_body_has_done(body: &str) -> bool {
     body.trim_end_matches(['\r', '\n'])
         .ends_with(DONE_SSE_FRAME.trim_end_matches(['\r', '\n']))
+}
+
+#[test]
+fn borrowed_sse_data_matches_full_parsing_and_rejects_ambiguous_frames() {
+    for frame in [
+        "event: delta\ndata: {\"type\":\"delta\"}\n\n",
+        "event:delta\r\ndata:  文字\r\n\r\n",
+        "data:{}",
+        "data:",
+        "event:\ndata: \\n\n\n",
+    ] {
+        let (name, data) = single_line_sse_data(frame).unwrap();
+        let events = parse_sse_events(frame).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(name, events[0].event.as_deref());
+        assert_eq!(data, events[0].data);
+    }
+    for frame in [
+        "data: [DONE]\n\n",
+        "data: [DONE]\nextra\n\n",
+        "data: a\ndata: b\n\n",
+        "data: a\n\ndata: b\n\n",
+        "event: a\nevent: b\ndata: c\n\n",
+        "id: a\ndata: x\n\n",
+        "data: x\nretry: invalid\n\n",
+        "\u{feff}data: a\n\n",
+        ": heartbeat\n\n",
+    ] {
+        assert!(single_line_sse_data(frame).is_none(), "{frame:?}");
+    }
+    let oversized = format!("data: {}", "x".repeat(MAX_SSE_EVENT_BUFFER_BYTES));
+    assert!(single_line_sse_data(&oversized).is_none());
 }
 
 #[test]

@@ -576,6 +576,201 @@ async fn quota_forecast_observation_reuses_protocol_parser_and_keeps_window_iden
 }
 
 #[tokio::test]
+async fn local_conversation_skips_only_complete_leading_reminders_and_preserves_empty_fallback() {
+    let account_id = "acct_initialized_anchor";
+    let store = Arc::new(MemoryAccountStore::default());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: account_id.to_owned(),
+            name: account_id.to_owned(),
+            secret: secret("at-initialized-anchor"),
+            verified_account: profile("chatgpt-initialized-anchor"),
+            next_refresh_at: Some(Utc::now() + chrono::Duration::minutes(30)),
+            enabled: true,
+        })
+        .await;
+    let server = MockServer::builder().start().await;
+    let inputs = [
+        json!("正文"),
+        json!(
+            "  <sYstem-reminder>前缀</SYSTEM-reminder>\n<system-reminder>b</system-reminder> 正文"
+        ),
+        json!([{"role":"user","content":[
+            {"type":"input_text","text":"<system-rem"},
+            {"type":"input_text","text":"inder>提醒</system-reminder>正文"}
+        ]}]),
+        json!("<system-reminder>正文"),
+        json!("正文<system-reminder>结尾</system-reminder>"),
+        json!("<system-reminder>a</system-reminder>"),
+        json!("<system-reminder>b</system-reminder>"),
+        // 嵌套提醒只跳过到首个闭标签，剩余文本仍参与会话匹配
+        json!("<system-reminder>外<system-reminder>内</system-reminder>尾</system-reminder>正文"),
+        json!("尾</system-reminder>正文"),
+        // 首条用户消息为空时，后续消息不能代替它建立本地会话
+        json!([
+            {"role":"user","content":""},
+            {"role":"user","content":"正文"}
+        ]),
+    ];
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(COMPLETED_SESSION_SSE),
+        )
+        .expect(inputs.len() as u64)
+        .mount(&server)
+        .await;
+    let provider = initialized_test_provider(store, server.uri()).await;
+    let mut ids = Vec::new();
+    for (index, input) in inputs.iter().enumerate() {
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("input".to_owned(), input.clone()),
+            ]),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(payload));
+        let mut stream = Arc::clone(&provider)
+            .execute(
+                initialized_provider_request(operation, account_id),
+                initialized_attempt_context(&format!("req_initialized_anchor_{index}"), account_id),
+            )
+            .await
+            .unwrap();
+        let mut id = None;
+        while let Some(event) = stream.next().await {
+            if let Some(update) = event.unwrap().session_update() {
+                id = update.payload().get("conversation_id").cloned();
+            }
+        }
+        ids.push(id.expect("conversation_id in session update"));
+    }
+    let (empty, ids) = ids.split_last().unwrap();
+    assert_eq!(empty, &Value::Null);
+    assert!(ids.iter().all(Value::is_string));
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(ids[0], ids[2]);
+    assert_eq!(ids[7], ids[8]);
+    assert_eq!(
+        ids[2..]
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        6
+    );
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), inputs.len());
+    for (request, input) in requests.iter().zip(inputs) {
+        let bytes = zstd::decode_all(request.body.as_slice()).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let expected = match input {
+            Value::String(text) => json!([{
+                "type":"message","role":"user","content":[{"type":"input_text","text":text}]
+            }]),
+            items => items,
+        };
+        assert_eq!(body["input"], expected);
+    }
+}
+
+#[tokio::test]
+async fn repeated_session_hints_select_by_first_nonempty_value_and_preserve_wire_order() {
+    use base64::engine::general_purpose::STANDARD;
+
+    let account_id = "acct_initialized_session_hints";
+    let store = Arc::new(MemoryAccountStore::default());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: account_id.to_owned(),
+            name: account_id.to_owned(),
+            secret: secret("at-initialized-session-hints"),
+            verified_account: profile("chatgpt-initialized-session-hints"),
+            next_refresh_at: Some(Utc::now() + chrono::Duration::minutes(30)),
+            enabled: true,
+        })
+        .await;
+    let server = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(COMPLETED_SESSION_SSE),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let bundle = initialized_bundle_with_affinity(store, server.uri(), affinity.clone()).await;
+    let mut keys = Vec::new();
+    for (request_id, headers) in [
+        (
+            "req_repeated_session_hints",
+            json!([
+                ["X-Conversation-ID", STANDARD.encode("fallback")],
+                ["X-Session-ID", STANDARD.encode("")],
+                ["X-Session-ID", STANDARD.encode("first")],
+                ["X-Session-ID", STANDARD.encode("last")]
+            ]),
+        ),
+        (
+            "req_single_session_hint",
+            json!([["X-Session-ID", STANDARD.encode("first")]]),
+        ),
+    ] {
+        // 使用不同的首条消息，避免正文回退也能命中同一个选号键
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("input".to_owned(), json!(request_id)),
+            ]),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([
+            ("use_websocket".to_owned(), json!(false)),
+            ("opaque_request_headers".to_owned(), headers),
+        ]));
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(payload));
+        let before = affinity.lookup_keys().len();
+        let mut stream = bundle
+            .core
+            .clone()
+            .execute(
+                initialized_provider_request(operation, account_id),
+                initialized_attempt_context(request_id, account_id),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        keys.push(affinity.lookup_keys()[before].clone());
+    }
+    assert_eq!(keys[0], keys[1]);
+
+    let requests = server.received_requests().await.unwrap();
+    let headers = &requests[0].headers;
+    assert_eq!(
+        headers
+            .get_all("x-session-id")
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["", "first", "last"]
+    );
+    assert_eq!(headers["x-conversation-id"], "fallback");
+    assert!(!headers.contains_key("session-id"));
+}
+
+#[tokio::test]
 async fn initialized_provider_keeps_thread_spawn_transport_conversations_distinct() {
     let account_id = "acct_initialized_thread_spawn";
     let store = Arc::new(MemoryAccountStore::default());

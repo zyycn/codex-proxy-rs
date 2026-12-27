@@ -452,6 +452,23 @@ fn selector_should_prioritize_the_highest_weight_for_every_rotation_strategy() {
 }
 
 #[test]
+fn preferred_account_uses_the_first_match_even_when_another_candidate_has_the_same_id() {
+    let candidates = [
+        candidate_with_concurrency("acct_repeat", 1, 1),
+        candidate_with_concurrency("acct_repeat", 0, 1),
+    ];
+    let mut selection = context(RotationStrategy::Smart);
+    selection.preferred_account = Some(candidates[0].account.id().clone());
+    selection.preferred_account_overrides_weight = true;
+    let selected = AccountSelector.select(&candidates, &selection).unwrap();
+    assert!(std::ptr::eq(selected.candidate(), &candidates[1]));
+    assert_eq!(
+        selected.preferred(),
+        PreferredAccountSelection::Blocked(AccountSchedulingBlocker::ConcurrencyLimit)
+    );
+}
+
+#[test]
 fn selector_should_not_let_soft_affinity_bypass_a_higher_weight_account() {
     let preferred = weighted_candidate("acct_preferred", 1, 0);
     let preferred_id = preferred.account.id().clone();
@@ -469,6 +486,12 @@ fn selector_should_not_let_soft_affinity_bypass_a_higher_weight_account() {
         selected.preferred(),
         PreferredAccountSelection::Blocked(AccountSchedulingBlocker::LowerWeight)
     );
+    selection
+        .busy_accounts
+        .insert(candidates[1].account.id().clone());
+    let fallback = AccountSelector.select(&candidates, &selection).unwrap();
+    assert_eq!(fallback.candidate().account.id().as_str(), "acct_preferred");
+    assert_eq!(fallback.preferred(), PreferredAccountSelection::Hit);
 }
 
 #[test]
