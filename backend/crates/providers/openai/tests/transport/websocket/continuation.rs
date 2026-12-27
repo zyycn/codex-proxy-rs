@@ -290,7 +290,7 @@ async fn parallel_http_histories_reuse_their_own_websockets_after_both_return() 
     .unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn parallel_http_histories_fall_back_with_full_input_after_busy_budget() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -325,7 +325,11 @@ async fn parallel_http_histories_fall_back_with_full_input_after_busy_budget() {
                 .transport
         })
     };
-    timeout(Duration::from_secs(5), async {
+    // 预占三条连接时冻结握手计时。阻塞任务既阻止 Tokio 等待网络时自动推进，
+    // 也用真实时间限制整个用例，避免慢握手先回退到 HTTP。
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let deadline = tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(5)));
+    let scenario = async {
         let mut held = Vec::new();
         for index in 0..3 {
             let task = send(index);
@@ -334,6 +338,7 @@ async fn parallel_http_histories_fall_back_with_full_input_after_busy_budget() {
             let _ = ws.next().await.unwrap().unwrap();
             held.push((ws, task));
         }
+        tokio::time::resume();
         let start = Instant::now();
         let overflow = send(3);
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -360,7 +365,9 @@ async fn parallel_http_histories_fall_back_with_full_input_after_busy_budget() {
             assert_eq!(task.await.unwrap(), CodexBackendTransport::WebSocket);
         }
         pool.shutdown().await;
-    })
-    .await
-    .unwrap();
+    };
+    tokio::select! {
+        () = scenario => drop(done),
+        _ = deadline => panic!("parallel HTTP fallback did not complete within 5s"),
+    }
 }
