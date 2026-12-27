@@ -2,6 +2,7 @@
 
 mod compatibility;
 mod facts;
+mod headers;
 mod http;
 mod lifecycle;
 mod mounts;
@@ -206,19 +207,18 @@ fn policy_context(
 }
 
 fn operation() -> Operation {
-    let context = serde_json::json!({
-        "opaque_request_headers": [
-            ["x-feature", "b24="],
-            ["authorization", "c2VjcmV0"],
-            ["session_id", "c2VjcmV0"],
-            ["thread_id", "c2VjcmV0"],
-            ["X_Extension!#$%&'*+-.^_`|~", "b24="],
-            ["x-plugin opaque", "not-base64?"],
-        ]
-    })
-    .as_object()
-    .unwrap()
-    .clone();
+    operation_with_headers(serde_json::json!([
+        ["x-feature", "b24="],
+        ["authorization", "c2VjcmV0"],
+        ["session_id", "c2VjcmV0"],
+        ["thread_id", "c2VjcmV0"],
+        ["X_Extension!#$%&'*+-.^_`|~", "b24="],
+        ["x-plugin opaque", "not-base64?"],
+    ]))
+}
+
+fn operation_with_headers(headers: serde_json::Value) -> Operation {
+    let context = serde_json::Map::from_iter([("opaque_request_headers".into(), headers)]);
     Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
             "openai",

@@ -577,6 +577,9 @@ Messages 入站的 `protocol` 为 `anthropic`，端点为 `/v1/messages`；计�
 默认情况下，`request` 和 `attempt` 均接收完整正文。`omitBodyAt` 可选择这两个挂载中的任意已声明阶段。命中时，宿主保留正文并发送空的 RPC payload，插件看到 `request.head.body_omitted == true` 和空的 `request.body`。真实空正文在完整投递时的标志为 `false`。请求 ID、headers、实际账号、尝试序号等元数据按原阶段提供，响应仍可通过 `next` 读取
 
 默认使用 `MiddlewareRequestBody::Preserve` 将宿主保存的当前正文交给下一层。`replace_body(Vec::new())` 明确清空，包括本层省略正文的情况。
+模型路由和模型中间件共用请求头大小限制。最多 128 项，头名最多 128 字节，单个原始值最多 16 KiB，名称和值合计最多 64 KiB。
+路由上下文中，标准 Base64 值按解码字节数计，其他值按原字符串字节数计，均保留原文。HTTP 语法由使用头部的边界校验
+
 Header 修改采用增量 remove/append，保留合法多值。`MiddlewareBody::map_frames` 复用会话的流控和唯一终态
 
 改写后的 `SseEvent` 必须恰好包含一个完整 UTF-8 SSE 帧，直到结束空行。一个事件可以有多行 `data:`。单次返回多个事件、缺少帧边界或带有下一帧的部分字节，都会在交付前被拒绝。
