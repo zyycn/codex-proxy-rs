@@ -10,6 +10,7 @@ use crate::{StoreError, StoreResult, postgres_unavailable};
 use chrono::{DateTime, Utc};
 use gateway_admin::{model::usage_data::*, ports::usage_data::*};
 use sqlx::{Connection as _, PgPool, Postgres, Row, Transaction};
+use std::collections::BTreeSet;
 
 #[derive(Clone)]
 pub struct PgUsageDataStore {
@@ -57,14 +58,8 @@ impl UsageDataStore for PgUsageDataStore {
                 "write usage records",
                 |mut connection| async move {
                     let mut tx = begin(&mut connection).await?;
-                    let mut changed_ids = Vec::with_capacity(command.changes.len());
-                    let mut events = Vec::with_capacity(command.changes.len());
-                    for (change, event) in command.changes {
-                        if records::write(&mut tx, &change).await? {
-                            changed_ids.push(change.id().to_owned());
-                        }
-                        events.push(super::unversioned_audit_event(event));
-                    }
+                    let (changes, events) = split_events(command.changes);
+                    let changed_ids = records::write(&mut tx, &changes).await?;
                     audit(&mut tx, &events).await?;
                     tx.commit().await.map_err(db_error)?;
                     Ok(UsageWriteResult { changed_ids })
@@ -96,12 +91,8 @@ impl UsageDataStore for PgUsageDataStore {
         self.budget
             .run(&self.pool, "write usage aggregates", |mut connection| async move {
                 let mut tx = begin(&mut connection).await?;
-                let mut changed = Vec::with_capacity(command.changes.len());
-                let mut events = Vec::with_capacity(command.changes.len());
-                for (change, event) in command.changes {
-                    changed.push(aggregates::write(&mut tx, change).await?);
-                    events.push(super::unversioned_audit_event(event));
-                }
+                let (changes, events) = split_events(command.changes);
+                let changed = aggregates::write(&mut tx, changes).await?;
                 audit(&mut tx, &events).await?;
                 // 沿用现有统计发布代次，让读缓存能观察到直接维护的聚合值
                 sqlx::query("update request_analytics_build_state set generation=generation+1,updated_at=clock_timestamp() where singleton")
@@ -112,6 +103,37 @@ impl UsageDataStore for PgUsageDataStore {
             .await
             .map_err(public_error)
     }
+}
+
+fn split_events<T>(
+    changes: Vec<(T, gateway_admin::model::auth::AdminAuditEvent)>,
+) -> (Vec<T>, Vec<super::AdminAuditEvent>) {
+    changes
+        .into_iter()
+        .map(|(change, event)| (change, super::unversioned_audit_event(event)))
+        .unzip()
+}
+
+// 只合并连续同类且目标互异的操作，重复键必须能看到上一次写入
+// 审计仍按原始顺序收集，所有分段共享同一事务和执行预算
+fn write_batches<'a, T, K: Ord>(
+    mut changes: &'a [T],
+    key: impl Fn(&'a T) -> K,
+) -> impl Iterator<Item = &'a [T]> {
+    std::iter::from_fn(move || {
+        let kind = std::mem::discriminant(changes.first()?);
+        let mut keys = BTreeSet::new();
+        let len = changes
+            .iter()
+            .take(USAGE_DATA_MAX_TARGETS)
+            .take_while(|change| {
+                std::mem::discriminant(*change) == kind && keys.insert(key(change))
+            })
+            .count();
+        let (batch, remaining) = changes.split_at(len);
+        changes = remaining;
+        Some(batch)
+    })
 }
 
 async fn begin(connection: &mut ObservabilityConnection) -> StoreResult<Transaction<'_, Postgres>> {

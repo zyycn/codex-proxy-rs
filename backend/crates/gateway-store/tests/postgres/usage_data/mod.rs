@@ -481,9 +481,17 @@ async fn timeout_and_cancellation_release_connections_and_rollback_the_whole_bat
         .fetch_one(&mut *lock)
         .await
         .unwrap();
+    // 先在事务中写入第一段，再让下一种操作等待行锁，验证超时会撤销前一段
     assert_eq!(
         store
-            .write_records(records(vec![put("first", 9), put("locked", 20)]))
+            .write_records(records(vec![
+                put("first", 9),
+                UsageRecordChange::Update {
+                    id: "locked".into(),
+                    tokens: Some(data(20).tokens),
+                    cost: None,
+                },
+            ]))
             .await
             .unwrap_err()
             .kind,
@@ -518,7 +526,12 @@ async fn timeout_and_cancellation_release_connections_and_rollback_the_whole_bat
     let cloned = store.clone();
     let task = tokio::spawn(async move {
         cloned
-            .write_records(records(vec![put("cancelled", 9), put("locked", 30)]))
+            .write_records(records(vec![
+                put("cancelled", 9),
+                UsageRecordChange::Delete {
+                    id: "locked".into(),
+                },
+            ]))
             .await
     });
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -637,5 +650,289 @@ async fn aggregate_corrections_participate_in_bounded_account_and_key_ranking() 
         assert_eq!(result.items[0].key, key);
         assert_eq!(result.items[0].request_count, 11);
     }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn full_usage_batches_preserve_input_order_and_partial_updates() {
+    let Some(db) = TestDatabase::create("usage_batch").await else {
+        return;
+    };
+    let store = PgUsageDataStore::new(db.pool.clone(), observability_query_budget());
+    let ids: Vec<_> = (0..USAGE_DATA_MAX_TARGETS)
+        .rev()
+        .map(|i| format!("row_{i}"))
+        .collect();
+    let inserted = store
+        .write_records(records(ids.iter().map(|id| put(id, 42)).collect()))
+        .await
+        .unwrap();
+    assert_eq!(inserted.changed_ids, ids);
+    let updated = store
+        .write_records(records(
+            ids.iter()
+                .enumerate()
+                .map(|(index, id)| UsageRecordChange::Update {
+                    id: id.clone(),
+                    tokens: index.is_multiple_of(2).then_some(UsageTokens {
+                        input_tokens: Some(UsageCount(0)),
+                        ..Default::default()
+                    }),
+                    cost: (!index.is_multiple_of(2)).then(|| UsageCost::Known {
+                        source: UsageCostSource::Calculated,
+                        amount: "1".into(),
+                        currency: "USD".into(),
+                    }),
+                })
+                .collect(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(updated.changed_ids, ids);
+    let first = store
+        .get_record(GetUsageRecord { id: ids[0].clone() })
+        .await
+        .unwrap();
+    assert_eq!(first.data.tokens.input_tokens, Some(UsageCount(0)));
+    assert_eq!(first.data.tokens.total_tokens, None);
+    assert_eq!(first.data.cost, UsageCost::Unavailable);
+    let second = store
+        .get_record(GetUsageRecord { id: ids[1].clone() })
+        .await
+        .unwrap();
+    assert_eq!(second.data.tokens, data(42).tokens);
+    assert!(matches!(second.data.cost, UsageCost::Known { .. }));
+    let removed = store
+        .write_records(records(
+            ids.iter()
+                .map(|id| UsageRecordChange::Delete { id: id.clone() })
+                .collect(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(removed.changed_ids, ids);
+    let imported = store
+        .write_aggregates(aggregates(
+            ids.iter().map(|id| contribution(id, 2, 42, "1")).collect(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        imported
+            .changed
+            .iter()
+            .map(|identity| &identity.key)
+            .eq(&ids)
+    );
+    let removed = store
+        .write_aggregates(aggregates(
+            imported
+                .changed
+                .iter()
+                .cloned()
+                .map(|identity| UsageAggregateChange::Delete { identity })
+                .collect(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(removed.changed, imported.changed);
+    let count = sqlx::query_scalar::<_, i64>(
+        "select count(*) from admin_audit_events where entity_kind='usage'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(count as usize, 5 * ids.len());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn repeated_targets_see_prior_changes_and_keep_per_operation_audits() {
+    let Some(db) = TestDatabase::create("usage_repeated").await else {
+        return;
+    };
+    let store = PgUsageDataStore::new(db.pool.clone(), observability_query_budget());
+    let result = store
+        .write_records(records(vec![
+            put("b", 1),
+            put("a", 2),
+            put("b", 3),
+            UsageRecordChange::Update {
+                id: "b".into(),
+                tokens: Some(data(4).tokens),
+                cost: Some(UsageCost::Known {
+                    source: UsageCostSource::Calculated,
+                    amount: "2".into(),
+                    currency: "USD".into(),
+                }),
+            },
+            UsageRecordChange::Update {
+                id: "b".into(),
+                tokens: None,
+                cost: Some(UsageCost::Unavailable),
+            },
+            UsageRecordChange::Delete {
+                id: "missing".into(),
+            },
+            UsageRecordChange::Delete { id: "a".into() },
+            UsageRecordChange::Delete { id: "a".into() },
+            put("a", 5),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(result.changed_ids, ["b", "a", "b", "b", "b", "a", "a"]);
+    for (id, total) in [("b", 4), ("a", 5)] {
+        let got = store
+            .get_record(GetUsageRecord { id: id.into() })
+            .await
+            .unwrap();
+        assert_eq!(got.data, data(total));
+    }
+    let original = contribution("daily", 100, 1100, "2.75");
+    let UsageAggregateChange::Put { aggregate } = &original else {
+        unreachable!()
+    };
+    let key = aggregate.identity.clone();
+    let mut other = aggregate.clone();
+    other.identity.dimensions.model = None;
+    let final_change = contribution("daily", -2, -4, "-1");
+    let written = store
+        .write_aggregates(aggregates(vec![
+            original,
+            UsageAggregateChange::Put {
+                aggregate: other.clone(),
+            },
+            contribution("daily", 2, 4, "1"),
+            UsageAggregateChange::Delete {
+                identity: key.clone(),
+            },
+            UsageAggregateChange::Delete {
+                identity: key.clone(),
+            },
+            final_change.clone(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        written.changed,
+        [
+            key.clone(),
+            other.identity.clone(),
+            key.clone(),
+            key.clone(),
+            key.clone(),
+            key
+        ]
+    );
+    let result = store
+        .list_aggregates(UsagePageQuery {
+            filter: filter(),
+            cursor: None,
+            limit: gateway_admin::model::PageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
+    let UsageAggregateChange::Put {
+        aggregate: expected,
+    } = final_change
+    else {
+        unreachable!()
+    };
+    assert_eq!(result.items.len(), 2);
+    assert!(result.items.contains(&other));
+    assert!(result.items.contains(&expected));
+    let count = sqlx::query_scalar::<_, i64>(
+        "select count(*) from admin_audit_events where entity_kind='usage'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 15);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn running_and_missing_targets_report_first_error_and_rollback_earlier_writes() {
+    use gateway_core::engine::ExecutionStore as _;
+    let Some(db) = TestDatabase::create("usage_running").await else {
+        return;
+    };
+    let store = PgUsageDataStore::new(db.pool.clone(), observability_query_budget());
+    super::execution_store(&db.pool)
+        .create_model_request(super::execution::accepted_request("req_running"))
+        .await
+        .unwrap();
+    let patch = |id: &str| UsageRecordChange::Update {
+        id: id.into(),
+        tokens: Some(data(1).tokens),
+        cost: None,
+    };
+    let remove = |id: &str| UsageRecordChange::Delete { id: id.into() };
+    for (mut changes, expected) in [
+        (vec![put("req_running", 1)], UsageErrorKind::Conflict),
+        (
+            vec![patch("req_running"), patch("absent")],
+            UsageErrorKind::Conflict,
+        ),
+        (
+            vec![patch("absent"), patch("req_running")],
+            UsageErrorKind::NotFound,
+        ),
+        (
+            vec![remove("first"), remove("req_running")],
+            UsageErrorKind::Conflict,
+        ),
+        (
+            vec![remove("first"), patch("first")],
+            UsageErrorKind::NotFound,
+        ),
+    ] {
+        changes.insert(0, put("first", 1));
+        let err = store.write_records(records(changes)).await.unwrap_err();
+        assert_eq!(err.kind, expected);
+    }
+    let mut invalid = data(3);
+    invalid.cost = UsageCost::Known {
+        source: UsageCostSource::Calculated,
+        amount: "999999999999".into(),
+        currency: "USD".into(),
+    };
+    let err = store
+        .write_records(records(vec![
+            UsageRecordChange::Put {
+                id: "first".into(),
+                data: Box::new(invalid),
+            },
+            put("req_running", 1),
+        ]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, UsageErrorKind::InvalidInput);
+    assert_eq!(
+        store
+            .get_record(GetUsageRecord { id: "first".into() })
+            .await
+            .unwrap_err()
+            .kind,
+        UsageErrorKind::NotFound
+    );
+    assert_eq!(
+        store
+            .get_record(GetUsageRecord {
+                id: "req_running".into()
+            })
+            .await
+            .unwrap()
+            .data
+            .outcome,
+        UsageOutcome::Running
+    );
+    let count = sqlx::query_scalar::<_, i64>(
+        "select count(*) from admin_audit_events where entity_kind='usage'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
     db.close().await;
 }
