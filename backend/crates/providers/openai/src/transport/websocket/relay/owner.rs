@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::super::{
     CodexWebSocketExchangeError,
     exchange::WebSocketTerminalKind,
-    pool::{CodexWebSocketPool, WebSocketPoolAcquire},
+    pool::{CodexWebSocketPool, PoolTarget, WebSocketPoolAcquire},
 };
 use super::{
     CLOSED, CONTROL, CONTROL_SENT, EVENT, Opening, PREPARE_TIMEOUT, REJECTED, RETAIN, RETAINED,
@@ -87,8 +87,10 @@ impl CodexWebSocketPool {
         } = self
             .acquire(
                 &key,
-                Some(&scope.response_id),
-                Some(&previous),
+                PoolTarget::Continuation {
+                    response_id: &scope.response_id,
+                    expected: Some(&previous),
+                },
                 scope.search == Some(true),
                 None,
                 binding.as_ref().map(|item| &item.0),

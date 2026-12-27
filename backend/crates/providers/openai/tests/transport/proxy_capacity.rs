@@ -589,6 +589,35 @@ async fn proxy_capacity_waits_for_busy_connections_then_reclaims_returned_idle()
     pool.shutdown().await;
 }
 
+fn parallel_request(conversation: &str, index: usize) -> CodexResponsesRequest {
+    let mut request = codex_request(
+        "gpt-test",
+        "test",
+        vec![json!({"role":"user","content":format!("branch {index}")})],
+    );
+    request.local_conversation_id = Some(conversation.into());
+    request.client_api_key_id = Some("client".into());
+    request
+}
+
+fn start_branch(
+    client: &CodexBackendClient,
+    conversation: &'static str,
+    index: usize,
+) -> tokio::task::JoinHandle<CodexBackendTransport> {
+    let client = client.clone();
+    tokio::spawn(async move {
+        client
+            .create_response(
+                &parallel_request(conversation, index),
+                request_context("parallel", Some("test-upstream")),
+            )
+            .await
+            .unwrap()
+            .transport
+    })
+}
+
 #[tokio::test]
 async fn parallel_http_histories_wait_for_reuse_at_proxy_or_conversation_limit() {
     for (limit, lanes, cancel_first) in [(1, 1, false), (8, 3, false), (2, 2, true)] {
@@ -596,26 +625,9 @@ async fn parallel_http_histories_wait_for_reuse_at_proxy_or_conversation_limit()
         let proxy = LimitedProxy::with_gates(32, None, Some(gate.clone())).await;
         let pool = limited_pool();
         let client = proxy.client(pool.clone(), "acct_a", limit);
-        let launch = |client: &CodexBackendClient, index: usize| {
-            let client = client.clone();
-            tokio::spawn(async move {
-                let mut request = codex_request(
-                    "gpt-test",
-                    "test",
-                    vec![json!({"role":"user","content":format!("branch {index}")})],
-                );
-                request.local_conversation_id = Some("shared".into());
-                request.client_api_key_id = Some("client".into());
-                let response = client
-                    .create_response(&request, request_context("parallel", Some("test-upstream")))
-                    .await
-                    .unwrap();
-                assert_eq!(response.transport, CodexBackendTransport::WebSocket);
-            })
-        };
         let mut tasks = Vec::new();
         for index in 0..lanes {
-            tasks.push(launch(&client, index));
+            tasks.push(start_branch(&client, "shared", index));
             wait_until(|| proxy.requests.lock().unwrap().len() == index + 1).await;
         }
         let client = if cancel_first {
@@ -628,7 +640,7 @@ async fn parallel_http_histories_wait_for_reuse_at_proxy_or_conversation_limit()
         } else {
             client
         };
-        let mut waiting = launch(&client, lanes);
+        let mut waiting = start_branch(&client, "shared", lanes);
         assert!(
             timeout(Duration::from_millis(50), &mut waiting)
                 .await
@@ -642,11 +654,132 @@ async fn parallel_http_histories_wait_for_reuse_at_proxy_or_conversation_limit()
         gate.add_permits(lanes);
         tasks.push(waiting);
         for task in tasks {
-            timeout(Duration::from_secs(3), task)
+            let transport = timeout(Duration::from_secs(3), task)
                 .await
                 .unwrap()
                 .unwrap();
+            assert_eq!(transport, CodexBackendTransport::WebSocket);
         }
+        pool.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn parallel_http_wait_stays_bounded_after_last_sibling_is_cancelled() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let proxy = LimitedProxy::with_gates(8, None, Some(gate.clone())).await;
+    let pool = Arc::new(CodexWebSocketPool::with_config(CodexWebSocketPoolConfig {
+        fast_path_budget: Duration::from_millis(150),
+        ..websocket_pool_config_for_tests(None)
+    }));
+    let client = proxy.client(pool.clone(), "acct_a", 2);
+    let first = start_branch(&client, "shared", 0);
+    let unrelated = start_branch(&client, "other", 0);
+    wait_until(|| proxy.requests.lock().unwrap().len() == 2).await;
+    let limited = proxy.client(pool.clone(), "acct_a", 1);
+    let request = parallel_request("shared", 1);
+    let waiting =
+        limited.create_response(&request, request_context("waiting", Some("test-upstream")));
+    tokio::pin!(waiting);
+    assert!(
+        timeout(Duration::from_millis(30), &mut waiting)
+            .await
+            .is_err()
+    );
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    // 另一会话仍占据调低后的全部容量，原分支不能改按首条连接无限等待
+    let response = timeout(Duration::from_secs(1), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.transport, CodexBackendTransport::HttpSse);
+    assert_eq!(proxy.opened.load(Ordering::SeqCst), 2);
+    gate.add_permits(1);
+    assert_eq!(unrelated.await.unwrap(), CodexBackendTransport::WebSocket);
+    pool.shutdown().await;
+}
+
+#[tokio::test]
+async fn parallel_http_rechecks_shared_capacity_without_extending_the_deadline() {
+    use gateway_core::upstream::{ProxySocketBudget, ProxySocketLease};
+
+    use tokio::sync::Notify;
+
+    struct Lease(Arc<Notify>);
+    #[async_trait::async_trait]
+    impl ProxySocketLease for Lease {
+        async fn lost(&self) {
+            std::future::pending().await
+        }
+    }
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    struct Budget {
+        attempts: AtomicUsize,
+        delayed: Option<Notify>,
+        released: Arc<Notify>,
+    }
+    #[async_trait::async_trait]
+    impl ProxySocketBudget for Budget {
+        async fn acquire_proxy(
+            &self,
+            _: &str,
+            _: usize,
+        ) -> std::io::Result<Option<Box<dyn ProxySocketLease>>> {
+            if self.attempts.fetch_add(1, Ordering::SeqCst) == 1 {
+                let Some(delayed) = &self.delayed else {
+                    // 其他节点释放名额不会触发本机的容量通知
+                    return Ok(None);
+                };
+                delayed.notified().await;
+            }
+            Ok(Some(Box::new(Lease(self.released.clone()))))
+        }
+    }
+    for delayed in [None, Some(Notify::new())] {
+        let budget = Arc::new(Budget {
+            attempts: AtomicUsize::new(0),
+            delayed,
+            released: Arc::default(),
+        });
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let proxy = LimitedProxy::with_gates(8, None, Some(gate.clone())).await;
+        let pool = Arc::new(
+            CodexWebSocketPool::with_config(CodexWebSocketPoolConfig {
+                fast_path_budget: Duration::from_millis(600),
+                ..websocket_pool_config_for_tests(None)
+            })
+            .with_proxy_budget(budget.clone()),
+        );
+        let client = proxy.client(pool.clone(), "acct_a", 2);
+        let first = start_branch(&client, "shared", 0);
+        wait_until(|| proxy.requests.lock().unwrap().len() == 1).await;
+        let second = start_branch(&client, "shared", 1);
+        if let Some(delayed) = &budget.delayed {
+            let transport = timeout(Duration::from_millis(1400), second)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(transport, CodexBackendTransport::HttpSse);
+            // 主连接尚在使用，迟到的名额应直接归还，不能再启动握手
+            delayed.notify_one();
+            timeout(Duration::from_secs(1), budget.released.notified())
+                .await
+                .unwrap();
+            assert_eq!(proxy.opened.load(Ordering::SeqCst), 1);
+            gate.add_permits(1);
+        } else {
+            wait_until(|| proxy.requests.lock().unwrap().len() == 2).await;
+            assert_eq!(proxy.opened.load(Ordering::SeqCst), 2);
+            gate.add_permits(2);
+            assert_eq!(second.await.unwrap(), CodexBackendTransport::WebSocket);
+        }
+        assert_eq!(first.await.unwrap(), CodexBackendTransport::WebSocket);
         pool.shutdown().await;
     }
 }
@@ -800,6 +933,10 @@ impl LimitedProxy {
                             let _active = ActiveTunnel(active);
                             peak.fetch_max(count, Ordering::SeqCst);
                             let request = read_http_request(&mut stream).await;
+                            if request.starts_with("POST http://upstream.invalid/codex/responses ") {
+                                write_completed_sse_response(&mut stream).await;
+                                return;
+                            }
                             assert!(request.starts_with("CONNECT upstream.invalid:80 "));
                             if reject_connects.try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| remaining.checked_sub(1)).is_ok() {
                                 stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n").await.unwrap();

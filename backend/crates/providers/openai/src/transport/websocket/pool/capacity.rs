@@ -5,13 +5,15 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use gateway_core::account::OutboundProxy;
+use gateway_core::{account::OutboundProxy, upstream::ProxySocketLease};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
 use super::state::{WebSocketPoolSlot, close_pooled_connection};
 use super::{CodexWebSocketPool, CodexWebSocketPoolKey};
 use crate::transport::websocket::CodexWebSocketExchangeError;
+
+pub(super) const SHARED_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// 代理容量按完整连接配置合计，关联的多个上游账号共享名额，不混合不同代理认证
 pub(crate) fn proxy_capacity_key(proxy: Option<&OutboundProxy>) -> String {
@@ -28,7 +30,7 @@ pub(super) struct ProxyCapacity {
 /// 由建连任务移交给实际 socket，取消、断开和关闭均在析构时归还容量
 pub(crate) struct ProxyConnectionPermit {
     local: Arc<ProxyCapacity>,
-    shared: Option<Arc<dyn gateway_core::upstream::ProxySocketLease>>,
+    shared: Option<Arc<dyn ProxySocketLease>>,
 }
 
 impl ProxyConnectionPermit {
@@ -69,6 +71,27 @@ impl CodexWebSocketPool {
         capacity
     }
 
+    // 分支超时时共享存储可能已扣减名额，让池接收并释放迟到的租约
+    async fn claim_branch_proxy(
+        &self,
+        proxy_key: String,
+        limit: usize,
+    ) -> std::io::Result<Option<Box<dyn ProxySocketLease>>> {
+        let pool = self.clone();
+        self.tasks
+            .spawn(async move {
+                let budget = pool
+                    .shared_proxy_budget()
+                    .ok_or(std::io::ErrorKind::NotConnected)?;
+                tokio::select! {
+                    () = pool.shutdown.cancelled() => Err(std::io::ErrorKind::Interrupted.into()),
+                    result = budget.acquire_proxy(&proxy_key, limit) => result,
+                }
+            })
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
     pub(crate) async fn acquire_proxy_capacity(
         &self,
         proxy: Option<&OutboundProxy>,
@@ -80,6 +103,7 @@ impl CodexWebSocketPool {
         let proxy_key = proxy_capacity_key(Some(proxy));
         let capacity = self.proxy_capacity(&proxy_key);
         let limit = proxy.max_websocket_connections() as usize;
+        let parallel = matches!(retry, Some((_, true)));
         loop {
             let changed = self.capacity_changed.notified();
             tokio::pin!(changed);
@@ -93,10 +117,13 @@ impl CodexWebSocketPool {
             }
             // 不限额时也跟踪 socket，后续调低或启用预算不会丢失已有连接的占用
             if let Some(budget) = self.shared_proxy_budget() {
-                if let Some(lease) = budget
-                    .acquire_proxy(&proxy_key, limit)
-                    .await
-                    .map_err(|_| CodexWebSocketExchangeError::SharedConnectFailed)?
+                let claim = if parallel {
+                    self.claim_branch_proxy(proxy_key.clone(), limit).await
+                } else {
+                    budget.acquire_proxy(&proxy_key, limit).await
+                };
+                if let Some(lease) =
+                    claim.map_err(|_| CodexWebSocketExchangeError::SharedConnectFailed)?
                 {
                     capacity.connections.fetch_add(1, Ordering::AcqRel);
                     return Ok(Some(ProxyConnectionPermit {
@@ -121,7 +148,7 @@ impl CodexWebSocketPool {
                 }));
             }
             // 新分支由外层限时等待已有连接归还，不驱逐刚归还的连接
-            if let Some((_, true)) = retry {
+            if parallel {
                 return Ok(None);
             }
             let evicted = {
@@ -169,7 +196,7 @@ impl CodexWebSocketPool {
             }
             tokio::select! {
                 _ = &mut changed => {}
-                _ = tokio::time::sleep(std::time::Duration::from_millis(200)), if self.shared_proxy_budget().is_some() => {}
+                _ = tokio::time::sleep(SHARED_RETRY_INTERVAL), if self.shared_proxy_budget().is_some() => {}
                 _ = self.shutdown.cancelled() => return Err(CodexWebSocketExchangeError::SharedConnectFailed),
             }
         }

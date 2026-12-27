@@ -229,15 +229,14 @@ pub(crate) async fn prepare_response_create_request_with_pool(
     {
         pool.acquire_http(key, history, search, proxy).await
     } else {
-        pool.acquire(
-            &key,
-            required_response_id,
-            expected,
-            search,
-            proxy,
-            downstream_cancellation,
-        )
-        .await
+        let target = required_response_id.map_or(pool::PoolTarget::Standard, |response_id| {
+            pool::PoolTarget::Continuation {
+                response_id,
+                expected,
+            }
+        });
+        pool.acquire(&key, target, search, proxy, downstream_cancellation)
+            .await
     };
     match acquired {
         WebSocketPoolAcquire::Reused { connection, lease } => {

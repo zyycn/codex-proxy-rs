@@ -26,6 +26,7 @@ use self::state::{
     close_pooled_connections, idle_connection_loss,
 };
 use super::pump::WebSocketConnectionObservation;
+use crate::transport::protocol::responses::SocketLocation;
 
 use self::capacity::ProxyCapacity;
 pub(crate) use self::capacity::{ProxyConnectionPermit, proxy_capacity_key};
@@ -43,6 +44,16 @@ pub(crate) use self::{
 pub(crate) const DEFAULT_FAST_PATH_BUDGET_MS: u64 = 800;
 const DEFAULT_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(5);
 pub(crate) const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Clone, Copy)]
+pub(super) enum PoolTarget<'a> {
+    Standard,
+    HttpBranch,
+    Continuation {
+        response_id: &'a str,
+        expected: Option<&'a SocketLocation>,
+    },
+}
 
 /// WebSocket 连接池
 #[derive(Clone)]
@@ -217,11 +228,10 @@ impl CodexWebSocketPool {
         token
     }
 
-    pub(crate) async fn acquire(
+    pub(super) async fn acquire(
         &self,
         key: &CodexWebSocketPoolKey,
-        required_response_id: Option<&str>,
-        expected: Option<&crate::transport::protocol::responses::SocketLocation>,
+        target: PoolTarget<'_>,
         requires_search: bool,
         proxy: Option<&gateway_core::account::OutboundProxy>,
         downstream_cancellation: Option<&gateway_core::lifecycle::CancellationToken>,
@@ -230,10 +240,10 @@ impl CodexWebSocketPool {
         if let Some(cancellation) = downstream_cancellation {
             self.register_downstream(key, cancellation);
         }
+        let parallel = matches!(target, PoolTarget::HttpBranch);
         let mut proxy_permit = None;
         loop {
             let mut connections_to_close = Vec::new();
-            let mut parallel = false;
             let acquire = {
                 let mut state = self.lock_state();
                 let mut continuation_loss = None;
@@ -244,11 +254,18 @@ impl CodexWebSocketPool {
                     return WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Closed);
                 }
                 let requested_key = key;
-                let key = if let Some(response_id) = required_response_id {
+                let key = if let PoolTarget::Continuation {
+                    response_id,
+                    expected,
+                } = target
+                {
                     let Some(key) = state.slots.iter().find_map(|(candidate, slot)| {
                         (candidate.same_logical_connection(key)
                             && slot.latest_response_id() == Some(response_id)
-                            && expected.is_none_or(|location| matches!(slot,WebSocketPoolSlot::Idle { connection, .. } if connection.websocket.location.as_ref()==Some(location))))
+                            && expected.is_none_or(|location| {
+                                matches!(slot, WebSocketPoolSlot::Idle { connection, .. }
+                                    if connection.websocket.location.as_ref() == Some(location))
+                            }))
                         .then(|| candidate.clone())
                     }) else {
                         return state
@@ -345,7 +362,7 @@ impl CodexWebSocketPool {
                             tokio::time::Instant::now(),
                         );
                         connections_to_close.push(*connection);
-                        if required_response_id.is_some() {
+                        if matches!(target, PoolTarget::Continuation { .. }) {
                             continuation_loss = Some(observation);
                         }
                     }
@@ -359,18 +376,11 @@ impl CodexWebSocketPool {
                 ));
                 let acquire = if let Some(observation) = continuation_loss {
                     Some(WebSocketPoolAcquire::ContinuationLost(observation))
-                } else if required_response_id.is_some() {
+                } else if matches!(target, PoolTarget::Continuation { .. }) {
                     Some(WebSocketPoolAcquire::Bypass(
                         WebSocketPoolBypassReason::ContinuationNotFound,
                     ))
                 } else if proxy.is_some() && proxy_permit.is_none() {
-                    // 主连接可能已断开，按同一池键下仍存活的连接判断是否为额外建连
-                    let mut sibling = key;
-                    parallel = sibling.downstream_connection_id.is_empty()
-                        && (0..lanes::HTTP_LANES).any(|lane| {
-                            sibling.http_lane = lane;
-                            state.slots.contains_key(&sibling)
-                        });
                     None
                 } else {
                     let connect_permit = capacity::ConnectPermit::try_acquire(
