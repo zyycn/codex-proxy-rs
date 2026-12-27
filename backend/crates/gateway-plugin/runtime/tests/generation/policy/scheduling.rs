@@ -4,6 +4,60 @@ use super::*;
 use gateway_core::engine::policy::{AccountPolicyError, AccountScheduleOwnership};
 
 #[tokio::test]
+async fn only_a_matched_scheduler_refreshes_the_selection_time_after_delegation() {
+    let marker = tempfile::NamedTempFile::new().unwrap();
+    let mut scheduler = binding(
+        SCHEDULER_CONTRIBUTION,
+        "scheduling",
+        0,
+        PluginFailurePolicy::Reject,
+    );
+    scheduler.models.push("upstream-a".into());
+    let (cache, runtime) = setup(vec![InstanceFixture {
+        id: "scheduler",
+        configuration: serde_json::json!({"schedule_marker": marker.path()}),
+        bindings: vec![scheduler],
+    }])
+    .await;
+    let generation = prepare(&runtime).await;
+    let provider = ProviderKind::new("example").unwrap();
+    let candidates = [candidate("acct_high", 100), candidate("acct_low", 10)];
+    let parent = ExtensionCallScope::default()
+        .extending("scheduler".into())
+        .unwrap();
+    for (model, extensions, matched) in [
+        (None, ExtensionCallScope::default(), false),
+        (Some("upstream-b"), ExtensionCallScope::default(), false),
+        (Some("upstream-a"), parent, false),
+        (Some("upstream-a"), ExtensionCallScope::default(), true),
+    ] {
+        let policy = policy_context(&runtime, generation.clone(), "req_schedule_scope")
+            .with_extension_scope(extensions);
+        let mut selection = selection_context();
+        selection.now = SystemTime::UNIX_EPOCH;
+        let selected = policy
+            .select_account(
+                NonZeroU32::MIN,
+                &provider,
+                model,
+                &candidates,
+                &mut selection,
+                AccountScheduleOwnership::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.candidate().account.id().as_str(), "acct_high");
+        assert_eq!(selection.now > SystemTime::UNIX_EPOCH, matched);
+    }
+    let calls = marker_lines(marker.path(), 1).await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["request"]["model"], "upstream-a");
+    drop(generation);
+    super::super::wait_until_empty(cache.path()).await;
+}
+
+#[tokio::test]
 async fn undecodable_schedule_response_fails_only_the_current_call() {
     let starts = tempfile::NamedTempFile::new().unwrap();
     let (cache, runtime) = setup(vec![InstanceFixture {

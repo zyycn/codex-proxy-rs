@@ -6,7 +6,7 @@ use gateway_admin::model::{AdminError, plugins::instances::PluginCapabilityBindi
 use gateway_core::{
     engine::{
         observation::{RequestObservation, WebSocketResponseObservation},
-        policy::{AccountScheduleInput, ModelRouteInput},
+        policy::RequestPolicyScope,
     },
     identity::ProviderKind,
     policy::ClientApiKeyId,
@@ -109,17 +109,14 @@ impl BindingScope {
             && self.matches_model(observation.requested_model().map(PublicModelId::as_str))
     }
 
-    pub(crate) fn matches_route(&self, input: &ModelRouteInput) -> bool {
-        // Router 执行时 Provider 尚未产生；带 Provider 条件的绑定在编译时拒绝
-        !self.has_provider_condition()
-            && self.matches_identity(input.client_key_id(), input.account_group_ids())
-            && self.matches_model(Some(input.requested_model().as_str()))
-    }
-
-    pub(crate) fn matches_schedule(&self, input: &AccountScheduleInput) -> bool {
-        self.matches_identity(input.client_key_id(), input.account_group_ids())
-            && self.matches_provider(Some(input.provider()))
-            && self.matches_model(input.model())
+    pub(crate) fn matches_policy(&self, instance_id: &str, scope: RequestPolicyScope<'_>) -> bool {
+        !scope.extensions.contains(instance_id)
+            && self.matches_processing(
+                scope.client_key_id,
+                scope.account_group_ids,
+                scope.provider,
+                scope.model,
+            )
     }
 
     pub(crate) fn matches_processing(

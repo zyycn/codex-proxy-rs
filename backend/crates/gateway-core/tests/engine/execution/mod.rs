@@ -1154,17 +1154,21 @@ struct RetryTestPolicy {
 }
 
 impl RequestPolicyPlan for RetryTestPolicy {
+    fn matches(&self, stage: RequestPolicyStage, _: RequestPolicyScope<'_>) -> bool {
+        matches!(stage, RequestPolicyStage::Retry)
+    }
+
     fn route_model(
         &self,
         _: ModelRouteInput,
     ) -> BoxFuture<'static, Result<ModelRouteDecision, RequestPolicyFault>> {
-        Box::pin(async { Ok(ModelRouteDecision::Unhandled) })
+        panic!("仅重试策略不应接收模型路由请求")
     }
     fn schedule_account(
         &self,
         _: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
-        Box::pin(async { Ok(AccountScheduleDecision::Delegate) })
+        panic!("仅重试策略不应接收账号调度请求")
     }
     fn retry_decision(
         &self,
@@ -1487,7 +1491,7 @@ impl RequestPolicyPlan for NestedRoutingPolicy {
         &self,
         input: ModelRouteInput,
     ) -> BoxFuture<'static, Result<ModelRouteDecision, RequestPolicyFault>> {
-        let provider = if input.suppresses_plugin("nested-fixture") {
+        let provider = if input.scope().extensions.contains("nested-fixture") {
             "nested"
         } else {
             "openai"
@@ -2444,7 +2448,7 @@ fn model_routing_policy_selects_native_provider() {
         assert_eq!(selected.calls.load(Ordering::SeqCst), 1);
         let inputs = policy.inputs.lock().unwrap();
         assert_eq!(inputs.len(), 1);
-        assert_eq!(inputs[0].client_key_id().as_str(), "key_start_test");
+        assert_eq!(inputs[0].scope().client_key_id.as_str(), "key_start_test");
         assert_eq!(
             inputs[0]
                 .available_providers()
@@ -3696,6 +3700,7 @@ use gateway_core::engine::observation::{
 use gateway_core::engine::policy::{
     AccountPolicyError, AccountScheduleDecision, AccountScheduleInput, ModelRouteDecision,
     ModelRouteInput, RequestPolicyExtensionIndex, RequestPolicyFault, RequestPolicyPlan,
+    RequestPolicyScope, RequestPolicyStage,
 };
 use gateway_core::engine::probe::{AccountProbe, AccountProbeErrorSource, AccountProbeRequest};
 use gateway_core::engine::provider::{

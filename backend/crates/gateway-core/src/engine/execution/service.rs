@@ -620,7 +620,9 @@ impl DefaultExecutionService {
                 ExecutionTarget::Model(public_model) => {
                     let mut target_model = public_model.clone();
                     let mut target_context = routing_context.clone();
-                    if let Some(policy) = &request_policy {
+                    if let Some(policy) = &request_policy
+                        && policy.routes_model(public_model)
+                    {
                         let available = request
                             .client
                             .snapshot
