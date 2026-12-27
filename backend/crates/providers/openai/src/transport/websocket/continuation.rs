@@ -34,41 +34,22 @@ impl WebSocketContinuationState {
         self.latest_response_id.as_deref()
     }
 
+    pub(super) fn http_prefixes(&self) -> Option<[Prefix; 2]> {
+        let history = self.history.as_ref()?;
+        Some([history.input, history.total])
+    }
+
     pub(super) fn begin_http_request(
         self,
         request: &mut CodexResponsesRequest,
         prefix: &mut Option<Vec<Value>>,
     ) -> Self {
-        let body = request.body();
-        let Some(owner) = request.client_api_key_id.as_deref() else {
+        let Some(mut input) = Prefix::start(request) else {
             return Self::default();
         };
-        if request.store() || !request.generate() || body.contains_key("previous_response_id") {
-            return Self::default();
-        }
-        // 对齐 Codex 的 responses_request_properties_mismatch，仅比较它用来判定续接的属性
-        let properties = [
-            "model",
-            "tools",
-            "tool_choice",
-            "parallel_tool_calls",
-            "reasoning",
-            "store",
-            "stream",
-            "include",
-            "service_tier",
-            "prompt_cache_key",
-            "prompt_cache_options",
-            "text",
-        ]
-        .map(|field| body.get(field).unwrap_or(&Value::Null));
         let protocol = request.history_protocol;
         let strings = request.string_digests.upgrade();
         let strings = strings.as_deref();
-        let mut input = Prefix {
-            count: 0,
-            digest: fingerprint((owner, protocol, properties), strings),
-        };
         let Some(Value::Array(items)) = request.body_mut().get_mut("input") else {
             return Self::default();
         };
@@ -165,12 +146,97 @@ impl HttpHistory {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Prefix {
+pub(super) struct Prefix {
     count: usize,
     digest: [u8; 32],
 }
 
 impl Prefix {
+    pub(super) fn can_route(request: &CodexResponsesRequest) -> bool {
+        Self::owner(request).is_some()
+            && request
+                .body()
+                .get("input")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
+    }
+
+    fn owner(request: &CodexResponsesRequest) -> Option<&str> {
+        if request.store()
+            || !request.generate()
+            || request.body().contains_key("previous_response_id")
+        {
+            return None;
+        }
+        request.client_api_key_id.as_deref()
+    }
+
+    fn start(request: &CodexResponsesRequest) -> Option<Self> {
+        let owner = Self::owner(request)?;
+        let body = request.body();
+        // 对齐 Codex 的 responses_request_properties_mismatch，仅比较它用来判定续接的属性
+        let properties = [
+            "model",
+            "tools",
+            "tool_choice",
+            "parallel_tool_calls",
+            "reasoning",
+            "store",
+            "stream",
+            "include",
+            "service_tier",
+            "prompt_cache_key",
+            "prompt_cache_options",
+            "text",
+        ]
+        .map(|field| body.get(field).unwrap_or(&Value::Null));
+        let strings = request.string_digests.upgrade();
+        Some(Self {
+            count: 0,
+            digest: fingerprint(
+                (owner, request.history_protocol, properties),
+                strings.as_deref(),
+            ),
+        })
+    }
+
+    // 仅在多条空闲连接间选路时比较前缀，锁外按长度递增扫描一次
+    // 选路结果不授权增量发送，取得独占租约后仍须匹配实际连接的完整历史
+    pub(super) fn preferred_lane(
+        request: &CodexResponsesRequest,
+        lanes: impl Iterator<Item = (u8, [Self; 2])>,
+    ) -> Option<u8> {
+        let mut lanes = lanes.peekable();
+        let first = lanes.next()?;
+        if lanes.peek().is_none() {
+            return Some(first.0);
+        }
+        let mut candidates = std::iter::once(first)
+            .chain(lanes)
+            .flat_map(|(lane, [input, total])| [(input, lane, false), (total, lane, true)])
+            .collect::<Vec<_>>();
+        let items = request.body().get("input")?.as_array()?;
+        let mut prefix = Self::start(request)?;
+        let strings = request.string_digests.upgrade();
+        // 同长度优先选中包含上轮输出的完整匹配
+        candidates.sort_unstable_by_key(|(p, _, complete)| (p.count, *complete));
+        let mut best = None;
+        for (old, lane, _) in candidates {
+            if old.count > items.len() {
+                break;
+            }
+            prefix.extend_input(
+                &items[prefix.count..old.count],
+                request.history_protocol,
+                strings.as_deref(),
+            );
+            if old == prefix {
+                best = Some(lane);
+            }
+        }
+        best
+    }
+
     fn extend_input(
         &mut self,
         items: &[Value],
