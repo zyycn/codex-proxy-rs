@@ -1,35 +1,29 @@
 # 项目协作约定
 
-按用户意图和会话上下文主动执行仓库技能，无需点名。根据当前任务理解“继续”“验收一下”等省略请求
+按意图和上下文主动执行下表技能，包括“继续”“验收一下”等省略请求，无需用户点名
 
 | 任务 | 技能 |
 | --- | --- |
-| 需求评估、排障、开发、修复、代码审查、修改或审查常规文档或验收实现，含“看下这个 Issue”“改弹窗文案” | [cpr-dev-guide](.agents/skills/cpr-dev-guide/SKILL.md) |
-| 准备、创建、更新或审查 PR，回复讨论或处理审查意见 | [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md)，涉及实现自审、PR 审查或修改代码与项目文档时叠加开发指南 |
+| 评估、排障、开发、审查、常规文档或验收，含“看下这个 Issue”“改弹窗文案” | [cpr-dev-guide](.agents/skills/cpr-dev-guide/SKILL.md) |
+| 准备、创建、更新、审查 PR、回复讨论或处理审查意见 | [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md)，自审、审查或修改实现与文档时叠加开发指南 |
 | 草拟、提交、补充或回复 Issue | [cpr-github-issue](.agents/skills/cpr-github-issue/SKILL.md) |
-| 独立网关插件开发、接入排查、审查、验收、构建、打包或分发 | [cpr-plugin-dev](.agents/skills/cpr-plugin-dev/SKILL.md)，仅构建、打包或分发已有插件时无需开发指南。只改宿主能力时仅走开发指南的插件分支 |
-| 规划版本、编写或审阅发布说明、Telegram 版本公告、打发行 tag、正式或预发行发布、失败恢复及产物验收 | [cpr-release](.agents/skills/cpr-release/SKILL.md) |
+| 独立网关插件开发、接入排查、审查、验收、构建、打包或分发 | [cpr-plugin-dev](.agents/skills/cpr-plugin-dev/SKILL.md)，仅构建、打包或分发已有插件时无需开发指南。仅改宿主走开发指南的插件分支 |
+| 版本规划、发布说明编写或审阅、Telegram 版本公告、发行 tag、正式或预发行发布、失败恢复与产物验收 | [cpr-release](.agents/skills/cpr-release/SKILL.md) |
 
-首次完整读取命中的 `SKILL.md`。按行为影响和实际文件叠加领域，确定方案或给出审查结论前完成所有适用的必读项，包括引用中要求执行的规范。流程全文读取，指定章节只读该节，其他资料随步骤补充
+首次完整读取命中的 `SKILL.md`。按行为和文件叠加领域，确定方案或给出审查结论前读完适用规范及其必读引用。流程读全文，指定章节只读该节，其他资料按需查阅
 
 审查默认只读。修复、提交、推送、发布和合并按当前授权执行。普通提交不创建 PR，排障不发布 Issue，发版准备不写远端。不得读取无关凭据或在提交、截图和报告中泄露密钥、代理认证、令牌或请求转储
 
 ## 任务延续与收尾
 
-- 续接或压缩时保留目标、授权、阶段、已读规范路径与关键约束、验证命令与结果、对应代码状态和待办
-- 复用仍适用的规范与证据。规范变化、进入新领域或上下文缺失时补读对应条款。远端更新或解决冲突后按差异和依赖影响补验
-- 按[验证停止条件](CONTRIBUTING.md#验证)停止扩围，完成已授权的交付并确认结果
+续接或压缩时保留目标、授权、阶段、已读规范路径与关键约束、命令和结果、对应代码状态与待办。复用有效证据，规范变化、进入新领域或缺少上下文时补读。远端更新或解决冲突后按差异和依赖补验，按[验证停止条件](CONTRIBUTING.md#验证)收尾并确认交付
 
 <!-- CODEGRAPH_START -->
 ## CodeGraph
 
-In repositories indexed by CodeGraph (a `.codegraph/` directory exists at the repo root), reach for it BEFORE grep/find or reading files when you need to understand or locate code:
+仅仓库根有 `.codegraph/` 时使用，不自行建索引。首次查询代码前在根目录执行 `codegraph sync`，拉取、切换分支或改代码后，在下次查询前重新同步。失败时报告并以当前源码核实
 
-- **Index freshness**: Run `codegraph sync` from the repository root before the first code query in a task. After pulling updates, switching branches, or changing code, run it again before the next query so symbols and call paths match the working tree. If synchronization fails, report the failure and verify against current source rather than treating the index as current.
-- **MCP tools** (when available): `codegraph_explore` answers most code questions in one call — the relevant symbols' verbatim source plus the call paths between them. `codegraph_node` returns one symbol's source + callers, or reads a whole file with line numbers. If the tools are listed but deferred, load them by name via tool search.
-- **Shell** (always works): `codegraph explore "<symbol names or question>"` and `codegraph node <symbol-or-file>` print the same output.
-
-If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is the user's decision.
+理解或定位代码先用 `codegraph_explore` 或 `codegraph explore "<问题或符号>"`，再按需搜索或读文件。查单个符号或整份文件可用 `codegraph_node` 或 `codegraph node <符号或文件>`。延迟加载的工具按名称查找
 <!-- CODEGRAPH_END -->
 
 ## Code Review Rules

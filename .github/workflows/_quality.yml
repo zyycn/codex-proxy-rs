@@ -252,6 +252,9 @@ jobs:
           -ignore '^label "ubuntu-26\.04" is unknown\.'
           .github/workflows/*.yml
 
+      - name: Check repository skills
+        run: ruby .github/scripts/check-skills.rb
+
       - name: Check workflow script syntax
         run: |
           bash -n release/publish

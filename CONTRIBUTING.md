@@ -53,22 +53,11 @@
 3. **自动检查与初审**：CI 执行适用的格式、静态分析、测试和构建检查；启用 AI 审查后，由它按本规范辅助检查语义、复用和一致性。提交者先处理明确问题，维护者重点审阅方案、风险与用户体验
 4. **修改与合并**：更新代码后重新执行受影响的检查，确认审查意见已处理，验证证据对应当前变更。维护者审阅批准后再合并；需要升级说明的变更同步相关文档
 
-AI 开发和审查入口是根目录的 [AGENTS.md](AGENTS.md)。在仓库上下文中要求“审查 PR #编号”时，应按下列标准执行，无需再次列举要求
-
 ### 项目技能
 
-仓库技能位于 `.agents/skills/`，随代码共享。技能提供执行流程，协作与审查标准仍以本文和 `AGENTS.md` 为准。
-AI 开发、排查、代码审查、文档修改及对这些改动的验收必须执行 `cpr-dev-guide`；准备、创建、更新及审查 PR 必须执行 `cpr-github-pr`，不以用户是否显式点名技能为条件。PR 内修复仍须经过开发流程，不能用填写 PR 正文代替实现自审与验证
+AI 按 [AGENTS.md](AGENTS.md) 中的任务表自动选择并组合仓库技能，无需点名。也可直接指定，如 `$cpr-dev-guide 修复当前问题` 或 `$cpr-github-pr 审查 PR #编号`。PR 内的实现、自审与验证仍执行开发流程
 
-| 技能 | 用途 | 调用示例 |
-| --- | --- | --- |
-| [cpr-dev-guide](.agents/skills/cpr-dev-guide/SKILL.md) | 项目开发与文档导航 | `$cpr-dev-guide 修复当前问题` |
-| [cpr-plugin-dev](.agents/skills/cpr-plugin-dev/SKILL.md) | 网关插件开发、打包与验证 | `$cpr-plugin-dev 开发一个添加响应头的插件` |
-| [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md) | 准备、创建、更新或审查 PR | `$cpr-github-pr 创建当前分支的 PR` / `$cpr-github-pr 审查 PR #编号` |
-| [cpr-github-issue](.agents/skills/cpr-github-issue/SKILL.md) | 整理或提交 Issue | `$cpr-github-issue 提交当前问题` |
-| [cpr-release](.agents/skills/cpr-release/SKILL.md) | 准备发布说明或正式发版 | `$cpr-release 整理本次发布说明` / `$cpr-release 发布 vX.Y.Z` |
-
-审查请求默认在当前会话报告；明确要求创建 PR、提交 Issue 或正式发版时才执行对应远程操作。技能安装不等于启用 GitHub 自动审查
+审查默认在当前会话报告。明确要求创建 PR、提交 Issue 或发布时才执行对应远程操作。安装技能不会启用 GitHub 自动审查
 
 ### AI 使用披露
 
@@ -226,7 +215,7 @@ git diff --check
 
 ## 自动检查与合并条件
 
-[CI](.github/workflows/ci.yml) 按变更范围调用质量检查，Markdown 不触发后端、前端和容器任务，工作流语法检查独立执行
+[CI](.github/workflows/ci.yml) 按变更范围调用质量检查，Markdown 不触发后端、前端和容器任务，工作流语法和[仓库技能检查](.github/scripts/check-skills.rb)独立执行。运行 `ruby .github/scripts/check-skills.rb` 可核对任务表、技能名称、默认提示与技能内文档引用
 
 后端 CI 使用 nextest 执行 `main` 集成测试。Redis 默认用户密码模式运行全量，ACL 用户模式复用同一批构建产物运行 Store 的 Redis 测试
 
