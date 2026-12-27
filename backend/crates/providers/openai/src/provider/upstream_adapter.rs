@@ -209,6 +209,7 @@ impl UpstreamAccountConnection for SelectedConnection {
                     .record_failure(
                         self.lease.account(),
                         self.lease.authentication(),
+                        self.lease.cloudflare_cookies(),
                         failure,
                         None,
                     )

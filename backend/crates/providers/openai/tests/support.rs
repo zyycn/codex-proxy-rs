@@ -1370,6 +1370,7 @@ impl ProviderResourceStore for MemorySessionAffinity {
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, ProviderStoreError>> {
         Box::pin(async move {
             assert_eq!(provider.as_str(), "openai");
+            self.delay_operation().await;
             Ok(self
                 .resources
                 .lock()
@@ -1409,6 +1410,14 @@ impl ProviderResourceStore for MemorySessionAffinity {
                 }
                 ResourceUpdate::Replace { expected, value } if expected == entry.value => {
                     entry.value = value.to_vec()
+                }
+                ResourceUpdate::ReplaceWithTtl {
+                    expected,
+                    value,
+                    ttl,
+                } if expected == entry.value => {
+                    entry.value = value.to_vec();
+                    entry.ttl = ttl;
                 }
                 ResourceUpdate::Remove { expected } if expected == entry.value => {
                     resources.remove(key);

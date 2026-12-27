@@ -284,6 +284,9 @@ if op == 'remove' then
 elseif op == 'replace' then
     redis.call('SET', KEYS[1], value, 'KEEPTTL')
     return 1
+elseif op == 'replace_with_ttl' then
+    redis.call('PSETEX', KEYS[1], ttl, value)
+    return 1
 elseif op == 'claim' then
     if not redis.call('SET', KEYS[2], value, 'NX', 'PX', lease) then return 0 end
 elseif op == 'renew' or op == 'release' then
@@ -326,6 +329,11 @@ impl ProviderResourceStore for RedisProviderSessionAffinityRepository {
                 ResourceUpdate::Replace { expected, value } => {
                     ("replace", expected, value, None, None)
                 }
+                ResourceUpdate::ReplaceWithTtl {
+                    expected,
+                    value,
+                    ttl,
+                } => ("replace_with_ttl", expected, value, Some(ttl), None),
                 ResourceUpdate::Remove { expected } => ("remove", expected, empty, None, None),
                 ResourceUpdate::Claim {
                     expected,

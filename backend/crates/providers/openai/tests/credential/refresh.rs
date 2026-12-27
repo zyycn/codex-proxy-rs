@@ -1233,9 +1233,9 @@ async fn cookie_feedback_during_token_exchange_cannot_discard_rotated_tokens() {
     let leases = Arc::new(crate::support::TestLeaseCoordinator::default());
     let selector = super::contract::selector(&store, leases.clone());
     let origin = url::Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
-    let headers = vec!["__cf_bm=initial; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()];
+    let headers = vec!["oai-did=initial; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()];
     selector
-        .capture_response_cookies(&store.account(id).unwrap(), &origin, &headers)
+        .capture_response_cookies(&store.account(id).unwrap(), None, &origin, &headers)
         .await
         .unwrap();
     let before = store.account(id).unwrap();
@@ -1256,8 +1256,9 @@ async fn cookie_feedback_during_token_exchange_cannot_discard_rotated_tokens() {
     let capture = selector
         .capture_response_cookies(
             &before,
+            None,
             &origin,
-            &["__cf_bm=concurrent; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
+            &["oai-did=concurrent; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
         )
         .await
         .unwrap();
@@ -1268,6 +1269,7 @@ async fn cookie_feedback_during_token_exchange_cannot_discard_rotated_tokens() {
             &provider_openai::credential::CodexRuntimeAuthentication::OAuth(secret(&format!(
                 "access-{id}"
             ))),
+            None,
             provider_openai::credential::CodexAccountFailure::CloudflareChallenge {
                 retry_after: None,
             },
@@ -1289,7 +1291,7 @@ async fn cookie_feedback_during_token_exchange_cannot_discard_rotated_tokens() {
     assert_eq!(oauth.cookies[0].value, "initial");
     // 提交后释放租约，后续响应仍能更新 Cookie
     let capture = selector
-        .capture_response_cookies(&after, &origin, &headers)
+        .capture_response_cookies(&after, None, &origin, &headers)
         .await
         .unwrap();
     assert!(capture.credential_revision.is_some());

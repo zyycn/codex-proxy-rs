@@ -1,4 +1,4 @@
-//! OpenAI 请求结束后的账号状态、会话排除与 Cookie 回写
+//! OpenAI 请求结束后的账号状态、会话排除与 Cloudflare 退避
 
 use std::time::{Duration, SystemTime};
 
@@ -12,8 +12,8 @@ use gateway_core::provider_ports::{
     ProviderRefreshLeaseRequest, ProviderScopedCooldown, ProviderStoreError,
 };
 use secrecy::ExposeSecret;
-use url::Url;
 
+use super::cloudflare::{CloudflareCookieSnapshot, CookieUpdate};
 use super::{
     CYBER_POLICY_TIMEOUT, CodexCredentialSelector, CodexCyberPolicyScope, CredentialSelectionError,
     MAX_ACCOUNT_SNAPSHOT_RETRIES,
@@ -21,10 +21,8 @@ use super::{
 use crate::credential::codec::CodexRuntimeAuthentication;
 use crate::credential::recovery_feedback::RecoveryFeedback;
 use crate::credential::refresh::refresh_recovery_deadline;
-use crate::credential::repository::{CookieDataUpdate, CredentialRepositoryError};
-use crate::credential::types::{
-    CODEX_AUTHENTICATION_KIND_OAUTH, CodexCookie, CodexCookieCaptureOutcome,
-};
+use crate::credential::repository::CredentialRepositoryError;
+use crate::credential::types::CODEX_AUTHENTICATION_KIND_OAUTH;
 
 const CYBER_POLICY_SESSION_TTL: Duration = Duration::from_secs(60 * 60);
 
@@ -59,12 +57,6 @@ pub enum CodexAccountFailure {
     },
     /// Cloudflare 对当前上游路径返回空 404
     CloudflarePathBlocked,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum CookieRecovery {
-    ExpireAt(SystemTime),
-    Clear,
 }
 
 impl CodexCredentialSelector {
@@ -144,6 +136,7 @@ impl CodexCredentialSelector {
         &self,
         account: &ProviderAccount,
         authentication: &CodexRuntimeAuthentication,
+        cloudflare: Option<&CloudflareCookieSnapshot>,
         failure: CodexAccountFailure,
         message: Option<String>,
     ) -> Result<(), CredentialSelectionError> {
@@ -217,8 +210,8 @@ impl CodexCredentialSelector {
                     .challenge_delay(account.id(), now, retry_after);
                 let recovery = now
                     .checked_add(delay)
-                    .map_or(CookieRecovery::Clear, CookieRecovery::ExpireAt);
-                self.apply_cookie_recovery(account, recovery).await?;
+                    .map_or(CookieUpdate::Clear, CookieUpdate::ExpireAt);
+                self.update_cloudflare_cookies(cloudflare, recovery).await;
                 Ok(())
             }
             // Cloudflare 路径被封：连续超阈值才置 Invalid；否则内存退避
@@ -233,8 +226,8 @@ impl CodexCredentialSelector {
                     )
                     .await?;
                 }
-                self.apply_cookie_recovery(account, CookieRecovery::Clear)
-                    .await?;
+                self.update_cloudflare_cookies(cloudflare, CookieUpdate::Clear)
+                    .await;
                 Ok(())
             }
         }
@@ -459,89 +452,6 @@ impl CodexCredentialSelector {
             .ok_or(CredentialSelectionError::InvalidCredential(None))
     }
 
-    pub async fn capture_response_cookies(
-        &self,
-        account: &ProviderAccount,
-        response_origin: &Url,
-        headers: &[String],
-    ) -> Result<CodexCookieCaptureOutcome, CredentialSelectionError> {
-        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: headers.len(),
-            });
-        }
-        let parsed = self.cookie_policy.parse_response_headers(
-            account.id().as_str(),
-            account.revision().get(),
-            response_origin,
-            headers,
-            chrono::Utc::now(),
-        );
-        if parsed.inputs.is_empty() {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: parsed.rejected,
-            });
-        }
-        let Some(_guard) = self.credential_mutation_guard(account).await? else {
-            // 刷新正在交换或提交 token，跳过可由后续响应再次捕获的 Cookie
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: parsed.rejected,
-            });
-        };
-        let mut data = self.repository.cookie_data(account).await?;
-        let Some(cookies) = data.cookies_mut() else {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: headers.len(),
-            });
-        };
-        for input in parsed.inputs {
-            let scope = self.cookie_policy.validate_capture(
-                &input.response_origin,
-                input.domain_attribute.as_deref(),
-                &input.name,
-                &input.path,
-            )?;
-            cookies.retain(|cookie| {
-                !(cookie.name == input.name
-                    && cookie.domain == scope.domain
-                    && cookie.path == input.path)
-            });
-            if !input.delete {
-                cookies.push(CodexCookie {
-                    name: input.name,
-                    value: input.value.expose_secret().to_owned(),
-                    domain: scope.domain,
-                    path: input.path,
-                    host_only: scope.host_only,
-                    secure: input.secure,
-                    expires_at: input.expires_at,
-                });
-            }
-        }
-        let revision = self.persist_cookie_data(data).await?;
-        Ok(CodexCookieCaptureOutcome {
-            credential_revision: Some(revision.get()),
-            rejected: parsed.rejected,
-        })
-    }
-
-    async fn persist_cookie_data(
-        &self,
-        data: CookieDataUpdate<'_>,
-    ) -> Result<CredentialRevision, CredentialSelectionError> {
-        let publication = self
-            .catalog
-            .begin_cookie_update(data.account())
-            .map_err(|e| CredentialSelectionError::Store(ErrorSource::new(e)))?;
-        let outcome = self.repository.compare_and_swap_cookie_data(data).await?;
-        publication.committed(outcome);
-        Ok(outcome.revision)
-    }
-
     fn feedback(&self) -> std::sync::MutexGuard<'_, RecoveryFeedback> {
         self.recovery_feedback
             .lock()
@@ -549,7 +459,7 @@ impl CodexCredentialSelector {
     }
 
     /// Cookie 写回不能推进正在交换 RT 的凭据版本
-    async fn credential_mutation_guard(
+    pub(super) async fn credential_mutation_guard(
         &self,
         account: &ProviderAccount,
     ) -> Result<Option<Box<dyn ProviderLeaseGuard>>, CredentialSelectionError> {
@@ -564,37 +474,5 @@ impl CodexCredentialSelector {
             ProviderLeaseAcquisition::Acquired(guard) => Ok(Some(guard)),
             ProviderLeaseAcquisition::Busy { .. } => Ok(None),
         }
-    }
-
-    async fn apply_cookie_recovery(
-        &self,
-        account: &ProviderAccount,
-        recovery: CookieRecovery,
-    ) -> Result<(), CredentialSelectionError> {
-        let Some(_guard) = self.credential_mutation_guard(account).await? else {
-            return Ok(());
-        };
-        let mut data = self.repository.cookie_data(account).await?;
-        let Some(cookies) = data.cookies_mut() else {
-            return Ok(());
-        };
-        if cookies.is_empty() {
-            return Ok(());
-        }
-        match recovery {
-            CookieRecovery::ExpireAt(expires_at) => {
-                let expires_at = chrono::DateTime::<chrono::Utc>::from(expires_at);
-                for cookie in cookies {
-                    cookie.expires_at = Some(
-                        cookie
-                            .expires_at
-                            .map_or(expires_at, |current| current.min(expires_at)),
-                    );
-                }
-            }
-            CookieRecovery::Clear => cookies.clear(),
-        }
-        self.persist_cookie_data(data).await?;
-        Ok(())
     }
 }

@@ -8,13 +8,13 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use thiserror::Error;
 
+use super::cookie::MAX_COOKIES;
 use super::types::{
     CodexAccountProfile, CodexCookie, CodexCredentialData, CodexCredentialPrincipal,
     CodexOAuthCredentialData, CodexOAuthSecret, RuntimeCodexCookie,
 };
 
 const MAX_CREDENTIAL_BYTES: usize = 256 * 1024;
-const MAX_COOKIES: usize = 128;
 
 pub(super) struct OAuthRegistration {
     pub installation_id: String,
@@ -192,8 +192,11 @@ impl CodexCredentialCodec {
     }
 
     pub fn encode_complete(
-        data: CodexCredentialData,
+        mut data: CodexCredentialData,
     ) -> Result<PlaintextCredential, CodexCredentialDataError> {
+        if let Some(cookies) = data.cookies_mut() {
+            cookies.retain(CodexCookie::is_credential);
+        }
         validate(&data)?;
         let Value::Object(object) =
             serde_json::to_value(&data).map_err(|_| CodexCredentialDataError::Invalid)?
@@ -214,9 +217,12 @@ impl CodexCredentialCodec {
         credential: &PlaintextCredential,
     ) -> Result<CodexCredentialData, CodexCredentialDataError> {
         let value = Value::Object(credential.expose_to_provider().clone());
-        let data = serde_json::from_value::<CodexCredentialData>(value)
+        let mut data = serde_json::from_value::<CodexCredentialData>(value)
             .map_err(|_| CodexCredentialDataError::Invalid)?;
         validate_size(&data, credential.expose_to_provider())?;
+        if let Some(cookies) = data.cookies_mut() {
+            cookies.retain(CodexCookie::is_credential);
+        }
         validate(&data)?;
         Ok(data)
     }
@@ -274,18 +280,7 @@ impl CodexCredentialData {
             authentication,
             principal,
             installation_id,
-            cookies: cookies
-                .into_iter()
-                .map(|cookie| RuntimeCodexCookie {
-                    name: cookie.name,
-                    value: SecretString::from(cookie.value),
-                    domain: cookie.domain,
-                    path: cookie.path,
-                    host_only: cookie.host_only,
-                    secure: cookie.secure,
-                    expires_at: cookie.expires_at,
-                })
-                .collect(),
+            cookies: cookies.into_iter().map(RuntimeCodexCookie::from).collect(),
         }
     }
 }
@@ -326,16 +321,7 @@ fn validate(data: &CodexCredentialData) -> Result<(), CodexCredentialDataError> 
     };
     if !valid_installation_id(installation_id)
         || cookies.len() > MAX_COOKIES
-        || cookies.iter().any(|cookie| {
-            cookie.name.is_empty()
-                || cookie.name.len() > 256
-                || cookie.value.is_empty()
-                || cookie.value.len() > 16 * 1024
-                || cookie.name.chars().any(char::is_control)
-                || cookie.value.chars().any(char::is_control)
-                || cookie.domain.chars().any(char::is_control)
-                || cookie.path.chars().any(char::is_control)
-        })
+        || cookies.iter().any(|cookie| !cookie.valid_fields())
     {
         return Err(CodexCredentialDataError::Invalid);
     }

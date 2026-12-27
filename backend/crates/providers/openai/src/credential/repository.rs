@@ -25,10 +25,6 @@ pub(super) struct CookieDataUpdate<'a> {
 }
 
 impl CookieDataUpdate<'_> {
-    pub(super) fn account(&self) -> &ProviderAccount {
-        self.account
-    }
-
     pub(super) fn cookies_mut(&mut self) -> Option<&mut Vec<CodexCookie>> {
         self.data.cookies_mut()
     }

@@ -1378,7 +1378,7 @@ fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
         let image_endpoint = matches!(request.target, JsonTarget::Native(CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH));
         let failure_context = OpenAiFailureContext {
-            authentication: request.lease.authentication(),
+            lease: &request.lease,
             client: &request.client,
             selector: &request.selector,
             quota: &request.quota,
@@ -1497,16 +1497,24 @@ fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
                     .selector
                     .capture_response_cookies(
                         &active_account,
+                        request.lease.cloudflare_cookies(),
                         response.diagnostics.response_origin.as_ref().unwrap_or(&request.response_origin),
                         &response.set_cookie_headers,
                     )
                     .await
             {
-                tracing::warn!(
-                    account_id = %active_account.id(),
-                    error = %error,
-                    "Failed to persist OpenAI provider endpoint response cookies"
-                );
+                match error {
+                    CredentialSelectionError::RevisionConflict(_) => tracing::debug!(
+                        account_id = %active_account.id(),
+                        credential_revision = active_account.revision().get(),
+                        "Skipped OpenAI response cookies after credential revision changed"
+                    ),
+                    error => tracing::warn!(
+                        account_id = %active_account.id(),
+                        error = %error,
+                        "Failed to persist OpenAI provider endpoint response cookies"
+                    ),
+                }
             }
         }
 
@@ -1577,7 +1585,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         let cyber_policy_scope = lease.cyber_policy_scope().cloned();
         let allows_account_state_mutation = lease.allows_account_state_mutation();
         let failure_context = OpenAiFailureContext {
-            authentication: lease.authentication(),
+            lease: &lease,
             client: &client,
             image_endpoint: false,
             selector: &selector,
@@ -1731,6 +1739,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             match selector
                 .capture_response_cookies(
                     &active_account,
+                    lease.cloudflare_cookies(),
                     response.diagnostics.response_origin.as_ref().unwrap_or(&response_origin),
                     &response.set_cookie_headers,
                 )

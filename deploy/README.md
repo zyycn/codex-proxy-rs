@@ -1147,6 +1147,8 @@ command:
 
 ### Redis 持久化与内存预算
 
+Redis 会短期保存 OpenAI 账号的 Cloudflare Cookie。按敏感数据保护 Redis 访问和持久化文件。缓存过期后由后续上游响应重新建立，网关不会从 PostgreSQL 回填。详见[状态所有权](../docs/architecture.md#8-状态所有权)
+
 项目默认开启 AOF，未显式设置 `maxmemory` 和定时 RDB 快照规则。
 小内存部署可保留 AOF，关闭定时 RDB 快照以减少快照期间的 fork / 写时复制峰值；代价是少一份独立的 RDB 快照，AOF 重写仍需要预留额外内存
 

@@ -807,3 +807,57 @@ async fn resource_lease_is_exclusive_across_instances_and_fences_stale_releases(
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn resource_replacement_changes_lifetime_only_for_the_expected_snapshot() {
+    use gateway_core::provider_ports::ResourceUpdate::{Create, ReplaceWithTtl};
+    let Some((repo, mut connection, namespace)) = affinity_repository().await else {
+        return;
+    };
+    let provider = ProviderKind::new("openai").unwrap();
+    let key = ProviderSessionAffinityKey::try_new("expiring-resource").unwrap();
+    let store = repo.resources();
+    let write = |update| store.update_resource(&provider, &key, update);
+    assert!(
+        write(Create {
+            value: b"before",
+            ttl: Duration::from_hours(1)
+        })
+        .await
+        .unwrap()
+    );
+    assert!(
+        write(ReplaceWithTtl {
+            expected: b"before",
+            value: b"current",
+            ttl: Duration::from_secs(90)
+        })
+        .await
+        .unwrap()
+    );
+    assert!(
+        !write(ReplaceWithTtl {
+            expected: b"before",
+            value: b"late",
+            ttl: Duration::from_hours(1)
+        })
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        store.load_resource(&provider, &key).await.unwrap().unwrap(),
+        b"current"
+    );
+    let keys: Vec<String> = redis::cmd("KEYS")
+        .arg(format!("{namespace}:*"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 1);
+    let ttl: i64 = redis::cmd("PTTL")
+        .arg(&keys[0])
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert!((85_000..=90_000).contains(&ttl));
+}
