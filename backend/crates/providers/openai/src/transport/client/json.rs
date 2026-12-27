@@ -124,10 +124,9 @@ impl CodexBackendClient {
             body
         };
 
+        let outbound = self.prepare_http_request(url, headers, body).await?;
         self.send_json_endpoint(
-            url,
-            headers,
-            body,
+            outbound,
             stream,
             context,
             matches!(endpoint, JsonEndpoint::Native(_)),
@@ -160,9 +159,7 @@ impl CodexBackendClient {
 
     pub(super) async fn send_json_endpoint(
         &self,
-        url: String,
-        headers: HeaderMap,
-        body: Bytes,
+        outbound: reqwest::Request,
         stream: bool,
         context: CodexRequestContext<'_>,
         decode: bool,
@@ -173,7 +170,6 @@ impl CodexBackendClient {
             .cloned()
             .unwrap_or_default()
             .exchange(transport);
-        let outbound = self.prepare_http_request(url, headers, body).await?;
         trace.headers(
             "upstream.request.headers",
             serde_json::json!({"method": outbound.method().as_str(), "transport": transport}),

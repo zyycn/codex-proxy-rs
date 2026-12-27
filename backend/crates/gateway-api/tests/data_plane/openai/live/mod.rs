@@ -18,7 +18,7 @@ use gateway_core::engine::execution::{
 use gateway_core::engine::{CoordinatedEvent, EngineError, ModelRequestId};
 use gateway_core::error::{GatewayError, GatewayErrorKind};
 use gateway_core::event::{ProtocolWireEvent, ProviderEvent, ProviderResponseHeader};
-use gateway_core::operation::Operation;
+use gateway_core::operation::{HttpUpload, Operation};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -35,6 +35,9 @@ pub(super) struct LiveCapture {
     gateway: Option<Arc<dyn gateway_core::live::LiveGateway>>,
     response_headers: Option<Vec<ProviderResponseHeader>>,
     json_response: Option<Bytes>,
+    pub(super) inspect_upload: Option<fn(HttpUpload) -> BoxFuture<'static, ()>>,
+    pub(super) middleware: Option<Arc<crate::data_plane::middleware::RequestMiddleware>>,
+    pub(super) limit: Option<usize>,
 }
 
 impl LiveCapture {
@@ -56,6 +59,13 @@ impl LiveCapture {
 }
 
 impl ExecutionService for LiveCapture {
+    fn middleware_plan(
+        &self,
+        _: &gateway_core::engine::execution::PreparedRootExecution,
+    ) -> Option<gateway_core::engine::middleware::FrozenMiddlewarePlan> {
+        self.middleware.as_ref().map(|plan| plan.frozen())
+    }
+
     fn live_gateway(&self) -> Option<Arc<dyn gateway_core::live::LiveGateway>> {
         self.gateway.clone()
     }
@@ -65,7 +75,12 @@ impl ExecutionService for LiveCapture {
         plaintext: &str,
     ) -> Result<AuthenticatedClient, ClientAuthenticationError> {
         if plaintext == LIVE_KEY {
-            Ok(authenticated_client(LIVE_KEY))
+            Ok(match self.limit {
+                Some(bytes) => crate::data_plane::authenticated_client_for_provider_with_limit(
+                    LIVE_KEY, "openai", bytes,
+                ),
+                None => authenticated_client(LIVE_KEY),
+            })
         } else {
             Err(ClientAuthenticationError::InvalidKey)
         }
@@ -96,8 +111,17 @@ impl ExecutionService for LiveCapture {
         &self,
         request: StartProviderExecution,
     ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
+        let inspect = self.inspect_upload.map(|inspect| {
+            let Operation::ProviderHttp(http) = &request.operation else {
+                panic!("expected HTTP")
+            };
+            inspect(http.payload().upload().unwrap().clone())
+        });
         *self.captured.lock().expect("capture") = Some(request);
         Box::pin(async move {
+            if let Some(inspect) = inspect {
+                inspect.await;
+            }
             if let Some(body) = &self.json_response {
                 return Ok(StartedExecution {
                     request_id: ModelRequestId::new("req_transcription").unwrap(),

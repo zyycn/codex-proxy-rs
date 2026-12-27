@@ -7,9 +7,10 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use bytes::Bytes;
+use futures::stream::BoxStream;
 use gateway_protocol::request::{Daybreak, RequestFacts, StringDigests, request_facts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -353,15 +354,51 @@ impl fmt::Debug for RawJsonPayload {
     }
 }
 
+/// 单次 HTTP 上传的后续内容，文件之后的表单字段由协议入口解析
+pub enum HttpUploadFrame {
+    Data(Bytes),
+    Fields(Map<String, Value>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum HttpUploadError {
+    Invalid(&'static str),
+    TooLarge,
+}
+
+type UploadStream = BoxStream<'static, Result<HttpUploadFrame, HttpUploadError>>;
+
+/// 操作快照可以克隆，未读的客户端正文只能交给一次实际发送
+#[derive(Clone)]
+pub struct HttpUpload(Arc<Mutex<Option<UploadStream>>>);
+
+impl HttpUpload {
+    #[must_use]
+    pub fn take(&self) -> Option<UploadStream> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+impl PartialEq for HttpUpload {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for HttpUpload {}
+
 /// Provider HTTP 端点使用的不透明字节正文
 ///
 /// 与 [`RawJsonPayload`] 不同，这里不要求正文是 JSON
-/// Core 只保留字节和
-/// 非 wire 上下文，最终 origin、路径与账号认证仍由 Provider 决定
+/// Core 持有正文和非 wire 上下文，最终 origin、路径与账号认证仍由 Provider 决定
 #[derive(Clone, PartialEq, Eq)]
 pub struct RawHttpPayload {
     protocol: String,
     body: Bytes,
+    upload: Option<HttpUpload>,
     context: Map<String, Value>,
     translated: bool,
 }
@@ -380,9 +417,22 @@ impl RawHttpPayload {
         Ok(Self {
             protocol,
             body,
+            upload: None,
             context: Map::new(),
             translated: false,
         })
+    }
+
+    /// 流式上传时 body 只包含已校验的首块，后续内容不可重放
+    #[must_use]
+    pub fn with_upload(mut self, remaining: UploadStream) -> Self {
+        self.upload = Some(HttpUpload(Arc::new(Mutex::new(Some(remaining)))));
+        self
+    }
+
+    #[must_use]
+    pub const fn upload(&self) -> Option<&HttpUpload> {
+        self.upload.as_ref()
     }
 
     #[must_use]
@@ -390,6 +440,7 @@ impl RawHttpPayload {
         &self.protocol
     }
 
+    /// 流式上传仅返回首块，发送方还需消费 upload 中的后续内容
     #[must_use]
     pub const fn body(&self) -> &Bytes {
         &self.body
@@ -1055,6 +1106,9 @@ impl Operation {
             Self::GenerateImage(request) => Ok(request.payload().body().clone()),
             Self::Search(request) => Ok(request.payload().body().clone()),
             Self::CountTokens(request) => Ok(request.payload().body().clone()),
+            Self::ProviderHttp(request) if request.payload().upload().is_some() => {
+                Err(OperationError::StreamingBody)
+            }
             Self::ProviderHttp(request) => Ok(request.payload().body().clone()),
         }
     }
@@ -1223,6 +1277,9 @@ impl Operation {
             }
             Self::ProviderHttp(request) => {
                 let payload = request.payload;
+                if payload.upload.is_some() && body.is_some() {
+                    return Err(OperationError::StreamingBody);
+                }
                 Ok(Self::ProviderHttp(ProviderHttpRequest {
                     endpoint: request.endpoint,
                     method: request.method,
@@ -1231,6 +1288,7 @@ impl Operation {
                     payload: RawHttpPayload {
                         protocol: target_protocol.unwrap_or(payload.protocol),
                         body: body.unwrap_or(payload.body),
+                        upload: payload.upload,
                         context,
                         translated: payload.translated || translating,
                     },

@@ -34,6 +34,9 @@ pub enum IdentifierError {
 /// Operation 构造或校验失败
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum OperationError {
+    /// 依赖完整正文的中间件不能读取或替换一次性上传
+    #[error("streaming upload does not have a buffered body")]
+    StreamingBody,
     /// 必填文本为空
     #[error("`{field}` must not be empty")]
     EmptyField {

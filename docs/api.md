@@ -1460,6 +1460,10 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 | `response_format` | 默认 `json`，返回 `{"text":"转写内容"}`。设为 `text` 时返回 UTF-8 纯文本 |
 | `stream` | 可省略或填 `false`，仅支持非流式响应 |
 
+网关在鉴权和听写权限检查后按需读取音频，通常边接收边向上游发送同一个文件，`language` 和 `response_format` 也可以放在文件之后。命中需要完整正文的 `request`、`attempt` 或 `outbound` 中间件时，网关在内存中缓冲对应内容。听写转发不创建临时文件。若启用[入口请求转储](../deploy/README.md#日志与保留窗口)，转储可能包含音频
+
+整个表单受[请求解压上限](#请求解压上限)约束，默认 64 MiB。除音频外的表单头、边界、文本字段等合计最多 64 KiB。超限返回 `413 request_too_large`。分块上传按实际字节计数。若在文件传输途中或读取后续字段时发现错误，上游可能已收到部分内容，网关中止上传且不自动重放
+
 缺少文件、空文件、重复字段、其他字段和不支持的返回格式均返回 `400`。上游成功响应缺少字符串 `text` 时返回 `502 invalid_upstream_response`。资源指针和会话元数据不随听写结果返回
 
 听写沿用[客户端画像](#provider-客户端身份)和[请求头与身份](#请求头与身份)规则。Desktop 按普通录音上传发送 `originator`，省略会话听写的 WebView、设备和桌面版本头。浏览器身份与[账号辅助请求](#codex-账号辅助请求)共用同一套规则。CLI 使用账号接口的 User-Agent，不附加模型请求的 `originator` 或 `version`。自定义画像保留完整 User-Agent。透传画像保留客户端的 User-Agent、`originator` 和 `version`。所有画像均过滤下游的 `sec-ch-ua*` 浏览器环境头
@@ -3327,7 +3331,7 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 
 ### 请求解压上限
 
-`responsesMaxDecompressedBodyBytes` 限制[生成与 Messages 输入计数请求的解压输出](#请求解压)，以及插件受管 HTTP
+`responsesMaxDecompressedBodyBytes` 限制[生成与 Messages 输入计数请求的解压输出](#请求解压)、[语音听写](#语音听写)的完整请求表单以及插件受管 HTTP
 的实际出站正文（包括账号上游请求，无论是否压缩），单位字节，默认 67108864（64 MiB）。
 必须为正整数，且可表示为进程平台的 `isize`；管理端以整数 MiB 编辑。
 插件模型调用从同一设置派生内部请求编码预算，具体边界见 [SDK 模型请求](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#key模型与模型调用)

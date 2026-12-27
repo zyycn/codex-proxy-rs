@@ -18,8 +18,12 @@ pub(super) fn execution() -> Arc<DefaultExecutionService> {
             "openai",
             "key_group_permissions",
             &["acct_api_test"],
-            false,
-            false,
+            gateway_core::account::GroupPermissions {
+                image_generation: false,
+                subagents: false,
+                transcription: false,
+                ..Default::default()
+            },
         )),
         Arc::new(UnusedExecutionStore),
         ProviderRegistry::default(),
@@ -155,4 +159,28 @@ async fn collaboration_requests_are_denied_before_admission_or_upstream() {
                 .unwrap();
         assert_eq!(body["error"]["code"], "subagents_disabled");
     }
+}
+
+#[tokio::test]
+async fn denied_transcription_never_polls_the_upload() {
+    let body = Body::from_stream(futures::stream::poll_fn::<
+        Result<axum::body::Bytes, std::io::Error>,
+        _,
+    >(|_| {
+        panic!("denied transcription must not read the body")
+    }));
+    let request = Request::post("/v1/audio/transcriptions")
+        .header(AUTHORIZATION, "Bearer sk_group_permissions")
+        .header("content-type", "multipart/form-data; boundary=client")
+        .body(body)
+        .unwrap();
+    let response = api_router(execution())
+        .await
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], "transcription_disabled");
 }

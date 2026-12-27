@@ -80,17 +80,19 @@ pub(super) enum EndpointBody {
     Text(String),
 }
 
-/// 请求解码时确定响应投影，统一在执行提交之前完成
+type Render = Box<dyn FnOnce(Bytes) -> Option<EndpointBody> + Send>;
+
+/// 流式上传的返回格式可以在文件之后指定，统一在执行提交之前投影
 pub(super) struct DecodedEndpoint {
     pub operation: Operation,
-    pub render: fn(Bytes) -> Option<EndpointBody>,
+    pub render: Render,
 }
 
 impl From<Operation> for DecodedEndpoint {
     fn from(operation: Operation) -> Self {
         Self {
             operation,
-            render: |body| Some(EndpointBody::Json(body)),
+            render: Box::new(|body| Some(EndpointBody::Json(body))),
         }
     }
 }
@@ -114,6 +116,23 @@ where
         Ok(prepared) => prepared,
         Err(error) => return gateway_error_response(&error),
     };
+    prepared_endpoint_response(service, prepared, input, client_ip, user_agent, decode).await
+}
+
+pub(super) async fn prepared_endpoint_response<F, Fut, D>(
+    service: DataPlaneService,
+    prepared: PreparedRootExecution,
+    input: RequestInput,
+    client_ip: Option<IpAddr>,
+    user_agent: Option<String>,
+    decode: F,
+) -> Response
+where
+    F: FnOnce(Bytes, HeaderMap) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<D, GatewayError>> + Send,
+    D: Into<DecodedEndpoint> + Send,
+{
+    let execution = service.execution();
     let request_id = prepared.request_id().clone();
     let endpoint = input.endpoint.clone();
     let supports_text = endpoint == super::TRANSCRIPTIONS_PATH;
@@ -200,7 +219,7 @@ where
 /// 只收集正文，不提前 commit；外层完成响应变换与校验后才提交 Core
 async fn collect_raw_json_response(
     started: StartedExecution,
-    render: fn(Bytes) -> Option<EndpointBody>,
+    render: Render,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     let mut execution = PendingExecution::new(started.session);
     let session = execution

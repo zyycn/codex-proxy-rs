@@ -561,7 +561,7 @@ impl CodexProvider {
         {
             return Err(invalid());
         }
-        let upload = Transcription::from_context(request.payload().context());
+        let upload = Transcription::from_payload(request.payload());
         let response_origin = self
             .client
             .endpoint_origin(crate::transport::TRANSCRIBE_PATH)
@@ -1412,9 +1412,10 @@ fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
                     yield ProviderEvent::observation(observation);
                 }
                 apply_failure(&failure_context, &active_account, &failure).await;
-                // 生成与续写可能已经消耗额度，发送结果不确定时也不允许自动重放
-                if matches!(&request.target, JsonTarget::Media(media) if media.prohibits_replay())
-                    && failure.error.send_state() != UpstreamSendState::NotSent
+                // 单次上传无法重新读取，生成与续写在发送结果不确定时可能已消耗额度
+                if matches!(&request.target, JsonTarget::Transcription(upload) if upload.is_streaming())
+                    || (matches!(&request.target, JsonTarget::Media(media) if media.prohibits_replay())
+                        && failure.error.send_state() != UpstreamSendState::NotSent)
                 {
                     failure.error = failure.error.with_retry_prohibited();
                 }

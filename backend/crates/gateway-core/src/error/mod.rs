@@ -632,10 +632,16 @@ impl ProviderError {
     /// 本地请求校验只向客户端返回固定提示，内部原因仍独立保存
     #[must_use]
     pub fn invalid_request(message: &'static str) -> Self {
-        let mut error = Self::new(
-            ProviderErrorKind::InvalidRequest,
-            UpstreamSendState::NotSent,
-        );
+        Self::invalid_request_with_send_state(message, UpstreamSendState::NotSent)
+    }
+
+    /// 流式上传可能在部分正文发出之后才发现客户端格式错误
+    #[must_use]
+    pub fn invalid_request_with_send_state(
+        message: &'static str,
+        state: UpstreamSendState,
+    ) -> Self {
+        let mut error = Self::new(ProviderErrorKind::InvalidRequest, state);
         error.failure_observation_mut().invalid_request_message = Some(message);
         error
     }

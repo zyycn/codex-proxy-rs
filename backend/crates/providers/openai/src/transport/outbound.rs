@@ -46,12 +46,21 @@ impl CodexBackendClient {
         mut headers: HeaderMap,
         body: Bytes,
     ) -> CodexClientResult<reqwest::Request> {
-        let target = Url::parse(&endpoint).map_err(|_| invalid_request())?;
+        self.apply_peer_route(&endpoint, &mut headers)?;
+        self.prepare_http_outbound(endpoint, headers, body).await
+    }
+
+    pub(super) fn apply_peer_route(
+        &self,
+        endpoint: &str,
+        headers: &mut HeaderMap,
+    ) -> CodexClientResult<()> {
+        let target = Url::parse(endpoint).map_err(|_| invalid_request())?;
         headers.remove(gateway_protocol::peer::ROUTE_HEADER);
         if let Some(path) = self.route_to(&target) {
             headers.insert(gateway_protocol::peer::ROUTE_HEADER, path.clone());
         }
-        self.prepare_http_outbound(endpoint, headers, body).await
+        Ok(())
     }
 
     async fn prepare_http_outbound(

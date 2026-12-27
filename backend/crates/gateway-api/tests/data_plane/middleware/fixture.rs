@@ -30,6 +30,7 @@ use gateway_core::routing::extensions::ExtensionSetReference;
 /// OpenAI API 入口共用的中间件夹具；授权和 RPC 由 Runtime 行为测试覆盖
 #[derive(Debug, Default)]
 pub(in crate::data_plane) struct RequestMiddleware {
+    pub(in crate::data_plane) mount: Option<MiddlewareMount>,
     pub(in crate::data_plane) endpoints: Mutex<Vec<String>>,
     pub(in crate::data_plane) live_leases: Arc<AtomicUsize>,
     pub(in crate::data_plane) expected_operation: Option<OperationKind>,
@@ -107,6 +108,15 @@ impl Drop for RequestLease {
 }
 
 impl MiddlewarePlan for RequestMiddleware {
+    fn matches_request(&self, context: &MiddlewareContext) -> bool {
+        self.mount.is_none_or(|mount| mount == context.mount())
+    }
+
+    fn has_outbound(&self, context: &MiddlewareContext) -> bool {
+        self.mount == Some(MiddlewareMount::Outbound)
+            && context.mount() == MiddlewareMount::Outbound
+    }
+
     fn handle(
         &self,
         context: MiddlewareContext,

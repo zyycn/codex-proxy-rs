@@ -277,8 +277,7 @@ fn snapshot_with_accounts(
         provider_name,
         client_key_id,
         accounts,
-        true,
-        true,
+        Default::default(),
     )
 }
 
@@ -287,8 +286,7 @@ fn snapshot_with_group_permissions(
     provider_name: &str,
     client_key_id: &str,
     accounts: &[&str],
-    allow_image_generation: bool,
-    allow_subagents: bool,
+    permissions: gateway_core::account::GroupPermissions,
 ) -> RuntimeSnapshot {
     let provider = ProviderKind::new(provider_name).expect("provider");
     let account_directory = Arc::new(RuntimeAccountDirectory::new(BTreeMap::from_iter(
@@ -325,11 +323,7 @@ fn snapshot_with_group_permissions(
                     Arc::clone(&account_directory),
                     ClientRoutingScope::all_accounts(),
                 )
-                .with_permissions(gateway_core::account::GroupPermissions {
-                    image_generation: allow_image_generation,
-                    subagents: allow_subagents,
-                    ..Default::default()
-                }),
+                .with_permissions(permissions),
             ),
             true,
             RateLimits::unlimited(),
