@@ -741,7 +741,11 @@ async fn parallel_http_rechecks_shared_capacity_without_extending_the_deadline()
             Ok(Some(Box::new(Lease(self.released.clone()))))
         }
     }
-    for delayed in [None, Some(Notify::new())] {
+    for (delayed, expected) in [
+        (None, CodexBackendTransport::WebSocket),
+        (Some(Notify::new()), CodexBackendTransport::HttpSse),
+        (Some(Notify::new()), CodexBackendTransport::WebSocket),
+    ] {
         let budget = Arc::new(Budget {
             attempts: AtomicUsize::new(0),
             delayed,
@@ -761,23 +765,38 @@ async fn parallel_http_rechecks_shared_capacity_without_extending_the_deadline()
         wait_until(|| proxy.requests.lock().unwrap().len() == 1).await;
         let second = start_branch(&client, "shared", 1);
         if let Some(delayed) = &budget.delayed {
+            wait_until(|| budget.attempts.load(Ordering::SeqCst) == 2).await;
+            // 其他会话的归还会通知整个池，不应重发正在等待的申请
+            let other = LimitedProxy::start(2).await;
+            let unrelated = other.client(pool.clone(), "acct_a", 2);
+            assert_eq!(
+                start_branch(&unrelated, "other", 0).await.unwrap(),
+                CodexBackendTransport::WebSocket
+            );
+            if expected == CodexBackendTransport::WebSocket {
+                // 共享申请仍未返回，第二个请求只能复用刚归还的主连接
+                gate.add_permits(2);
+            }
             let transport = timeout(Duration::from_millis(1400), second)
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(transport, CodexBackendTransport::HttpSse);
-            // 主连接尚在使用，迟到的名额应直接归还，不能再启动握手
+            assert_eq!(transport, expected);
+            assert_eq!(budget.attempts.load(Ordering::SeqCst), 3);
+            // 无论复用还是超时，迟到的名额都应直接归还，不能再启动握手
             delayed.notify_one();
             timeout(Duration::from_secs(1), budget.released.notified())
                 .await
                 .unwrap();
             assert_eq!(proxy.opened.load(Ordering::SeqCst), 1);
-            gate.add_permits(1);
+            if expected == CodexBackendTransport::HttpSse {
+                gate.add_permits(1);
+            }
         } else {
             wait_until(|| proxy.requests.lock().unwrap().len() == 2).await;
             assert_eq!(proxy.opened.load(Ordering::SeqCst), 2);
             gate.add_permits(2);
-            assert_eq!(second.await.unwrap(), CodexBackendTransport::WebSocket);
+            assert_eq!(second.await.unwrap(), expected);
         }
         assert_eq!(first.await.unwrap(), CodexBackendTransport::WebSocket);
         pool.shutdown().await;

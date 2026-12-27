@@ -16,6 +16,14 @@ use crate::transport::protocol::responses::CodexResponsesRequest;
 const HTTP_LANES: u8 = 3;
 
 impl CodexWebSocketPool {
+    fn has_idle_http_lane(&self, key: &mut CodexWebSocketPoolKey) -> bool {
+        let state = self.lock_state();
+        (0..HTTP_LANES).any(|lane| {
+            key.http_lane = lane;
+            matches!(state.slots.get(key), Some(WebSocketPoolSlot::Idle { .. }))
+        })
+    }
+
     pub(in crate::transport::websocket) async fn acquire_http(
         &self,
         mut key: CodexWebSocketPoolKey,
@@ -27,11 +35,12 @@ impl CodexWebSocketPool {
         let busy = || WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Busy);
         // 一旦参与分支竞争，其他请求取消或归还连接都不能重置等待期限
         let mut target = PoolTarget::Standard;
-        loop {
+        'route: loop {
             if matches!(target, PoolTarget::HttpBranch) && Instant::now() >= deadline {
                 return busy();
             }
             let changed = self.capacity_changed.notified();
+            tokio::pin!(changed);
             let mut idle = None;
             let mut vacant = None;
             let mut candidates = [None; HTTP_LANES as usize];
@@ -57,10 +66,25 @@ impl CodexWebSocketPool {
                     .filter_map(|(lane, prefixes)| Some((lane, prefixes?)));
                 key.http_lane = Prefix::preferred_lane(history, histories).unwrap_or(lane);
                 // 快照只用于选路，租约、连接寿命、握手和代理准入仍由原路径复核
-                let acquired = tokio::select! {
-                    biased;
-                    () = sleep_until(deadline), if matches!(target, PoolTarget::HttpBranch) => return busy(),
-                    acquired = self.acquire(&key, target, search, proxy, None) => acquired,
+                let parallel = matches!(target, PoolTarget::HttpBranch);
+                let watch_returns =
+                    parallel && proxy.is_some() && self.shared_proxy_budget().is_some();
+                let mut probe = None;
+                let acquire = self.acquire(&key, target, search, proxy, None);
+                tokio::pin!(acquire);
+                let acquired = loop {
+                    tokio::select! {
+                        biased;
+                        () = sleep_until(deadline), if parallel => return busy(),
+                        () = &mut changed, if watch_returns => {
+                            // 通知覆盖整个池，先订阅再复查，其他会话归还时保留在途申请
+                            changed.set(self.capacity_changed.notified());
+                            if self.has_idle_http_lane(probe.get_or_insert_with(|| key.clone())) {
+                                continue 'route;
+                            }
+                        }
+                        result = &mut acquire => break result,
+                    }
                 };
                 match acquired {
                     // 其他请求抢先占用候选时重新选路，代理名额耗尽则等连接归还
