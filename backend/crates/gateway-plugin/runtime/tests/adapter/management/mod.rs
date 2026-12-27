@@ -284,6 +284,50 @@ async fn management_model_stream_retains_selected_identity_until_completion_and_
 }
 
 #[tokio::test]
+async fn management_admits_the_full_request_and_applies_the_smaller_response_budget_only_on_return()
+{
+    let Some(environment) = Environment::create().await else {
+        return;
+    };
+    let marker = environment.directory.path().join("management-sizes.jsonl");
+    install(
+        &environment,
+        json!({"management_registration":registration(),"management_marker":marker}),
+    )
+    .await;
+    let (runtime, core) = environment
+        .runtime_with_limits(gateway_plugin_runtime::RpcLimits {
+            maximum_buffered_body_bytes: 1024,
+            ..Default::default()
+        })
+        .await;
+    let service = PluginManagementService::new(
+        runtime.clone(),
+        environment.store.admin_ports().plugins(),
+        core.snapshots(),
+    );
+    let target = service.views().await.unwrap().remove(0).target;
+    let invoke = |bytes| {
+        let mut input = request();
+        input.body = vec![0xff; bytes];
+        service.handle(&target, input)
+    };
+
+    // 测试插件原样回传请求。请求越界不执行插件，响应越界仅拒绝返回值
+    assert!(invoke(1024 * 1024 + 1).await.is_err());
+    assert!(!marker.exists());
+    assert!(invoke(1024 * 1024).await.is_err());
+    let received: Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+    assert_eq!(received["bytes"], 1024 * 1024);
+    assert!(invoke(1025).await.is_err());
+    assert_eq!(invoke(1024).await.unwrap().body.as_ref(), &[0xff; 1024]);
+    drop(service);
+    drop(core);
+    drop(runtime);
+    environment.close().await;
+}
+
+#[tokio::test]
 async fn invalid_management_responses_fail_the_call_without_stopping_the_plugin() {
     for (response, invalid) in [
         (

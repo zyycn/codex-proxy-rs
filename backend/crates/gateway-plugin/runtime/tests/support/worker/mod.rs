@@ -738,7 +738,7 @@ impl Peer {
                     serde_json::from_value(params).unwrap();
                 self.append_observation_marker(
                     "management_marker",
-                    &json!({"method":request.method,"path":request.path}),
+                    &json!({"method":request.method,"path":request.path,"bytes":payload.len()}),
                 );
                 if let Some(results) = self.data_queries(id).await {
                     self.send(

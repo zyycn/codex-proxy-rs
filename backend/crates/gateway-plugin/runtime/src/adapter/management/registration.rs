@@ -16,7 +16,10 @@ use gateway_plugin_sdk::{Capability, Stage, call::management::ManagementRegistra
 
 use crate::{RpcSession, ValidatedPackage, callback::PluginCallbacks};
 
-use super::{MAXIMUM_BODY_BYTES, ManagementEntry, validation};
+use super::{ManagementEntry, validation};
+
+const MAXIMUM_RESOURCE_BYTES: usize = 1024 * 1024;
+const MAXIMUM_TOTAL_RESOURCE_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) async fn prepare(
     instance: &PluginInstance,
@@ -47,7 +50,7 @@ pub(crate) async fn prepare(
             .resource(&resource.path)
             .ok_or_else(|| AdminError::invalid("管理资源不在已校验制品中"))?;
         total = total.saturating_add(bytes.len());
-        if bytes.len() > MAXIMUM_BODY_BYTES || total > 8 * MAXIMUM_BODY_BYTES {
+        if bytes.len() > MAXIMUM_RESOURCE_BYTES || total > MAXIMUM_TOTAL_RESOURCE_BYTES {
             return Err(AdminError::invalid("插件管理资源超过单项或总大小限制"));
         }
         resources.insert(resource.path.clone(), Arc::from(bytes));

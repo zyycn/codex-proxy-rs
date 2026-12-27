@@ -21,7 +21,7 @@ use crate::{RpcLimits, RpcReply, RpcSession, callback::PluginCallbacks};
 
 pub(crate) use registration::prepare;
 
-pub(crate) const MAXIMUM_BODY_BYTES: usize = 1024 * 1024;
+const MAXIMUM_API_BODY_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct ManagementEntry {
@@ -66,8 +66,7 @@ impl ManagementEntry {
             .iter()
             .find(|route| route.method == request.method && route.path == request.path)
             .ok_or_else(|| AdminError::not_found("插件管理路由不存在"))?;
-        let maximum_body = MAXIMUM_BODY_BYTES.min(limits.maximum_buffered_body_bytes);
-        if request.body.len() > maximum_body
+        if request.body.len() > MAXIMUM_API_BODY_BYTES
             || request.query.len() > 8192
             || request.query.bytes().any(|byte| byte.is_ascii_control())
             || request
@@ -126,7 +125,7 @@ fn decode_response(
         .map_err(|_| AdminError::unavailable("插件管理响应元数据无效"))?;
     if !(200..=599).contains(&response.status)
         || !allowed_content_types.contains(&response.content_type)
-        || reply.payload.len() > MAXIMUM_BODY_BYTES.min(limits.maximum_buffered_body_bytes)
+        || reply.payload.len() > MAXIMUM_API_BODY_BYTES.min(limits.maximum_buffered_body_bytes)
         || (matches!(response.status, 204 | 304) && !reply.payload.is_empty())
     {
         return Err(AdminError::unavailable(
