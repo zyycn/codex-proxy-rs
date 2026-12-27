@@ -195,7 +195,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
 </script>
 
 <template>
-  <ZConfigProvider :form="{ showDescriptionOverflowTooltip: true }">
+  <ZConfigProvider :form="{ showOverflowTooltip: true }">
     <div class="@container/settings w-full" :class="section === 'pricing' ? 'flex h-page flex-none! flex-col' : undefined">
       <ZPageHeader :title="t('navigation.settings')" :description="t('settings.page.description')" />
 
