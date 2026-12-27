@@ -407,7 +407,30 @@ pub fn sse_frame_is_done(frame: &str) -> bool {
         let (field, value) = split_sse_field(line);
         (field == "data").then_some(value)
     });
-    matches!((data.next(), data.next()), (Some("[DONE]"), None))
+    data.next() == Some("[DONE]") && data.next().is_none()
+}
+
+/// 直接借用单行数据帧，控制帧、扩展字段和多行数据交由完整解析器处理
+#[must_use]
+pub fn single_line_sse_data(frame: &str) -> Option<(Option<&str>, &str)> {
+    if frame.len() > MAX_SSE_EVENT_BUFFER_BYTES {
+        return None;
+    }
+    let mut lines = frame
+        .lines()
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let (field, value) = split_sse_field(lines.next()?);
+    let (event, data) = match field {
+        "data" => (None, value),
+        "event" => {
+            let ("data", data) = split_sse_field(lines.next()?) else {
+                return None;
+            };
+            (Some(value), data)
+        }
+        _ => return None,
+    };
+    (data != "[DONE]" && lines.all(str::is_empty)).then_some((event, data))
 }
 
 /// SSE 解析错误

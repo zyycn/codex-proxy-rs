@@ -24,6 +24,7 @@ use gateway_core::engine::middleware::MiddlewarePlan;
 use gateway_core::engine::middleware::MiddlewareRequest;
 use gateway_core::engine::middleware::MiddlewareResponse;
 use gateway_core::error::GatewayError;
+use gateway_core::event::{ProtocolWireEvent, ProviderEvent};
 use gateway_core::lifecycle::CancellationToken;
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::routing::PublicModelId;
@@ -37,6 +38,9 @@ use std::sync::{
 use tower::ServiceExt as _;
 
 use super::super::AdminTestFixture;
+use crate::support::generation::{Finish, Session, Trace};
+
+const CREATED_FRAME: &str = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_bridge\",\"object\":\"response\",\"status\":\"in_progress\",\"output\":[]}}\n\n";
 
 #[derive(Debug, Clone, Copy)]
 enum ModelReply {
@@ -44,6 +48,7 @@ enum ModelReply {
     SessionError,
     PendingResponse,
     PendingBody,
+    NativePendingBody,
 }
 
 struct ModelExecution {
@@ -52,6 +57,7 @@ struct ModelExecution {
     entered: Arc<tokio::sync::Notify>,
     closed: Arc<AtomicBool>,
     body_control: Arc<ModelBodyControl>,
+    native_trace: Arc<Trace>,
 }
 
 impl ModelExecution {
@@ -62,6 +68,7 @@ impl ModelExecution {
             entered: Arc::default(),
             closed: Arc::default(),
             body_control: Arc::default(),
+            native_trace: Arc::default(),
         })
     }
 }
@@ -92,6 +99,9 @@ impl ExecutionService for ModelExecution {
         })
     }
     fn middleware_plan(&self, _: &PreparedRootExecution) -> Option<FrozenMiddlewarePlan> {
+        if matches!(self.reply, ModelReply::NativePendingBody) {
+            return None;
+        }
         Some(FrozenMiddlewarePlan::new(
             Arc::new(ModelMiddleware {
                 reply: self.reply,
@@ -105,8 +115,25 @@ impl ExecutionService for ModelExecution {
             ),
         ))
     }
-    fn start(&self, _: StartExecution) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
-        panic!("测试中间件直接返回响应")
+    fn start(
+        &self,
+        request: StartExecution,
+    ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
+        if !matches!(self.reply, ModelReply::NativePendingBody) {
+            panic!("测试中间件直接返回响应");
+        }
+        Box::pin(async move {
+            let wire = ProtocolWireEvent::raw_sse("openai", CREATED_FRAME.into()).unwrap();
+            let mut session = Session::new(vec![ProviderEvent::wire(wire)]);
+            session.finish = Finish::Pending;
+            session.trace = self.native_trace.clone();
+            Ok(StartedExecution {
+                request_id: gateway_core::engine::ModelRequestId::new("req_bridge").unwrap(),
+                created_at: std::time::SystemTime::now(),
+                stream: request.metadata.stream,
+                session: Box::new(session),
+            })
+        })
     }
     fn start_provider_endpoint(
         &self,
@@ -172,11 +199,7 @@ impl MiddlewarePlan for ModelMiddleware {
                     true,
                 )
             } else if matches!(reply, ModelReply::PendingBody) {
-                (
-                    "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_bridge\",\"object\":\"response\",\"status\":\"in_progress\",\"output\":[]}}\n\n",
-                    MiddlewareFraming::SseEvent,
-                    false,
-                )
+                (CREATED_FRAME, MiddlewareFraming::SseEvent, false)
             } else {
                 (
                     "{\"id\":\"resp_bridge\",\"object\":\"response\",\"status\":\"completed\",\"output\":[]}",
@@ -451,6 +474,38 @@ async fn model_bridge_revokes_and_closes_a_pending_stream() {
             .is_cancelled()
     );
     assert!(execution.closed.load(Ordering::SeqCst));
+}
+
+#[tokio::test(start_paused = true)]
+async fn model_bridge_revokes_a_committed_stream_without_middleware() {
+    let fixture = published_fixture().await;
+    let execution = ModelExecution::new(ModelReply::NativePendingBody);
+    let response =
+        crate::data_plane::api_router_with_admin_and_execution(fixture.services, execution.clone())
+            .oneshot(model_request(true))
+            .await
+            .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(execution.native_trace.commits.load(Ordering::SeqCst), 1);
+
+    *fixture.plugin_ports.instances.lock().unwrap() = Some(vec![]);
+    let body = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        axum::body::to_bytes(response.into_body(), 4096),
+    )
+    .await
+    .expect("撤销授权后应在下一次复核时结束流")
+    .unwrap();
+    let body = std::str::from_utf8(&body).unwrap();
+    assert!(body.starts_with(CREATED_FRAME));
+    let events = gateway_protocol::openai::sse::parse_sse_events(body).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].event.as_deref(), Some("response.failed"));
+    let failure: serde_json::Value = serde_json::from_str(&events[1].data).unwrap();
+    assert_eq!(failure["response"]["id"], "resp_bridge");
+    assert!(body.ends_with("data: [DONE]\n\n"));
+    assert!(execution.native_trace.cancelled.load(Ordering::SeqCst));
+    assert!(execution.native_trace.finalized.load(Ordering::SeqCst));
 }
 
 #[tokio::test(start_paused = true)]

@@ -123,6 +123,25 @@ impl MiddlewarePlan for RequestMiddleware {
         mut request: MiddlewareRequest,
         next: MiddlewareNext,
     ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
+        let actions = std::mem::take(&mut *self.response_actions.lock().unwrap());
+        if self.mount == Some(MiddlewareMount::Attempt) {
+            assert_eq!(context.mount(), MiddlewareMount::Attempt);
+            assert_eq!(context.operation(), self.expected_operation);
+            assert!(context.attempt_index().is_some());
+            assert!(context.account_id().is_some());
+            // Attempt 只改写事件，保留 Provider 信封和原始响应头
+            return Box::pin(async move {
+                let (protocol, status, headers, body, envelope) =
+                    next.run(request).await?.into_parts();
+                let body = ResponseMiddlewareBody {
+                    body,
+                    actions,
+                    transformed_pending: false,
+                };
+                let response = MiddlewareResponse::new(protocol, status, headers, Box::new(body));
+                Ok(response.with_envelope(envelope.expect("Attempt 必须保留 Provider 调用事实")))
+            });
+        }
         assert_eq!(context.mount(), MiddlewareMount::Request);
         assert_eq!(context.operation(), self.expected_operation);
         assert!(context.attempt_index().is_none());
@@ -132,7 +151,6 @@ impl MiddlewarePlan for RequestMiddleware {
             .unwrap()
             .push(context.endpoint().to_owned());
         let statuses = self.committed_statuses.clone();
-        let actions = std::mem::take(&mut *self.response_actions.lock().unwrap());
         let response_headers = self.response_headers.clone();
         let short_circuit_json = self.short_circuit_json.clone();
         if let Some(update) = self.settings {

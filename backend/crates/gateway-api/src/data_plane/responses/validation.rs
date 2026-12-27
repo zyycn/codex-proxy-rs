@@ -7,7 +7,7 @@ use std::{
 
 use gateway_core::event::{GatewayEvent, ProtocolWireEvent, ProviderEvent};
 use gateway_protocol::openai::OPENAI_PROTOCOL;
-use gateway_protocol::openai::sse::{parse_sse_events, sse_frame_is_done};
+use gateway_protocol::openai::sse::{parse_sse_events, single_line_sse_data, sse_frame_is_done};
 use serde_json::{Map, Value};
 
 const MAX_TRACKED_OUTPUT_ITEMS: usize = 4_096;
@@ -328,6 +328,9 @@ enum ParsedFrame {
 impl ParsedFrame {
     fn parse(bytes: &[u8]) -> Result<Self, ResponseValidationError> {
         let frame = std::str::from_utf8(bytes).map_err(|_| ResponseValidationError)?;
+        if let Some((name, data)) = single_line_sse_data(frame) {
+            return Self::parse_event(name, data);
+        }
         if sse_frame_is_done(frame) {
             return Ok(Self::Done);
         }
@@ -340,19 +343,22 @@ impl ParsedFrame {
             return Err(ResponseValidationError);
         }
         let event = events.pop().ok_or(ResponseValidationError)?;
-        let value =
-            serde_json::from_str::<Value>(&event.data).map_err(|_| ResponseValidationError)?;
+        Self::parse_event(event.event.as_deref(), &event.data)
+    }
+
+    fn parse_event(name: Option<&str>, data: &str) -> Result<Self, ResponseValidationError> {
+        let value = serde_json::from_str::<Value>(data).map_err(|_| ResponseValidationError)?;
         let json_type = value.get("type").and_then(Value::as_str);
-        if let (Some(sse_type), Some(json_type)) = (event.event.as_deref(), json_type)
+        if let (Some(sse_type), Some(json_type)) = (name, json_type)
             && sse_type != json_type
         {
             return Err(ResponseValidationError);
         }
-        let event_type = event
-            .event
-            .or_else(|| json_type.map(ToOwned::to_owned))
+        let event_type = name
+            .or(json_type)
             .filter(|value| !value.is_empty() && value.len() <= MAX_IDENTIFIER_BYTES)
-            .ok_or(ResponseValidationError)?;
+            .ok_or(ResponseValidationError)?
+            .to_owned();
         if !value.is_object() {
             return Err(ResponseValidationError);
         }
