@@ -474,6 +474,47 @@ async fn cooldown_batch_preserves_order_partial_errors_and_due_probe_freezes() {
 }
 
 #[tokio::test]
+async fn cooldown_batches_keep_valid_freezes_when_another_batch_cannot_repair_its_index() {
+    let Some((repository, mut connection, namespace)) = repository().await else {
+        return;
+    };
+    let mut accounts = (0..512)
+        .map(|i| ProviderAccountId::new(format!("acct_group_{i}")).unwrap())
+        .collect::<Vec<_>>();
+    accounts.push(accounts[128].clone());
+    let account = accounts[128].as_str();
+    repository
+        .cache_credential_cooldown(&CredentialCooldown {
+            kind: ProviderCooldownKind::CapacityFreezeProbe,
+            ..cooldown(account, 2, -60)
+        })
+        .await
+        .unwrap();
+    // 写入普通冷却会将旧冻结迁移到单独的保护键，两份有效事实均不需要清理索引
+    repository
+        .cache_credential_cooldown(&cooldown(account, 2, 60))
+        .await
+        .unwrap();
+    let expected = repository.read(&accounts[128]).await.unwrap().unwrap();
+    assert!(expected.kind().requires_probe());
+    redis::cmd("SET")
+        .arg(format!("{namespace}:account:active-cooldowns"))
+        .arg("invalid")
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+    let results = repository.read_many(&accounts).await;
+    assert_eq!(results.len(), accounts.len());
+    for (index, result) in results.into_iter().enumerate() {
+        if matches!(index, 128 | 512) {
+            assert_eq!(result.unwrap().as_ref(), Some(&expected));
+        } else {
+            assert!(result.is_err(), "{index}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn scoped_cooldown_batch_preserves_model_revision_and_partial_errors() {
     let Some((repository, mut connection, namespace)) = repository().await else {
         return;

@@ -244,11 +244,12 @@ impl RedisCredentialCooldownRepository {
         format!("{}:account:error-protection-policy", self.namespace)
     }
     pub(super) fn protection_key(&self, account: &str) -> StoreResult<String> {
-        Ok(format!(
-            "{}:account:{}:error-protection",
-            self.namespace,
-            resource_fingerprint("credential cooldown", account)?
-        ))
+        let fingerprint = resource_fingerprint("credential cooldown", account)?;
+        Ok(self.protection_key_for_digest(&fingerprint))
+    }
+
+    fn protection_key_for_digest(&self, fingerprint: &str) -> String {
+        format!("{}:account:{fingerprint}:error-protection", self.namespace)
     }
     pub(super) fn protection_state_key(&self, account: &str) -> StoreResult<String> {
         Ok(format!(
@@ -385,33 +386,28 @@ impl RedisCredentialCooldownRepository {
         &self,
         account_ids: &[ProviderAccountId],
     ) -> Vec<StoreResult<Option<CredentialCooldown>>> {
-        let mut results = Vec::with_capacity(account_ids.len());
-        for batch in account_ids.chunks(super::credential_cooldown::COOLDOWN_READ_BATCH_SIZE) {
+        super::credential_cooldown::read_account_batches(account_ids, |batch| {
             let mut command = READ_COOLDOWNS.key(self.active_index_key());
             command.key(self.protection_index_key());
-            let values = self
-                .read_script_batch(
-                    command,
-                    batch,
-                    |command, account| {
-                        let account = account.as_str();
-                        let cooldown = self.key(account)?;
-                        let protection = self.protection_key(account)?;
-                        command.key(cooldown).key(protection).arg(account);
-                        Ok(())
-                    },
-                    |account, value| {
-                        let values: Vec<String> =
-                            redis::from_redis_value(value).map_err(|source| {
-                                redis_unavailable("decode account cooldown", source)
-                            })?;
-                        parse_cooldown(account.as_str(), &values)
-                    },
-                )
-                .await;
-            results.extend(values);
-        }
-        results
+            self.read_script_batch(
+                command,
+                batch,
+                |command, account| {
+                    let account = account.as_str();
+                    let fingerprint = resource_fingerprint("credential cooldown", account)?;
+                    let cooldown = self.cooldown_key(&fingerprint);
+                    let protection = self.protection_key_for_digest(&fingerprint);
+                    command.key(cooldown).key(protection).arg(account);
+                    Ok(())
+                },
+                |account, value| {
+                    let values: Vec<String> = redis::from_redis_value(value)
+                        .map_err(|source| redis_unavailable("decode account cooldown", source))?;
+                    parse_cooldown(account.as_str(), &values)
+                },
+            )
+        })
+        .await
     }
 
     pub(super) async fn read_account_runtime(
