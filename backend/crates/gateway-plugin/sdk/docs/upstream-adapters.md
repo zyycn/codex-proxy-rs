@@ -95,7 +95,7 @@ WebSocket 握手只接受 `inference` 用途的路径。
 
 ### 失败与重试
 
-错误使用 `UpstreamFailure`。`status`、`code`、可选 `error_type` 和 `message` 保留实际上游错误字段，缺失类型保持空值。流内失败不能使用成功握手状态或从业务码推导状态。发送状态以宿主网络观测为准，插件不能将其降为未发送。
+错误使用 `UpstreamFailure`。`message` 与同一事件的其他字段共用 8 MiB 编码预算。`status`、`code`、可选 `error_type` 和 `message` 保留实际上游错误字段，缺失类型保持空值。流内失败不能使用成功握手状态或从业务码推导状态。发送状态以宿主网络观测为准，插件不能将其降为未发送。
 
 宿主只对一次受管 `inference` HTTP 调用明确返回的 429 提供有限重放证明：插件必须报告
 `rate_limited` 和 `status: 429`，且此前及失败事件中均无业务事实、wire 或续接材料。

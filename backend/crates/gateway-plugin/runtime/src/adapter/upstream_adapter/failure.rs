@@ -55,8 +55,7 @@ pub(super) fn failure_error(
     failure: UpstreamFailure,
     sent: UpstreamSendState,
 ) -> Result<ProviderError, ProviderError> {
-    if failure.message.len() > 64 * 1024
-        || failure.code.as_ref().is_some_and(|code| code.len() > 256)
+    if failure.code.as_ref().is_some_and(|code| code.len() > 256)
         || failure
             .error_type
             .as_ref()
