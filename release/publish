@@ -7,20 +7,20 @@ NOTES_FILE="release/notes.md"
 PLUGIN_DEPRECATIONS_FILE="backend/crates/gateway-plugin/runtime/plugin-api-deprecations.json"
 PLUGIN_COMPATIBILITY_FILE="backend/crates/gateway-plugin/runtime/plugin-host-compatibility.json"
 TAG_PREFIX="v"
-SIGNATURE="Co-authored-by: Codex <noreply@openai.com>"
 
 usage() {
   cat <<USAGE
 Usage:
-  release/publish <version>
-  release/publish --check <version>
+  release/publish [--check] [--co-author "Name <email>"]... <version>
 
 Example:
   release/publish 0.1.4
 
 Before publishing, replace release/notes.md with the new version's notes,
 starting with "# v<version>". Leave the notes uncommitted; this command commits
-them together with release/version.yaml. Commit other tracked changes first.
+them with release/version.yaml and any plugin API deprecation updates.
+Commit other tracked changes first. Repeat --co-author for each actual
+co-author. No co-author is added by default.
 Use --check to validate without changing files, Git refs, or remote state.
 USAGE
 }
@@ -76,6 +76,16 @@ if [[ "${1:-}" == "--check" ]]; then
   export GIT_OPTIONAL_LOCKS=0
   shift
 fi
+
+# 只使用本次明确提供的共同作者，整行作为一个 Git trailer 传入
+commit=(git commit)
+author_format='^[^<>[:space:]][^<>]* <[^<>[:space:]@]+@[^<>[:space:]@]+>$'
+while [[ "${1:-}" == "--co-author" ]]; do
+  [[ "${2:-}" =~ $author_format && "$2" != *[[:cntrl:]]* ]] ||
+    die '--co-author requires a single "Name <email>"'
+  commit+=(--trailer "Co-authored-by: $2")
+  shift 2
+done
 
 [[ "$#" -eq 1 ]] || {
   usage >&2
@@ -167,9 +177,7 @@ ruby backend/crates/gateway-plugin/runtime/plugin-api-lifecycle.rb "$PLUGIN_DEPR
 update_version_file "$version"
 
 git add -- "$VERSION_FILE" "$NOTES_FILE" "$PLUGIN_DEPRECATIONS_FILE"
-git commit \
-  -m "chore: bump version to $version" \
-  -m "$SIGNATURE"
+"${commit[@]}" -m "chore: bump version to $version"
 
 git tag -a "$tag" -m "$tag"
 git push --atomic "$remote" "HEAD:$remote_branch" "refs/tags/$tag"

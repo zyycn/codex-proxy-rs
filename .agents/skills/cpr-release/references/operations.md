@@ -22,12 +22,12 @@
 先编辑 `release/notes.md`，保留为未提交改动（已暂存或未暂存均可）；其他已跟踪文件的改动应先单独提交。
 脚本更新 `release/version.yaml` 的顶层 `version`，按[接口弃用规则](../../../../backend/crates/gateway-plugin/sdk/docs/manifest.md#接口弃用)校验并维护 `plugin-api-deprecations.json`，与手写发布说明一起提交为 `chore: bump version to <version>`。
 不要提前单独提交说明或把版本文件改成目标版本；脚本要求说明相对 HEAD 有改动，并自行更新版本号。
-本任务需要的提交按[项目约定](../../../../CONTRIBUTING.md#项目约定)保留英文 Conventional Commits 与相应署名。
+按[项目约定](../../../../CONTRIBUTING.md#项目约定)核对实际共同作者。入口不预填署名，每位共同作者各传一次 `--co-author "名称 <邮箱>"`，没有共同作者时省略。AI 参与时使用实际助手已知的署名，不能猜测或漏填
 
-在准备完成且用户已授权发布后，将 `release_version` 设为已确定的版本，执行：
+准备完成且用户已授权发布后，使用已确定的版本和署名执行。以下示例适用于 Codex 是唯一共同作者的情况
 
 ```bash
-release/publish "$release_version"
+release/publish --co-author "Codex <noreply@openai.com>" "$release_version"
 ```
 
 该命令会创建上述版本提交与 annotated tag，原子推送分支和 tag，再从长期分支手动触发 `release.yml`。

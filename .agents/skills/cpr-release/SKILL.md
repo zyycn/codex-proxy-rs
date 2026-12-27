@@ -20,7 +20,7 @@ description: Codex Proxy RS 的版本规划、发布说明、Telegram 版本公�
 - Codex 兼容性变化按[问题与方案依据](../../../CONTRIBUTING.md#问题与方案依据)核对已有依据与验证范围，缺少依据列为发行风险，不以 CI 通过代替
 - `release/publish --check <version>` 只读检查发行准备条件；不带 `--check` 会提交、打 tag、推送并触发工作流，实际发布仍需相应授权
 - 同版本失败先区分[续跑原任务与修复源码后重发](references/operations.md#恢复与验收)：前者沿用原提交；后者仅在版本尚未公开时清理失败的版本提交，再生成唯一的版本提交。已发布的 tag 和产物保持不变
-- 备版只更新构建版本；发布后回读 `main:release/version.yaml` 的 `published`，核对已公开的通道候选
+- 准备说明时不改版本。发行提交更新构建版本，不改通道表，提交范围见[发布说明](references/preparation.md#发布说明)。发布后回读 `main:release/version.yaml` 的 `published`，核对公开通道
 - 预发行不得覆盖 GitHub Latest 或镜像 `latest`，完成后回读核对
 - 编写发布说明时言简意赅，交付前按[发布说明](references/preparation.md#发布说明)逐条删减，保留必要的升级提醒
 - 实际发版交付版本、提交、Release／工作流链接与结果，未完成构建或缺失产物时不称发布成功
