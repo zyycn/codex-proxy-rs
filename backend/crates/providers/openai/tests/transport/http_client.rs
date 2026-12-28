@@ -381,21 +381,81 @@ async fn codex_backend_http_sse_should_capture_structured_rate_limit_event_updat
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn codex_backend_http_sse_should_fail_after_five_minutes_without_stream_data() {
+#[tokio::test]
+async fn codex_backend_http_sse_setup_timeout_bounds_a_blocked_upload() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = CodexBackendClient::new(
+        reqwest::Client::builder()
+            .no_proxy()
+            .http2_prior_knowledge()
+            .build()
+            .unwrap(),
+        format!("http://{}", listener.local_addr().unwrap()),
+        test_wire_profile(),
+    );
+    // 压缩后也要超过 HTTP/2 初始窗口，上游不归还窗口，上传无法完成
+    let mut input = vec![0; 96 * 1024];
+    getrandom::fill(&mut input).unwrap();
+    let mut request = codex_request("gpt-5.5", STANDARD.encode(input), Vec::new());
+    request.force_http_sse = true;
+    let opening =
+        client.create_response_stream(&request, request_context("req_upload", Some("acct")));
+    tokio::pin!(opening);
+    let upstream = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut connection = h2::server::handshake(socket).await.unwrap();
+        let (request, reply) = connection.accept().await.unwrap().unwrap();
+        let length = request.headers()["content-length"]
+            .to_str()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert!(length > 65_535);
+        let mut body = request.into_body();
+        tokio::select! {
+            _ = connection.accept() => panic!("unexpected HTTP/2 connection change"),
+            chunk = body.data() => assert!(!chunk.unwrap().unwrap().is_empty()),
+        }
+        assert!(!body.is_end_stream());
+        (connection, body, reply)
+    };
+    let _stalled = tokio::select! {
+        result = timeout(Duration::from_secs(5), upstream) => result.unwrap(),
+        _ = &mut opening => panic!("request failed before upload"),
+    };
+    tokio::time::pause();
+    assert!(
+        timeout(Duration::from_secs(299), &mut opening)
+            .await
+            .is_err()
+    );
+    let result = timeout(Duration::from_secs(2), opening).await.unwrap();
+    assert!(matches!(result, Err(CodexClientError::StreamSetupTimeout {
+        timeout, headers: None, ..
+    }) if timeout == Duration::from_secs(300)));
+}
+
+#[tokio::test]
+async fn codex_backend_http_sse_idle_timeout_resets_after_headers_and_each_chunk() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
+    let server = async {
         let (mut stream, _) = listener.accept().await.unwrap();
-        let _request = read_http_request(&mut stream).await;
+        read_http_request_with_body(&mut stream).await;
+        // 真实连接就绪后才推进时间，避免虚拟时钟抢在套接字前触发超时
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(240)).await;
+        tokio::time::resume();
         stream
             .write_all(
-                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
             )
             .await
             .unwrap();
-        std::future::pending::<()>().await;
-    });
+        stream
+    };
     let client = CodexBackendClient::new(
         reqwest::Client::builder().no_proxy().build().unwrap(),
         base_url,
@@ -404,19 +464,27 @@ async fn codex_backend_http_sse_should_fail_after_five_minutes_without_stream_da
     let mut request = codex_request("gpt-5.5", "", Vec::new());
     request.force_http_sse = true;
 
-    let mut response = client
-        .create_response_stream(&request, request_context("req_http_idle", Some("acct")))
-        .await
-        .unwrap();
-    let next = tokio::spawn(async move { response.body.next().await });
-    tokio::task::yield_now().await;
-    tokio::time::advance(Duration::from_secs(5 * 60)).await;
+    let (response, mut socket) = tokio::join!(
+        client.create_response_stream(&request, request_context("req_http_idle", Some("acct"))),
+        server
+    );
+    let mut response = response.unwrap();
+    let mut first = response.body.next();
+    tokio::time::pause();
+    assert!(timeout(Duration::from_secs(240), &mut first).await.is_err());
+    tokio::time::resume();
+    socket.write_all(b"data: {}\n\n").await.unwrap();
+    first.await.unwrap().unwrap();
 
-    let Some(Err(CodexClientError::StreamIdleTimeout { timeout })) = next.await.unwrap() else {
+    tokio::time::pause();
+    let mut next = response.body.next();
+    assert!(timeout(Duration::from_secs(299), &mut next).await.is_err());
+    let Some(Err(CodexClientError::StreamIdleTimeout { timeout })) =
+        timeout(Duration::from_secs(2), next).await.unwrap()
+    else {
         panic!("expected HTTP/SSE idle timeout");
     };
     assert_eq!(timeout, Duration::from_secs(5 * 60));
-    server.abort();
 }
 
 #[tokio::test]

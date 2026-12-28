@@ -322,6 +322,101 @@ async fn chunked_upstream() -> (
     (provider, quota, listener)
 }
 
+#[tokio::test]
+async fn http_stream_setup_deadline_covers_headers_and_incomplete_errors_without_replay() {
+    for partial_error in [false, true] {
+        let (provider, _quota, listener) = chunked_upstream().await;
+        let mut stream = provider
+            .execute(
+                planned_request("openai", http_generate_operation()),
+                context("req_http_setup", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        let failure = async {
+            let mut observation = None;
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(event) => {
+                        if let Some(current) = event.response_observation() {
+                            observation = Some(current.clone());
+                        }
+                    }
+                    Err(error) => return (error, observation),
+                }
+            }
+            panic!("expected HTTP stream setup timeout");
+        };
+        tokio::pin!(failure);
+        let mut socket = tokio::select! {
+            _ = &mut failure => panic!("request failed before upload"),
+            socket = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_http_request_with_body(&mut socket).await;
+                socket
+            } => socket,
+        };
+        tokio::time::pause();
+        assert!(
+            timeout(Duration::from_secs(240), &mut failure)
+                .await
+                .is_err()
+        );
+        if partial_error {
+            socket
+                .write_all(
+                    concat!(
+                        "HTTP/1.1 429 Too Many Requests\r\ncontent-length: 4096\r\n",
+                        "x-request-id: req-stalled\r\nx-codex-turn-state: test-state\r\n",
+                        "retry-after: 99\r\nconnection: close\r\n\r\n",
+                        "{\"error\":{\"message\":\"synthetic-private",
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+        // 第 240 秒收到错误响应头后，正文只剩 60 秒，不重新计时
+        assert!(
+            timeout(Duration::from_secs(59), &mut failure)
+                .await
+                .is_err()
+        );
+        let (error, observation) = timeout(Duration::from_secs(2), failure)
+            .await
+            .expect("shared 300 second setup deadline");
+        tokio::time::resume();
+
+        assert_eq!(error.kind(), ProviderErrorKind::Timeout);
+        assert_eq!(error.send_state(), UpstreamSendState::Ambiguous);
+        assert!(!error.replay_is_safe());
+        assert!(error.pre_delivery_retry().is_none());
+        assert!(error.retry_after().is_none());
+        assert!(error.client_visible_upstream_response().is_none());
+        assert!(error.raw_upstream_error().is_none());
+        let diagnostic = error.diagnostic().unwrap();
+        assert_eq!(diagnostic.code(), Some("http_timeout"));
+        assert_eq!(
+            diagnostic.stage(),
+            Some(if partial_error { "receive" } else { "exchange" })
+        );
+        assert!(!diagnostic.as_str().contains("synthetic-private"));
+        let observation = observation.expect("HTTP transport observation");
+        assert_eq!(error.upstream_status(), partial_error.then_some(429));
+        assert_eq!(observation.status_code(), error.upstream_status());
+        assert_eq!(
+            error.upstream_request_id().map(|id| id.as_str()),
+            partial_error.then_some("req-stalled")
+        );
+        assert_eq!(observation.request_id(), error.upstream_request_id());
+        if partial_error {
+            assert!(observation.client_headers().iter().any(|header| {
+                header.name() == "x-codex-turn-state" && header.value().as_ref() == b"test-state"
+            }));
+        }
+    }
+}
+
 async fn start_chunked_completion(socket: &mut TcpStream, encoding: Option<&str>) -> String {
     let request = read_http_request_with_body(socket).await;
     assert!(request.starts_with(b"POST /codex/responses HTTP/1.1"));

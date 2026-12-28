@@ -1182,6 +1182,19 @@ pub(super) fn map_client_error(
             ProviderErrorKind::Protocol,
             UpstreamSendState::NotSent,
         )),
+        CodexClientError::StreamSetupTimeout { headers, .. } => {
+            // 上传可能已经完成，残缺的错误正文也不能证明本次请求可安全重放
+            let mut error = provider_error(ProviderErrorKind::Timeout, uncertain_state);
+            if let Some(headers) = headers {
+                if let Some(status) = headers.diagnostics.status_code {
+                    error = error.with_status(status);
+                }
+                if let Some(id) = &headers.diagnostics.request_id {
+                    error = error.with_upstream_request_id(OpaqueUpstreamValue::new(id.clone()));
+                }
+            }
+            MappedProviderFailure::plain(error)
+        }
         CodexClientError::StreamIdleTimeout { .. } => MappedProviderFailure::plain(provider_error(
             ProviderErrorKind::Timeout,
             UpstreamSendState::Sent,
@@ -1367,6 +1380,24 @@ pub(super) fn client_diagnostic(
             "OpenAI connection recovery budget exhausted".to_owned(),
         ),
         CodexClientError::WebSocket(error) => return Some(websocket_diagnostic(error)),
+        CodexClientError::StreamSetupTimeout {
+            timeout, headers, ..
+        } => match headers {
+            None => (
+                "exchange",
+                "http_timeout",
+                format!(
+                    "OpenAI HTTP stream setup timed out after {timeout:?} before receiving response headers"
+                ),
+            ),
+            Some(_) => (
+                "receive",
+                "http_timeout",
+                format!(
+                    "OpenAI HTTP stream setup timed out after {timeout:?} while reading the error body"
+                ),
+            ),
+        },
         CodexClientError::ErrorBodyRead { status, source, .. } => {
             return Some(
                 ProviderDiagnostic::new(format!(

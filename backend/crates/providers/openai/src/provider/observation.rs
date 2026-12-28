@@ -385,6 +385,19 @@ pub(super) fn codex_error_observation(
         UpstreamTransport::new(actual_transport_name(transport)).ok()?,
     );
     match error {
+        CodexClientError::StreamSetupTimeout {
+            headers: Some(headers),
+            ..
+        } => {
+            return codex_response_observation(
+                transport,
+                &headers.diagnostics,
+                &headers.response_metadata,
+                &headers.transport_metrics,
+                None,
+                openai_response_timings(&headers.transport_metrics, &headers.response_metadata),
+            );
+        }
         CodexClientError::Upstream {
             status,
             diagnostics,
