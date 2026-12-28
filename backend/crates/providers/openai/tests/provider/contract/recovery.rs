@@ -759,3 +759,247 @@ async fn upstream_no_more_retry_blocks_same_account_recovery_for_a_short_retry_a
         server.verify().await;
     }
 }
+
+#[tokio::test]
+async fn history_rejection_replays_only_automatic_continuation_before_output() {
+    use gateway_core::engine::execution::{
+        DefaultExecutionService, ExecutionRequestMetadata, ExecutionService, StartExecution,
+    };
+    use gateway_core::engine::{CommitRequirement, EngineError};
+    use tokio_tungstenite::WebSocketStream;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Case {
+        Bare,
+        Prelude,
+        Parallel,
+        Repeated,
+        Explicit,
+        Output,
+        UnknownEvent,
+        OtherParam,
+        OtherCode,
+        OtherStatus,
+        NoMoreRetry,
+    }
+
+    async fn send(ws: &mut WebSocketStream<TcpStream>, event: Value) {
+        ws.send(Message::Text(event.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn receive(ws: &mut WebSocketStream<TcpStream>, previous: Option<&str>) -> Value {
+        let message = ws.next().await.unwrap().unwrap();
+        let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        assert_eq!(
+            frame.get("previous_response_id"),
+            previous.map(Value::from).as_ref()
+        );
+        frame
+    }
+
+    async fn complete(ws: &mut WebSocketStream<TcpStream>, id: &str, output: Value) {
+        send(ws, json!({"type":"response.created","response":{"id":id,"status":"in_progress","output":[]}})).await;
+        send(ws, json!({"type":"response.completed","response":{"id":id,"status":"completed","output":output}})).await;
+    }
+
+    async fn run(
+        service: &DefaultExecutionService,
+        input: Value,
+        explicit: bool,
+    ) -> (Vec<String>, Result<String, EngineError>) {
+        let mut body = json!({"model":"gpt-5.4","stream":true,"store":false,"input":input,"extra_field":{"keep":true}});
+        if explicit {
+            body["previous_response_id"] = json!("resp_seed");
+        }
+        let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+            .unwrap()
+            .with_context(Map::from_iter([(
+                "session_id".to_owned(),
+                json!("history-session"),
+            )]));
+        let request = StartExecution {
+            client: service.authenticate("sk_openai_contract").unwrap(),
+            public_model: PublicModelId::new("gpt-5.4").unwrap(),
+            operation: Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+            metadata: ExecutionRequestMetadata {
+                protocol: "openai".to_owned(),
+                endpoint: "/v1/responses".to_owned(),
+                transport: ClientTransport::HttpSse,
+                stream: true,
+                client_ip: None,
+                user_agent: None,
+                previous_response_id: explicit.then(|| PreviousResponseId::new("resp_seed")),
+            },
+        };
+        let mut session = service.start(request).await.unwrap().session;
+        let mut visible = Vec::new();
+        let mut completed = None;
+        loop {
+            let batch = match session.next_event().await {
+                Ok(Some(batch)) => batch,
+                Ok(None) => return (visible, Ok(completed.unwrap())),
+                Err(error) => return (visible, Err(error)),
+            };
+            if batch.commit_requirement() == CommitRequirement::CommitBeforeDelivery {
+                session.commit_downstream(Some(200)).await.unwrap();
+            }
+            for event in batch.into_provider_events() {
+                if let Some(name) = event.wire_event().and_then(|wire| wire.event_type()) {
+                    visible.push(name.to_owned());
+                }
+                for fact in event.canonical_facts() {
+                    if let GatewayEvent::Completed(meta) = fact {
+                        assert!(completed.replace(meta.response_id().to_owned()).is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    for case in [
+        Case::Bare,
+        Case::Prelude,
+        Case::Parallel,
+        Case::Repeated,
+        Case::Explicit,
+        Case::Output,
+        Case::UnknownEvent,
+        Case::OtherParam,
+        Case::OtherCode,
+        Case::OtherStatus,
+        Case::NoMoreRetry,
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = crate::admin::initialized_test_provider(
+            store,
+            format!("http://{}", listener.local_addr().unwrap()),
+        )
+        .await;
+        let service = super::selection_retry::continuation_service(
+            provider,
+            SettingsValues::new(3, "smart", Default::default(), None, None)
+                .with_max_account_rotations(0),
+        );
+        let first = json!({"role":"user","content":"one"});
+        let assistant = json!({"type":"message","id":"msg_first","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]});
+        let next = json!({"role":"user","content":"two"});
+        let last = json!({"role":"user","content":"three"});
+        let full = json!([first, assistant, next]);
+        let success = matches!(case, Case::Bare | Case::Prelude | Case::Parallel);
+        let mut failure = json!({"type":"error","status":400,"error":{
+            "code":"unsupported_persisted_item_context","type":"invalid_request_error",
+            "param":"previous_response_id","message":"Cannot replay this history"
+        }});
+        match case {
+            Case::OtherParam => failure["error"]["param"] = json!("input"),
+            Case::OtherCode => failure["error"]["code"] = json!("invalid_value"),
+            Case::OtherStatus => failure["status"] = json!(422),
+            Case::NoMoreRetry => {
+                failure["error"]["headers"] = json!({"x-retry-metadata":"NO_MORE_RETRY"})
+            }
+            _ => {}
+        }
+        let upstream = async {
+            let mut ws = accept_codex_test_websocket(listener.accept().await.unwrap().0).await;
+            receive(&mut ws, None).await;
+            // 并发请求留下另一条前缀也匹配的空闲连接，恢复时不能再次缩短输入
+            let _branch = if case == Case::Parallel {
+                let mut other =
+                    accept_codex_test_websocket(listener.accept().await.unwrap().0).await;
+                receive(&mut other, None).await;
+                complete(&mut other, "resp_branch", json!([])).await;
+                Some(other)
+            } else {
+                None
+            };
+            complete(&mut ws, "resp_seed", json!([assistant])).await;
+            assert_eq!(
+                receive(&mut ws, Some("resp_seed")).await["input"],
+                json!([next])
+            );
+            if matches!(case, Case::Prelude | Case::Output | Case::UnknownEvent) {
+                send(&mut ws, json!({"type":"response.created","response":{"id":"resp_rejected","status":"in_progress","output":[]}})).await;
+            }
+            if case == Case::Output {
+                send(&mut ws, json!({"type":"response.output_text.delta","response_id":"resp_rejected","item_id":"msg_partial","output_index":0,"content_index":0,"delta":"partial"})).await;
+            } else if case == Case::UnknownEvent {
+                send(
+                    &mut ws,
+                    json!({"type":"response.future","response_id":"resp_rejected"}),
+                )
+                .await;
+            }
+            send(&mut ws, failure.clone()).await;
+            if success || case == Case::Repeated {
+                let mut fresh =
+                    accept_codex_test_websocket(listener.accept().await.unwrap().0).await;
+                let replay = receive(&mut fresh, None).await;
+                assert_eq!(replay["input"], full);
+                assert_eq!(replay["extra_field"], json!({"keep":true}));
+                if case == Case::Repeated {
+                    send(&mut fresh, failure.clone()).await;
+                    return;
+                }
+                complete(&mut fresh, "resp_replayed", json!([])).await;
+                assert_eq!(
+                    receive(&mut fresh, Some("resp_replayed")).await["input"],
+                    json!([last])
+                );
+                complete(&mut fresh, "resp_next", json!([])).await;
+            }
+        };
+        let client = async {
+            let seed = run(&service, json!([first]), false);
+            if case == Case::Parallel {
+                let (a, b) = tokio::join!(seed, run(&service, json!([first]), false));
+                let mut ids = [a.1.unwrap(), b.1.unwrap()];
+                ids.sort();
+                assert_eq!(ids, ["resp_branch", "resp_seed"]);
+            } else {
+                assert_eq!(seed.await.1.unwrap(), "resp_seed");
+            }
+            let explicit = case == Case::Explicit;
+            let input = if explicit {
+                json!([next])
+            } else {
+                full.clone()
+            };
+            let (visible, result) = run(&service, input, explicit).await;
+            if success {
+                assert_eq!(result.unwrap(), "resp_replayed");
+                assert!(
+                    !visible
+                        .iter()
+                        .any(|name| matches!(name.as_str(), "error" | "response.failed"))
+                );
+                let third = json!([first, assistant, next, last]);
+                assert_eq!(run(&service, third, false).await.1.unwrap(), "resp_next");
+            } else {
+                let Err(EngineError::Provider(error)) = result else {
+                    panic!("expected original error for {case:?} with {visible:?}");
+                };
+                assert_eq!(
+                    error.upstream_code().unwrap().as_str(),
+                    failure["error"]["code"]
+                );
+                assert!(error.retry_is_prohibited());
+                if case == Case::Output {
+                    assert!(
+                        visible
+                            .iter()
+                            .any(|name| name == "response.output_text.delta")
+                    );
+                }
+            }
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(upstream, client)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("unexpected request sequence for {case:?}"));
+    }
+}

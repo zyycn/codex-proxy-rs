@@ -33,6 +33,23 @@ impl CodexWebSocketPool {
     ) -> WebSocketPoolAcquire {
         let deadline = Instant::now() + self.fast_path_budget();
         let busy = || WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Busy);
+        if history.fresh_http_history {
+            // 旧分支可能匹配相同前缀，只尝试空位，容量不足时沿用发送前回退
+            let vacant = {
+                let state = self.lock_state();
+                (0..HTTP_LANES).any(|lane| {
+                    key.http_lane = lane;
+                    !state.slots.contains_key(&key)
+                })
+            };
+            if !vacant {
+                return busy();
+            }
+            let acquire = self.acquire(&key, PoolTarget::FreshHttpBranch, search, proxy, None);
+            return tokio::time::timeout_at(deadline, acquire)
+                .await
+                .unwrap_or_else(|_| busy());
+        }
         // 一旦参与分支竞争，其他请求取消或归还连接都不能重置等待期限
         let mut target = PoolTarget::Standard;
         'route: loop {

@@ -49,6 +49,7 @@ pub(crate) const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300
 pub(super) enum PoolTarget<'a> {
     Standard,
     HttpBranch,
+    FreshHttpBranch,
     Continuation {
         response_id: &'a str,
         expected: Option<&'a SocketLocation>,
@@ -240,7 +241,7 @@ impl CodexWebSocketPool {
         if let Some(cancellation) = downstream_cancellation {
             self.register_downstream(key, cancellation);
         }
-        let parallel = matches!(target, PoolTarget::HttpBranch);
+        let parallel = matches!(target, PoolTarget::HttpBranch | PoolTarget::FreshHttpBranch);
         let mut proxy_permit = None;
         loop {
             let mut connections_to_close = Vec::new();
@@ -282,6 +283,10 @@ impl CodexWebSocketPool {
                     key.clone()
                 };
                 match state.slots.get(&key) {
+                    // 选路后其他请求可能已抢占空位，恢复请求不能借走它的历史
+                    Some(_) if matches!(target, PoolTarget::FreshHttpBranch) => {
+                        return WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Busy);
+                    }
                     Some(WebSocketPoolSlot::Busy(_)) => {
                         return WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Busy);
                     }

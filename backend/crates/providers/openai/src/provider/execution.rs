@@ -51,6 +51,7 @@ impl CodexProvider {
         })
         .map_err(map_request_error)?;
         upstream.history_protocol = history_protocol;
+        upstream.fresh_http_history = context.history_unavailable();
         if history_protocol == HistoryProtocol::Chat {
             upstream.apply_response_exclusion_defaults();
         }
@@ -1948,6 +1949,11 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                         ReplayBoundary::from_semantic_output(
                             semantic_output_seen || client_events.replay_closed(),
                         ),
+                        if response.automatic_continuation {
+                            automatic_continuation_retry(&events, &context, websocket_retry_count)
+                        } else {
+                            None
+                        },
                     ),
                     atomic_upstream_failure,
                 )
@@ -2103,6 +2109,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                     ReplayBoundary::from_semantic_output(
                         semantic_output_seen || client_events.replay_closed(),
                     ),
+                    None,
                 ),
                 atomic_upstream_failure,
             )
