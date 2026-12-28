@@ -282,6 +282,10 @@ impl CodexBackendClient {
         Ok(headers)
     }
 
+    pub(super) fn uses_core_response_header_order(&self, profile: &CodexWireProfile) -> bool {
+        self.protocol == OpenAiUpstreamProtocol::Codex && !profile.passthrough
+    }
+
     pub(super) fn request_headers_for_http_response(
         &self,
         profile: &CodexWireProfile,
@@ -471,6 +475,56 @@ pub(super) fn insert_optional_protocol_header(
     headers.insert(HeaderName::from_static(name), value);
 }
 
+/// 按 Core 的 Provider、轮次、会话、正文、认证和客户端默认头顺序组装
+pub(super) fn core_http_response_headers(headers: &HeaderMap) -> HeaderMap {
+    const ORDER: &[&str] = &[
+        "version",
+        "x-openai-account-routing-override",
+        "x-codex-exclude-stream-fields",
+        "x-codex-exclude",
+        "x-codex-beta-features",
+        "x-codex-turn-state",
+        "x-codex-window-id",
+        "x-codex-turn-metadata",
+        "x-codex-parent-thread-id",
+        "x-openai-subagent",
+        X_OPENAI_MEMGEN_REQUEST_HEADER,
+        "x-oai-attestation",
+        X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER,
+        "x-codex-routing-hint",
+        "x-codex-guardian",
+        "x-codex-installation-id",
+        "x-client-request-id",
+        "session-id",
+        "thread-id",
+        "accept",
+        "content-encoding",
+        "content-type",
+        "authorization",
+        "chatgpt-account-id",
+        "x-openai-fedramp",
+        "originator",
+        "user-agent",
+        "x-openai-internal-codex-residency",
+        "cookie",
+    ];
+    let mut ordered = HeaderMap::with_capacity(headers.keys_len());
+    for &name in ORDER {
+        for value in headers.get_all(name) {
+            ordered.append(name, value.clone());
+        }
+    }
+    // 扩展头保持原有顺序和多值字节，不经过字符串转换
+    for name in headers.keys() {
+        if !ordered.contains_key(name) {
+            for value in headers.get_all(name) {
+                ordered.append(name.clone(), value.clone());
+            }
+        }
+    }
+    ordered
+}
+
 fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
     headers
         .iter()
@@ -485,19 +539,24 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn websocket_header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
+pub(crate) fn websocket_header_pairs(
+    headers: &HeaderMap,
+    core_responses: bool,
+) -> Vec<(String, String)> {
     let mut pairs = header_pairs(headers);
     // WebSocket opening 的 HeaderMap 先由业务头构造，再被 tungstenite 插入协议头；
     // 这里复现官方 HeaderMap 交给 tungstenite 时的迭代顺序，最终序列化后的
     // 线级顺序由 fingerprint 测试锁定
     // 未知扩展头仍保持相对顺序
-    pairs.sort_by_key(|(name, _)| websocket_header_order(name));
+    pairs.sort_by_key(|(name, _)| websocket_header_order(name, core_responses));
     pairs
 }
 
-fn websocket_header_order(name: &str) -> usize {
+fn websocket_header_order(name: &str, core_responses: bool) -> usize {
     const OFFICIAL_INSERTION_ORDER: &[&str] = &[
         "version",
+        "x-codex-exclude-stream-fields",
+        "x-codex-exclude",
         "x-codex-beta-features",
         "x-client-request-id",
         "session-id",
@@ -513,6 +572,10 @@ fn websocket_header_order(name: &str) -> usize {
         "authorization",
         "chatgpt-account-id",
     ];
+    // API Key、透传画像和 Live 仍按扩展头处理排除字段
+    if !core_responses && matches!(name, "x-codex-exclude-stream-fields" | "x-codex-exclude") {
+        return OFFICIAL_INSERTION_ORDER.len();
+    }
     OFFICIAL_INSERTION_ORDER
         .iter()
         .position(|candidate| name.eq_ignore_ascii_case(candidate))

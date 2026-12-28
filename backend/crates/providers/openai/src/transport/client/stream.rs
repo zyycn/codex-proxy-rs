@@ -27,7 +27,7 @@ use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 use crate::transport::{
     diagnostics::CodexUpstreamSendPhase,
     endpoints::endpoint_url,
-    headers::websocket_header_pairs,
+    headers::{core_http_response_headers, websocket_header_pairs},
     protocol::{
         responses::{
             CodexResponsesRequest, HistoryProtocol, TransportRequirement, encode_request_body,
@@ -111,6 +111,10 @@ impl CodexBackendClient {
                 &mut headers,
                 Some(&mut projection.privacy),
             )?;
+            // 上下文和隐私规则可能移除再写入同名头，在最后一次改写后恢复 Core 顺序
+            if self.uses_core_response_header_order(&profile) {
+                headers = core_http_response_headers(&headers);
+            }
             if self.protocol == OpenAiUpstreamProtocol::Codex
                 && let Some(body) = projection.body.as_object_mut()
             {
@@ -388,7 +392,7 @@ impl CodexBackendClient {
             &self.base_url,
             self.protocol.responses_path(),
             &generate_key(),
-            websocket_header_pairs(&headers),
+            websocket_header_pairs(&headers, self.uses_core_response_header_order(&profile)),
             websocket_request,
         );
         opening.connection.outbound_proxy = self.outbound_proxy.clone();

@@ -727,7 +727,7 @@ impl LiveGateway for CodexLiveGateway {
             let headers = client
                 .live_request_headers(context, &request.protocol_headers, None)
                 .map_err(map_live_http_error)?;
-            let mut headers = websocket_header_pairs(&headers);
+            let mut headers = websocket_header_pairs(&headers, false);
             if !request.subprotocols.is_empty() {
                 headers.push((
                     "sec-websocket-protocol".to_owned(),

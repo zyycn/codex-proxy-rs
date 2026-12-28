@@ -337,11 +337,16 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
         body,
         &[
             ("x-codex-beta-features", "beta-a"),
+            ("x-codex-exclude", "tools"),
+            ("x-codex-exclude-stream-fields", "delta.sequence_number"),
             ("x-responsesapi-include-timing-metrics", "true"),
+            ("x-extra", "first"),
+            ("x-extra", "second"),
         ],
     );
     request.force_http_sse = true;
     request.turn_metadata = Some("turn-meta".to_owned());
+    request.responses_lite = Some("true".to_owned());
     request.version = Some("26.707.51957".to_owned());
     request.codex_window_id = Some("cw_1".to_owned());
     request.parent_thread_id = Some("parent-1".to_owned());
@@ -376,7 +381,7 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
                 installation_id: Some("3b11bc82-c666-417d-b9ff-2a34fd040385"),
                 correlation_scope: None,
                 session_id: Some("session-1"),
-                thread_id: None,
+                thread_id: Some("thread-1"),
                 client_request_id: None,
                 account_selection: Default::default(),
             },
@@ -404,7 +409,7 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
             Some(expected_user_agent.as_str()),
             Some("text/event-stream"),
             None,
-            read_header_value(&raw_request, "session-id"),
+            read_header_value(&raw_request, "thread-id"),
             Some("turn-state"),
         )
     );
@@ -419,34 +424,38 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
         read_header_value(&raw_request, "x-codex-installation-id"),
         Some("3b11bc82-c666-417d-b9ff-2a34fd040385")
     );
-    let mut expected_names = vec![
+    let expected_names = [
+        "version",
+        "x-codex-exclude-stream-fields",
+        "x-codex-exclude",
+        "x-codex-beta-features",
+        "x-codex-turn-state",
+        "x-codex-window-id",
+        "x-codex-turn-metadata",
+        "x-codex-parent-thread-id",
+        "x-openai-internal-codex-responses-lite",
+        "x-codex-routing-hint",
         "x-codex-installation-id",
+        "x-client-request-id",
+        "session-id",
+        "thread-id",
+        "accept",
+        "content-encoding",
+        "content-type",
         "authorization",
         "chatgpt-account-id",
         "originator",
         "user-agent",
-        "content-type",
         "cookie",
-        "accept",
-        "accept-encoding",
-        "x-client-request-id",
-        "session-id",
-        "x-codex-window-id",
-        "x-codex-turn-state",
-        "x-codex-turn-metadata",
-        "x-codex-beta-features",
         "x-responsesapi-include-timing-metrics",
-        "version",
-        "x-codex-parent-thread-id",
-        "x-codex-routing-hint",
-        "content-encoding",
-        "content-length",
+        "x-extra",
+        "x-extra",
+        "accept-encoding",
         "host",
+        "content-length",
     ];
-    let mut header_names = header_names;
-    expected_names.sort_unstable();
-    header_names.sort_unstable();
     assert_eq!(header_names, expected_names);
+    assert!(raw_request.contains("x-extra: first\r\nx-extra: second\r\n"));
     for forbidden in [
         "x-openai-internal-codex-residency",
         "sec-ch-ua",

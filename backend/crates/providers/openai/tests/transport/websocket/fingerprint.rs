@@ -37,7 +37,11 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
         .as_object()
         .expect("request object")
         .clone(),
-        &[("x-codex-beta-features", "feature-a")],
+        &[
+            ("x-codex-beta-features", "feature-a"),
+            ("x-codex-exclude", "tools"),
+            ("x-codex-exclude-stream-fields", "delta.sequence_number"),
+        ],
     );
     request.use_websocket = true;
     request.local_conversation_id = Some("conversation-fingerprint".to_owned());
@@ -78,6 +82,8 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
             "originator",
             "x-codex-installation-id",
             "version",
+            "x-codex-exclude-stream-fields",
+            "x-codex-exclude",
             "x-codex-beta-features",
             "x-client-request-id",
             "session-id",
