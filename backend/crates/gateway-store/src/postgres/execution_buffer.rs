@@ -796,7 +796,11 @@ impl ExecutionObservationWrite {
             | Self::MarkDownstreamCommitted { request_id, .. }
             | Self::RecordClientStatus { request_id, .. } => Some(request_id.as_str()),
             Self::IntermediateFailure(failure) => Some(failure.request_id.as_str()),
-            Self::ProbeFailure(_) | Self::EntryRejection(_) => None,
+            Self::EntryRejection(rejection) => match rejection.as_ref() {
+                EntryRejection::KeyLimit { request, .. } => Some(request.id.as_str()),
+                EntryRejection::Operational { .. } => None,
+            },
+            Self::ProbeFailure(_) => None,
             Self::OperationalFailure(failure) => failure.correlation_id.as_deref(),
             Self::Finalize(finalization) => Some(finalization.request_id.as_str()),
         }
@@ -824,17 +828,28 @@ impl ExecutionObservationWrite {
             ])
             .saturating_add(account_snapshot_bytes(failure.account_snapshot.as_ref()))
             .saturating_add(provider_error_bytes(&failure.error)),
-            Self::EntryRejection(rejection) => text_bytes([
-                Some(rejection.request_id.as_str()),
-                Some(rejection.client_key_id.as_str()),
-                Some(rejection.error.client_message()),
-                rejection.error.client_error_code(),
-                rejection.error.client_error_type(),
-            ])
-            .saturating_add(size_of::<EntryRejection>())
-            .saturating_add(gateway_core::error::ErrorSource::estimated_chain_bytes(
-                std::error::Error::source(&rejection.error),
-            )),
+            Self::EntryRejection(rejection) => {
+                size_of::<EntryRejection>().saturating_add(match rejection.as_ref() {
+                    EntryRejection::KeyLimit { request, .. } => new_request_bytes(request),
+                    EntryRejection::Operational {
+                        request_id,
+                        client_key_id,
+                        error,
+                        ..
+                    } => text_bytes([
+                        Some(request_id.as_str()),
+                        Some(client_key_id.as_str()),
+                        Some(error.client_message()),
+                        error.client_error_code(),
+                        error.client_error_type(),
+                    ])
+                    .saturating_add(
+                        gateway_core::error::ErrorSource::estimated_chain_bytes(
+                            std::error::Error::source(error),
+                        ),
+                    ),
+                })
+            }
             Self::ProbeFailure(failure) => text_bytes([
                 Some(failure.provider_kind.as_str()),
                 Some(failure.account_id.as_str()),

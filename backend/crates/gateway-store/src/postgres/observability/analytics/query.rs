@@ -510,7 +510,10 @@ impl<'a> AnalyticsSnapshot<'a> {
             .push("::timestamptz) as bucket_end,bucket_start from unnest(")
             .push_bind(boundaries)
             .push("::timestamptz[]) input(bucket_start)), matching as not materialized (
-                select mr.started_at,mr.completed_at,mr.outcome from model_request_observations mr where true");
+                select mr.started_at,mr.completed_at,mr.outcome from model_request_observations mr
+                where coalesce(mr.error_kind, '') <> all(")
+            .push_bind(&gateway_core::engine::admission::KeyLimit::ERROR_KINDS[..])
+            .push("::text[])");
         push_analytics_filter(&mut query, filter, "mr");
         // 窗口内只处理严格位于两端之间的变化，起点已有并发单独统计
         // completed_at >= started_at 由表约束保证，故窗口内完成的请求一定已开始

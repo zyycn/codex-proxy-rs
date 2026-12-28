@@ -826,10 +826,11 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
    **开启 `host.logging.file.enabled` 时，stdout 仅保留 `gateway_startup` 通道**；
    `docker logs` 看不到业务错误不代表没有错误。关闭普通文件日志且开启 `host.logging.stdout`
    时，普通日志才按级别输出到 stdout；专用 dump/OAuth 恢复通道不会混入
-5. 查不到请求记录时，先用模型执行 ID 在“全部平台”下搜索：已进入执行会话的建流前失败也会记录，
-   但其 attempt 为零，尚未确认的 Provider/账号/传输为空，不会命中具体平台或账号筛选。
+5. 查不到请求记录时，先在“分析统计 → 错误”选择“全部平台”，清空账号筛选，按 Key 名称和时间查找。
+   Key 限流和建流前失败都可能没有平台和账号。Key 排队超时的 `errorKind` 为 `key_concurrency_queue_timeout`，
+   客户端状态码为 429，上游状态码为空。也可在运维错误接口用 `requestId` 和 `clientStatusCode=429` 定位。
    鉴权、解析、未知路由、方法错误和执行前中间件失败记录为 `api/http_ingress` 运维事件，
-   路由、权限、取消和准入拒绝由执行层记录；它们没有模型请求或用量，不应按 Provider/账号筛选。
+   路由、权限、取消和其他准入拒绝由执行层记录。这些运维事件没有模型请求或用量。
    再检查观测队列丢弃/写入失败告警及 `file_logging` 健康状态。异步投影有延迟，
    刷新后仍需核对缺口，而不是反复重放可能已发送的请求
 6. 仅在上述信息不足且能够控制访问范围时临时开启 `host.logging.request_dump` 复现一次。

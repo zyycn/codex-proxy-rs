@@ -9,7 +9,7 @@ use gateway_core::{
         ModelRequestId,
         admission::{
             ClientAdmissionError, ClientAdmissionRecovery as CoreAdmissionRecovery,
-            ClientAdmissionRecoveryPort, RecentAdmissionFact, RunningAdmissionFact,
+            ClientAdmissionRecoveryPort, KeyLimit, RecentAdmissionFact, RunningAdmissionFact,
         },
     },
     policy::ClientApiKeyId,
@@ -77,11 +77,13 @@ impl ClientAdmissionRecoveryRepository for PgClientAdmissionRecoveryRepository {
              from model_requests request
              left join model_request_leases lease on lease.request_id = request.id
              where (request.started_at >= $1 or request.outcome = 'running')
+               and coalesce(request.error_kind, '') <> all($2::text[])
                and (request.client_transport, request.request_kind)
                    is distinct from ('internal_plugin', 'plugin_child_model')
              order by request.client_api_key_ref, request.started_at, request.id",
         )
         .bind(window_started_at)
+        .bind(&KeyLimit::ERROR_KINDS[..])
         .fetch_all(&self.pool)
         .await
         .map_err(|source| postgres_unavailable("load client admission recovery", source))?;

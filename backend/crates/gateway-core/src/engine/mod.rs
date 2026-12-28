@@ -1289,13 +1289,20 @@ pub struct IntermediateFailure {
     pub latency: Duration,
 }
 
-/// 已认证有效请求在执行会话建立前的拒绝；不伪造模型执行或上游 attempt
+/// 执行前拒绝只记录一次，Key 限流保留请求快照，其他拒绝仅记录运维事件
 #[derive(Debug)]
-pub struct EntryRejection {
-    pub request_id: ModelRequestId,
-    pub client_key_id: ClientApiKeyId,
-    pub error: GatewayError,
-    pub latency: Duration,
+pub enum EntryRejection {
+    KeyLimit {
+        request: Box<NewModelRequest>,
+        limit: admission::KeyLimit,
+        completed_at: SystemTime,
+    },
+    Operational {
+        request_id: ModelRequestId,
+        client_key_id: ClientApiKeyId,
+        error: GatewayError,
+        latency: Duration,
+    },
 }
 
 /// 不属于任何 `model_requests` 行的管理端账号探测失败

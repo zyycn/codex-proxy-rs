@@ -2494,13 +2494,163 @@ async fn zero_attempt_failure_does_not_enter_successful_usage_or_cost_aggregates
 }
 
 #[tokio::test]
+async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
+    use gateway_core::engine::{EntryRejection, admission::KeyLimit};
+    use gateway_store::postgres::{
+        ClientAdmissionRecoveryRepository, PgClientAdmissionRecoveryRepository,
+    };
+
+    let Some(database) = TestDatabase::create("key_limit_rejection").await else {
+        return;
+    };
+    let store = crate::postgres::execution_store(&database.pool);
+    let repository = observability_repository(&database.pool);
+    let request = accepted_request("req_key_limit");
+    let range = zero_attempt_range(&request);
+    for limit in [
+        KeyLimit::QueueTimeout,
+        KeyLimit::QueueFull,
+        KeyLimit::Concurrency,
+        KeyLimit::Rate,
+    ] {
+        let id = format!("req_{}", limit.error_kind());
+        let mut snapshot = accepted_request(&id);
+        snapshot.client_api_key_name_snapshot = Some("queue-test".to_owned());
+        let completed_at = snapshot.started_at + StdDuration::from_millis(2);
+        store
+            .record_entry_rejection(EntryRejection::KeyLimit {
+                request: Box::new(snapshot),
+                limit,
+                completed_at,
+            })
+            .await
+            .unwrap();
+        let detail = repository.usage_record_detail(&id).await.unwrap();
+        assert_eq!(
+            detail.request.error_kind.as_deref(),
+            Some(limit.error_kind())
+        );
+        assert_eq!(
+            detail.request.error_message.as_deref(),
+            Some(limit.message())
+        );
+        assert_eq!(detail.request.client_status_code, Some(429));
+        assert_eq!(detail.request.upstream_status_code, None);
+        assert_eq!(detail.request.requested_model_id.as_deref(), Some("coding"));
+        assert_eq!(detail.request.provider_kind, None);
+        assert_eq!(detail.request.provider_account_ref, None);
+        assert_eq!(detail.request.attempt_count, 0);
+        assert_eq!(detail.request.upstream_send_state, "not_sent");
+        assert_eq!(detail.request.admission_decision_ms, Some(2));
+        assert_eq!(detail.request.latency_ms, None);
+        assert!(detail.attempts.is_empty());
+    }
+    let page_size = ObservabilityPageSize::new(10).unwrap();
+    let page = repository
+        .list_usage_records(UsageRecordQuery {
+            range,
+            current_page: 1,
+            page_size,
+            filter: UsageRecordFilter {
+                client_api_key_name: Some("queue-test".to_owned()),
+                status_code: Some(429),
+                ..Default::default()
+            },
+            status: admin_observability::UsageRecordStatus::Error(Some(
+                admin_observability::UsageErrorOrigin::Proxy,
+            )),
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 4);
+    assert_eq!(page.items.len(), 4);
+
+    for (status_code, client_status_code, upstream_status_code, total) in [
+        (Some(429), None, None, 1),
+        (None, Some(429), None, 1),
+        (None, None, Some(429), 0),
+        (None, Some(429), Some(429), 0),
+    ] {
+        let page = repository
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                current_page: 1,
+                page_size,
+                filter: OpsErrorFilter {
+                    request_id: Some("req_key_concurrency_queue_timeout".to_owned()),
+                    client_api_key_ref: Some(request.client_api_key_ref.as_str().to_owned()),
+                    status_code,
+                    client_status_code,
+                    upstream_status_code,
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, total);
+    }
+    let extra: bool = sqlx::query_scalar(
+        "select exists(select from model_request_leases)
+        or exists(select from client_api_key_charge_events) or exists(select from ops_events)",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(!extra);
+    super::drain_analytics(&database.pool).await;
+    let insights = repository
+        .usage_insights_observation(
+            range,
+            Default::default(),
+            admin_observability::Granularity::FifteenMinutes,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(insights.overview.requests.failure_count, 4);
+    assert_eq!(insights.overview.requests.total_tokens, 0);
+    assert!(!insights.concurrency.is_empty());
+    assert!(
+        insights
+            .concurrency
+            .iter()
+            .all(|point| point.peak_concurrency == 0)
+    );
+
+    // 账号等待超时已通过 Key 准入，重启后仍须计入 RPM
+    store.create_model_request(request.clone()).await.unwrap();
+    let mut failure = early_failure(&request);
+    failure.client_status_code = Some(429);
+    failure.diagnostic_trace_json = None;
+    failure.error = Some(GatewayError::new(
+        GatewayErrorKind::ConcurrencyQueueTimeout,
+        "account timeout",
+    ));
+    ExecutionStore::finalize_model_request(&store, failure)
+        .await
+        .unwrap();
+    let recovery = PgClientAdmissionRecoveryRepository::new(database.pool.clone())
+        .load_client_admission_recovery(range.start)
+        .await
+        .unwrap();
+    assert_eq!(recovery.len(), 1);
+    assert_eq!(recovery[0].recent_requests.len(), 1);
+    assert_eq!(
+        recovery[0].recent_requests[0].model_request_id,
+        request.id.as_str()
+    );
+    assert!(recovery[0].running_requests.is_empty());
+    database.close().await;
+}
+
+#[tokio::test]
 async fn entry_rejection_is_visible_without_a_fictitious_model_execution() {
     let Some(database) = TestDatabase::create("entry_rejection").await else {
         return;
     };
     let repository = crate::postgres::execution_store(&database.pool);
     repository
-        .record_entry_rejection(gateway_core::engine::EntryRejection {
+        .record_entry_rejection(gateway_core::engine::EntryRejection::Operational {
             request_id: ModelRequestId::new("req_entry_rejection").unwrap(),
             client_key_id: ClientApiKeyId::new("key_entry").unwrap(),
             error: GatewayError::new(GatewayErrorKind::NoAvailableProvider, "no route"),

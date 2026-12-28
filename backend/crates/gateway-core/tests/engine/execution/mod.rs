@@ -4764,7 +4764,9 @@ fn known_catalog_should_reject_a_model_that_the_provider_did_not_publish() {
     );
     let rejections = store.entry_rejections.lock().unwrap();
     assert_eq!(rejections.len(), 1);
-    assert_eq!(rejections[0].error.kind(), GatewayErrorKind::ModelNotFound);
+    assert!(
+        matches!(&rejections[0], gateway_core::engine::EntryRejection::Operational { error, .. } if error.kind() == GatewayErrorKind::ModelNotFound)
+    );
     assert!(store.requests.lock().unwrap().is_empty());
 }
 
@@ -5417,7 +5419,11 @@ fn queue_service(
     max_concurrency: u64,
     max_waiting: u32,
     timeout: Duration,
-) -> (DefaultExecutionService, Arc<BoundedAdmissions>) {
+) -> (
+    DefaultExecutionService,
+    Arc<BoundedAdmissions>,
+    Arc<TrackingExecutionStore>,
+) {
     let admissions = Arc::new(BoundedAdmissions::default());
     let snapshot = start_snapshot_with_policy(
         1,
@@ -5436,23 +5442,51 @@ fn queue_service(
         false,
     );
     let snapshot = snapshot.with_settings(&settings).unwrap();
+    let store = Arc::new(TrackingExecutionStore::default());
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(snapshot),
-        Arc::new(TrackingExecutionStore::default()),
+        store.clone(),
         ProviderRegistry::default(),
         admissions.clone(),
         Arc::new(UnusedContinuation),
         Arc::new(RecordingClientApiKeyUsage::default()),
         Arc::new(crate::RecordingDiagnostics::default()),
     );
-    (service, admissions)
+    (service, admissions, store)
+}
+
+fn assert_key_limits(store: &TrackingExecutionStore, kinds: &[&str]) {
+    let rejected = store.entry_rejections.lock().unwrap();
+    assert_eq!(rejected.len(), kinds.len());
+    for (rejection, kind) in rejected.iter().zip(kinds) {
+        let gateway_core::engine::EntryRejection::KeyLimit {
+            request,
+            limit,
+            completed_at,
+        } = rejection
+        else {
+            panic!("expected a key limit rejection");
+        };
+        assert_eq!(limit.error_kind(), *kind);
+        assert!(request.admission_decision_ms.is_some());
+        assert!(request.requested_model.is_some());
+        assert!(*completed_at >= request.started_at);
+        assert!(
+            !store
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|accepted| accepted.id == request.id)
+        );
+    }
 }
 
 #[test]
 fn client_queue_allows_five_running_five_waiting_and_rejects_the_eleventh() {
     use futures::FutureExt;
     block_on(async {
-        let (service, admissions) = queue_service(5, 5, Duration::from_secs(2));
+        let (service, admissions, store) = queue_service(5, 5, Duration::from_secs(2));
         let mut running = Vec::new();
         for _ in 0..5 {
             running.push(
@@ -5474,6 +5508,7 @@ fn client_queue_allows_five_running_five_waiting_and_rejects_the_eleventh() {
             .err()
             .unwrap();
         assert_eq!(rejected.kind(), GatewayErrorKind::ConcurrencyQueueFull);
+        assert_key_limits(&store, &["key_concurrency_queue_full"]);
         assert_eq!(
             admissions.granted.load(Ordering::SeqCst),
             5,
@@ -5497,7 +5532,7 @@ fn client_queue_allows_five_running_five_waiting_and_rejects_the_eleventh() {
 fn cancelled_waiter_releases_its_place_and_new_requests_do_not_overtake_fifo() {
     use futures::FutureExt;
     block_on(async {
-        let (service, admissions) = queue_service(1, 2, Duration::from_secs(2));
+        let (service, admissions, _) = queue_service(1, 2, Duration::from_secs(2));
         let running = service
             .start(request(&service, ClientTransport::WebSocket))
             .await
@@ -5526,7 +5561,7 @@ fn cancelled_waiter_releases_its_place_and_new_requests_do_not_overtake_fifo() {
 fn cancelling_a_queued_key_request_reclaims_its_place_before_the_next_admission() {
     block_on(async {
         for at_head in [true, false] {
-            let (service, admissions) = queue_service(1, 2, Duration::from_secs(2));
+            let (service, admissions, _) = queue_service(1, 2, Duration::from_secs(2));
             let running = service
                 .start(request(&service, ClientTransport::HttpSse))
                 .await
@@ -5572,7 +5607,7 @@ fn cancelling_a_queued_key_request_reclaims_its_place_before_the_next_admission(
 #[test]
 fn queue_timeout_and_rpm_rejection_leave_no_new_admission() {
     block_on(async {
-        let (service, admissions) = queue_service(1, 1, Duration::from_secs(1));
+        let (service, admissions, store) = queue_service(1, 1, Duration::from_secs(1));
         let running = service
             .start(request(&service, ClientTransport::HttpJson))
             .await
@@ -5590,6 +5625,10 @@ fn queue_timeout_and_rpm_rejection_leave_no_new_admission() {
             .err()
             .unwrap();
         assert_eq!(limited.kind(), GatewayErrorKind::KeyRateLimited);
+        assert_key_limits(
+            &store,
+            &["key_concurrency_queue_timeout", "key_rate_limited"],
+        );
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
         drop(running);
     });
@@ -5598,7 +5637,7 @@ fn queue_timeout_and_rpm_rejection_leave_no_new_admission() {
 #[test]
 fn disabled_key_queue_reports_the_concurrency_limit() {
     block_on(async {
-        let (service, admissions) = queue_service(1, 0, Duration::from_secs(1));
+        let (service, admissions, store) = queue_service(1, 0, Duration::from_secs(1));
         let running = service
             .start(request(&service, ClientTransport::HttpJson))
             .await
@@ -5609,6 +5648,7 @@ fn disabled_key_queue_reports_the_concurrency_limit() {
             .err()
             .unwrap();
         assert_eq!(rejected.kind(), GatewayErrorKind::KeyConcurrencyLimited);
+        assert_key_limits(&store, &["key_concurrency_limited"]);
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
         drop(running);
     });
@@ -5617,7 +5657,7 @@ fn disabled_key_queue_reports_the_concurrency_limit() {
 #[test]
 fn drain_removes_waiting_requests_before_the_active_slot_is_released() {
     block_on(async {
-        let (service, admissions) = queue_service(1, 1, Duration::from_secs(60));
+        let (service, admissions, _) = queue_service(1, 1, Duration::from_secs(60));
         let running = service
             .start(request(&service, ClientTransport::HttpJson))
             .await
@@ -5641,7 +5681,7 @@ fn client_lease_maintenance_discounts_the_time_waiting_for_the_grant_reply() {
     use gateway_core::lifecycle::REQUEST_LEASE_TTL;
 
     block_on(async {
-        let (service, admissions) = queue_service(1, 0, Duration::from_secs(1));
+        let (service, admissions, _) = queue_service(1, 0, Duration::from_secs(1));
         let reply = admissions.hold_acquisition();
         let started = Instant::now();
         let mut pending = service.start(request(&service, ClientTransport::HttpSse));
@@ -5661,7 +5701,7 @@ fn client_lease_maintenance_discounts_the_time_waiting_for_the_grant_reply() {
 #[test]
 fn shutdown_waits_for_both_pending_admission_and_running_execution() {
     block_on(async {
-        let (service, admissions) = queue_service(2, 0, Duration::from_secs(1));
+        let (service, admissions, _) = queue_service(2, 0, Duration::from_secs(1));
         let running = service
             .start(request(&service, ClientTransport::HttpJson))
             .await
@@ -5685,7 +5725,7 @@ fn shutdown_waits_for_both_pending_admission_and_running_execution() {
 #[test]
 fn cancelling_pending_admission_cleans_up_a_slot_acquired_before_the_reply() {
     use futures::FutureExt;
-    let (service, admissions) = queue_service(1, 1, Duration::from_secs(2));
+    let (service, admissions, _) = queue_service(1, 1, Duration::from_secs(2));
     let _reply = admissions.hold_acquisition();
     let mut pending = service.start(request(&service, ClientTransport::HttpSse));
     assert!(pending.as_mut().now_or_never().is_none());
@@ -6397,8 +6437,9 @@ fn cancelled_prepared_execution_records_rejection_without_admission_or_model_req
         assert!(matches!(result, Err(error) if error.kind() == GatewayErrorKind::Cancelled));
         let rejected = store.entry_rejections.lock().unwrap();
         assert_eq!(rejected.len(), 1);
-        assert_eq!(rejected[0].request_id, id);
-        assert_eq!(rejected[0].error.kind(), GatewayErrorKind::Cancelled);
+        assert!(
+            matches!(&rejected[0], gateway_core::engine::EntryRejection::Operational { request_id, error, .. } if *request_id == id && error.kind() == GatewayErrorKind::Cancelled)
+        );
         assert!(store.requests.lock().unwrap().is_empty());
     });
 }

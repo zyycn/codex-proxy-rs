@@ -3936,7 +3936,9 @@ HTTP SSE 请求可能在返回 HTTP 200 后流内失败；WebSocket 已升级时
 两侧状态码不互相替代，也不覆盖 `logicalOutcome`
 
 请求列表与详情的 `errorKind` 记录失败原因，使用小写蛇形命名。网关选号时额度耗尽为 `account_pool_quota_exhausted`，Provider 账号额度耗尽为 `quota_exhausted`，请求频率受限为 `rate_limited`。
-Client Key 的频率、并发和费用预算限制分别为 `key_rate_limited`、`key_concurrency_limited` 和 `budget_exhausted`。查询返回请求记录中保存的分类。
+Client Key 的频率、并发和费用预算限制分别为 `key_rate_limited`、`key_concurrency_limited` 和 `budget_exhausted`。
+Key 队列已满和排队超时分别记为 `key_concurrency_queue_full`、`key_concurrency_queue_timeout`。
+账号排队使用 `concurrency_queue_full`、`concurrency_queue_timeout`。客户端错误码见[并发与排队](#并发与排队)
 
 `websocketCloseCode` 只提取已保存关闭帧的数字码，与原始上游 `errorCode` 分开。`continuationUnavailableReason` 和 `upstreamConnectionExitReason`
 保留已记录的续接及连接退出原因，缺失字段为 `null`，不根据错误文案推断。
@@ -4056,8 +4058,13 @@ Messages 推理强度取请求顶层 `output_config.effort` 的非空字符串�
 包含无可用账号、准备失败、启动/准备超时与取消。此时 attempt 数为零，未确认的 Provider、账号及
 上游传输为空；可用模型执行 ID 在“全部平台”下查询，不从路由候选推断实际调用平台。
 已登记的尝试即使尚未收到首个上游事件，也会保留真实 attempt。
-执行会话前的拒绝记录为运维错误，不创建模型请求或用量。HTTP 鉴权、解码、未知路由、方法错误和
-请求中间件提前失败使用 `api/http_ingress`，可按入口关联 ID 查询；路由、权限、取消与准入拒绝由 Core 记录。
+
+外部请求因 Key 频率超限、并发已满且关闭排队、队列已满或排队超时返回 429 时，也可在“全部平台”下按 Key 名称查询错误记录。
+此时 `errorOrigin` 为 `proxy`，`clientStatusCode` 为 `429`，上游状态码、账号和平台为空，尝试次数为零。
+准入耗时见 `latencyDetails.admissionDecisionMs`，没有执行耗时或用量
+
+其余执行会话前的拒绝仅记录为运维错误。HTTP 鉴权、解码、未知路由、方法错误和
+请求中间件提前失败使用 `api/http_ingress`，可按入口关联 ID 查询。路由、权限、取消与其他准入拒绝由 Core 记录。
 摘要只含方法、路由模板、状态、原因码和已知参数路径，不保存请求正文、查询串或凭据。
 这些记录均为 best-effort；异步投影仍可能延迟或丢弃
 
@@ -4072,7 +4079,7 @@ Messages 推理强度取请求顶层 `output_config.effort` 的非空字符串�
 | `admissionDecisionP95Ms` | 准入判定耗时 P95，单位毫秒，无样本为 `null` |
 | `accountSelectionWaitP95Ms` | 账号选择等待耗时 P95，单位毫秒，无样本为 `null` |
 
-并发按逻辑请求的执行区间计算，不因重试 attempt 重复计数。
+并发按逻辑请求的执行区间计算，排除 Key 准入阶段的限流拒绝，不因重试 attempt 重复计数。
 区间从 `started_at` 到 `completed_at`，执行中请求按查询范围末端仍在处理计算；与时间桶重叠的请求参与该桶，
 平均值按重叠时长加权，峰值取桶内最大重叠请求数，无请求的时间桶为零。全范围平均按有效查询时长加权，峰值取各桶最大值
 

@@ -12,9 +12,9 @@ use gateway_core::diagnostics::MAX_TRACE_SNAPSHOT_BYTES;
 use gateway_core::engine::observation::{REQUEST_RECOVERY_WINDOW, SessionTransportRecovery};
 use gateway_core::engine::provider::ContinuationRequestObservation;
 use gateway_core::engine::{
-    AttemptRecord as CoreAttemptRecord, ExecutionStore, IntermediateFailure,
+    AttemptRecord as CoreAttemptRecord, EntryRejection, ExecutionStore, IntermediateFailure,
     ModelRequestFinalization as CoreModelRequestFinalization, ModelRequestId,
-    NewModelRequest as CoreNewModelRequest, ProbeFailure, RecoveryReport,
+    NewModelRequest as CoreNewModelRequest, ProbeFailure, RecoveryReport, admission::KeyLimit,
 };
 use gateway_core::error::{StoreError as CoreStoreError, StoreErrorKind as CoreStoreErrorKind};
 use gateway_core::metering::CostSource;
@@ -348,6 +348,42 @@ impl PgExecutionStore {
         self.budget
             .connection(&self.pool, "write request observation")
             .await
+    }
+
+    // 拒绝时已知终态，直接插入失败行，避免产生可被恢复任务接管的运行租约
+    // 详情从终态行读取截止时间，直接插入不会触发运行租约的归档
+    async fn insert_key_limit_rejection(
+        &self,
+        request: NewModelRequest,
+        limit: KeyLimit,
+        completed_at: DateTime<Utc>,
+    ) -> StoreResult<()> {
+        request.validate()?;
+        let observation = RequestObservation::key_limit(&request, limit)?;
+        sqlx::query(
+            "insert into model_requests (
+               id, client_api_key_ref, operation, client_transport, requested_model_id,
+               image_generation_requested, started_at, request_kind, request_observation_json,
+               outcome, completed_at, error_kind, client_status_code, recovery_lease_expires_at
+             ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'failed', greatest($7, $10), $11, $12, $13)",
+        )
+        .bind(request.id)
+        .bind(request.client_api_key_ref)
+        .bind(request.operation)
+        .bind(request.client_transport)
+        .bind(request.requested_model_id)
+        .bind(request.image_generation_requested)
+        .bind(request.started_at)
+        .bind(request.request_kind)
+        .bind(observation)
+        .bind(completed_at)
+        .bind(limit.error_kind())
+        .bind(i32::from(KeyLimit::STATUS.as_u16()))
+        .bind(request.lease_expires_at)
+        .execute(&mut *self.writer().await?)
+        .await
+        .map_err(|source| postgres_unavailable("insert key limit rejection", source))?;
+        Ok(())
     }
 
     fn events(&self) -> super::PgOpsEventRepository {
@@ -967,9 +1003,30 @@ impl ExecutionStore for PgExecutionStore {
 
     async fn record_entry_rejection(
         &self,
-        rejection: gateway_core::engine::EntryRejection,
+        rejection: EntryRejection,
     ) -> Result<(), CoreStoreError> {
-        let error = rejection.error;
+        let (request_id, client_key_id, error, latency) = match rejection {
+            EntryRejection::KeyLimit {
+                request,
+                limit,
+                completed_at,
+            } => {
+                return self
+                    .insert_key_limit_rejection(
+                        new_model_request_row(*request),
+                        limit,
+                        completed_at.into(),
+                    )
+                    .await
+                    .map_err(core_store_error);
+            }
+            EntryRejection::Operational {
+                request_id,
+                client_key_id,
+                error,
+                latency,
+            } => (request_id, client_key_id, error, latency),
+        };
         super::OpsEventRepository::append_ops_event(
             &self.events(),
             super::OpsEvent {
@@ -994,11 +1051,11 @@ impl ExecutionStore for PgExecutionStore {
                     .retry_after()
                     .and_then(|delay| u64::try_from(delay.as_millis()).ok()),
                 upstream_request_id: None,
-                latency_ms: u64::try_from(rejection.latency.as_millis()).ok(),
+                latency_ms: u64::try_from(latency.as_millis()).ok(),
                 // 入口尚无 model_requests 行，关联 ID 放在安全消息中，不能伪造外键
                 message: serde_json::json!({
-                    "requestId": rejection.request_id.as_str(),
-                    "clientKeyId": rejection.client_key_id.as_str(),
+                    "requestId": request_id.as_str(),
+                    "clientKeyId": client_key_id.as_str(),
                     "message": error.client_message(),
                 })
                 .to_string(),

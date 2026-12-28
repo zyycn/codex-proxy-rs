@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 use futures::future::BoxFuture;
 
 use crate::concurrency::{ConcurrencyWaitQueue, QueueClaim};
+use crate::error::GatewayErrorKind;
 use crate::lifecycle::{CancellationToken, Deadline, LeaseGuard};
 use crate::policy::{ClientApiKeyId, RateLimits};
 
@@ -31,6 +32,55 @@ pub struct ClientAdmissionRequest {
 pub enum ClientAdmissionRejection {
     RateLimited,
     ConcurrencyLimited,
+}
+
+/// 未取得 Key 租约的容量拒绝，账号排队沿用各自的执行错误分类
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyLimit {
+    Rate,
+    Concurrency,
+    QueueFull,
+    QueueTimeout,
+}
+
+impl KeyLimit {
+    pub const ERROR_KINDS: [&'static str; 4] = [
+        Self::Rate.error_kind(),
+        Self::Concurrency.error_kind(),
+        Self::QueueFull.error_kind(),
+        Self::QueueTimeout.error_kind(),
+    ];
+    pub const STATUS: http::StatusCode = http::StatusCode::TOO_MANY_REQUESTS;
+
+    pub(super) const fn from_admission_error(kind: GatewayErrorKind) -> Option<Self> {
+        match kind {
+            GatewayErrorKind::KeyRateLimited => Some(Self::Rate),
+            GatewayErrorKind::KeyConcurrencyLimited => Some(Self::Concurrency),
+            GatewayErrorKind::ConcurrencyQueueFull => Some(Self::QueueFull),
+            GatewayErrorKind::ConcurrencyQueueTimeout => Some(Self::QueueTimeout),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn error_kind(self) -> &'static str {
+        match self {
+            Self::Rate => GatewayErrorKind::KeyRateLimited.as_str(),
+            Self::Concurrency => GatewayErrorKind::KeyConcurrencyLimited.as_str(),
+            Self::QueueFull => "key_concurrency_queue_full",
+            Self::QueueTimeout => "key_concurrency_queue_timeout",
+        }
+    }
+
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Rate => "The API key's request rate limit was reached.",
+            Self::Concurrency => "The API key's concurrency limit was reached.",
+            Self::QueueFull => "The API key's concurrency queue is full.",
+            Self::QueueTimeout => "Timed out waiting for available concurrency for this API key.",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

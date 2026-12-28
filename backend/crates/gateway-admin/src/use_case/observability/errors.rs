@@ -1,5 +1,7 @@
 //! 从已保存的错误事实投影管理端来源，不参与执行错误分类或重试
 
+use gateway_core::engine::admission::KeyLimit;
+
 use crate::model::observability::{
     UsageErrorEvidence, UsageErrorOrigin, UsageListRecord, UsageRecord,
 };
@@ -100,6 +102,7 @@ impl UsageErrorOrigin {
                 ]),
                 Self::Proxy,
             ),
+            (ErrorKind(&KeyLimit::ERROR_KINDS), Self::Proxy),
             (
                 ErrorKind(&[
                     "process_interrupted",
@@ -110,8 +113,6 @@ impl UsageErrorOrigin {
                     "no_eligible_account",
                     "account_capacity_unavailable",
                     "account_pool_quota_exhausted",
-                    "key_rate_limited",
-                    "key_concurrency_limited",
                     "middleware_capacity_unavailable",
                     "concurrency_queue_full",
                     "concurrency_queue_timeout",
