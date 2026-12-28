@@ -360,21 +360,15 @@ fn quota_refresh_candidate(
             .min();
         return Some((account, reset_at));
     }
-    let expired_window_reset = snapshot
-        .windows()
-        .iter()
-        .filter(|window| {
-            window.used_percent().is_some_and(|used| used > 0.0) || window.limit_reached()
-        })
-        .filter_map(CodexQuotaWindow::reset_at)
+    snapshot
+        .earliest_used_window_reset()
         .map(SystemTime::from)
         .filter(|reset| {
             reset
                 .checked_add(QUOTA_RESET_GRACE)
                 .is_some_and(|due_at| due_at <= now)
         })
-        .min();
-    expired_window_reset.map(|reset_at| (account, Some(reset_at)))
+        .map(|reset_at| (account, Some(reset_at)))
 }
 
 fn periodic_quota_refresh_due(
