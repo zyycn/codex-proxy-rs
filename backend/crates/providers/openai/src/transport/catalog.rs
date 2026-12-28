@@ -188,6 +188,7 @@ pub enum CodexCatalogVisibility {
 pub struct CodexCatalogModel {
     document: RawJsonPayload,
     request_model: UpstreamModelId,
+    model_etag: Option<String>,
     display_name: String,
     capabilities: CodexCatalogCapabilities,
     limits: CodexCatalogLimits,
@@ -197,6 +198,10 @@ pub struct CodexCatalogModel {
 }
 
 impl CodexCatalogModel {
+    pub(crate) fn model_etag(&self) -> Option<&str> {
+        self.model_etag.as_deref()
+    }
+
     /// 仅采信当前账号目录的明确声明，不根据套餐或模型名推断
     pub(crate) const fn supports_standard_cyber(&self) -> bool {
         self.standard_cyber
@@ -424,7 +429,8 @@ fn parse_native_model_catalog(
                 daybreak.entry(tier).or_default().insert(wire.slug.clone());
             }
         }
-        let model = normalize_model(wire, document, protocol, standard_cyber)?;
+        let model_etag = model.get("model_etag").and_then(serde_json::Value::as_str);
+        let model = normalize_model(wire, document, protocol, standard_cyber, model_etag)?;
         if !seen.insert(model.request_model.as_str().to_owned()) {
             return Err(CodexModelCatalogError::DuplicateModelSlug);
         }
@@ -456,6 +462,7 @@ fn normalize_model(
     document: RawJsonPayload,
     protocol: OpenAiUpstreamProtocol,
     standard_cyber: bool,
+    model_etag: Option<&str>,
 ) -> Result<CodexCatalogModel, CodexModelCatalogError> {
     // 协商为 Codex 对象不改变 Responses API 的模型 ID 合同，命名空间和微调模型仍有效
     if wire.slug.trim() != wire.slug
@@ -502,6 +509,7 @@ fn normalize_model(
 
     Ok(CodexCatalogModel {
         messages: None,
+        model_etag: model_etag.map(str::to_owned),
         standard_cyber,
         document,
         request_model,
@@ -741,6 +749,7 @@ pub(super) fn parse_api_model_catalog(
         }
         models.push(CodexCatalogModel {
             messages,
+            model_etag: None,
             standard_cyber: false,
             document,
             request_model,

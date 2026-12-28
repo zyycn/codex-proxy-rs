@@ -76,7 +76,7 @@ impl CodexCredentialCatalogService {
                         observed_at: a.observed_at,
                         content: content.clone(),
                         etag: a.etag,
-                        trigger_etag: None,
+                        trigger: CatalogRefreshHints::default(),
                         etag_confirmed_at: Default::default(),
                     }),
                 };
@@ -181,18 +181,17 @@ impl CodexCredentialCatalogService {
             .cache
             .write()
             .map_err(|_| CodexCredentialCatalogError::Cache)?;
-        let pending = state
-            .refreshes
-            .get(&scope)
-            .and_then(|work| work.etag.as_deref());
-        if pending == Some(etag) {
+        let pending = state.refreshes.get(&scope).map(|work| &work.hints);
+        if pending.and_then(|hints| hints.catalog.as_deref()) == Some(etag) {
             return Ok(false);
         }
         if let Some(entry) = state.snapshot.as_ref().and_then(|s| s.entries.get(&scope))
             && entry.recognizes_etag(etag)
         {
             // 已收到变更时，迟到的旧标记不能覆盖待刷新版本
-            if pending.is_none() && entry.etag.as_deref() == Some(etag) {
+            if pending.is_none_or(CatalogRefreshHints::is_empty)
+                && entry.etag.as_deref() == Some(etag)
+            {
                 *entry
                     .etag_confirmed_at
                     .lock()
@@ -205,7 +204,37 @@ impl CodexCredentialCatalogService {
             return Ok(false);
         }
         let work = state.refreshes.entry(scope).or_default();
-        work.etag = Some(etag.to_owned());
+        work.hints.catalog = Some(etag.to_owned());
+        if work.retry.is_none() {
+            self.schedule_refresh();
+        }
+        Ok(true)
+    }
+
+    /// 单模型版本只核对实际请求的账号和模型，匹配时不续期整份目录
+    pub(crate) fn observe_model_etag(
+        &self,
+        account: &ProviderAccount,
+        model: &UpstreamModelId,
+        etag: &str,
+    ) -> Result<bool, CodexCredentialCatalogError> {
+        validate_response_etag(etag)?;
+        let scope = CodexCatalogScope::for_account(account);
+        let mut state = self
+            .cache
+            .write()
+            .map_err(|_| CodexCredentialCatalogError::Cache)?;
+        let Some(entry) = state.snapshot.as_ref().and_then(|s| s.entries.get(&scope)) else {
+            return Ok(false);
+        };
+        if !entry.needs_model_refresh(model, etag) {
+            return Ok(false);
+        }
+        let work = state.refreshes.entry(scope).or_default();
+        if work.hints.models.get(model).is_some_and(|tag| tag == etag) {
+            return Ok(false);
+        }
+        work.hints.models.insert(model.clone(), etag.to_owned());
         if work.retry.is_none() {
             self.schedule_refresh();
         }
@@ -310,10 +339,18 @@ impl CodexCredentialCatalogService {
                     return true;
                 }
                 // 只有该账号更新的观测能解除退避，期间到达的新 ETag 仍需对账
-                let pending = work
-                    .etag
+                if work
+                    .hints
+                    .catalog
                     .as_deref()
-                    .is_some_and(|tag| !entry.recognizes_etag(tag));
+                    .is_some_and(|tag| entry.recognizes_etag(tag))
+                {
+                    work.hints.catalog = None;
+                }
+                work.hints
+                    .models
+                    .retain(|model, tag| entry.needs_model_refresh(model, tag));
+                let pending = !work.hints.is_empty();
                 if work.retry.take().is_some() {
                     self.retry_changed.notify_one();
                 }
@@ -398,8 +435,8 @@ impl CodexCredentialCatalogService {
                         }
                         _ => CatalogFetchMode::Discovery,
                     };
-                    let etag = work.and_then(|work| work.etag.clone());
-                    Some((scope, account, etag, mode))
+                    let hints = work.map(|work| work.hints.clone()).unwrap_or_default();
+                    Some((scope, account, hints, mode))
                 })
                 .collect::<Vec<_>>()
         };
@@ -415,11 +452,11 @@ impl CodexCredentialCatalogService {
         });
         let fetches = stream::iter(due)
             .zip(starts)
-            .map(|((scope, account, etag, mode), ())| {
+            .map(|((scope, account, hints, mode), ())| {
                 let client = &client;
                 async move {
                     let result = self
-                        .fetch_observation(client, &account, &scope, etag, mode)
+                        .fetch_observation(client, &account, &scope, hints, mode)
                         .await;
                     (scope, result)
                 }

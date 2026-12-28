@@ -3,6 +3,282 @@
 use super::*;
 use crate::transport::read_http_request_with_body;
 
+fn etag_provider(
+    store: &Arc<MemoryAccountStore>,
+    base_url: String,
+) -> (Arc<CodexProvider>, Arc<CodexCredentialCatalogService>) {
+    let (provider, _, _, catalog) = provider_and_quota_with_runtime_ports(
+        store,
+        Arc::new(MemorySessionAffinity::default()),
+        base_url,
+        Arc::new(TestLeaseCoordinator::default()),
+        0,
+        Arc::new(MemoryCooldownPort::new()),
+        crate::support::runtime_policy(),
+    );
+    (provider, catalog)
+}
+
+const ETAG_ACCOUNT: &str = "acct_provider_contract";
+const CATALOG_TAG: &str = r#""catalog-a""#;
+
+async fn send_http_etag(
+    provider: &Arc<CodexProvider>,
+    server: &MockServer,
+    tag: &'static str,
+    full: bool,
+) {
+    let mut response = ResponseTemplate::new(200)
+        .insert_header("x-model-etag", tag)
+        .set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream");
+    if full {
+        response = response.insert_header("x-models-etag", CATALOG_TAG);
+    }
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(response)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(server)
+        .await;
+    let mut stream = provider
+        .clone()
+        .execute(
+            planned_request("openai", http_generate_operation()),
+            context("req_http_etag", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    let mut forwarded = false;
+    while let Some(event) = stream.next().await {
+        if let Some(observation) = event.unwrap().response_observation() {
+            forwarded |= observation.client_headers().iter().any(|header| {
+                header.name() == "x-model-etag" && header.value().as_ref() == tag.as_bytes()
+            });
+        }
+    }
+    assert!(forwarded);
+}
+
+#[tokio::test]
+async fn http_model_etag_never_renews_a_catalog_or_overrides_its_etag() {
+    use gateway_core::account::AccountCatalogObservation;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, ETAG_ACCOUNT).await;
+    let account = store.account(ETAG_ACCOUNT).unwrap();
+    let row = json!({"models":[{"slug":"gpt-5.4","display_name":"Test","model_etag":"row-a"}]});
+    let mut document = vec![0];
+    serde_json::to_writer(&mut document, &row).unwrap();
+    store
+        .save_account_catalog(
+            &AccountCatalogObservation {
+                account_id: account.id().clone(),
+                revision: account.revision(),
+                plan: account.plan_type().map(str::to_owned),
+                etag: Some(CATALOG_TAG.to_owned()),
+                observed_at: SystemTime::now() - Duration::from_mins(61),
+            },
+            &document,
+        )
+        .await
+        .unwrap();
+    let server = MockServer::start().await;
+    let (provider, catalog) = etag_provider(&store, server.uri());
+    catalog.restore().await.unwrap();
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("etag", CATALOG_TAG)
+                .set_body_json(row),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    // 同一模型的版本匹配不能阻止过期刷新，目录版本匹配优先于同帧的单模型变化
+    for (tag, full) in [("row-a", false), ("row-a", false), ("row-b", true)] {
+        send_http_etag(&provider, &server, tag, full).await;
+        catalog.refresh_catalogs().await.unwrap();
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn http_model_etag_coalesces_changes_during_account_backoff() {
+    let store = Arc::new(MemoryAccountStore::default());
+    for (id, tag) in [(ETAG_ACCOUNT, None), ("acct_other", Some("row-b"))] {
+        create_account(&store, id).await;
+        seed_account_catalog(
+            &store,
+            id,
+            0,
+            json!({"models":[
+                {"slug":"gpt-5.4","display_name":"Test","model_etag":tag}
+            ]}),
+        )
+        .await;
+    }
+    let server = MockServer::start().await;
+    let (provider, catalog) = etag_provider(&store, server.uri());
+    catalog.restore().await.unwrap();
+    for (priority, response) in [
+        (1, ResponseTemplate::new(503)),
+        (
+            2,
+            ResponseTemplate::new(200).set_body_json(json!({"models":[
+                {"slug":"gpt-5.4","display_name":"Updated","model_etag":"row-c"}
+            ]})),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/codex/models"))
+            .and(header(
+                "chatgpt-account-id",
+                format!("chatgpt-{ETAG_ACCOUNT}"),
+            ))
+            .respond_with(response)
+            .with_priority(priority)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    send_http_etag(&provider, &server, "row-b", false).await;
+    timeout(Duration::from_secs(1), catalog.wait_for_refresh())
+        .await
+        .unwrap();
+    catalog.refresh_catalogs().await.unwrap();
+    send_http_etag(&provider, &server, "row-c", false).await;
+    catalog.refresh_catalogs().await.unwrap();
+    tokio::time::pause();
+    assert!(
+        timeout(Duration::from_secs(59), catalog.wait_for_refresh())
+            .await
+            .is_err()
+    );
+    timeout(Duration::from_secs(2), catalog.wait_for_refresh())
+        .await
+        .unwrap();
+    tokio::time::resume();
+    catalog.refresh_catalogs().await.unwrap();
+    server.verify().await;
+    let saved = store
+        .load_account_catalogs(&ProviderKind::new("openai").unwrap())
+        .await
+        .unwrap();
+    assert!(
+        saved
+            .iter()
+            .flat_map(|group| &group.accounts)
+            .all(|row| row.etag.is_none())
+    );
+    let (provider, restored) = etag_provider(&store, server.uri());
+    restored.restore().await.unwrap();
+    send_http_etag(&provider, &server, "row-c", false).await;
+    restored.refresh_catalogs().await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.url.path() == "/codex/models")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn websocket_etag_observes_only_codex_metadata_for_the_sent_model() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, ETAG_ACCOUNT).await;
+    seed_account_catalog(
+        &store,
+        ETAG_ACCOUNT,
+        0,
+        json!({"models":[
+            {"slug":"gpt-5.4","display_name":"Test","model_etag":"row-a"}
+        ]}),
+    )
+    .await;
+    for (kind, headers, refresh) in [
+        ("response.metadata", json!({"x-model-etag":"row-b"}), false),
+        (
+            "codex.response.metadata",
+            json!({"x-model-etag":["row-b"]}),
+            false,
+        ),
+        (
+            "codex.response.metadata",
+            json!({"x-model-etag":"row-a"}),
+            false,
+        ),
+        (
+            "codex.response.metadata",
+            json!({"X-Model-Etag":"row-b"}),
+            true,
+        ),
+        (
+            "codex.response.metadata",
+            json!({"x-models-etag":"catalog-b"}),
+            true,
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (provider, catalog) =
+            etag_provider(&store, format!("http://{}", listener.local_addr().unwrap()));
+        catalog.restore().await.unwrap();
+        let metadata = json!({"type":kind,"headers":headers});
+        let upstream = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = accept_codex_test_websocket(socket).await;
+            let request = ws.next().await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
+            assert_eq!(request["model"], "gpt-5.4");
+            for event in [
+                metadata.clone(),
+                json!({"type":"response.completed","response":{"id":"resp_etag","model":"reported","status":"completed","output":[]}}),
+            ] {
+                ws.send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        };
+        let downstream = async {
+            let operation = Operation::Generate(request(
+                json!({"model":"public-alias","input":"hello"}),
+                Map::from_iter([("use_websocket".to_owned(), json!(true))]),
+            ));
+            let mut stream = provider
+                .execute(
+                    planned_request("openai", operation),
+                    context("req_ws_etag", CancellationToken::new()),
+                )
+                .await
+                .unwrap();
+            let mut forwarded = false;
+            while let Some(event) = stream.next().await {
+                if let Some(wire) = event.unwrap().wire_event() {
+                    forwarded |= wire.data() == &metadata;
+                }
+            }
+            assert!(forwarded);
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(upstream, downstream)
+        })
+        .await
+        .unwrap();
+        tokio::time::pause();
+        assert_eq!(
+            timeout(Duration::from_secs(1), catalog.wait_for_refresh())
+                .await
+                .is_ok(),
+            refresh,
+            "{metadata}"
+        );
+        tokio::time::resume();
+    }
+}
+
 async fn receive_completed(provider: Arc<CodexProvider>, id: &str) {
     let mut stream = provider
         .execute(

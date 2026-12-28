@@ -1,6 +1,6 @@
 //! 上游响应元数据提取辅助
 
-use std::{fmt, time::SystemTime};
+use std::{borrow::Cow, fmt, time::SystemTime};
 
 use bytes::Bytes;
 use gateway_protocol::openai::events::{
@@ -9,6 +9,64 @@ use gateway_protocol::openai::events::{
 use reqwest::header::{HeaderMap, SET_COOKIE};
 
 use super::diagnostics::CodexUpstreamDiagnostics;
+use super::{CodexBackendTransport, ResponseChunk};
+
+pub(crate) enum ModelRefreshHint<'a> {
+    Catalog(Cow<'a, str>),
+    Model(Cow<'a, str>),
+}
+
+impl CodexResponseMetadata {
+    pub(crate) fn model_refresh_hint(
+        &self,
+        transport: CodexBackendTransport,
+    ) -> Option<ModelRefreshHint<'_>> {
+        if let Some(tag) = self.models_etag.as_deref() {
+            return Some(ModelRefreshHint::Catalog(tag.into()));
+        }
+        // WebSocket 握手先于选定本轮模型，只接受整份目录的提示
+        if transport != CodexBackendTransport::HttpSse {
+            return None;
+        }
+        let (_, value) = self
+            .client_headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("x-model-etag"))?;
+        let tag = std::str::from_utf8(value).ok()?.trim();
+        (!tag.is_empty()).then_some(ModelRefreshHint::Model(tag.into()))
+    }
+}
+
+impl ResponseChunk {
+    pub(crate) fn model_refresh_hint(&self) -> Option<ModelRefreshHint<'_>> {
+        let Self::WebSocket(_, Some(event)) = self else {
+            return None;
+        };
+        if event.get("type")?.as_str()? != "codex.response.metadata" {
+            return None;
+        }
+        let headers = event.get("headers")?.as_object()?;
+        // Codex 只从本帧标量头读取提示，同帧优先整份目录
+        let read = |name: &str| {
+            let (_, value) = headers
+                .iter()
+                .rev()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))?;
+            match value {
+                serde_json::Value::String(tag) if !tag.trim().is_empty() => {
+                    Some(Cow::Borrowed(tag.trim()))
+                }
+                serde_json::Value::Number(_) | serde_json::Value::Bool(_) => {
+                    Some(Cow::Owned(value.to_string()))
+                }
+                _ => None,
+            }
+        };
+        read("x-models-etag")
+            .map(ModelRefreshHint::Catalog)
+            .or_else(|| read("x-model-etag").map(ModelRefreshHint::Model))
+    }
+}
 
 /// 额度事实与采集时间一起跨越流缓冲和持久化等待
 #[derive(Debug, Clone)]

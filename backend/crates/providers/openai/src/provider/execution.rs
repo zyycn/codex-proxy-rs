@@ -5,7 +5,7 @@ use crate::transport::protocol::responses::{SocketAttempt, SocketLocation};
 
 use super::*;
 use crate::credential::{CodexSelectionModel, MediaAccess, session_affinity_with_headers};
-use crate::transport::{CodexTransportDecision, CorrelationScope, ResponseChunk};
+use crate::transport::{CodexTransportDecision, CorrelationScope, ModelRefreshHint, ResponseChunk};
 use gateway_core::account::GroupFeature;
 use gateway_core::operation::RawJsonPayload;
 use gateway_core::operation::{ProviderHttpMethod, ProviderHttpRequest};
@@ -1731,13 +1731,17 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         if let Some(observation) = observation_state.observation(None) {
             yield ProviderEvent::observation(observation);
         }
-        if let Some(etag) = response.response_metadata.models_etag.as_deref()
-            && let Err(error) = catalog.observe_response_etag(&active_account,etag)
-        {
-            tracing::warn!(
-                error = %error,
-                "OpenAI model ETag observation was rejected"
-            );
+        let observe_etag = |account: &ProviderAccount, hint: ModelRefreshHint<'_>| {
+            let result = match hint {
+                ModelRefreshHint::Catalog(tag) => catalog.observe_response_etag(account, &tag),
+                ModelRefreshHint::Model(tag) => catalog.observe_model_etag(account, &upstream_model, &tag),
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, "OpenAI model ETag observation was rejected");
+            }
+        };
+        if let Some(hint) = response.response_metadata.model_refresh_hint(response.transport) {
+            observe_etag(&active_account, hint);
         }
         if allows_account_state_mutation
             && !response.set_cookie_headers.is_empty()
@@ -1914,6 +1918,9 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             };
             let first_event_changed =
                 observation_state.observe_stream_chunk(chunk.bytes(), context.timing_started_at());
+            if let Some(hint) = chunk.model_refresh_hint() {
+                observe_etag(&active_account, hint);
+            }
             let decoded = decoder.push_chunk(chunk);
             let (mut events, canonical_failure) = match decoded {
                 CodexCanonicalOutcome::Events(events) => (events, None),
