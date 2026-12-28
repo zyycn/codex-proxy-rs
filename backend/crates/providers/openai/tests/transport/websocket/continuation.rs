@@ -184,6 +184,22 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
 
 #[tokio::test]
 async fn parallel_http_histories_reuse_their_own_websockets_after_both_return() {
+    assert_parallel_histories([None, None], [None, None]).await;
+    let replay = json!({"type":"reasoning","summary":[],"encrypted_content":"cipher"});
+    let mut output = replay.clone();
+    output["id"] = json!("rs_first");
+    // 两条分支收到相同输入时，第二条有更长的匹配历史
+    assert_parallel_histories([None, Some(output.clone())], [None, Some(replay.clone())]).await;
+    // 两条分支匹配长度相同，第二条无需省略 ID 即可精确匹配
+    assert_parallel_histories(
+        [Some(output.clone()), Some(replay.clone())],
+        [Some(output), Some(replay)],
+    )
+    .await;
+}
+
+async fn assert_parallel_histories(outputs: [Option<Value>; 2], replays: [Option<Value>; 2]) {
+    let shared_input = outputs[1].is_some();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (started, busy) = tokio::sync::oneshot::channel();
@@ -205,7 +221,15 @@ async fn parallel_http_histories_reuse_their_own_websockets_after_both_return() 
         let frame: Value = serde_json::from_str(&frame).unwrap();
         assert!(frame.get("previous_response_id").is_none());
         assert_eq!(frame["input"][1]["content"], "branch-b");
-        for (ws, id) in [(&mut second, "resp_b"), (&mut first, "resp_a")] {
+        let [a, b] = outputs;
+        for (ws, id, output) in [(&mut second, "resp_b", b), (&mut first, "resp_a", a)] {
+            if let Some(item) = output {
+                let event =
+                    json!({"type":"response.output_item.done","output_index":0,"item":item});
+                ws.send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+            }
             ws.send(Message::Text(completed_websocket_response(id, 2, 1).into()))
                 .await
                 .unwrap();
@@ -242,12 +266,15 @@ async fn parallel_http_histories_reuse_their_own_websockets_after_both_return() 
     .with_websocket_pool(Arc::new(CodexWebSocketPool::default()));
     let send = |branch: &'static str, follow: bool| {
         let backend = backend.clone();
+        let replay = replays[usize::from(branch == "branch-b")].clone();
         async move {
+            let content = if shared_input { "branch-b" } else { branch };
             let mut input = vec![
                 json!({"role":"user","content":"shared"}),
-                json!({"role":"user","content":branch}),
+                json!({"role":"user","content":content}),
             ];
             if follow {
+                input.extend(replay);
                 input.push(json!({"role":"user","content":"next"}));
             }
             let mut body = codex_request_body("model", "test", input);

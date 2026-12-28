@@ -34,9 +34,8 @@ impl WebSocketContinuationState {
         self.latest_response_id.as_deref()
     }
 
-    pub(super) fn http_prefixes(&self) -> Option<[Prefix; 2]> {
-        let history = self.history.as_ref()?;
-        Some([history.input, history.total])
+    pub(super) fn http_history(&self) -> Option<HttpHistory> {
+        self.history
     }
 
     pub(super) fn begin_http_request(
@@ -58,7 +57,9 @@ impl WebSocketContinuationState {
             .as_ref()
             .map_or(0, |last| last.total.count.min(items.len()));
         input.extend_input(&items[..cut], protocol, strings);
-        let reuse = self.history.is_some_and(|last| last.total == input);
+        let reuse = self
+            .history
+            .is_some_and(|last| last.total == input || last.replay.matches(input, items));
         input.extend_input(&items[cut..], protocol, strings);
         if reuse && let Some(id) = self.latest_response_id.filter(|id| !id.is_empty()) {
             // WS 只发送尾部，前缀交还给本次请求以备 HTTP 回退
@@ -71,6 +72,7 @@ impl WebSocketContinuationState {
             history: Some(HttpHistory {
                 input,
                 total: input,
+                replay: ReasoningReplay::Unseen,
                 added: 0,
                 protocol,
             }),
@@ -89,11 +91,72 @@ impl WebSocketContinuationState {
     }
 }
 
-struct HttpHistory {
+#[derive(Clone, Copy)]
+pub(super) struct HttpHistory {
     input: Prefix,
     total: Prefix,
+    replay: ReasoningReplay,
     added: usize,
     protocol: HistoryProtocol,
+}
+
+// 仅为上轮唯一的加密推理项保留一个省略 ID 的备用前缀，不保存原始 ID 或正文
+#[derive(Clone, Copy)]
+enum ReasoningReplay {
+    Unseen,
+    ExactOnly,
+    WithoutId {
+        total: Prefix,
+        index: usize,
+        id_digest: [u8; 32],
+    },
+}
+
+impl ReasoningReplay {
+    fn observe(&mut self, prefix: Prefix, item: &Value) {
+        if item["type"] != "reasoning" {
+            if let Self::WithoutId { total, .. } = self {
+                total.push(HistoryItem::Output(item), None);
+            }
+            return;
+        }
+        // 多个推理项不尝试组合不同的 ID 省略方式
+        *self = if matches!(self, Self::Unseen)
+            && let Some(id) = item["id"].as_str()
+            && id.strip_prefix("rs_").is_some_and(|s| !s.trim().is_empty())
+            && item["encrypted_content"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            let mut total = prefix;
+            total.push(HistoryItem::OutputWithoutReasoningId(item), None);
+            Self::WithoutId {
+                total,
+                index: prefix.count,
+                id_digest: fingerprint(id, None),
+            }
+        } else {
+            Self::ExactOnly
+        };
+    }
+
+    fn matches(&self, input: Prefix, items: &[Value]) -> bool {
+        let Self::WithoutId {
+            total,
+            index,
+            id_digest,
+        } = self
+        else {
+            return false;
+        };
+        // 摘要投影中 null 与缺省相同，兼容路径只接受缺省，且不能有对旧 ID 的引用
+        *total == input
+            && items[*index].get("id").is_none()
+            && !items
+                .iter()
+                .filter_map(|item| item["id"].as_str())
+                .any(|id| id.starts_with("rs_") && fingerprint(id, None) == *id_digest)
+    }
 }
 
 impl HttpHistory {
@@ -116,6 +179,7 @@ impl HttpHistory {
                         return None;
                     }
                     self.total = self.input;
+                    self.replay = ReasoningReplay::Unseen;
                     for item in output {
                         self.push_output(item)?;
                     }
@@ -133,7 +197,10 @@ impl HttpHistory {
 
     fn push_output(&mut self, item: &Value) -> Option<()> {
         match self.protocol {
-            HistoryProtocol::Responses => self.total.push(HistoryItem::Output(item), None),
+            HistoryProtocol::Responses => {
+                self.replay.observe(self.total, item);
+                self.total.push(HistoryItem::Output(item), None);
+            }
             HistoryProtocol::Chat => {
                 if self.total.count != self.input.count {
                     return None;
@@ -204,7 +271,7 @@ impl Prefix {
     // 选路结果不授权增量发送，取得独占租约后仍须匹配实际连接的完整历史
     pub(super) fn preferred_lane(
         request: &CodexResponsesRequest,
-        lanes: impl Iterator<Item = (u8, [Self; 2])>,
+        lanes: impl Iterator<Item = (u8, HttpHistory)>,
     ) -> Option<u8> {
         let mut lanes = lanes.peekable();
         let first = lanes.next()?;
@@ -213,15 +280,20 @@ impl Prefix {
         }
         let mut candidates = std::iter::once(first)
             .chain(lanes)
-            .flat_map(|(lane, [input, total])| [(input, lane, false), (total, lane, true)])
+            .flat_map(|(lane, history)| {
+                [
+                    (history.input, lane, None),
+                    (history.total, lane, Some(history.replay)),
+                ]
+            })
             .collect::<Vec<_>>();
         let items = request.body().get("input")?.as_array()?;
         let mut prefix = Self::start(request)?;
         let strings = request.string_digests.upgrade();
-        // 同长度优先选中包含上轮输出的完整匹配
-        candidates.sort_unstable_by_key(|(p, _, complete)| (p.count, *complete));
+        // 同长度先选完整匹配，再选仅省略推理 ID 的回传，最后才是仅输入匹配
+        candidates.sort_unstable_by_key(|(p, _, _)| p.count);
         let mut best = None;
-        for (old, lane, _) in candidates {
+        for (old, lane, replay) in candidates {
             if old.count > items.len() {
                 break;
             }
@@ -230,11 +302,17 @@ impl Prefix {
                 request.history_protocol,
                 strings.as_deref(),
             );
-            if old == prefix {
-                best = Some(lane);
+            let rank = match replay {
+                Some(_) if old == prefix => 2,
+                Some(replay) if replay.matches(prefix, items) => 1,
+                None if old == prefix => 0,
+                _ => continue,
+            };
+            if best.is_none_or(|(count, priority, _)| (old.count, rank) > (count, priority)) {
+                best = Some((old.count, rank, lane));
             }
         }
-        best
+        best.map(|(_, _, lane)| lane)
     }
 
     fn extend_input(

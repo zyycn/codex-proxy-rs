@@ -51,7 +51,7 @@ impl CodexWebSocketPool {
                     match state.slots.get(&key) {
                         Some(WebSocketPoolSlot::Idle { connection, .. }) => {
                             idle.get_or_insert(lane);
-                            candidates[usize::from(lane)] = connection.continuation.http_prefixes();
+                            candidates[usize::from(lane)] = connection.continuation.http_history();
                         }
                         None => {
                             vacant.get_or_insert(lane);
@@ -63,7 +63,7 @@ impl CodexWebSocketPool {
             if let Some(lane) = idle.or(vacant) {
                 let histories = (0..HTTP_LANES)
                     .zip(candidates)
-                    .filter_map(|(lane, prefixes)| Some((lane, prefixes?)));
+                    .filter_map(|(lane, history)| Some((lane, history?)));
                 key.http_lane = Prefix::preferred_lane(history, histories).unwrap_or(lane);
                 // 快照只用于选路，租约、连接寿命、握手和代理准入仍由原路径复核
                 let parallel = matches!(target, PoolTarget::HttpBranch);

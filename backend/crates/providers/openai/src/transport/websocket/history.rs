@@ -25,12 +25,16 @@ enum Shape {
 pub(super) enum HistoryItem<'a> {
     Input(&'a Value),
     Output(&'a Value),
+    OutputWithoutReasoningId(&'a Value),
 }
 
 impl Hash for HistoryItem<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let (Self::Input(value) | Self::Output(value)) = self;
-        hash_value(value, Shape::Item, state);
+        let (value, omit_id) = match self {
+            Self::Input(value) | Self::Output(value) => (value, false),
+            Self::OutputWithoutReasoningId(value) => (value, true),
+        };
+        hash_projected(value, Shape::Item, omit_id, state);
         let kind = value["type"].as_str().unwrap_or_default();
         if fields(Shape::Item, kind, value).is_some()
             && !matches!(
@@ -49,6 +53,10 @@ impl Hash for HistoryItem<'_> {
 }
 
 fn hash_value<H: Hasher>(value: &Value, shape: Shape, state: &mut H) {
+    hash_projected(value, shape, false, state);
+}
+
+fn hash_projected<H: Hasher>(value: &Value, shape: Shape, omit_id: bool, state: &mut H) {
     if let Some(items) = value.as_array()
         && !matches!(shape, Shape::Item)
     {
@@ -79,6 +87,8 @@ fn hash_value<H: Hasher>(value: &Value, shape: Shape, state: &mut H) {
     for field in fields {
         let child = &value[*field];
         match (shape, kind, *field) {
+            // 只投影这一项的顶层 ID，不复制密文，也不改写出站正文
+            (Shape::Item, "reasoning", "id") if omit_id => Value::Null.hash(state),
             // 空 reasoning.content 在官方序列化时省略，其他空数组仍是有意义的值
             (Shape::Item, "reasoning", "content") if child.is_null() => {
                 hash_value(&Value::Array(Vec::new()), Shape::ReasoningContent, state);
