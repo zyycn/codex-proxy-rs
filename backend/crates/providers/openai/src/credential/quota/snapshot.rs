@@ -332,6 +332,16 @@ impl CodexAccountQuotaSnapshot {
         &self.windows
     }
 
+    pub(super) fn earliest_used_window_reset(&self) -> Option<DateTime<Utc>> {
+        self.windows()
+            .iter()
+            .filter(|window| {
+                window.used_percent().is_some_and(|used| used > 0.0) || window.limit_reached()
+            })
+            .filter_map(CodexQuotaWindow::reset_at)
+            .min()
+    }
+
     #[must_use]
     pub const fn quota(&self) -> QuotaState {
         self.quota
