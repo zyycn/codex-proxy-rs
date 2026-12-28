@@ -400,6 +400,7 @@ where
             account_selection,
             continuation,
             continuation_attempt,
+            history_unavailable: false,
             account_state_owner,
             cancellation,
             attempts: 0,
@@ -565,6 +566,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     account_selection: AccountSelection,
     continuation: Option<ContinuationBinding>,
     continuation_attempt: ContinuationAttempt,
+    history_unavailable: bool,
     account_state_owner: Option<ProviderAccountStateOwner>,
     cancellation: CancellationToken,
     /// 所有实际上游 attempt 数；包含同账号传输重试，作为持久化序号
@@ -1387,6 +1389,7 @@ where
         .with_continuation_attempt(self.continuation_attempt)
         .with_continuation_retry_after_limit(self.continuation_retry_after_limit())
         .with_transport(attempt_transport);
+        context.history_unavailable = self.history_unavailable;
         context.journal = self.engine.journal.clone();
         let trigger = if self.attempts == 0 {
             AttemptTrigger::Initial
@@ -2120,6 +2123,9 @@ where
                     delay,
                     reserve_rotation,
                 } => {
+                    // 本次请求后续即使再发生传输故障，也不能重新依赖已被拒绝的历史
+                    self.history_unavailable |= pending.error.continuation_failure()
+                        == Some(crate::error::ContinuationFailure::HistoryUnavailable);
                     self.pending_retry = Some(PendingAttemptRetry {
                         account: account.clone(),
                         transport,

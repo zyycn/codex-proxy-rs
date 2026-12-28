@@ -105,6 +105,8 @@ pub struct CodexResponsesRequest {
     /// 已鉴权 Client Key 的稳定 ID，用于约束连接内的历史续接
     pub client_api_key_id: Option<String>,
     pub(crate) history_protocol: HistoryProtocol,
+    /// 自动续接被拒绝后用新连接发送完整输入，并从本轮重新建立历史
+    pub(crate) fresh_http_history: bool,
     pub(crate) string_digests: std::sync::Weak<gateway_protocol::request::StringDigests>,
     /// 是否偏好 WebSocket 传输
     pub use_websocket: bool,
@@ -829,6 +831,7 @@ impl CodexResponsesRequest {
             client_user_agent: None,
             client_api_key_id: None,
             history_protocol: HistoryProtocol::Responses,
+            fresh_http_history: false,
             string_digests: std::sync::Weak::new(),
             use_websocket: false,
             force_http_sse: false,

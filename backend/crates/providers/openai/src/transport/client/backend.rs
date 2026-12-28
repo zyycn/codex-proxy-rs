@@ -643,6 +643,8 @@ pub type CodexResponseMetadataUpdates = CodexWebSocketResponseMetadataUpdates;
 
 /// Codex Responses 上游流式响应
 pub struct CodexBackendStreamingResponse {
+    /// 实际发送的 WS 帧是否用连接历史替换了本轮完整输入的前缀
+    pub(crate) automatic_continuation: bool,
     pub(crate) routing_affinity: Option<super::super::routing_affinity::ChatGptRoutingAffinity>,
     pub(crate) final_chunk: Option<super::stream::HttpFinalChunk>,
     /// HTTP 为 SSE 字节块，WebSocket 为完整 UTF-8 文本消息
@@ -979,6 +981,7 @@ pub(in crate::transport) enum PreparedResponseRoute {
 }
 
 pub(in crate::transport) struct PreparedWebSocketRoute {
+    pub(in crate::transport) automatic_continuation: bool,
     pub(in crate::transport) request: CodexWebSocketRequest,
     pub(in crate::transport) prepared: PreparedWebSocket,
 }

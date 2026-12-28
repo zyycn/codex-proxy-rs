@@ -623,6 +623,7 @@ pub struct AttemptContext {
     continuation: Option<ContinuationBinding>,
     continuation_attempt: ContinuationAttempt,
     transport: AttemptTransport,
+    history_unavailable: bool,
     continuation_retry_after_limit: Option<Duration>,
     cancellation: CancellationToken,
 }
@@ -816,10 +817,17 @@ impl AttemptContext {
             continuation,
             continuation_attempt,
             transport: AttemptTransport::Default,
+            history_unavailable: false,
             account_relation: AccountRelation::Unknown,
             continuation_retry_after_limit: None,
             cancellation,
         }
+    }
+
+    /// 本请求已因历史不可用进入传输恢复，不能再用上游历史缩减原始输入
+    #[must_use]
+    pub const fn history_unavailable(&self) -> bool {
+        self.history_unavailable
     }
 
     /// 覆盖本次 attempt 的 continuation 恢复方式

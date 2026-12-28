@@ -775,6 +775,11 @@ Codex OAuth 的 Responses SSE 和 Chat Completions（JSON、SSE）请求可以�
 剩余输入可以为空，每轮元数据及额外的请求属性随本轮转发。换连接或历史不匹配时发送本次完整输入。
 此优化用于 `store=false` 的生成请求。显式续接和出站插件接管的帧沿用各自的传输合同
 
+对 `/v1/responses` 的 HTTP 流式请求，若上游 WS 以 400 `unsupported_persisted_item_context`
+拒绝网关自动补入的 `previous_response_id`，且 `error.param` 指向该字段，
+网关会在[允许重试](#流式交付与重试边界)时用原账号重发一次本轮完整输入。
+重发优先使用新 WS，发送前仍可按原有规则回退到 HTTP。客户端显式传入的 `previous_response_id` 不触发这项恢复
+
 具备上述增量续接条件、携带非空完整历史的 HTTP 请求优先复用空闲 WS，多个候选时优先选择历史前缀匹配最长的连接。
 同一实例上同一连接池键的连接都在使用时，按需扩至最多三条，共用原有建连和出站代理限额。
 分支占满或额外连接拿不到代理名额时，最多等待一个 [`fastPathBudgetMs`](#openai-websocket-连接池) 周期。到期仍无可用连接时，允许回退的请求走 HTTP 并发送完整输入。

@@ -225,7 +225,7 @@ pub(crate) async fn prepare_response_create_request_with_pool(
     let proxy = request.connection.outbound_proxy.as_ref();
     let acquired = if let Some(history) = http_history
         && downstream_cancellation.is_none()
-        && Prefix::can_route(history)
+        && (history.fresh_http_history || Prefix::can_route(history))
     {
         pool.acquire_http(key, history, search, proxy).await
     } else {

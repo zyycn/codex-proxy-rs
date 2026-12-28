@@ -245,6 +245,7 @@ impl CodexBackendClient {
             .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"chunked"))
             .then(HttpFinalChunk::default);
         Ok(CodexBackendStreamingResponse {
+            automatic_continuation: false,
             routing_affinity: None,
             body: observe_http_sse_rate_limits(
                 http_sse_stream(response, trace, final_chunk.clone()),
@@ -658,6 +659,7 @@ impl CodexBackendClient {
         Ok(PreparedResponseTransport {
             requirement,
             route: PreparedResponseRoute::WebSocket(Box::new(PreparedWebSocketRoute {
+                automatic_continuation: projection.prefix.is_some(),
                 request: websocket_create,
                 prepared,
             })),
@@ -704,6 +706,7 @@ impl CodexBackendClient {
             }
             PreparedResponseRoute::WebSocket(route) => {
                 let PreparedWebSocketRoute {
+                    automatic_continuation,
                     request: websocket_request,
                     prepared,
                 } = *route;
@@ -778,6 +781,7 @@ impl CodexBackendClient {
                     Ok(frame)
                 });
                 Ok(CodexBackendStreamingResponse {
+                    automatic_continuation,
                     final_chunk: None,
                     routing_affinity: (self.protocol == OpenAiUpstreamProtocol::Codex)
                         .then_some(exchange.routing_affinity)
