@@ -106,7 +106,8 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
         <span class="truncate text-[10px] font-bold text-z-text-quaternary">{{ usageWindowLabels[account.usage.windowKind] }}</span>
         <AccountCapacityIndicator :capacity="account.capacity" @show-details="emit('showConcurrency')" />
       </div>
-      <div class="h-1 w-full rounded-full bg-z-success" aria-hidden="true" />
+      <!-- 累计用量没有额度上限，满条仅用于展示，不向读屏软件报告使用率。 -->
+      <ZProgress :percentage="100" status="success" :stroke-width="4" :show-text="false" aria-hidden="true" />
     </div>
     <div v-else class="flex min-w-0 items-end gap-2">
       <!-- 共用列轨道为容量留位，进度条仍铺满整行，容量标记独立于额度弹层 -->
@@ -129,7 +130,6 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
                     v-for="{ window, label, presentation } in windowItems"
                     :key="window.key"
                     v-bind="presentation.progress"
-                    class="contain-paint"
                     :stroke-width="4"
                     :aria-label="label"
                     :aria-valuenow="window.stale ? undefined : window.usedPercent ?? undefined"

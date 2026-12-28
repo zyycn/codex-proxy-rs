@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { AccountQuotaForecast } from '@/api'
 
+import { ZProgress } from '@codex-proxy/ui'
 import { ArrowRight } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -41,13 +42,17 @@ const metrics = computed(() => [
       </div>
 
       <!-- 实心为已观测比例，虚线为待推算容量，不伪造历史趋势或置信区间。 -->
-      <div
-        class="relative mt-3 h-3 overflow-hidden rounded-full bg-z-bg-container"
-        role="img"
-        :aria-label="t('accounts.quotaForecast.usedDescription', { rate: source.usedPercentDisplay })"
-      >
+      <div class="relative mt-3 overflow-hidden rounded-full bg-z-bg-container">
         <span class="absolute inset-x-0 top-1/2 border-t-2 border-dashed border-z-primary/50" />
-        <span class="absolute inset-y-0 left-0 rounded-full bg-z-primary" :style="{ width: `${source.usedPercent ?? 0}%` }" />
+        <ZProgress
+          class="relative [--z-progress-remaining-color:transparent]"
+          :percentage="source.usedPercent ?? 0"
+          :stroke-width="12"
+          :show-text="false"
+          :aria-label="t('accounts.quotaForecast.usedThisCycle')"
+          :aria-valuenow="source.usedPercent ?? undefined"
+          :aria-valuetext="t('accounts.quotaForecast.usedDescription', { rate: source.usedPercentDisplay })"
+        />
       </div>
       <div class="mt-2 flex justify-between font-mono text-[10px] text-z-text-tertiary" aria-hidden="true">
         <span>0</span><span>25</span><span>50</span><span>75</span><span>100%</span>

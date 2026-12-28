@@ -2,7 +2,7 @@
 import type { DashboardAccountUsage, DashboardCapacityInfo, DashboardPoolSummary } from '@/api'
 import type { MetricTone } from '@/utils/metric'
 
-import { ZCard, ZEmpty } from '@codex-proxy/ui'
+import { ZCard, ZEmpty, ZProgress } from '@codex-proxy/ui'
 import { CircleCheck, RefreshCw, ShieldAlert, TriangleAlert } from '@lucide/vue'
 
 import { computed } from 'vue'
@@ -49,17 +49,11 @@ const scheduleStats = computed(() => {
   ]
 })
 
-const usedProgressStyle = computed(() => {
+const usedPercent = computed(() => {
   const capacity = props.capacity
-  if (!capacity?.totalSlots || capacity.usedSlots === null)
-    return { width: '0' }
-
-  return {
-    width: `${(capacity.usedSlots / capacity.totalSlots) * 100}%`,
-    minWidth: capacity.usedSlots > 0
-      ? '3px'
-      : undefined,
-  }
+  return capacity?.totalSlots && capacity.usedSlots !== null
+    ? capacity.usedSlots / capacity.totalSlots * 100
+    : 0
 })
 
 const usedRatio = computed(() => {
@@ -227,12 +221,15 @@ const statusBars = computed(() => {
                   {{ usedRatio }}
                 </strong>
               </div>
-              <div v-if="!unlimitedCapacity" class="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-z-progress-remaining">
-                <i
-                  class="block h-2.5 rounded-full bg-z-success motion-safe:transition-[width] motion-safe:duration-400 motion-safe:ease-out"
-                  :style="usedProgressStyle"
-                />
-              </div>
+              <ZProgress
+                v-if="!unlimitedCapacity"
+                class="mt-4 [--z-progress-min-width:3px]"
+                :percentage="usedPercent"
+                :stroke-width="10"
+                :show-text="false"
+                status="success"
+                aria-hidden="true"
+              />
             </div>
           </div>
 
