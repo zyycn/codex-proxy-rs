@@ -3075,6 +3075,28 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
         .expect("attempt error");
     assert_eq!(attempt_error.client_status_code, None);
     assert_eq!(attempt_error.upstream_status_code, Some(429));
+    for (client_status_code, upstream_status_code, expected) in [
+        (Some(502), Some(429), 1),
+        (Some(429), None, 0),
+        (None, Some(429), 2),
+        (Some(502), Some(502), 0),
+    ] {
+        let page = repository
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                filter: OpsErrorFilter {
+                    client_status_code,
+                    upstream_status_code,
+                    ..Default::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, expected);
+        assert_eq!(page.items.len() as u64, expected);
+    }
     assert_eq!(attempt_error.endpoint.as_deref(), Some("/v1/responses"));
     assert_eq!(attempt_error.client_ip.as_deref(), Some("203.0.113.9"));
     assert_eq!(

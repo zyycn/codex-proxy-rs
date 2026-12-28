@@ -144,9 +144,14 @@ pub(crate) fn validate_ops_error_filter(filter: &OpsErrorFilter) -> StoreResult<
         validate_optional_text(value, MAX_FILTER_BYTES, field)?;
     }
     validate_optional_text(filter.search.as_deref(), MAX_SEARCH_BYTES, "search filter")?;
-    if filter
-        .status_code
-        .is_some_and(|status| !(100..=599).contains(&status))
+    if [
+        filter.status_code,
+        filter.client_status_code,
+        filter.upstream_status_code,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|status| !(100..=599).contains(&status))
     {
         return Err(invalid("status code filter must be between 100 and 599"));
     }

@@ -283,6 +283,19 @@ fn push_request_error_predicates(
         statement.push_bind(i32::try_from(index).unwrap_or(i32::MAX));
     }
     if let Some(status) = filter.status_code {
+        statement
+            .push(" and (mr.client_status_code = ")
+            .push_bind(i32::from(status))
+            .push(" or mr.upstream_status_code = ")
+            .push_bind(i32::from(status))
+            .push(")");
+    }
+    if let Some(status) = filter.client_status_code {
+        statement
+            .push(" and mr.client_status_code = ")
+            .push_bind(i32::from(status));
+    }
+    if let Some(status) = filter.upstream_status_code {
         statement.push(" and mr.upstream_status_code = ");
         statement.push_bind(i32::from(status));
     }
@@ -317,9 +330,8 @@ fn push_ops_event_predicates(
     ] {
         push_text_equality(statement, column, value);
     }
-    // 运维事件不持久化上游传输类型
-    // 按传输类型筛选时排除此来源，避免借用无关的请求事实
-    if filter.transport.is_some() {
+    // 运维事件没有上游传输类型和客户端状态码，不能借用关联请求的事实
+    if filter.transport.is_some() || filter.client_status_code.is_some() {
         statement.push(" and false");
     }
     push_response_id_filter(statement, "mr.client_response_id", filter);
@@ -328,7 +340,10 @@ fn push_ops_event_predicates(
         statement.push(" and oe.attempt_index = ");
         statement.push_bind(i32::try_from(index).unwrap_or(i32::MAX));
     }
-    if let Some(status) = filter.status_code {
+    for status in [filter.status_code, filter.upstream_status_code]
+        .into_iter()
+        .flatten()
+    {
         statement.push(" and oe.status_code = ");
         statement.push_bind(i32::from(status));
     }

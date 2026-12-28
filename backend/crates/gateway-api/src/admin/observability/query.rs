@@ -261,12 +261,19 @@ impl DiagnosticDimension {
 
 /// 解析 HTTP 状态码
 pub fn parse_status(value: Option<i64>) -> Result<Option<u16>, WireValidationError> {
+    parse_status_field(value, "statusCode")
+}
+
+fn parse_status_field(
+    value: Option<i64>,
+    field: &'static str,
+) -> Result<Option<u16>, WireValidationError> {
     value
         .map(|value| {
             u16::try_from(value)
                 .ok()
                 .filter(|value| (100..=599).contains(value))
-                .ok_or_else(|| WireValidationError::new("statusCode"))
+                .ok_or_else(|| WireValidationError::new(field))
         })
         .transpose()
 }
@@ -391,12 +398,6 @@ pub(crate) fn ops_command(
     let (current_page, page_size) = query.validate_pagination()?;
     let page_size_value =
         DomainPageSize::new(page_size).map_err(|_| WireValidationError::new("pageSize"))?;
-    let status_code = parse_status(
-        query
-            .upstream_status_code
-            .or(query.client_status_code)
-            .or(query.status_code),
-    )?;
     Ok(domain::OpsErrorQuery {
         range: usage_range(
             query.start_time.as_deref(),
@@ -416,7 +417,12 @@ pub(crate) fn ops_command(
             attempt_index: parse_attempt_index(query.attempt_index)?,
             response_id: non_empty(query.response_id.clone()),
             upstream_request_id: non_empty(query.upstream_request_id.clone()),
-            status_code,
+            status_code: parse_status(query.status_code)?,
+            client_status_code: parse_status_field(query.client_status_code, "clientStatusCode")?,
+            upstream_status_code: parse_status_field(
+                query.upstream_status_code,
+                "upstreamStatusCode",
+            )?,
             search: non_empty(query.search.clone()),
         },
         current_page,

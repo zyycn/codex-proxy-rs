@@ -246,6 +246,8 @@ pub struct OpsErrorFilter {
     pub response_id: Option<String>,
     pub upstream_request_id: Option<String>,
     pub status_code: Option<u16>,
+    pub client_status_code: Option<u16>,
+    pub upstream_status_code: Option<u16>,
     pub search: Option<String>,
 }
 

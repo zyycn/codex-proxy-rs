@@ -741,16 +741,14 @@ async fn ops_errors_should_keep_account_label_and_authentication_contract() {
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    fixture
-        .ops_errors
-        .lock()
-        .expect("ops errors")
-        .push(ops_error_record());
+    let mut record = ops_error_record();
+    record.upstream_status_code = Some(429);
+    fixture.ops_errors.lock().expect("ops errors").push(record);
     let response = observability::router::<AdminTestState>()
         .with_state(fixture.state())
         .oneshot(
             Request::builder()
-                .uri("/api/admin/operations/errors")
+                .uri("/api/admin/operations/errors?clientStatusCode=502&upstreamStatusCode=429")
                 .header(header::COOKIE, "cpr_session=valid-session")
                 .header("x-request-id", "req_ops_errors_snapshot")
                 .body(Body::empty())
@@ -759,6 +757,10 @@ async fn ops_errors_should_keep_account_label_and_authentication_contract() {
         .await
         .expect("ops errors response");
     assert_eq!(response.status(), StatusCode::OK);
+    let query = fixture.observations.lock().unwrap().errors.pop().unwrap();
+    assert_eq!(query.filter.status_code, None);
+    assert_eq!(query.filter.client_status_code, Some(502));
+    assert_eq!(query.filter.upstream_status_code, Some(429));
     let body = to_bytes(response.into_body(), 1024 * 1024)
         .await
         .expect("ops errors body");
@@ -774,6 +776,7 @@ async fn ops_errors_should_keep_account_label_and_authentication_contract() {
             "accountPlanType": value["data"]["items"][0]["accountPlanType"],
             "accountPlanTypeDisplay": value["data"]["items"][0]["accountPlanTypeDisplay"],
             "clientStatusCode": value["data"]["items"][0]["clientStatusCode"],
+            "upstreamStatusCode": value["data"]["items"][0]["upstreamStatusCode"],
             "route": value["data"]["items"][0]["route"],
             "requestedModel": value["data"]["items"][0]["requestedModel"],
             "clientTransport": value["data"]["items"][0]["clientTransport"],
@@ -795,6 +798,7 @@ async fn ops_errors_should_keep_account_label_and_authentication_contract() {
             "accountPlanType": "pro",
             "accountPlanTypeDisplay": "Pro",
             "clientStatusCode": 502,
+            "upstreamStatusCode": 429,
             "route": "/v1/responses",
             "requestedModel": "gpt-5.4",
             "clientTransport": "http_sse",

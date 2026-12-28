@@ -4006,6 +4006,7 @@ Antigravity 在请求时记录已观测到的官方 `paidTier.description` 或 `
 这些筛选仅使用历史快照，可与时间、状态等条件组合。`model` 匹配请求模型或上游模型。以上文本筛选均按区分大小写的字面量包含匹配，`%`、`_` 和 `\` 按普通字符处理
 
 运维错误列表的 `search` 使用字面量包含匹配，`%`、`_` 和 `\` 按普通字符处理，不支持密钥值或可见前缀搜索。
+运维错误列表的 `statusCode` 匹配客户端或上游状态码。`clientStatusCode` 和 `upstreamStatusCode` 各自匹配指定一侧，同时提供的条件须全部满足。
 请求详情通过 `/api/admin/usage/records/detail?id=...` 查询
 
 ### 卡片洞察查询
