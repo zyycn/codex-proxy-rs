@@ -6,27 +6,22 @@ use super::*;
 use gateway_core::account::GroupPermissions;
 use gateway_core::error::GatewayError;
 use gateway_core::operation::{
-    HttpUploadError, HttpUploadFrame, ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload,
+    HttpUploadError, ProviderHttpHeader, ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const ID: &str = "acct_provider_contract";
-const AUDIO: &[u8] = b"\0\xff\r\n--client\r\n";
+const CONTENT_TYPE: &str = r#"multipart/form-data; boundary="original""#;
+const PREFIX: &[u8] =
+    b"--original\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n\
+    --original\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording.wav\"\r\n\
+    Content-Type: application/octet-stream\r\n\r\n\0\xff\r\n--client\r\n";
+const SUFFIX: &[u8] = b"end\r\n--original\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nzh\r\n\
+    --original\r\nContent-Disposition: form-data; name=\"extension[]\"\r\n\r\nvalue\r\n--original--\r\n";
 
 pub(super) fn assert_upload(request: &wiremock::Request) {
-    let boundary = request.headers["content-type"]
-        .to_str()
-        .unwrap()
-        .strip_prefix("multipart/form-data; boundary=")
-        .unwrap();
-    assert!(!boundary.is_empty());
-    let mut expected = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nzh\r\n\
-         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
-    ).into_bytes();
-    expected.extend_from_slice(AUDIO);
-    expected.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    assert_eq!(request.body, expected);
+    assert_eq!(request.headers["content-type"], CONTENT_TYPE);
+    assert_eq!(request.body, [PREFIX, SUFFIX].concat());
 }
 
 pub(super) fn transcription() -> ProviderRequest {
@@ -59,18 +54,12 @@ pub(super) fn transcription() -> ProviderRequest {
     .into_iter()
     .map(|(k, v)| json!([k, STANDARD.encode(v)]))
     .collect();
-    let payload = RawHttpPayload::new("openai", Bytes::from_static(AUDIO))
+    let payload = RawHttpPayload::new("openai", Bytes::from([PREFIX, SUFFIX].concat()))
         .unwrap()
-        .with_context(
-            [
-                ("opaque_request_headers".to_owned(), Value::Array(headers)),
-                ("file_extension".to_owned(), json!("wav")),
-                ("file_type".to_owned(), json!("application/octet-stream")),
-                ("language".to_owned(), json!("zh")),
-            ]
-            .into_iter()
-            .collect(),
-        );
+        .with_context(Map::from_iter([(
+            "opaque_request_headers".to_owned(),
+            Value::Array(headers),
+        )]));
     transcription_request(payload)
 }
 
@@ -82,7 +71,10 @@ fn transcription_request(payload: RawHttpPayload) -> ProviderRequest {
                 "transcribe",
                 ProviderHttpMethod::Post,
                 None,
-                Vec::new(),
+                vec![ProviderHttpHeader::new(
+                    "content-type",
+                    Bytes::from_static(CONTENT_TYPE.as_bytes()),
+                )],
                 payload,
             )
             .unwrap(),
@@ -93,12 +85,11 @@ fn transcription_request(payload: RawHttpPayload) -> ProviderRequest {
 #[tokio::test]
 async fn transcription_uses_selected_account_and_endpoint_profile_without_model_or_usage() {
     let server = MockServer::start().await;
+    let reply =
+        br#"{ "text":"yes", "usage":{"input_tokens":300},"asset_pointer":"opaque","extra":1.00 }"#;
     Mock::given(method("POST"))
         .and(path("/backend-api/transcribe"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"text":"yes","usage":{"input_tokens":300}})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_raw(reply.to_vec(), "application/json"))
         .expect(4)
         .mount(&server)
         .await;
@@ -139,10 +130,7 @@ async fn transcription_uses_selected_account_and_endpoint_profile_without_model_
                 .1
                 .and_then(|wire| wire.into_raw_json_body())
             {
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&body).unwrap()["text"],
-                    "yes"
-                );
+                assert_eq!(body.as_ref(), reply);
                 received = true;
             }
         }
@@ -182,6 +170,49 @@ async fn transcription_uses_selected_account_and_endpoint_profile_without_model_
     for h in [desktop, cli, custom, passthrough] {
         assert!(!h.keys().any(|key| key.as_str().starts_with("sec-ch-ua")));
     }
+}
+
+#[tokio::test]
+async fn transcription_preserves_upstream_content_type_and_non_json_bytes() {
+    let server = MockServer::start().await;
+    let reply = b"  text\r\n";
+    Mock::given(method("POST"))
+        .and(path("/transcribe"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(reply.to_vec(), "text/plain; charset=utf-8")
+                .insert_header("chatgpt-account-id", "private"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    oauth_account(&store, ID, Some("plus")).await;
+    let mut stream = provider_with_base_url(&store, server.uri())
+        .execute(
+            transcription(),
+            restricted_attempt(GroupPermissions::default()),
+        )
+        .await
+        .unwrap();
+    let mut media = None;
+    let mut body = None;
+    while let Some(event) = stream.next().await {
+        let event = event.unwrap();
+        if let Some(observation) = event.response_observation() {
+            for header in observation.client_headers() {
+                assert_ne!(header.name(), "chatgpt-account-id");
+                if header.name() == "content-type" {
+                    media = Some(header.value().clone());
+                }
+            }
+        }
+        if let Some(wire) = event.into_parts().1 {
+            body = wire.into_raw_http_body();
+        }
+    }
+    assert_eq!(media.unwrap(), "text/plain; charset=utf-8");
+    assert_eq!(body.unwrap().as_ref(), reply);
 }
 
 #[tokio::test]
@@ -350,7 +381,7 @@ async fn transcription_admits_free_and_unidentified_oauth_in_mixed_pools() {
 }
 
 #[tokio::test]
-async fn transcription_sends_audio_before_the_client_finishes_and_appends_late_language() {
+async fn transcription_sends_original_form_before_the_client_finishes() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let store = Arc::new(MemoryAccountStore::default());
     oauth_account(&store, ID, Some("plus")).await;
@@ -359,12 +390,11 @@ async fn transcription_sends_audio_before_the_client_finishes_and_appends_late_l
         format!("http://{}/backend-api", listener.local_addr().unwrap()),
     );
     let (release, wait) = oneshot::channel();
-    let payload = RawHttpPayload::new("openai", Bytes::from_static(AUDIO))
+    let payload = RawHttpPayload::new("openai", Bytes::from_static(PREFIX))
         .unwrap()
         .with_upload(Box::pin(async_stream::try_stream! {
             wait.await.unwrap();
-            yield HttpUploadFrame::Data(Bytes::from_static(b"end"));
-            yield HttpUploadFrame::Fields(Map::from_iter([("language".to_owned(), json!("zh"))]));
+            yield Bytes::from_static(SUFFIX);
         }));
     let upstream = async {
         let mut socket = BufReader::new(listener.accept().await.unwrap().0);
@@ -375,10 +405,11 @@ async fn transcription_sends_audio_before_the_client_finishes_and_appends_late_l
         let headers = headers.to_ascii_lowercase();
         assert!(headers.contains("transfer-encoding: chunked"));
         assert!(!headers.contains("content-length:"));
-        let boundary = headers
-            .lines()
-            .find_map(|line| line.strip_prefix("content-type: multipart/form-data; boundary="))
-            .unwrap();
+        assert!(
+            headers
+                .lines()
+                .any(|line| line == format!("content-type: {CONTENT_TYPE}"))
+        );
         let mut release = Some(release);
         let mut body = Vec::new();
         loop {
@@ -395,13 +426,11 @@ async fn transcription_sends_audio_before_the_client_finishes_and_appends_late_l
             if size == 0 {
                 break;
             }
-            if body.ends_with(AUDIO) {
+            if body == PREFIX {
                 release.take().unwrap().send(()).unwrap();
             }
         }
-        let mut expected = AUDIO.to_vec();
-        expected.extend_from_slice(format!("end\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nzh\r\n--{boundary}--\r\n").as_bytes());
-        assert!(body.ends_with(&expected));
+        assert_eq!(body, [PREFIX, SUFFIX].concat());
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"text\":\"yes\"}").await.unwrap();
     };
     let send = send_with_context(
@@ -426,7 +455,7 @@ async fn transcription_preserves_late_client_errors_and_prohibits_retry() {
         &store,
         format!("http://{}/backend-api", listener.local_addr().unwrap()),
     );
-    let payload = RawHttpPayload::new("openai", Bytes::from_static(AUDIO))
+    let payload = RawHttpPayload::new("openai", Bytes::from_static(PREFIX))
         .unwrap()
         .with_upload(Box::pin(futures::stream::iter([Err(
             HttpUploadError::TooLarge,

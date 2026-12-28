@@ -37,7 +37,13 @@ pub(in crate::data_plane::openai) async fn image_stream_response(
         Err(MiddlewareError::Engine(error)) => {
             let response =
                 with_model_request_id(engine_error_response(&error), &started.request_id);
-            return buffered_endpoint_response(response, false, body.execution).await;
+            return buffered_endpoint_response(
+                response,
+                MiddlewareFraming::RawBytes,
+                false,
+                body.execution,
+            )
+            .await;
         }
         Err(error) => return Err(error),
     };

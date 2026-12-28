@@ -530,7 +530,7 @@ Provider 在选定账号后验证认证方式、套餐、协议和传输资格�
 | --- | --- |
 | OpenAI Responses | Codex OAuth 与支持 Responses 的 API Key 复用 HTTP/SSE 和 WebSocket 传输。Provider 在出站副本上应用兼容、安装身份、关联标识和隐私规则。本地选号与诊断保留原身份。SSE/WS 保留原始事件，API 负责非流式响应聚合。原生续接在所属账号和连接执行 |
 | OpenAI Messages | 使用所选 API Key 的认证与 Anthropic 协议头，原生 SSE 透传并旁路采集用量和终态。输入计数由 Provider 选择原生计数或本地 tokenizer，本地路径不产生上游发送或生成费用。见 [Messages 输入计数](api.md#messages-输入计数) |
-| OpenAI 平台端点 | Images、standalone Search、视频、Sound、听写与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。[视频直传与读取](api.md#视频直传与读取)由客户端直传文件。视频与 [Sound](api.md#sound-声音生成) 共用 MCP 入口。[听写](api.md#语音听写)由 API 限量解析客户端表单并转换响应格式，Core 通过一次性上传流交付音频，Provider 负责 OAuth 调度、账号画像与上游单文件表单。命中依赖完整正文的中间件时，API 在冻结的请求预算内缓冲原始表单或音频。媒体文件、Sound 任务和 Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
+| OpenAI 平台端点 | Images、standalone Search、视频、Sound、听写与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。[视频直传与读取](api.md#视频直传与读取)由客户端直传文件。视频与 [Sound](api.md#sound-声音生成) 共用 MCP 入口。[听写](api.md#语音听写)由 API 检查表单类型和总大小，Core 通过一次性上传流交付原始表单，Provider 负责 OAuth 调度和账号画像。网关保留上游成功响应的正文和 `Content-Type`。命中依赖完整正文的中间件时，API 在冻结的请求预算内缓冲整个表单。媒体文件、Sound 任务和 Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
 | xAI Responses | HTTP/SSE 保留原始响应，由 Provider 旁路提取用量、费用及时间。Chat 从原始事件直接转换。认证、会话、TLS 与出站协议由 xAI transport 处理，原生续接见[原生续接与会话亲和](#原生续接与会话亲和) |
 
 API 与 `gateway-protocol/http` 分别持有入站业务头和通用 HTTP 规则，Provider 解释上游身份、下游环境及兼容条件。OpenAI 的 `compat` 模块处理有依据的客户端适配和上游缺陷补偿，不持有连接或会话。临时补偿须注明依据、范围和移除条件

@@ -810,9 +810,11 @@ fn provider_event_to_middleware_frame(
                 MiddlewareFraming::SseEvent,
             ),
         },
+        ClientTransport::HttpJson if let Some(raw) = wire.raw_http_body_bytes() => {
+            (raw.clone(), MiddlewareFraming::RawBytes)
+        }
         ClientTransport::HttpJson => (
             wire.raw_json_body()
-                .or_else(|| wire.raw_http_body_bytes())
                 .cloned()
                 .map_or_else(|| serde_json::to_vec(wire.data()).map(Bytes::from), Ok)
                 .map_err(|_| middleware_protocol_error(UpstreamSendState::Sent))?,

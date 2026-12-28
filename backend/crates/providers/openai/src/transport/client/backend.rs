@@ -674,9 +674,10 @@ pub struct CodexBackendStreamingResponse {
     pub(crate) socket_location: Option<crate::transport::protocol::responses::SocketLocation>,
 }
 
-/// 独立端点以实际响应类型区分完整 JSON 和原始 SSE 流
+/// 独立端点按实际响应交付完整 JSON、其他原始正文或 SSE 流
 pub(crate) enum EndpointBody {
     Json(Bytes),
+    Raw(Bytes),
     Sse(CodexBackendSseStream),
 }
 

@@ -354,19 +354,13 @@ impl fmt::Debug for RawJsonPayload {
     }
 }
 
-/// 单次 HTTP 上传的后续内容，文件之后的表单字段由协议入口解析
-pub enum HttpUploadFrame {
-    Data(Bytes),
-    Fields(Map<String, Value>),
-}
-
 #[derive(Debug, Clone, Copy)]
 pub enum HttpUploadError {
     Invalid(&'static str),
     TooLarge,
 }
 
-type UploadStream = BoxStream<'static, Result<HttpUploadFrame, HttpUploadError>>;
+type UploadStream = BoxStream<'static, Result<Bytes, HttpUploadError>>;
 
 /// 操作快照可以克隆，未读的客户端正文只能交给一次实际发送
 #[derive(Clone)]

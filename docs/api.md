@@ -243,7 +243,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `POST` | `/v1/messages` | [Anthropic Messages](#messages-请求) JSON；`stream=true` 返回 SSE，否则返回完整 JSON |
 | `POST` | `/v1/messages/count_tokens` | 返回 Messages 请求的输入 Token 数；见[原生计数与本地估算](#messages-输入计数) |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
-| `POST` | `/v1/audio/transcriptions` | 上传单个音频文件进行[语音听写](#语音听写)，返回 JSON 或纯文本 |
+| `POST` | `/v1/audio/transcriptions` | 上传录音进行[语音听写](#语音听写)，原样返回上游成功响应正文 |
 | `POST` | `/v1/openai/backend-api/files` | 创建[视频](#视频直传与读取)或 [Sound 状态文件](#sound-声音生成)并获取上传地址 |
 | `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 直传完成后向创建账号确认文件 |
 | `POST` | `/v1/openai/backend-api/ps/mcp` | 发现并调用[视频工具](#视频直传与读取)和 [Sound](#sound-声音生成) |
@@ -1455,22 +1455,13 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 `POST /v1/audio/transcriptions` 使用数据面 Client Key 鉴权。网关从[允许听写的分组](#分组功能权限)中选择 ChatGPT OAuth 账号，按账号代理配置向 `POST /backend-api/transcribe` 发送一次听写请求。
 上游 API Key 账号不参与选号。网关不排除 Free 和未知套餐，实际资格与额度由上游决定。听写独立于 Live 通话和 Sound 声音生成，保留请求记录，不按 Token、次数或音频时长计费
 
-请求使用 `multipart/form-data`，每个字段最多提交一次
+请求须带一个包含 `boundary` 的 `multipart/form-data` Content-Type，正文不能为空，否则返回 `400`。网关原样转发整个表单，包括音频、文件名、字段顺序和重复字段。`file`、`language`、`model`、`prompt` 和扩展字段的校验及支持情况由上游决定。`model` 不参与网关的模型映射、模型限制或计费。请避免在文件名和表单字段中包含不必要的私密信息
 
-| 字段 | 行为 |
-| --- | --- |
-| `file` | 必填，单个非空音频文件。网关重建表单和文件名，保留音频字节，不转码或分片 |
-| `language` | 可选，非空时发给上游，例如 `zh` |
-| `model` | 可选，兼容 `whisper-1`、`gpt-4o-mini-transcribe` 等客户端参数。听写不选择模型，该值不参与模型映射、模型限制或计费 |
-| `prompt` | 可选，仅为兼容客户端而接收。上游听写表单不发送提示词 |
-| `response_format` | 默认 `json`，返回 `{"text":"转写内容"}`。设为 `text` 时返回 UTF-8 纯文本 |
-| `stream` | 可省略或填 `false`，仅支持非流式响应 |
+网关收齐上游成功响应后，保留原始正文和 `Content-Type`。JSON 除 `text` 外还可能包含录音资源引用 `asset_pointer`、`asset_ttl`、`asset_format` 和会话元数据。`response_format=text` 和 `stream=true` 均随表单转发，上游仍可能返回普通 JSON。网关不提取纯文本或生成 SSE 事件
 
-网关在鉴权和听写权限检查后按需读取音频，通常边接收边向上游发送同一个文件，`language` 和 `response_format` 也可以放在文件之后。命中需要完整正文的 `request`、`attempt` 或 `outbound` 中间件时，网关在内存中缓冲对应内容。听写转发不创建临时文件。若启用[入口请求转储](../deploy/README.md#日志与保留窗口)，转储可能包含音频
+网关在鉴权和听写权限检查后按需读取表单，通常边接收边上传。命中需要完整正文的 `request`、`attempt` 或 `outbound` 中间件时，网关在内存中缓冲整个表单。听写转发不创建临时文件。若启用[入口请求转储](../deploy/README.md#日志与保留窗口)，转储可能包含录音和其他表单字段
 
-整个表单受[请求解压上限](#请求解压上限)约束，默认 64 MiB。除音频外的表单头、边界、文本字段等合计最多 64 KiB。超限返回 `413 request_too_large`。分块上传按实际字节计数。若在文件传输途中或读取后续字段时发现错误，上游可能已收到部分内容，网关中止上传且不自动重放
-
-缺少文件、空文件、重复字段、其他字段和不支持的返回格式均返回 `400`。上游成功响应缺少字符串 `text` 时返回 `502 invalid_upstream_response`。资源指针和会话元数据不随听写结果返回
+整个表单受[请求解压上限](#请求解压上限)约束，默认 64 MiB。超限返回 `413 request_too_large`。分块上传按实际字节计数。若上传途中超限或读取失败，上游可能已收到部分内容，网关中止上传且不自动重放
 
 听写沿用[客户端画像](#provider-客户端身份)和[请求头与身份](#请求头与身份)规则。Desktop 按普通录音上传发送 `originator`，省略会话听写的 WebView、设备和桌面版本头。浏览器身份与[账号辅助请求](#codex-账号辅助请求)共用同一套规则。CLI 使用账号接口的 User-Agent，不附加模型请求的 `originator` 或 `version`。自定义画像保留完整 User-Agent。透传画像保留客户端的 User-Agent、`originator` 和 `version`。所有画像均过滤下游的 `sec-ch-ua*` 浏览器环境头
 

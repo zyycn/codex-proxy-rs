@@ -33,7 +33,7 @@ pub(super) const LIVE_KEY: &str = "sk_live_test";
 pub(super) struct LiveCapture {
     captured: Arc<Mutex<Option<StartProviderExecution>>>,
     gateway: Option<Arc<dyn gateway_core::live::LiveGateway>>,
-    response_headers: Option<Vec<ProviderResponseHeader>>,
+    pub(super) response_headers: Option<Vec<ProviderResponseHeader>>,
     json_response: Option<Bytes>,
     pub(super) inspect_upload: Option<fn(HttpUpload) -> BoxFuture<'static, ()>>,
     pub(super) middleware: Option<Arc<crate::data_plane::middleware::RequestMiddleware>>,

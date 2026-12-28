@@ -581,13 +581,12 @@ impl CodexProvider {
         let invalid = || ProviderError::invalid_request("Invalid transcription request.");
         if request.method() != ProviderHttpMethod::Post
             || request.query().is_some()
-            || !request.headers().is_empty()
             || request.payload().protocol() != OPENAI_PROTOCOL
             || request.payload().body().is_empty()
         {
             return Err(invalid());
         }
-        let upload = Transcription::from_payload(request.payload());
+        let upload = Transcription::from_request(request).ok_or_else(invalid)?;
         let response_origin = self
             .client
             .endpoint_origin(crate::transport::TRANSCRIBE_PATH)
@@ -1356,7 +1355,7 @@ async fn create_json_attempt(
                     // 音频和听写内容不进入上游正文诊断
                     request_context.trace = None;
                     return request.client.post_transcription(
-                        upload, &request.body, &request.passthrough_headers, request_context,
+                        upload, request.body.clone(), &request.passthrough_headers, request_context,
                     ).await;
                 }
                 JsonTarget::Media(media) => {
@@ -1457,7 +1456,7 @@ fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
         };
         let mut metrics = response.transport_metrics;
         let transport = match &response.body {
-            EndpointBody::Json(_) => CodexBackendTransport::HttpJson,
+            EndpointBody::Json(_) | EndpointBody::Raw(_) => CodexBackendTransport::HttpJson,
             EndpointBody::Sse(_) => CodexBackendTransport::HttpSse,
         };
         let observation = |metrics: &CodexTransportMetrics| codex_response_observation(
@@ -1532,6 +1531,12 @@ fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
                     }
                 }
                 let wire = ProtocolWireEvent::raw_json(OPENAI_PROTOCOL, body).map_err(|_| {
+                    provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
+                })?;
+                yield ProviderEvent::wire(wire);
+            }
+            EndpointBody::Raw(body) => {
+                let wire = ProtocolWireEvent::raw_http_body(OPENAI_PROTOCOL, body).map_err(|_| {
                     provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
                 })?;
                 yield ProviderEvent::wire(wire);

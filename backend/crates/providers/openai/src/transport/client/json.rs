@@ -39,6 +39,12 @@ pub(crate) enum JsonEndpoint<'a> {
     AppsMcp(&'a str, AppsMcp<'a>),
 }
 
+pub(super) enum EndpointMode {
+    Native { stream: bool },
+    MediaFile,
+    Transcription,
+}
+
 impl CodexBackendClient {
     /// 向固定 Provider 端点发送 JSON，仅启用隐私规则时解码请求正文
     pub(crate) async fn post_raw_json(
@@ -125,13 +131,12 @@ impl CodexBackendClient {
         };
 
         let outbound = self.prepare_http_request(url, headers, body).await?;
-        self.send_json_endpoint(
-            outbound,
-            stream,
-            context,
-            matches!(endpoint, JsonEndpoint::Native(_)),
-        )
-        .await
+        let mode = if matches!(endpoint, JsonEndpoint::Native(_)) {
+            EndpointMode::Native { stream }
+        } else {
+            EndpointMode::MediaFile
+        };
+        self.send_endpoint(outbound, mode, context).await
     }
 
     pub(crate) fn endpoint_origin(&self, path: &str) -> Result<url::Url, url::ParseError> {
@@ -157,13 +162,13 @@ impl CodexBackendClient {
         Ok(())
     }
 
-    pub(super) async fn send_json_endpoint(
+    pub(super) async fn send_endpoint(
         &self,
         outbound: reqwest::Request,
-        stream: bool,
+        mode: EndpointMode,
         context: CodexRequestContext<'_>,
-        decode: bool,
     ) -> CodexClientResult<EndpointResponse> {
+        let stream = matches!(mode, EndpointMode::Native { stream: true });
         let transport = if stream { "http_sse" } else { "http_json" };
         let trace = context
             .trace
@@ -186,10 +191,10 @@ impl CodexBackendClient {
                 .unwrap_or_default(),
         );
         let headers_started_at = Instant::now();
-        let response = if decode {
-            super::encoding::execute(&self.client, outbound).await
-        } else {
+        let response = if matches!(mode, EndpointMode::MediaFile) {
             self.client.execute(outbound).await
+        } else {
+            super::encoding::execute(&self.client, outbound).await
         }
         .map_err(CodexClientError::HttpJson)?;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
@@ -225,20 +230,35 @@ impl CodexBackendClient {
             .with_response_origin(Some(response.url().clone()));
         let set_cookie_headers = response_meta::set_cookie_headers(response.headers());
         let rate_limit_headers = response_meta::rate_limit_headers(response.headers());
-        let response_metadata = response_meta::response_metadata(response.headers());
-
-        let body = if stream
-            && response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(gateway_protocol::http::is_event_stream)
-        {
+        let passthrough = matches!(mode, EndpointMode::Transcription);
+        let response_metadata = if passthrough {
+            response_meta::raw_response_metadata(response.headers())
+        } else {
+            response_meta::response_metadata(response.headers())
+        };
+        let media = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
+        let raw = passthrough
+            && media.is_some_and(|value| {
+                !value
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            });
+        let body = if stream && media.is_some_and(gateway_protocol::http::is_event_stream) {
             EndpointBody::Sse(super::stream::http_sse_stream(response, trace, None))
         } else {
             let bytes = response.bytes().await.map_err(CodexClientError::HttpJson)?;
             trace.capture("upstream.response.body", &bytes);
-            EndpointBody::Json(bytes)
+            if raw {
+                EndpointBody::Raw(bytes)
+            } else {
+                EndpointBody::Json(bytes)
+            }
         };
         Ok(EndpointResponse {
             body,
