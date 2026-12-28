@@ -1,6 +1,6 @@
 ---
 name: cpr-release
-description: Codex Proxy RS 的版本规划、发布说明、Telegram 版本公告、正式或预发行发布、失败恢复与产物验收；部署重启和普通 Git tag 清理不属于发版
+description: Codex Proxy RS 的版本规划、发布说明、Telegram 版本公告的频道推送与群内发布、正式或预发行发布、失败恢复与产物验收；部署重启和普通 Git tag 清理不属于发版
 ---
 
 # 发版
@@ -22,7 +22,8 @@ description: Codex Proxy RS 的版本规划、发布说明、Telegram 版本公�
 - 同版本失败先区分[续跑原任务与修复源码后重发](references/operations.md#恢复与验收)：前者沿用原提交；后者仅在版本尚未公开时清理失败的版本提交，再生成唯一的版本提交。已发布的 tag 和产物保持不变
 - 准备说明时不改版本。发行提交更新构建版本，不改通道表，提交范围见[发布说明](references/preparation.md#发布说明)。发布后回读 `main:release/version.yaml` 的 `published`，核对公开通道
 - 预发行不得覆盖 GitHub Latest 或镜像 `latest`，完成后回读核对
-- 编写发布说明时言简意赅，交付前按[发布说明](references/preparation.md#发布说明)逐条删减，保留必要的升级提醒
+- 编写发布说明时按[发布说明](references/preparation.md#发布说明)从完整差异中选出重点，单独核对升级风险，再通读整篇检查取舍和排版
+- GitHub Release 公开后由 AstrBot 自动推送到 Telegram 官方频道。常规发版不另发频道帖或群公告
 - 实际发版交付版本、提交、Release／工作流链接与结果，未完成构建或缺失产物时不称发布成功
 
 ## 按任务读取
@@ -34,7 +35,7 @@ description: Codex Proxy RS 的版本规划、发布说明、Telegram 版本公�
 | 推荐版本号 | [基线与版本](references/preparation.md#基线与版本) |
 | 为待发版本编写发布说明 | [基线与版本](references/preparation.md#基线与版本)、[发布说明](references/preparation.md#发布说明) |
 | 审阅、精简或翻译已有发布说明 | [发布说明](references/preparation.md#发布说明)，核对对应版本的事实，保留原有范围。单纯审阅不改文件，明确要求更新已发布页面时才按[页面更新](references/operations.md#更新已发布页面)执行 |
-| 预览、发送或编辑 Telegram 群里的版本公告 | [Telegram 版本公告](references/telegram.md)。仅处理群公告时不改 GitHub Release，常规发版不自动发群消息 |
+| 预览、核对、编辑或补发 Telegram 频道公告，或单独发群公告 | [Telegram 版本公告](references/telegram.md)，先区分官方频道和目标群 |
 | 检查发行条件 | [发行准备检查](references/preparation.md#发行准备检查) |
 | 实际发布 | 完成[版本与说明准备](references/preparation.md)，依次执行[通道核对](references/operations.md#发行通道核对)、[执行发版](references/operations.md#执行发版)和[恢复与验收](references/operations.md#恢复与验收) |
 | 失败恢复或验收 | [恢复与验收](references/operations.md#恢复与验收)，先确定已完成步骤，不直接重跑入口 |

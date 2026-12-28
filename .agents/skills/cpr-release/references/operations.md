@@ -38,6 +38,8 @@ release/publish --co-author "Codex <noreply@openai.com>" "$release_version"
 只调整已发布页面的标题或正文时，编辑对应 GitHub Release 的 `name` 或 `body` 并回读核对；
 保持已有 tag、源码提交、附件和预发行状态，不重新执行发布入口。
 
+已发的 Telegram 公告不会随页面编辑自动更新。用户同时授权同步频道时，按[核对投递](telegram.md#核对投递)原位编辑已有帖子
+
 ## 恢复与验收
 
 先核对本地与远端的分支头、版本提交、tag，以及对应的工作流、GitHub Release 和版本镜像。超时或任务失败不等于版本未公开；即使 Release 还是草稿，版本镜像也可能已经推送
@@ -67,5 +69,6 @@ release/publish --co-author "Codex <noreply@openai.com>" "$release_version"
 - 回读 `main:release/version.yaml` 的 `published`。正式版参与同一大版本四个普通通道的比较；RC 参与 RC、Beta、Alpha，Beta 参与 Beta、Alpha，Alpha 只参与自身。实验版只推进 `exp["X.Y.Z"]`。有通道推进时应有 `chore(release): update release channels to <version>` 提交；重复执行或较旧版本未推进任何通道时无提交
 - 正式版提升或恢复后，回读 GitHub Latest 的 tag 与镜像 `latest` 的摘要，核对两者均指向预期正式版
 - 保留 v3.42.0 在线升级使用的 `update-index` 页面和 v3.42.1 的 `version.yaml` 附件
+- 验收 [Telegram 频道推送](telegram.md#核对投递)时单独核对投递结果，附已确认的消息链接。尚未确认投递时如实说明，不因此重跑发行流程
 - 返回版本、tag 对应提交、Release/工作流链接及实际结果。失败、仍在构建或缺失产物时明确说明，不能称为发布成功；
   Release 和镜像已生成也不表示用户的运行实例已经升级。
