@@ -109,11 +109,12 @@ curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/in
 
 ## コミュニティ
 
-[Telegram グループ][telegram-group]には、リンクまたは下の QR コードから参加できます。
+[Telegram グループ][telegram-group]で交流できます。リリース情報は[公式チャンネル][telegram-channel]でお届けします。
 
-[<img src="docs/community/telegram-qr.png" alt="Telegram グループの QR コード" width="138">][telegram-group]
+[<img src="docs/community/telegram-qr.png" alt="Telegram グループの QR コード" width="138">][telegram-group] &nbsp; [<img src="docs/community/telegram-channel-qr.png" alt="CPR 公式 Telegram チャンネルの QR コード" width="138">][telegram-channel]
 
 [telegram-group]: https://t.me/+9tk761zbNAMyNWY9
+[telegram-channel]: https://t.me/codex_proxy_rs
 
 バグの報告や機能の提案は [GitHub Issues](https://github.com/zyycn/codex-proxy-rs/issues) で受け付けています。記載する内容については [Issue の投稿ガイド](CONTRIBUTING.md#提交-issue)をご覧ください。
 

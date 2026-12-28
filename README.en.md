@@ -109,11 +109,12 @@ The detailed guides below are in Chinese.
 
 ## Community
 
-Join the [Telegram group][telegram-group] or scan the QR code below.
+Join the [Telegram group][telegram-group] for discussions or subscribe to the [official channel][telegram-channel] for release notes.
 
-[<img src="docs/community/telegram-qr.png" alt="Telegram group QR code" width="138">][telegram-group]
+[<img src="docs/community/telegram-qr.png" alt="Telegram group QR code" width="138">][telegram-group] &nbsp; [<img src="docs/community/telegram-channel-qr.png" alt="CPR official Telegram channel QR code" width="138">][telegram-channel]
 
 [telegram-group]: https://t.me/+9tk761zbNAMyNWY9
+[telegram-channel]: https://t.me/codex_proxy_rs
 
 Report bugs and request features through [GitHub Issues](https://github.com/zyycn/codex-proxy-rs/issues). See the [issue guidelines](CONTRIBUTING.md#提交-issue) for what to include.
 

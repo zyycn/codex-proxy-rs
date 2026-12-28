@@ -102,11 +102,12 @@ curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/in
 
 ## 社区
 
-点击或扫码加入 Telegram 群 [小酒馆][telegram-group]
+点击或扫码加入 Telegram 群 [小酒馆][telegram-group]，订阅 [官方频道][telegram-channel] 获取版本更新
 
-[<img src="docs/community/telegram-qr.png" alt="扫码加入小酒馆 Telegram 群" width="138">][telegram-group]
+[<img src="docs/community/telegram-qr.png" alt="扫码加入小酒馆 Telegram 群" width="138">][telegram-group] &nbsp; [<img src="docs/community/telegram-channel-qr.png" alt="扫码订阅 CPR 官方频道" width="138">][telegram-channel]
 
 [telegram-group]: https://t.me/+9tk761zbNAMyNWY9
+[telegram-channel]: https://t.me/codex_proxy_rs
 
 问题反馈与功能建议请使用 [GitHub Issues](https://github.com/zyycn/codex-proxy-rs/issues)，填写要求见 [贡献说明](CONTRIBUTING.md#提交-issue)
 
