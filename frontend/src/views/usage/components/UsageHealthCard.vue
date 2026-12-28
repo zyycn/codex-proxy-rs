@@ -155,25 +155,25 @@ function formatTooltip(params: unknown) {
         <div v-if="hasData && health" class="grid grid-cols-2 gap-2 rounded-xl bg-z-fill-quaternary/45 p-2 sm:grid-cols-4">
           <div class="grid gap-1 px-2">
             <span class="text-[10px] font-bold text-z-text-quaternary">{{ t('usage.health.serviceSuccessRate') }}</span>
-            <strong class="font-mono text-z-base font-heavy tabular-nums text-z-green-text">
+            <strong class="font-mono font-heavy tabular-nums text-z-green-text">
               {{ serviceSuccessRateText(health.successRate) }}
             </strong>
           </div>
           <div class="grid gap-1 px-2">
             <span class="text-[10px] font-bold text-z-text-quaternary">{{ t('usage.health.completionRate') }}</span>
-            <strong class="font-mono text-z-base font-heavy tabular-nums text-z-text">
+            <strong class="font-mono font-heavy tabular-nums text-z-text">
               {{ formatPercent(health.completionRate) }}
             </strong>
           </div>
           <div class="grid gap-1 px-2">
             <span class="text-[10px] font-bold text-z-text-quaternary">{{ t('usage.status.cancelled') }}</span>
-            <strong class="font-mono text-z-base font-heavy tabular-nums text-z-blue-text">
+            <strong class="font-mono font-heavy tabular-nums text-z-blue-text">
               {{ formatCompactNumber(health.cancelledRequests) }}
             </strong>
           </div>
           <div class="grid gap-1 px-2">
             <span class="text-[10px] font-bold text-z-text-quaternary">{{ t('usage.health.notCompleted') }}</span>
-            <strong class="font-mono text-z-base font-heavy tabular-nums text-z-orange-text">
+            <strong class="font-mono font-heavy tabular-nums text-z-orange-text">
               {{ formatCompactNumber(health.incompleteRequests) }}
             </strong>
           </div>

@@ -250,7 +250,7 @@ function formatThroughput(value: number | null) {
         >
           <div v-for="metric in summaryMetrics" :key="metric.label" class="grid min-w-0 gap-1 px-2">
             <span class="truncate text-[10px] font-bold text-z-text-quaternary">{{ metric.label }}</span>
-            <strong class="truncate font-mono text-z-base font-heavy tabular-nums text-z-text">
+            <strong class="truncate font-mono font-heavy tabular-nums text-z-text">
               {{ metric.value }}
             </strong>
           </div>

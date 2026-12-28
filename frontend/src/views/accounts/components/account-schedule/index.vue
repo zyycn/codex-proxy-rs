@@ -372,7 +372,7 @@ function confirmAction() {
   <ShiftConflictDialog v-if="overwrite" :conflicts="overwrite.conflicts" :incoming="overwrite.items" :names="overwrite.items.length > 1 ? targetNames() : undefined" @close="overwrite = undefined" @confirm="confirmShifts(overwrite)" />
   <ZConfirmDialog v-if="pending" v-model="confirmOpen" :title="confirmation.title" :confirm-text="confirmation.button" :cancel-text="t('accounts.schedule.cancel')" destructive @confirm="confirmAction">
     <div v-if="confirmation.time" class="grid gap-1">
-      <strong class="text-z-base font-semibold text-z-text tabular-nums">{{ confirmation.time }}</strong>
+      <strong class="font-semibold text-z-text tabular-nums">{{ confirmation.time }}</strong>
       <span class="text-z-sm font-normal wrap-anywhere text-z-text-secondary">{{ confirmation.detail }}</span>
     </div>
     <template v-else>
