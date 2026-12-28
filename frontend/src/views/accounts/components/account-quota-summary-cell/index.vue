@@ -129,6 +129,7 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
                     v-for="{ window, label, presentation } in windowItems"
                     :key="window.key"
                     v-bind="presentation.progress"
+                    class="contain-paint"
                     :stroke-width="4"
                     :aria-label="label"
                     :aria-valuenow="window.stale ? undefined : window.usedPercent ?? undefined"
