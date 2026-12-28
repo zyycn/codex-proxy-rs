@@ -312,6 +312,36 @@ fn desktop_headers_should_take_precedence_over_embedded_cli_marker() {
 }
 
 #[test]
+fn desktop_should_use_app_suffix_when_version_repeats_core() {
+    const CORE: &str = "0.179.0-alpha.5.1";
+    const APP: &str = "26.1215.41732";
+    for (core, header, suffix, expected) in [
+        (CORE, CORE, APP, Some(APP)),
+        (CORE, CORE, "dev", None),
+        (CORE, "0.180.0", APP, Some("0.180.0")),
+        (CORE, "26.1.0", APP, Some("26.1.0")),
+        (CORE, "dev", APP, None),
+        ("dev", "dev", APP, None),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert("version", HeaderValue::from_static(header));
+        headers.insert(
+            "user-agent",
+            HeaderValue::from_str(&format!(
+                "Codex Desktop/{core} (Mac OS 27.3.0; arm64) unknown (Codex Desktop; {suffix})"
+            ))
+            .unwrap(),
+        );
+        let client = identify_codex_client(&headers).expect("recognized desktop");
+        assert_eq!(client.kind(), CodexClientKind::Desktop);
+        assert_eq!(
+            client.version().map(ToString::to_string).as_deref(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn desktop_hosted_tui_should_use_core_unless_a_desktop_version_is_supplied() {
     for (core, version_header, kind, version) in [
         ("0.170.0", None, CodexClientKind::Cli, Some("0.170.0")),

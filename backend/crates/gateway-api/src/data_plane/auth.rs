@@ -304,13 +304,19 @@ pub fn identify_codex_client(headers: &HeaderMap) -> Option<IdentifiedCodexClien
                 });
             }
         }
-        let version = match version_header.and_then(|value| value.to_str().ok()) {
-            Some(value) => CodexClientVersion::parse(value).ok(),
-            None => user_agent_version.and_then(|value| CodexClientVersion::parse(value).ok()),
+        // 内置 Provider 的 version 可能重复 UA 前缀中的 Core 版本
+        let header_version = version_header.and_then(|value| value.to_str().ok());
+        let version = if let (Some(value), Some(app)) = (header_version, user_agent_version)
+            && user_agent.and_then(desktop_core_version) == Some(value)
+            && CodexClientVersion::parse(value).is_ok()
+        {
+            Some(app)
+        } else {
+            header_version.or(user_agent_version)
         };
         return Some(IdentifiedCodexClient {
             kind: CodexClientKind::Desktop,
-            version,
+            version: version.and_then(|value| CodexClientVersion::parse(value).ok()),
         });
     }
 

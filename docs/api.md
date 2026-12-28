@@ -67,7 +67,8 @@ TUI 连接共享 App Server 时，User-Agent 可以是 `Codex Desktop/<Core 版�
 这种请求按 CLI 门槛检查前缀中的 Core 版本，`version` 头可以省略或与 Core 版本相同。
 若该头提供不同的值，或 UA 另含 Desktop 应用版本后缀，则按 Desktop 规则校验
 
-Desktop 应用版本优先取 `version` 头，未提供时取 User-Agent 中的 `(Codex Desktop; <版本>)`。
+Desktop 应用版本优先取 `version` 头，未提供时取 User-Agent 后缀 `(Codex Desktop; <应用版本>)`。
+若该头与 User-Agent 前缀 `Codex Desktop/<Core 版本>` 中的有效 Core 版本完全相同，且 UA 包含应用版本后缀，网关按后缀校验。
 ChatGPT 远程控制使用 `(codex_chatgpt_<平台>_remote; <版本>)` 形式的 User-Agent 后缀，已知平台包括
 `android` 和 `ios`。网关按该命名格式识别非空的平台名，后缀须完整，平台名和版本均不能含空白、括号或分号。
 这类 Desktop 请求属于已识别的客户端，未提供应用版本时跳过版本检查。Core 版本和
