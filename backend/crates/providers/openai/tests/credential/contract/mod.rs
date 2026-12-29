@@ -1842,6 +1842,82 @@ fn rate_limited_failure_records_runtime_cooldown_without_changing_persisted_fact
 }
 
 #[tokio::test]
+async fn plan_change_restores_selection_after_an_incomplete_quota_refresh() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_primary", "at-primary");
+    let account = store.account("acct_primary").unwrap();
+    let server = MockServer::start().await;
+    let refresh = async |plan: &str, window: serde_json::Value| {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api/codex/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "plan_type": plan, "rate_limit": {"allowed": true, "primary_window": window}
+            })))
+            .mount(&server)
+            .await;
+        super::quota::quota_service_with_base_url(&store, reqwest::Client::new(), server.uri())
+            .refresh_account(account.id())
+            .await
+            .unwrap();
+    };
+    let reset = chrono::Utc::now().timestamp() + 3600;
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let request = SelectCodexCredential {
+        protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+        upstream_model: "gpt-5.4",
+        request_url: &Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+        attempt: &attempt(BTreeSet::new()),
+        session_affinity_key: None,
+    };
+    refresh(
+        "plus",
+        json!({"limit_window_seconds":18000,"reset_at":reset,"used_percent":99}),
+    )
+    .await;
+    let selected = selector.select(&request).await.unwrap();
+    selector
+        .record_failure(
+            selected.account(),
+            &oauth_auth("at-primary"),
+            None,
+            CodexAccountFailure::UsageLimitExhausted {
+                reset_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(reset as u64)),
+                window_minutes: Some(300),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    drop(selected);
+
+    refresh("prolite", json!({"limit_window_seconds":604800})).await;
+    assert_eq!(
+        store.account("acct_primary").unwrap().plan_type(),
+        Some("prolite")
+    );
+    assert!(matches!(
+        selector.select(&request).await,
+        Err(CredentialSelectionError::QuotaExhausted { .. })
+    ));
+
+    refresh(
+        "prolite",
+        json!({"limit_window_seconds":604800,"used_percent":0}),
+    )
+    .await;
+    assert_eq!(
+        selector.select(&request).await.unwrap().account_id(),
+        account.id()
+    );
+}
+
+#[tokio::test]
 async fn usage_limit_exhaustion_marks_quota_exhausted_without_usage_probe() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_primary", "at-primary");

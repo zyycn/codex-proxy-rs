@@ -4,12 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use gateway_core::account::{QuotaAccessState, QuotaEvidence, QuotaState};
+use gateway_core::account::{ProviderAccount, QuotaAccessState, QuotaEvidence, QuotaState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::super::types::known_plan_name;
 use super::{
     CodexAccountQuotaSnapshot, CodexCredentialQuotaError, CodexQuotaWindow, CodexQuotaWindowKind,
+    document::plan_changed,
 };
 
 pub(super) const RECOVERY_FIELD: &str = "_quota_recovery";
@@ -19,6 +21,9 @@ const RESET_RECOVERY_MAX_USED_PERCENT: f64 = 10.0;
 pub(super) struct QuotaRecovery {
     // 绑定本次耗尽事实，避免真实推理成功后再次耗尽时复用上次的恢复进度
     exhausted_at_micros: i64,
+    // 套餐可能先于用量更新，后续复查仍需与本次耗尽时的套餐比较
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exhausted_plan: Option<String>,
     pending: BTreeMap<String, Option<DateTime<Utc>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unmatched: Option<UnmatchedQuotaReset>,
@@ -36,25 +41,19 @@ struct UnmatchedQuotaReset {
 
 impl UnmatchedQuotaReset {
     fn recovered(&self, refreshed: &CodexAccountQuotaSnapshot) -> bool {
-        let windows = refreshed.windows().iter().filter(|w| w.is_account_wide());
         SystemTime::from(self.reset_at) <= refreshed.observed_at()
-            && refreshed.quota().access() == QuotaAccessState::Allowed
-            && windows.clone().next().is_some()
-            && windows
-                .clone()
-                .all(|w| w.used_percent().is_some() && !w.limit_reached())
+            && refreshed.confirms_available_quota()
             && self
                 .window_keys
                 .iter()
-                .all(|key| windows.clone().any(|w| w.key() == key))
+                .all(|key| refreshed.general_windows().any(|w| w.key() == key))
     }
 }
 
 impl QuotaRecovery {
     fn new(state: QuotaState, baseline: &CodexAccountQuotaSnapshot) -> Self {
-        let windows = || baseline.windows().iter().filter(|w| w.is_account_wide());
         let mut pending = BTreeMap::new();
-        for window in windows() {
+        for window in baseline.general_windows() {
             if window.limit_reached() {
                 pending.insert(window.key().to_owned(), window.reset_at());
             }
@@ -82,7 +81,7 @@ impl QuotaRecovery {
                 );
             }
         } else if pending.is_empty() || state.evidence() == Some(QuotaEvidence::UsageLimitReached) {
-            for window in windows() {
+            for window in baseline.general_windows() {
                 // 错误与 usage 的秒级 reset 可能相差一秒；只用它识别窗口，
                 // 后续推进比较始终使用该窗口自己的 reset
                 let matches_error_reset = window.reset_at().zip(state.reset_at()).is_some_and(
@@ -101,27 +100,81 @@ impl QuotaRecovery {
             .filter(|_| pending.is_empty() || conflicting_reset)
             .map(|reset_at| UnmatchedQuotaReset {
                 reset_at,
-                window_keys: windows().map(|w| w.key().to_owned()).collect(),
+                window_keys: baseline
+                    .general_windows()
+                    .map(|w| w.key().to_owned())
+                    .collect(),
             });
         // 缺少可信的错误边界时保留原有的逐窗口复核
         if pending.is_empty() && unmatched.is_none() {
-            pending.extend(windows().map(|w| (w.key().to_owned(), w.reset_at())));
+            pending.extend(
+                baseline
+                    .general_windows()
+                    .map(|w| (w.key().to_owned(), w.reset_at())),
+            );
         }
         Self {
             exhausted_at_micros: exhaustion_time(state),
+            exhausted_plan: None,
             pending,
             unmatched,
             candidates: BTreeMap::new(),
         }
     }
 
+    fn resume(
+        account: &ProviderAccount,
+        previous: Option<&CodexAccountQuotaSnapshot>,
+        refreshed: &CodexAccountQuotaSnapshot,
+    ) -> Self {
+        let state = account.quota();
+        let mut recovery = previous
+            .and_then(|snapshot| snapshot.recovery_for(state))
+            .cloned()
+            .unwrap_or_else(|| Self::new(state, previous.unwrap_or(refreshed)));
+        if recovery.pending.is_empty() && recovery.unmatched.is_none() {
+            recovery = Self {
+                exhausted_plan: recovery.exhausted_plan,
+                ..Self::new(state, refreshed)
+            };
+        }
+        if recovery.exhausted_plan.is_none() {
+            recovery.exhausted_plan = previous
+                .and_then(CodexAccountQuotaSnapshot::plan_type)
+                .or(account.plan_type())
+                .and_then(known_plan_name)
+                .map(str::to_owned);
+        }
+        recovery
+    }
+
+    // 已确认窗口全部到期后，明确放行可以覆盖滞后的百分比
+    fn pending_resets_confirmed(
+        &self,
+        refreshed: &CodexAccountQuotaSnapshot,
+        has_window_hint: bool,
+    ) -> bool {
+        !self.pending.is_empty()
+            && refreshed.quota().access() == QuotaAccessState::Allowed
+            && self.pending.iter().all(|(key, reset)| {
+                let reported = !has_window_hint
+                    || refreshed
+                        .general_windows()
+                        .any(|w| w.key() == key && w.used_percent().is_some());
+                reported
+                    && reset.is_some_and(|reset| {
+                        reset.timestamp_micros() > self.exhausted_at_micros
+                            && SystemTime::from(reset) <= refreshed.observed_at()
+                    })
+            })
+    }
+
     fn observe(&mut self, refreshed: &CodexAccountQuotaSnapshot, has_window_hint: bool) -> bool {
-        let windows = || refreshed.windows().iter().filter(|w| w.is_account_wide());
         let access = refreshed.quota().access();
         // 拒绝仍有效时，即便被点名的窗口已滚动，也要等待账号放行
         if has_window_hint && access != QuotaAccessState::Allowed {
             self.candidates.clear();
-            for window in windows().filter(|w| w.limit_reached()) {
+            for window in refreshed.general_windows().filter(|w| w.limit_reached()) {
                 self.pending
                     .entry(window.key().to_owned())
                     .or_insert(window.reset_at());
@@ -130,25 +183,13 @@ impl QuotaRecovery {
         }
         let had_baseline = self.unmatched.is_some() || !self.pending.is_empty();
         self.unmatched.take_if(|reset| reset.recovered(refreshed));
-        // 已确认窗口全部到期后，明确放行可以覆盖滞后的百分比
-        if !self.pending.is_empty()
-            && access == QuotaAccessState::Allowed
-            && self.pending.iter().all(|(key, reset)| {
-                let reported = !has_window_hint
-                    || windows().any(|w| w.key() == key && w.used_percent().is_some());
-                reported
-                    && reset.is_some_and(|reset| {
-                        reset.timestamp_micros() > self.exhausted_at_micros
-                            && SystemTime::from(reset) <= refreshed.observed_at()
-                    })
-            })
-        {
+        if self.pending_resets_confirmed(refreshed, has_window_hint) {
             self.pending.clear();
             self.candidates.clear();
             return self.unmatched.is_none();
         }
         let mut candidates = BTreeMap::new();
-        for window in windows() {
+        for window in refreshed.general_windows() {
             let key = window.key();
             if let Some(previous_reset) = self.pending.get(key).copied() {
                 let Some(previous_reset) = previous_reset else {
@@ -194,6 +235,18 @@ fn exhaustion_time(state: QuotaState) -> i64 {
 }
 
 impl CodexAccountQuotaSnapshot {
+    fn general_windows(&self) -> impl Iterator<Item = &CodexQuotaWindow> + Clone {
+        self.windows().iter().filter(|w| w.is_account_wide())
+    }
+
+    fn confirms_available_quota(&self) -> bool {
+        self.quota().access() == QuotaAccessState::Allowed
+            && self.general_windows().next().is_some()
+            && self
+                .general_windows()
+                .all(|w| w.used_percent().is_some() && !w.limit_reached())
+    }
+
     fn recovery_for(&self, state: QuotaState) -> Option<&QuotaRecovery> {
         self.recovery
             .as_ref()
@@ -204,9 +257,8 @@ impl CodexAccountQuotaSnapshot {
     pub(crate) fn weekly_recovery_pending(&self, state: QuotaState) -> bool {
         state.is_exhausted()
             && self.recovery_for(state).is_some_and(|recovery| {
-                self.windows().iter().any(|window| {
-                    window.is_account_wide()
-                        && window.kind() == CodexQuotaWindowKind::Weekly
+                self.general_windows().any(|window| {
+                    window.kind() == CodexQuotaWindowKind::Weekly
                         && recovery.pending.contains_key(window.key())
                 })
             })
@@ -234,10 +286,7 @@ impl QuotaResetHint {
     }
 
     fn latest_reset(snapshot: &CodexAccountQuotaSnapshot, state: QuotaState) -> Option<SystemTime> {
-        let exhausted = snapshot
-            .windows()
-            .iter()
-            .filter(|w| w.is_account_wide() && w.limit_reached());
+        let exhausted = snapshot.general_windows().filter(|w| w.limit_reached());
         // 仅有 allowed=false 时，后台可能用未触顶窗口安排复查，不能据此承诺恢复时间
         if state.evidence() != Some(QuotaEvidence::UsageLimitReached)
             && exhausted.clone().next().is_none()
@@ -276,15 +325,16 @@ impl QuotaResetHint {
 /// 统一手动刷新和 worker 的恢复规则
 /// 已记录的耗尽窗口全部到期后，允许新的明确放行观察解除，兼容用量百分比滞后
 pub(super) fn reconcile_refresh(
-    current: QuotaState,
-    auto_use_credits: bool,
+    account: &ProviderAccount,
     refreshed: &mut CodexAccountQuotaSnapshot,
     previous: Option<&CodexAccountQuotaSnapshot>,
     document: &mut Map<String, Value>,
 ) -> Result<QuotaState, CodexCredentialQuotaError> {
     document.remove(RECOVERY_FIELD);
+    refreshed.recovery = None;
+    let current = account.quota();
     // 点数已不再可用时，旧点数依据不能随下一次开关切换复活
-    let state = if current.evidence() == Some(QuotaEvidence::CreditsAvailable) {
+    let mut state = if current.evidence() == Some(QuotaEvidence::CreditsAvailable) {
         QuotaState::exhausted(
             QuotaEvidence::AccountLimitReached,
             current.observed_at().unwrap_or(refreshed.observed_at()),
@@ -299,17 +349,38 @@ pub(super) fn reconcile_refresh(
     if !state.is_exhausted() {
         return Ok(state);
     }
-    let mut recovery = previous
-        .and_then(|previous| previous.recovery_for(state))
-        .cloned()
-        .unwrap_or_else(|| QuotaRecovery::new(state, previous.unwrap_or(refreshed)));
-    if recovery.pending.is_empty() && recovery.unmatched.is_none() {
-        recovery = QuotaRecovery::new(state, refreshed);
-    }
-    if current.is_exhausted() && recovery.observe(refreshed, state.limit_window_minutes().is_some())
+    let mut recovery = if current.is_exhausted() {
+        QuotaRecovery::resume(account, previous, refreshed)
+    } else {
+        QuotaRecovery::new(state, refreshed)
+    };
+    let has_window_hint = state.limit_window_minutes().is_some();
+    if let Some(old) = recovery.exhausted_plan.as_deref()
+        && let Some(new) = refreshed.plan_type().and_then(known_plan_name)
+        && plan_changed(old, new)
     {
-        refreshed.recovery = None;
+        // 换套餐只改变提前恢复的条件，仍可按已确认的窗口到期恢复
+        if refreshed.confirms_available_quota()
+            || (recovery.unmatched.is_none()
+                && recovery.pending_resets_confirmed(refreshed, has_window_hint))
+        {
+            return Ok(refreshed.quota());
+        }
+        recovery.candidates.clear();
+        // 新套餐也已耗尽时，后续复核这次拒绝，不能再凭换套餐解除新限制
+        if refreshed.quota().is_exhausted() {
+            state = refreshed.quota();
+            recovery = QuotaRecovery::new(state, refreshed);
+        }
+    } else if current.is_exhausted() && recovery.observe(refreshed, has_window_hint) {
         return Ok(QuotaState::allowed(refreshed.observed_at()));
+    }
+    if recovery.exhausted_plan.is_none() {
+        recovery.exhausted_plan = refreshed
+            .plan_type()
+            .or(account.plan_type())
+            .and_then(known_plan_name)
+            .map(str::to_owned);
     }
     let reset_at = recovery
         .unmatched
@@ -327,10 +398,9 @@ pub(super) fn reconcile_refresh(
             reset_at,
         )
         .with_limit_window_minutes(state.limit_window_minutes()),
-        auto_use_credits,
+        account.auto_use_quota_credits(),
     );
     if !state.is_exhausted() {
-        refreshed.recovery = None;
         return Ok(state);
     }
     document.insert(

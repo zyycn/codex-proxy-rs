@@ -605,13 +605,7 @@ impl CodexCredentialQuotaService {
             let state = if matches!(authority, QuotaRefreshAuthority::PreserveAccess) {
                 snapshot.access_with_credits(account.quota(), account.auto_use_quota_credits())
             } else {
-                reconcile_refresh(
-                    account.quota(),
-                    account.auto_use_quota_credits(),
-                    &mut snapshot,
-                    previous.as_ref().filter(|_| account.quota().is_exhausted()),
-                    &mut object,
-                )?
+                reconcile_refresh(account, &mut snapshot, previous.as_ref(), &mut object)?
             };
             let snapshot = snapshot.with_quota_state(state);
             if self

@@ -266,6 +266,143 @@ async fn worker_detects_early_resets_without_unlocking_other_exhausted_windows()
 }
 
 #[tokio::test]
+async fn early_plan_change_recovery_requires_confirmed_access_and_nonfull_general_windows() {
+    let now = Utc::now().timestamp();
+    let weekly = json!({"limit_window_seconds":604800,"used_percent":0,"reset_at":now+604800});
+    let available = json!({"allowed":true,"primary_window":weekly});
+    for (old_plan, plan, rate, recovered) in [
+        ("plus", "prolite", available.clone(), true),
+        ("plus", " PLUS ", available.clone(), false),
+        ("plus", "unknown", available.clone(), false),
+        ("plus", "future_plan", available.clone(), false),
+        ("future_plan", "prolite", available.clone(), false),
+        ("edu", "education", available.clone(), false),
+        (
+            "self_serve_business_prolite",
+            "team",
+            available.clone(),
+            false,
+        ),
+        (
+            "team",
+            "self_serve_business_prolite",
+            available.clone(),
+            false,
+        ),
+        (
+            "plus",
+            "prolite",
+            json!({"allowed":false,"primary_window":weekly}),
+            false,
+        ),
+        ("plus", "prolite", json!({"primary_window":weekly}), false),
+        // 即便同一窗口的 reset 推进且用量回落，换套餐后提前恢复仍须明确放行
+        (
+            "plus",
+            "prolite",
+            json!({"primary_window":{"limit_window_seconds":18000,"used_percent":1,"reset_at":now+7200}}),
+            false,
+        ),
+        ("plus", "prolite", json!({"allowed":true}), false),
+        (
+            "plus",
+            "prolite",
+            json!({"allowed":true,"limit_reached":true,"primary_window":weekly}),
+            false,
+        ),
+        (
+            "plus",
+            "prolite",
+            json!({"allowed":true,"primary_window":weekly,
+            "secondary_window":{"limit_window_seconds":2592000}}),
+            false,
+        ),
+        (
+            "plus",
+            "prolite",
+            json!({"allowed":true,"primary_window":weekly,
+            "secondary_window":{"limit_window_seconds":2592000,"used_percent":100}}),
+            false,
+        ),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let id = "acct_plan_change";
+        create_account(&store, id).await;
+        let account = store.account(id).unwrap();
+        let server = MockServer::start().await;
+        let service = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
+        let mut old = usage((100, now + 3600), (42, now + 604800));
+        old["plan_type"] = json!(old_plan);
+        old["rate_limit"]["allowed"] = json!(false);
+        mount_usage(&server, old).await;
+        assert!(
+            service
+                .refresh_account(account.id())
+                .await
+                .unwrap()
+                .quota()
+                .is_exhausted()
+        );
+
+        mount_usage(&server, json!({
+            "plan_type":plan, "rate_limit":rate,
+            "additional_rate_limits":[{"limit_name":"other","rate_limit":{"primary_window":weekly}}]
+        })).await;
+        let summary = service.synchronize().await.unwrap();
+        assert_eq!(
+            summary.updated,
+            u64::from(recovered),
+            "{old_plan} -> {plan} {rate}"
+        );
+        assert_eq!(
+            summary.exhausted,
+            u64::from(!recovered),
+            "{old_plan} -> {plan} {rate}"
+        );
+        assert_eq!(
+            store.account(id).unwrap().quota().is_exhausted(),
+            !recovered,
+            "{old_plan} -> {plan} {rate}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn plan_change_tracks_exhaustion_on_the_new_plan() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_new_plan_denied";
+    create_account(&store, id).await;
+    let account = store.account(id).unwrap();
+    let server = MockServer::start().await;
+    let service = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
+    let now = Utc::now().timestamp();
+    for (plan, seconds, used, exhausted) in [
+        ("plus", 18_000, 100, true),
+        ("prolite", 604_800, 100, true),
+        ("prolite", 18_000, 0, true),
+        ("prolite", 604_800, 0, false),
+    ] {
+        let reset_at = now + if used == 100 { seconds } else { 2 * seconds };
+        mount_usage(
+            &server,
+            json!({
+                "plan_type": plan,
+                "rate_limit": {"allowed": used < 100, "primary_window": {
+                    "limit_window_seconds": seconds, "used_percent": used, "reset_at": reset_at
+                }}
+            }),
+        )
+        .await;
+        let snapshot = service.refresh_account(account.id()).await.unwrap();
+        assert_eq!(
+            snapshot.quota().is_exhausted(),
+            exhausted,
+            "{plan} {seconds} {used}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn partial_recovery_survives_restart_missing_windows_and_changed_roles() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_partial").await;

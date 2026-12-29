@@ -230,10 +230,21 @@ pub(super) fn observed_account_plan(
     if plan.is_empty() || plan == "unknown" {
         return None;
     }
-    // 套餐族沿用官方 codex_protocol::account::PlanType 的分类
     let current = current.unwrap_or_default().trim().to_ascii_lowercase();
-    let generalized = matches!(
-        (plan.as_str(), current.as_str()),
+    (!generalizes_plan(&plan, &current)).then_some(plan)
+}
+
+// 同一套餐的泛化和细分名称交替出现时，不能据此解除额度限制
+pub(super) fn plan_changed(previous: &str, observed: &str) -> bool {
+    previous != observed
+        && !generalizes_plan(previous, observed)
+        && !generalizes_plan(observed, previous)
+}
+
+// 套餐族沿用官方 codex_protocol::account::PlanType 的分类
+fn generalizes_plan(plan: &str, current: &str) -> bool {
+    matches!(
+        (plan, current),
         (
             "team",
             "self_serve_business_prolite" | "self_serve_business_usage_based"
@@ -241,6 +252,5 @@ pub(super) fn observed_account_plan(
             "business",
             "ent26" | "enterprise_cbp_automation" | "enterprise_cbp_usage_based"
         ) | ("edu" | "education", "edu_plus" | "edu_pro")
-    );
-    (!generalized).then_some(plan)
+    )
 }
