@@ -1,4 +1,4 @@
-//! OpenAI Skydive 语音通话信令、活跃通话占用与反馈释放
+//! OpenAI Skydive 语音通话预检、Statsig 身份对齐、信令、活跃通话占用与反馈释放
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,7 @@ use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use url::Url;
 use uuid::Uuid;
 
@@ -40,10 +41,16 @@ use crate::credential::{
     CodexSelectionModel, CodexSessionAffinity, MediaAccess, PreLeaseAccountCheck,
     SelectCodexProviderEndpointCredential, derive_skydive_session_affinity,
 };
-use crate::transport::{SKYDIVE_FEEDBACK_COMPLETE_PATH, SKYDIVE_REALTIME_SD_PATH};
+use crate::transport::{
+    SKYDIVE_FEEDBACK_COMPLETE_PATH, SKYDIVE_REALTIME_SD_PATH, SKYDIVE_STATSIG_INITIALIZE_URL,
+    SKYDIVE_TBO_PRIMARY_PATH, SKYDIVE_WHAM_USAGE_PATH,
+};
 
 const SKYDIVE_REALTIME_SD_ENDPOINT: &str = "skydive-realtime-sd";
 const SKYDIVE_FEEDBACK_COMPLETE_ENDPOINT: &str = "skydive-feedback-complete";
+const SKYDIVE_TBO_PRIMARY_ENDPOINT: &str = "skydive-tbo-primary";
+const SKYDIVE_WHAM_USAGE_ENDPOINT: &str = "skydive-wham-usage";
+const SKYDIVE_AB_INITIALIZE_ENDPOINT: &str = "skydive-ab-initialize";
 const SKYDIVE_CALL_DOMAIN: &str = "skydive-call";
 const SKYDIVE_CALL_OWNER_DOMAIN: &str = "skydive-call-owner";
 const SKYDIVE_CALL_INGRESS_DOMAIN: &str = "skydive-call-ingress";
@@ -59,6 +66,9 @@ const MAX_CAS_ATTEMPTS: usize = 6;
 enum SkydiveEndpoint {
     RealtimeSd,
     FeedbackComplete,
+    TboPrimary,
+    WhamUsage,
+    AbInitialize,
 }
 
 impl SkydiveEndpoint {
@@ -66,6 +76,9 @@ impl SkydiveEndpoint {
         match endpoint {
             SKYDIVE_REALTIME_SD_ENDPOINT => Some(Self::RealtimeSd),
             SKYDIVE_FEEDBACK_COMPLETE_ENDPOINT => Some(Self::FeedbackComplete),
+            SKYDIVE_TBO_PRIMARY_ENDPOINT => Some(Self::TboPrimary),
+            SKYDIVE_WHAM_USAGE_ENDPOINT => Some(Self::WhamUsage),
+            SKYDIVE_AB_INITIALIZE_ENDPOINT => Some(Self::AbInitialize),
             _ => None,
         }
     }
@@ -74,19 +87,30 @@ impl SkydiveEndpoint {
         match self {
             Self::RealtimeSd => SKYDIVE_REALTIME_SD_ENDPOINT,
             Self::FeedbackComplete => SKYDIVE_FEEDBACK_COMPLETE_ENDPOINT,
+            Self::TboPrimary => SKYDIVE_TBO_PRIMARY_ENDPOINT,
+            Self::WhamUsage => SKYDIVE_WHAM_USAGE_ENDPOINT,
+            Self::AbInitialize => SKYDIVE_AB_INITIALIZE_ENDPOINT,
         }
     }
 
     const fn expected_method(self) -> ProviderHttpMethod {
         match self {
-            Self::RealtimeSd | Self::FeedbackComplete => ProviderHttpMethod::Post,
+            Self::TboPrimary | Self::WhamUsage => ProviderHttpMethod::Get,
+            Self::RealtimeSd | Self::FeedbackComplete | Self::AbInitialize => {
+                ProviderHttpMethod::Post
+            }
         }
     }
 
     const fn http_method(self) -> Method {
         match self {
-            Self::RealtimeSd | Self::FeedbackComplete => Method::POST,
+            Self::TboPrimary | Self::WhamUsage => Method::GET,
+            Self::RealtimeSd | Self::FeedbackComplete | Self::AbInitialize => Method::POST,
         }
+    }
+
+    const fn uses_statsig_origin(self) -> bool {
+        matches!(self, Self::AbInitialize)
     }
 }
 
@@ -582,6 +606,49 @@ fn spawn_pending_renewal(
         }
     }));
     Some(stop)
+}
+
+/// 将 Statsig 初始化请求中的用户与账号标识收敛到所选 OAuth 账号，其余设备与元数据原样保留
+fn scope_statsig_initialize_body(
+    body: &[u8],
+    account: &ProviderAccount,
+) -> Result<Bytes, ProviderError> {
+    let invalid =
+        || ProviderError::invalid_request("Statsig initialize request body must be a JSON object.");
+    let mut payload = serde_json::from_slice::<Map<String, Value>>(body).map_err(|_| invalid())?;
+    if !payload.get("user").is_some_and(Value::is_object) {
+        payload.insert("user".to_owned(), Value::Object(Map::new()));
+    }
+    let Some(Value::Object(user)) = payload.get_mut("user") else {
+        return Err(invalid());
+    };
+    for private_key in ["email", "ip", "privateAttributes", "private_attributes"] {
+        user.remove(private_key);
+    }
+    if let Some(user_id) = account.upstream_user_id().filter(|value| !value.is_empty()) {
+        user.insert("userID".to_owned(), Value::String(user_id.to_owned()));
+    } else {
+        user.remove("userID");
+    }
+    if let Some(account_id) = account
+        .upstream_account_id()
+        .filter(|value| !value.is_empty())
+    {
+        if !user.get("customIDs").is_some_and(Value::is_object) {
+            user.insert("customIDs".to_owned(), Value::Object(Map::new()));
+        }
+        if let Some(Value::Object(custom_ids)) = user.get_mut("customIDs") {
+            custom_ids.insert(
+                "account_id".to_owned(),
+                Value::String(account_id.to_owned()),
+            );
+        }
+    } else if let Some(Value::Object(custom_ids)) = user.get_mut("customIDs") {
+        custom_ids.remove("account_id");
+    }
+    serde_json::to_vec(&payload)
+        .map(Bytes::from)
+        .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))
 }
 
 enum ClaimOutcome {
@@ -2232,7 +2299,12 @@ impl SkydiveFeedbackRelease {
             target.update_closure(account, CloseAction::Sending).await?;
         }
         let source = provider
-            .effective_call_source(&target.client_key, &target.session, Some(target.cutoff))
+            .effective_call_source(
+                &target.client_key,
+                &target.session,
+                SkydiveEndpoint::FeedbackComplete,
+                Some(target.cutoff),
+            )
             .await?;
         if source.as_ref().is_some_and(|owner| !owner.matches(account)) {
             return Err(unavailable_before_send());
@@ -2328,6 +2400,7 @@ struct SelectedSkydiveLease {
     lease: CodexCredentialLease,
     reservation: Option<SkydiveCallReservation>,
     observed_call: Option<Binding<SkydiveCallState>>,
+    bind_session_affinity: bool,
 }
 
 impl CodexProvider {
@@ -2342,6 +2415,17 @@ impl CodexProvider {
                 .client
                 .endpoint_origin(SKYDIVE_FEEDBACK_COMPLETE_PATH)
                 .map_err(|_| invalid()),
+            SkydiveEndpoint::TboPrimary => self
+                .client
+                .endpoint_origin(SKYDIVE_TBO_PRIMARY_PATH)
+                .map_err(|_| invalid()),
+            SkydiveEndpoint::WhamUsage => self
+                .client
+                .endpoint_origin(SKYDIVE_WHAM_USAGE_PATH)
+                .map_err(|_| invalid()),
+            SkydiveEndpoint::AbInitialize => {
+                Url::parse(SKYDIVE_STATSIG_INITIALIZE_URL).map_err(|_| invalid())
+            }
         }
     }
 
@@ -2416,6 +2500,7 @@ impl CodexProvider {
         &self,
         client_key: &ClientApiKeyId,
         session: &str,
+        endpoint: SkydiveEndpoint,
         feedback_cutoff: Option<u64>,
     ) -> Result<Option<PinnedCallSource>, ProviderError> {
         let Some(owner) = self
@@ -2430,17 +2515,34 @@ impl CodexProvider {
         else {
             return Ok(None);
         };
-        if feedback_cutoff.is_none()
-            && !is_active_call_on_account(
-                &self.resources,
-                &owner.account,
-                owner.identity(),
-                client_key,
-                &owner.record.data.call_id,
-            )
-            .await
-            .map_err(|_| store_error(UpstreamSendState::NotSent))?
-        {
+        // 挂断仍可撤销，配套请求按通话是否存在选号，只有 SDP 需要确认仍可重协商
+        let present = match endpoint {
+            SkydiveEndpoint::FeedbackComplete => Ok(true),
+            SkydiveEndpoint::RealtimeSd => {
+                is_active_call_on_account(
+                    &self.resources,
+                    &owner.account,
+                    owner.identity(),
+                    client_key,
+                    &owner.record.data.call_id,
+                )
+                .await
+            }
+            SkydiveEndpoint::TboPrimary
+            | SkydiveEndpoint::WhamUsage
+            | SkydiveEndpoint::AbInitialize => {
+                is_call_present_on_account(
+                    &self.resources,
+                    owner.account.as_str(),
+                    owner.identity(),
+                    client_key,
+                    &owner.record.data.call_id,
+                )
+                .await
+            }
+        }
+        .map_err(|_| store_error(UpstreamSendState::NotSent))?;
+        if !present {
             return Ok(None);
         }
         Ok(Some(PinnedCallSource::from(owner)))
@@ -2451,13 +2553,14 @@ impl CodexProvider {
         &self,
         client_key: &ClientApiKeyId,
         session: &str,
+        endpoint: SkydiveEndpoint,
         feedback_cutoff: Option<u64>,
     ) -> Result<Option<PinnedCallSource>, ProviderError> {
         let pending = self
             .pending_feedback_index(client_key, session, feedback_cutoff)
             .await?;
         let owner = self
-            .session_call_owner(client_key, session, feedback_cutoff)
+            .session_call_owner(client_key, session, endpoint, feedback_cutoff)
             .await?;
         let (source, _) = self
             .resolve_feedback_source(client_key, pending, Some(session), owner)
@@ -2469,13 +2572,14 @@ impl CodexProvider {
         &self,
         client_key: &ClientApiKeyId,
         initial_session_hash: &str,
+        endpoint: SkydiveEndpoint,
         feedback_cutoff: Option<u64>,
     ) -> Result<(Option<PinnedCallSource>, bool), ProviderError> {
         let pending = self
             .pending_feedback_index(client_key, initial_session_hash, feedback_cutoff)
             .await?;
         let direct_owner = self
-            .session_call_owner(client_key, initial_session_hash, feedback_cutoff)
+            .session_call_owner(client_key, initial_session_hash, endpoint, feedback_cutoff)
             .await?;
         let mut aliases = self
             .call_aliases(client_key, initial_session_hash, feedback_cutoff)
@@ -2501,6 +2605,7 @@ impl CodexProvider {
                 self.effective_call_source(
                     client_key,
                     &entry.owner.effective_session,
+                    endpoint,
                     feedback_cutoff,
                 )
                 .await?
@@ -2530,6 +2635,7 @@ impl CodexProvider {
         );
         let diagnostic = context.is_diagnostic_required_account();
         let occupied_by_other = Mutex::new(BTreeMap::new());
+        let mut bind_session_affinity = true;
         let mut defer_to_attempt = false;
         let observed_calls: Mutex<BTreeMap<ProviderAccountId, Option<Binding<SkydiveCallState>>>> =
             Mutex::new(BTreeMap::new());
@@ -2604,13 +2710,14 @@ impl CodexProvider {
                 })
             };
             let pre_lease_hook: Option<PreLeaseAccountCheck<'_>> =
-                (!diagnostic).then_some(&pre_lease);
+                (!diagnostic && bind_session_affinity).then_some(&pre_lease);
             let selected = self
                 .selector
                 .select_for_provider_endpoint(&SelectCodexProviderEndpointCredential {
                     request_url: response_origin,
                     attempt: context,
-                    session_affinity: session_affinity.filter(|_| !defer_to_attempt),
+                    session_affinity: session_affinity
+                        .filter(|_| bind_session_affinity && !defer_to_attempt),
                     model: CodexSelectionModel::Media(None, pinned_account, MediaAccess::PaidOAuth),
                     pre_lease_check: pre_lease_hook,
                     wait_for_capacity: !try_ingress_owner
@@ -2635,7 +2742,7 @@ impl CodexProvider {
                             UpstreamSendState::NotSent,
                         ));
                     }
-                    if endpoint == SkydiveEndpoint::RealtimeSd
+                    if endpoint != SkydiveEndpoint::FeedbackComplete
                         && pinned_source.is_some()
                         && exhausted_after_skydive_exclusion(&error).is_some()
                     {
@@ -2659,7 +2766,10 @@ impl CodexProvider {
                         defer_to_attempt = true;
                         continue;
                     }
-                    if has_occupied
+                    if matches!(
+                        endpoint,
+                        SkydiveEndpoint::RealtimeSd | SkydiveEndpoint::FeedbackComplete
+                    ) && has_occupied
                         && let Some(selector_retry) = exhausted_after_skydive_exclusion(&error)
                     {
                         let retry_after =
@@ -2673,6 +2783,23 @@ impl CodexProvider {
                             UpstreamSendState::NotSent,
                         )
                         .with_retry_after(retry_after));
+                    }
+                    // 预检与只读查询优先绑定空闲账号；全池空闲候选耗尽但有健康账号在通话中时允许临时借号一次
+                    if matches!(
+                        endpoint,
+                        SkydiveEndpoint::TboPrimary
+                            | SkydiveEndpoint::WhamUsage
+                            | SkydiveEndpoint::AbInitialize
+                    ) && bind_session_affinity
+                        && has_occupied
+                        && exhausted_after_skydive_exclusion(&error).is_some()
+                    {
+                        occupied_by_other
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clear();
+                        bind_session_affinity = false;
+                        continue;
                     }
                     return Err(map_selection_error(error));
                 }
@@ -2726,7 +2853,10 @@ impl CodexProvider {
                         }
                     }
                 }
-                SkydiveEndpoint::FeedbackComplete => break (lease, None),
+                SkydiveEndpoint::FeedbackComplete
+                | SkydiveEndpoint::TboPrimary
+                | SkydiveEndpoint::WhamUsage
+                | SkydiveEndpoint::AbInitialize => break (lease, None),
             }
         };
         let observed_call = observed_calls
@@ -2738,6 +2868,7 @@ impl CodexProvider {
             lease,
             reservation,
             observed_call,
+            bind_session_affinity,
         })
     }
 
@@ -2754,8 +2885,17 @@ impl CodexProvider {
         };
         if request.method() != endpoint.expected_method()
             || request.payload().protocol() != OPENAI_PROTOCOL
+            || (request.method() == ProviderHttpMethod::Get && !request.payload().body().is_empty())
         {
             return Err(ProviderError::invalid_request("Invalid Skydive request."));
+        }
+        if endpoint == SkydiveEndpoint::AbInitialize
+            && gateway_protocol::request::validate_top_level_json_object(request.payload().body())
+                .is_err()
+        {
+            return Err(ProviderError::invalid_request(
+                "Statsig initialize request body must be a JSON object.",
+            ));
         }
         context.require_group_feature(GroupFeature::Live)?;
         let response_origin = self.skydive_target_url(endpoint)?;
@@ -2787,22 +2927,18 @@ impl CodexProvider {
         } else {
             0
         };
-        let (pinned_source, ingress_owner_deferred) = if !diagnostic
-            && matches!(
-                endpoint,
-                SkydiveEndpoint::RealtimeSd | SkydiveEndpoint::FeedbackComplete
-            )
-            && !initial_session_hash.is_empty()
-        {
-            self.resolve_ingress_call_source(
-                context.client_api_key_ref(),
-                &initial_session_hash,
-                (endpoint == SkydiveEndpoint::FeedbackComplete).then_some(dial_generation),
-            )
-            .await?
-        } else {
-            (None, false)
-        };
+        let (pinned_source, ingress_owner_deferred) =
+            if !diagnostic && !initial_session_hash.is_empty() {
+                self.resolve_ingress_call_source(
+                    context.client_api_key_ref(),
+                    &initial_session_hash,
+                    endpoint,
+                    (endpoint == SkydiveEndpoint::FeedbackComplete).then_some(dial_generation),
+                )
+                .await?
+            } else {
+                (None, false)
+            };
 
         let provider_kind = ProviderKind::new(PROVIDER_NAME)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
@@ -2981,6 +3117,7 @@ impl CodexProvider {
             mut lease,
             mut reservation,
             mut observed_call,
+            bind_session_affinity,
         } = selected;
         let prepared = async {
             let Operation::ProviderHttp(request) = operation else {
@@ -2992,6 +3129,8 @@ impl CodexProvider {
             if request.endpoint() != endpoint.as_str()
                 || request.method() != endpoint.expected_method()
                 || request.payload().protocol() != OPENAI_PROTOCOL
+                || (request.method() == ProviderHttpMethod::Get
+                    && !request.payload().body().is_empty())
             {
                 return Err(provider_error(
                     ProviderErrorKind::InvalidRequest,
@@ -3066,9 +3205,11 @@ impl CodexProvider {
                             .await
                             .map_err(|_| store_error(UpstreamSendState::NotSent))?;
                     }
-                    if observed_call.as_ref().is_some_and(|binding| {
-                        binding.blocks(endpoint, lease.account(), client, &session_hash, true)
-                    }) && !(feedback && pinned_source.is_some())
+                    if bind_session_affinity
+                        && observed_call.as_ref().is_some_and(|binding| {
+                            binding.blocks(endpoint, lease.account(), client, &session_hash, true)
+                        })
+                        && !(feedback && pinned_source.is_some())
                     {
                         blocked = true;
                     }
@@ -3090,7 +3231,7 @@ impl CodexProvider {
                             Vec::new()
                         };
                         pinned_source = self
-                            .effective_call_source(client, &session_hash, feedback_cutoff)
+                            .effective_call_source(client, &session_hash, endpoint, feedback_cutoff)
                             .await?;
                         // 共享入站以正式归属优先，只有唯一且目标尚未确定的首拨可借用反馈的生效会话
                         if pinned_source.is_none() {
@@ -3163,7 +3304,8 @@ impl CodexProvider {
                     false
                 };
                 if effective_session.is_none() {
-                    if !same_call
+                    if bind_session_affinity
+                        && !same_call
                         && !blocked
                         && pinned_source.is_none()
                         && resolve_after_attempt
@@ -3306,9 +3448,17 @@ impl CodexProvider {
                             );
                         }
                     }
+                    SkydiveEndpoint::TboPrimary
+                    | SkydiveEndpoint::WhamUsage
+                    | SkydiveEndpoint::AbInitialize => {}
                 }
             }
 
+            let body = if endpoint == SkydiveEndpoint::AbInitialize {
+                scope_statsig_initialize_body(request.payload().body(), lease.account())?
+            } else {
+                request.payload().body().clone()
+            };
             let upstream_transport = UpstreamTransport::new(HTTP_JSON_TRANSPORT).map_err(|_| {
                 provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent)
             })?;
@@ -3321,6 +3471,7 @@ impl CodexProvider {
                 context,
                 lease,
                 request,
+                body,
                 session_affinity,
                 feedback_release.take(),
                 provider_kind,
@@ -3334,6 +3485,7 @@ impl CodexProvider {
             context,
             lease,
             request,
+            body,
             session_affinity,
             feedback_release,
             provider_kind,
@@ -3356,15 +3508,15 @@ impl CodexProvider {
         let account_selection_wait_ms =
             u64::try_from(selection_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let lease = Arc::new(lease);
-        let allows_account_state_mutation = lease.allows_account_state_mutation();
+        let allows_account_state_mutation =
+            lease.allows_account_state_mutation() && !endpoint.uses_statsig_origin();
         let outbound_middleware =
             context.outbound_middleware(provider_kind.clone(), None, lease.account_id().clone());
-        let metadata = ProviderCallMetadata::for_provider_endpoint(
+        let mut metadata = ProviderCallMetadata::for_provider_endpoint(
             provider_kind,
             lease.account_id().clone(),
             upstream_transport,
         )
-        .with_credential_revision(lease.account().revision())
         .with_account_snapshot(Some(
             gateway_core::account::AccountHistorySnapshot::from_account(lease.account()),
         ))
@@ -3372,6 +3524,9 @@ impl CodexProvider {
             account_selection_wait_ms,
             lease.capacity_snapshot(),
         ));
+        if allows_account_state_mutation {
+            metadata = metadata.with_credential_revision(lease.account().revision());
+        }
 
         let installation_id = client.profile_state().effective_installation_id(
             context.client_api_key_ref(),
@@ -3411,7 +3566,7 @@ impl CodexProvider {
             endpoint_query: request.query().map(str::to_owned),
             content_type,
             protocol_headers,
-            body: request.payload().body().clone(),
+            body,
             context,
             provider: Arc::clone(&self),
             lease: Arc::clone(&lease),
@@ -3447,7 +3602,9 @@ struct ColdSkydive {
 fn cold_skydive_stream(mut request: ColdSkydive) -> EventStream {
     Box::pin(async_stream::try_stream! {
         let provider = &request.provider;
-        let allows_account_state_mutation = request.lease.allows_account_state_mutation();
+        let uses_statsig_origin = request.endpoint.uses_statsig_origin();
+        let allows_account_state_mutation =
+            request.lease.allows_account_state_mutation() && !uses_statsig_origin;
         let failure_context = OpenAiFailureContext {
             lease: &request.lease,
             client: &request.client,
@@ -3460,7 +3617,11 @@ fn cold_skydive_stream(mut request: ColdSkydive) -> EventStream {
             upstream_model: None,
         };
         let active_account = request.lease.account().clone();
-        let cookie_header = build_cookie_header(request.lease.cookies())?;
+        let cookie_header = if uses_statsig_origin {
+            None
+        } else {
+            build_cookie_header(request.lease.cookies())?
+        };
         let authorization = request
             .lease
             .authentication()
@@ -3511,16 +3672,32 @@ fn cold_skydive_stream(mut request: ColdSkydive) -> EventStream {
             _ = cancellation.cancelled() => Err(handshake_failure(CodexHandshakeAttemptError::Cancelled)),
             _ = deadline.wait() => Err(handshake_failure(CodexHandshakeAttemptError::Timeout)),
             response = async {
-                let outbound = request.client.prepare_skydive_chatgpt_request(
-                    request.endpoint.http_method(),
-                    url,
-                    request.endpoint_query.as_deref(),
-                    request.content_type.as_deref(),
-                    &request.protocol_headers,
-                    request.body.clone(),
-                    request.endpoint == SkydiveEndpoint::FeedbackComplete,
-                    request_context,
-                ).await.map_err(client_failure)?;
+                let outbound = if uses_statsig_origin {
+                    request
+                        .client
+                        .prepare_skydive_statsig_request(
+                            url,
+                            request.endpoint_query.as_deref(),
+                            &request.protocol_headers,
+                            request.body.clone(),
+                            request_context,
+                        )
+                        .await
+                } else {
+                    request
+                        .client
+                        .prepare_skydive_chatgpt_request(
+                            request.endpoint.http_method(),
+                            url,
+                            request.endpoint_query.as_deref(),
+                            request.content_type.as_deref(),
+                            &request.protocol_headers,
+                            request.body.clone(),
+                            request.endpoint == SkydiveEndpoint::FeedbackComplete,
+                            request_context,
+                        )
+                        .await
+                }.map_err(client_failure)?;
                 if let Some(reservation) = &request.reservation {
                     reservation.binding.verify_before_send().await.map_err(MappedProviderFailure::plain)?;
                 }
@@ -3553,6 +3730,9 @@ fn cold_skydive_stream(mut request: ColdSkydive) -> EventStream {
                     .reservation
                     .as_ref()
                     .is_some_and(SkydiveCallReservation::is_renegotiation);
+                if uses_statsig_origin {
+                    failure.capture_response_cookies = false;
+                }
                 if let Some(reservation) = request.reservation.as_mut() {
                     reservation.rollback().await;
                 }

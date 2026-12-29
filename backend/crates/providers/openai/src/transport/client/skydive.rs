@@ -168,6 +168,38 @@ impl CodexBackendClient {
             .await
     }
 
+    /// Statsig 域仅使用 `X-OpenAI-Authorization` 传递账号令牌，不跨主机附带 `chatgpt.com` Cookie
+    pub(crate) async fn prepare_skydive_statsig_request(
+        &self,
+        mut url: String,
+        query: Option<&str>,
+        extra_protocol_headers: &[ProviderHttpHeader],
+        mut body: Bytes,
+        context: CodexRequestContext<'_>,
+    ) -> CodexClientResult<reqwest::Request> {
+        if let Some(query) = query {
+            url.push('?');
+            url.push_str(query);
+        }
+        let profile = self.profile.snapshot();
+        let mut headers = HeaderMap::new();
+        self.append_skydive_client_headers(
+            &mut headers,
+            &profile,
+            context,
+            extra_protocol_headers,
+        )?;
+        headers.remove("x-openai-fedramp");
+        headers.insert(
+            HeaderName::from_static("x-openai-authorization"),
+            HeaderValue::from_str(context.authorization)?,
+        );
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        self.finalize_skydive_request(&mut headers, Some(&mut body), &profile, context)?;
+        self.prepare_http_request_with_method(Method::POST, url, headers, body)
+            .await
+    }
+
     pub(crate) async fn execute_skydive_http(
         &self,
         outbound: reqwest::Request,

@@ -7,6 +7,7 @@ mod capacity;
 mod catalog_startup;
 mod chat_tools;
 mod cookies;
+pub(super) use cookies::cookie_provider;
 mod correlation;
 mod error_details;
 mod guardian_model;

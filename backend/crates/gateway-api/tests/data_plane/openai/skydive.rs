@@ -44,6 +44,9 @@ const SKYDIVE_KEY: &str = "sk_skydive_test";
 const REALTIME_SD_PATH: &str = "/v1/openai/realtime/sd";
 const FEEDBACK_COMPLETE_PATH: &str =
     "/v1/openai/backend-api/conversation/voice/skydive/feedback/complete";
+const TBO_PRIMARY_PATH: &str = "/v1/openai/backend-api/tbo/primary";
+const WHAM_USAGE_PATH: &str = "/v1/openai/backend-api/wham/usage";
+const AB_INITIALIZE_PATH: &str = "/v1/openai/ab/initialize";
 
 #[derive(Clone)]
 struct SkydiveCapture {
@@ -559,5 +562,189 @@ async fn skydive_preserves_sdp_headers_204_empty_response_error_request_ids_and_
             .lock()
             .expect("endpoints lock")
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn skydive_companion_routes_enforce_get_and_statsig_auth_and_json_object_contracts() {
+    let capture = Arc::new(SkydiveCapture {
+        client: authenticated_client_with_codex_policy(SKYDIVE_KEY, true, None, None),
+        captured: Arc::default(),
+        saw_extension_request: Arc::default(),
+        response_status: 200,
+        response_body: Bytes::from_static(b"{\"ok\":true}"),
+        response_headers: vec![ProviderResponseHeader::new(
+            "content-type",
+            Bytes::from_static(b"application/json"),
+        )],
+        failure: Arc::default(),
+        middleware: None,
+    });
+    let router = api_router(capture.clone()).await;
+
+    for (path, expected_endpoint) in [
+        (TBO_PRIMARY_PATH, "skydive-tbo-primary"),
+        (WHAM_USAGE_PATH, "skydive-wham-usage"),
+    ] {
+        let head_resp = router
+            .clone()
+            .oneshot(
+                Request::head(path)
+                    .header(AUTHORIZATION, format!("Bearer {SKYDIVE_KEY}"))
+                    .header("user-agent", "Skydive/26.1222_rc1.1002638")
+                    .body(Body::empty())
+                    .expect("head request"),
+            )
+            .await
+            .expect("head response");
+        assert_eq!(head_resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let body_on_get = router
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header(AUTHORIZATION, format!("Bearer {SKYDIVE_KEY}"))
+                    .header("user-agent", "Skydive/26.1222_rc1.1002638")
+                    .body(Body::from("{}"))
+                    .expect("get with body request"),
+            )
+            .await
+            .expect("get with body response");
+        assert_eq!(body_on_get.status(), StatusCode::BAD_REQUEST);
+
+        let statsig_header_on_get = router
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header("x-openai-authorization", format!("Bearer {SKYDIVE_KEY}"))
+                    .header("user-agent", "Skydive/26.1222_rc1.1002638")
+                    .body(Body::empty())
+                    .expect("statsig header on get request"),
+            )
+            .await
+            .expect("statsig header on get response");
+        assert_eq!(statsig_header_on_get.status(), StatusCode::UNAUTHORIZED);
+
+        let ok = router
+            .clone()
+            .oneshot(
+                Request::get(format!("{path}?platform=ios"))
+                    .header(AUTHORIZATION, format!("Bearer {SKYDIVE_KEY}"))
+                    .header("user-agent", "Skydive/26.1222_rc1.1002638")
+                    .body(Body::empty())
+                    .expect("get ok request"),
+            )
+            .await
+            .expect("get ok response");
+        assert_eq!(ok.status(), StatusCode::OK);
+        let (Operation::ProviderHttp(http), _) =
+            capture.take_captured().expect("captured operation")
+        else {
+            panic!("expected ProviderHttp");
+        };
+        assert_eq!(http.endpoint(), expected_endpoint);
+        assert_eq!(http.method(), ProviderHttpMethod::Get);
+        assert_eq!(http.query(), Some("platform=ios"));
+        assert!(http.payload().body().is_empty());
+    }
+
+    // ab/initialize 支持单独携带 X-OpenAI-Authorization，拒绝与 Authorization 不一致的双重凭据及非法/非对象 JSON
+    let bearer = format!("Bearer {SKYDIVE_KEY}");
+    let statsig = "x-openai-authorization";
+    for (first, second, value) in [
+        ("authorization", statsig, "Bearer sk_different_key"),
+        (statsig, "authorization", SKYDIVE_KEY),
+        ("authorization", "authorization", "Bearer sk_different_key"),
+        (statsig, statsig, "Bearer sk_different_key"),
+        (statsig, statsig, "Bearer "),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post(AB_INITIALIZE_PATH)
+                    .header(first, &bearer)
+                    .header(second, value)
+                    .header("user-agent", "Skydive/26.1222_rc1.1002638")
+                    .body(Body::from("{}"))
+                    .expect("conflicting headers request"),
+            )
+            .await
+            .expect("conflicting headers response");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // 同值的重复凭据可以通过认证，正文仍按 JSON 对象规则检查
+    let malformed_json = router
+        .clone()
+        .oneshot(
+            Request::post(AB_INITIALIZE_PATH)
+                .header(AUTHORIZATION, &bearer)
+                .header(statsig, &bearer)
+                .header(statsig, &bearer)
+                .header("user-agent", "Skydive/26.1222_rc1.1002638")
+                .body(Body::from("{\"user\":"))
+                .expect("malformed json request"),
+        )
+        .await
+        .expect("malformed json response");
+    assert_eq!(malformed_json.status(), StatusCode::BAD_REQUEST);
+    let malformed_body: serde_json::Value = serde_json::from_slice(
+        &to_bytes(malformed_json.into_body(), 4096)
+            .await
+            .expect("malformed body"),
+    )
+    .expect("malformed error json");
+    assert_eq!(malformed_body["error"]["code"], "invalid_json");
+
+    let non_object = router
+        .clone()
+        .oneshot(
+            Request::post(AB_INITIALIZE_PATH)
+                .header("x-openai-authorization", format!("Bearer {SKYDIVE_KEY}"))
+                .header("user-agent", "Skydive/26.1222_rc1.1002638")
+                .body(Body::from("[1,2,3]"))
+                .expect("non object request"),
+        )
+        .await
+        .expect("non object response");
+    assert_eq!(non_object.status(), StatusCode::BAD_REQUEST);
+    let non_object_body: serde_json::Value = serde_json::from_slice(
+        &to_bytes(non_object.into_body(), 4096)
+            .await
+            .expect("non object body"),
+    )
+    .expect("non object error json");
+    assert_eq!(non_object_body["error"]["code"], "invalid_request_body");
+
+    let statsig_ok = router
+        .oneshot(
+            Request::post(AB_INITIALIZE_PATH)
+                .header("x-openai-authorization", format!("Bearer {SKYDIVE_KEY}"))
+                .header("user-agent", "Skydive/26.1222_rc1.1002638")
+                .header("statsig-api-key", "client-statsig-sdk-key")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"user":{"appVersion":"26.1222"},"hash":"djb2"}).to_string(),
+                ))
+                .expect("statsig ok request"),
+        )
+        .await
+        .expect("statsig ok response");
+    assert_eq!(statsig_ok.status(), StatusCode::OK);
+    let (Operation::ProviderHttp(http), _) = capture.take_captured().expect("captured statsig")
+    else {
+        panic!("expected ProviderHttp");
+    };
+    assert_eq!(http.endpoint(), "skydive-ab-initialize");
+    assert!(
+        http.headers()
+            .iter()
+            .any(|h| h.name() == "statsig-api-key"
+                && h.value().as_ref() == b"client-statsig-sdk-key")
+    );
+    assert!(
+        http.headers()
+            .iter()
+            .all(|h| h.name() != "x-openai-authorization")
     );
 }

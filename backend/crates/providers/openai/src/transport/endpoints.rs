@@ -19,6 +19,12 @@ pub(crate) const SKYDIVE_REALTIME_SD_PATH: &str = "/realtime/sd";
 /// `/conversation/voice/skydive/feedback/complete`；Skydive 通话结束反馈上报端点
 pub(crate) const SKYDIVE_FEEDBACK_COMPLETE_PATH: &str =
     "/conversation/voice/skydive/feedback/complete";
+/// `/tbo/primary`；Skydive 会话主配置预检端点
+pub(crate) const SKYDIVE_TBO_PRIMARY_PATH: &str = "/tbo/primary";
+/// `/wham/usage`；Skydive 实时配额与套餐状态预检端点
+pub(crate) const SKYDIVE_WHAM_USAGE_PATH: &str = "/wham/usage";
+/// `/v1/initialize`；Statsig 实验开关初始化端点，位于 `ab.chatgpt.com`
+pub(crate) const SKYDIVE_STATSIG_INITIALIZE_URL: &str = "https://ab.chatgpt.com/v1/initialize";
 
 /// 拼接完整 endpoint URL
 pub fn endpoint_url(base_url: &str, endpoint_path: &str) -> String {

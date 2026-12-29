@@ -149,10 +149,34 @@ fn skydive_request(
     headers: &[(&str, &[u8])],
     body: Bytes,
 ) -> ProviderRequest {
+    skydive_request_with_method(endpoint, ProviderHttpMethod::Post, query, headers, body)
+}
+
+fn skydive_get_request(
+    endpoint: &str,
+    query: Option<&str>,
+    headers: &[(&str, &[u8])],
+) -> ProviderRequest {
+    skydive_request_with_method(
+        endpoint,
+        ProviderHttpMethod::Get,
+        query,
+        headers,
+        Bytes::new(),
+    )
+}
+
+fn skydive_request_with_method(
+    endpoint: &str,
+    method: ProviderHttpMethod,
+    query: Option<&str>,
+    headers: &[(&str, &[u8])],
+    body: Bytes,
+) -> ProviderRequest {
     let operation = Operation::ProviderHttp(
         ProviderHttpRequest::new(
             endpoint,
-            ProviderHttpMethod::Post,
+            method,
             query.map(str::to_owned),
             headers
                 .iter()
@@ -3248,7 +3272,7 @@ async fn skydive_queue_rechecks_call_occupancy_when_another_account_stays_busy()
     Mock::given(method("POST"))
         .and(path("/realtime/sd"))
         .respond_with(ResponseTemplate::new(201).set_body_raw("v=0\r\n", "application/sdp"))
-        .expect(20)
+        .expect(22)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -3262,7 +3286,7 @@ async fn skydive_queue_rechecks_call_occupancy_when_another_account_stays_busy()
                 204
             })
         })
-        .expect(18)
+        .expect(20)
         .mount(&server)
         .await;
     let leases = Arc::new(TestLeaseCoordinator::default());
@@ -3363,7 +3387,25 @@ async fn skydive_queue_rechecks_call_occupancy_when_another_account_stays_busy()
             },
         );
     };
-    for (client, queued) in [(KEY_B, false), (KEY_C, true)] {
+    // 仅做过额度预检、尚未建立通话的会话也要避开已被别的会话占用的满载账号
+    Mock::given(method("GET"))
+        .and(path("/backend-api/wham/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(5)
+        .mount(&server)
+        .await;
+    let preflight = "key_skydive_preflight";
+    let bindings = affinity.binding_count();
+    let (bound, _, _, _) = execute_skydive(
+        &provider,
+        skydive_get_request("skydive-wham-usage", None, &[]),
+        queued_skydive_attempt(preflight, scope(&[FIRST, SECOND]), None),
+    )
+    .await
+    .expect("bind first during preflight");
+    assert_eq!(bound, FIRST);
+    assert_eq!(affinity.binding_count(), bindings + 1);
+    for (client, queued) in [(KEY_B, false), (KEY_C, true), (preflight, false)] {
         let attempt = || queued_skydive_attempt(client, scope(&[FIRST, SECOND]), None);
         let mut waiting = Box::pin(execute_skydive(&provider, dial(), attempt()));
         // 另一通话已进入租约准入，队位建立后才登记通话占用
@@ -3511,6 +3553,14 @@ async fn skydive_queue_rechecks_call_occupancy_when_another_account_stays_busy()
             .lock()
             .expect("busy")
             .insert(ProviderAccountId::new(SECOND).expect("B"));
+        let (usage, _, _, _) = execute_skydive(
+            &provider,
+            skydive_get_request("skydive-wham-usage", None, &second_ingress),
+            attempt(0),
+        )
+        .await
+        .expect("query usage via S2 without waiting for B");
+        assert_eq!(usage, owner);
         let (released, _, _, _) = execute_skydive(
             &provider,
             skydive_request(
@@ -3543,6 +3593,43 @@ async fn skydive_queue_rechecks_call_occupancy_when_another_account_stays_busy()
     leases.busy_accounts.lock().expect("busy").clear();
     assert_eq!(same.await.expect("wait for T1").0, a);
     saturate_first();
+    // T2 尚未建连，三种配套请求不能被入口仅有的 T1 别名挡住
+    Mock::given(method("GET"))
+        .and(path("/backend-api/tbo/primary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let statsig = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/initialize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&statsig)
+        .await;
+    for request in [
+        skydive_get_request("skydive-tbo-primary", None, &ingress),
+        skydive_get_request("skydive-wham-usage", None, &ingress),
+        skydive_request(
+            "skydive-ab-initialize",
+            None,
+            &ingress,
+            Bytes::from_static(b"{}"),
+        ),
+    ] {
+        let probe = queued_skydive_attempt(
+            KEY_A,
+            scope(&[FIRST, SECOND]),
+            Some(Arc::new(StatsigLoopback {
+                uri: statsig.uri(),
+                rewrite: Some(sessions[1]),
+            })),
+        );
+        let (account, _, _, _) = execute_skydive(&provider, request, probe)
+            .await
+            .expect("preflight T2 without waiting for T1");
+        assert_eq!(account, SECOND);
+    }
     let (b, _, _, _) = execute_skydive(&provider, offer(), attempt(1))
         .await
         .expect("connect T2 while the only alias points to busy T1");
@@ -7050,4 +7137,1153 @@ async fn skydive_pending_reservation_renews_while_slow_initial_dial_is_alive() {
         assert_eq!(affinity.skydive_active_resource_count(), 0);
     }
     server.abort();
+}
+
+// 在最终出站阶段重定向，路由和请求头仍使用正式的 Statsig 域名
+#[derive(Debug)]
+struct StatsigLoopback {
+    uri: String,
+    rewrite: Option<&'static [u8]>,
+}
+
+impl MiddlewarePlan for StatsigLoopback {
+    fn has_outbound(&self, _: &MiddlewareContext) -> bool {
+        true
+    }
+
+    fn handle_outbound(
+        &self,
+        _: MiddlewareContext,
+        mut request: outbound::Request,
+        next: outbound::Next,
+    ) -> BoxFuture<'static, Result<outbound::Request, MiddlewareError>> {
+        let outbound::Target::Http { uri, .. } = &mut request.target else {
+            panic!("HTTP target")
+        };
+        if uri.host() != Some("127.0.0.1") {
+            assert_eq!(uri.host(), Some("ab.chatgpt.com"));
+            assert_eq!(uri.scheme_str(), Some("https"));
+            assert_eq!(uri.path(), "/v1/initialize");
+            *uri = format!(
+                "{}{}",
+                self.uri,
+                uri.path_and_query().expect("Statsig path")
+            )
+            .parse()
+            .expect("loopback url");
+        }
+        next.run(request)
+    }
+
+    fn handle(
+        &self,
+        context: MiddlewareContext,
+        request: MiddlewareRequest,
+        next: MiddlewareNext,
+    ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
+        if let Some(session_id) = self.rewrite {
+            return AttemptSessionRewriter { session_id }.handle(context, request, next);
+        }
+        next.run(request)
+    }
+}
+
+#[tokio::test]
+async fn skydive_statsig_applies_json_privacy_once_after_account_alignment() {
+    use crate::transport::privacy::rule;
+    use gateway_core::settings::privacy::{PrivacyAction, PrivacyScope};
+    let store = Arc::new(MemoryAccountStore::default());
+    seed_oauth_with_plan(&store, FIRST, Some("pro")).await;
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/initialize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let provider = provider_with_base_url(&store, format!("{}/backend-api", server.uri()));
+    let request = || {
+        skydive_request(
+            "skydive-ab-initialize",
+            None,
+            &[("x-skydive-client", b"ios")],
+            Bytes::from_static(
+                br#"{"user":{"userID":"foreign","custom":{"deviceName":"phone","keep":17}}}"#,
+            ),
+        )
+    };
+    let attempt = |edit| {
+        privacy_attempt(
+            "/v1/openai/ab/initialize",
+            Some(Arc::new(StatsigLoopback {
+                uri: server.uri(),
+                rewrite: None,
+            })),
+            edit,
+        )
+    };
+    let mut remove = rule(
+        PrivacyScope::RequestBody,
+        "$.user.custom.deviceName",
+        PrivacyAction::RemoveField,
+    );
+    // 只匹配账号对齐后的值，验证隐私步骤看到的是最终身份
+    let mut mask = rule(
+        PrivacyScope::RequestBody,
+        "$.user.userID",
+        PrivacyAction::RegexReplace,
+    );
+    mask.steps[0].pattern = Some("^user-chatgpt-".to_owned());
+    mask.steps[0].replacement = "masked-".to_owned();
+    remove.steps.extend(mask.steps);
+    execute_skydive(&provider, request(), attempt(remove))
+        .await
+        .expect("sanitize Statsig");
+    let received = server.received_requests().await.expect("requests");
+    assert_eq!(received.len(), 1);
+    let sent = &received[0];
+    let payload: Value = serde_json::from_slice(&sent.body).expect("JSON");
+    assert_eq!(payload["user"]["custom"], json!({"keep":17}));
+    assert_eq!(payload["user"]["userID"], format!("masked-{FIRST}"));
+    assert_eq!(
+        payload["user"]["customIDs"]["account_id"],
+        format!("chatgpt-{FIRST}")
+    );
+    assert_eq!(sent.headers["x-skydive-client"], "ios-once");
+    assert!(!sent.headers.contains_key("cookie"));
+    let mut invalid = rule(
+        PrivacyScope::RequestBody,
+        "$.user.custom.deviceName",
+        PrivacyAction::SetValue,
+    );
+    invalid.steps[0].value = json!(42);
+    let error = execute_skydive(&provider, request(), attempt(invalid))
+        .await
+        .expect_err("privacy rejection");
+    assert_eq!(
+        error.send_state(),
+        gateway_core::upstream::UpstreamSendState::NotSent
+    );
+    assert!(error.retry_is_prohibited());
+    assert_eq!(server.received_requests().await.expect("requests").len(), 1);
+}
+
+#[tokio::test]
+async fn skydive_companion_endpoints_align_statsig_identity_isolate_cookies_preserve_ua_and_keep_session_affinity()
+ {
+    let store = Arc::new(MemoryAccountStore::default());
+    seed_oauth_with_plan(&store, FIRST, Some("pro")).await;
+    seed_oauth_with_plan(&store, SECOND, Some("plus")).await;
+    let chatgpt = MockServer::start().await;
+    let statsig = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/backend-api/tbo/primary"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "oai-did=chatgpt_cookie; Path=/; Max-Age=3600")
+                .set_body_json(json!({"primary": "tbo_value", "unknown_flag": true})),
+        )
+        .mount(&chatgpt)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/wham/usage"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"plan_type": "pro", "rate_limit": {"allowed": true}})),
+        )
+        .mount(&chatgpt)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/realtime/sd"))
+        .respond_with(ResponseTemplate::new(201).set_body_raw("v=0\r\n", "application/sdp"))
+        .mount(&chatgpt)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/backend-api/conversation/voice/skydive/feedback/complete",
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&chatgpt)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/initialize"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "oai-did=statsig_cookie; Path=/; Max-Age=3600")
+                .set_body_json(json!({"feature_gates": {"skydive_v2": {"value": true}}})),
+        )
+        .mount(&statsig)
+        .await;
+
+    let provider =
+        super::contract::cookie_provider(&store, format!("{}/backend-api", chatgpt.uri()));
+    let scope = scope_for_accounts(
+        &[FIRST, SECOND],
+        GroupPermissions::default(),
+        AccountModelAccess::all(),
+    );
+
+    // KEY_A 先走 tbo/primary -> wham/usage -> ab/initialize -> realtime/sd，全程稳定命中同一账号且保留 Skydive UA
+    let (tbo_acct, tbo_status, _, tbo_body) = execute_skydive(
+        &provider,
+        skydive_get_request(
+            "skydive-tbo-primary",
+            Some("client=ios"),
+            &[
+                ("user-agent", SKYDIVE_UA.as_bytes()),
+                ("originator", b"spoofed_originator"),
+                ("version", b"99.0.0"),
+            ],
+        ),
+        attempt_for(KEY_A, scope.clone(), AccountAffinity::Preferred),
+    )
+    .await
+    .expect("tbo/primary");
+    assert_eq!(tbo_status, Some(200));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&tbo_body).expect("tbo body json")["unknown_flag"],
+        true
+    );
+
+    let (usage_acct, usage_status, _, usage_body) = execute_skydive(
+        &provider,
+        skydive_get_request(
+            "skydive-wham-usage",
+            None,
+            &[("user-agent", SKYDIVE_UA.as_bytes())],
+        ),
+        attempt_for(KEY_A, scope.clone(), AccountAffinity::Preferred),
+    )
+    .await
+    .expect("wham/usage");
+    assert_eq!(usage_acct, tbo_acct);
+    assert_eq!(usage_status, Some(200));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&usage_body).expect("usage body json")["plan_type"],
+        "pro"
+    );
+
+    let statsig_input = json!({
+        "user": {
+            "userID": "downstream-foreign-user",
+            "email": "downstream@private.example",
+            "ip": "203.0.113.9",
+            "privateAttributes": {"secret": true},
+            "customIDs": {
+                "account_id": "downstream-foreign-account",
+                "device_id": "ios-device-keep"
+            },
+            "appVersion": "26.1222.1002638",
+            "systemName": "iOS"
+        },
+        "statsigMetadata": {"sdkType": "ios-client"},
+        "hash": "djb2"
+    });
+    let (ab_acct, ab_status, _, ab_body) = execute_skydive(
+        &provider,
+        skydive_request(
+            "skydive-ab-initialize",
+            None,
+            &[
+                ("user-agent", SKYDIVE_UA.as_bytes()),
+                ("originator", b"spoofed_originator"),
+                ("version", b"99.0.0"),
+                ("x-openai-fedramp", b"true"),
+                ("content-type", b"application/json"),
+                ("statsig-api-key", b"client-statsig-public"),
+                ("statsig-client-time", b"1798761600000"),
+                ("x-openai-authorization", b"Bearer downstream-client-key"),
+            ],
+            Bytes::from(statsig_input.to_string()),
+        ),
+        attempt_with_middleware_and_rpm(
+            KEY_A,
+            scope.clone(),
+            AccountAffinity::Preferred,
+            0,
+            Some(Arc::new(StatsigLoopback {
+                uri: statsig.uri(),
+                rewrite: None,
+            })),
+        ),
+    )
+    .await
+    .expect("ab/initialize");
+    assert_eq!(ab_acct, tbo_acct);
+    assert_eq!(ab_status, Some(200));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ab_body).expect("ab body json")["feature_gates"]["skydive_v2"]
+            ["value"],
+        true
+    );
+
+    let (sd_acct, _, _, _) = execute_skydive(
+        &provider,
+        skydive_request(
+            "skydive-realtime-sd",
+            None,
+            &[("user-agent", SKYDIVE_UA.as_bytes())],
+            Bytes::from_static(b"v=0\r\n"),
+        ),
+        attempt_for(KEY_A, scope.clone(), AccountAffinity::Preferred),
+    )
+    .await
+    .expect("realtime/sd");
+    assert_eq!(sd_acct, tbo_acct);
+
+    // 验证 ab.chatgpt.com 收到的认证头、Skydive UA 保留、无 originator/version 及 user 身份对齐
+    let statsig_reqs = statsig.received_requests().await.expect("statsig requests");
+    assert_eq!(statsig_reqs.len(), 1);
+    let ab_req = &statsig_reqs[0];
+    assert_eq!(ab_req.url.path(), "/v1/initialize");
+    assert_eq!(
+        ab_req.headers["x-openai-authorization"],
+        format!("Bearer at-{ab_acct}")
+    );
+    assert_eq!(ab_req.headers["user-agent"], SKYDIVE_UA);
+    assert_eq!(ab_req.headers["statsig-api-key"], "client-statsig-public");
+    assert_eq!(ab_req.headers["statsig-client-time"], "1798761600000");
+    for forbidden in [
+        "authorization",
+        "cookie",
+        "chatgpt-account-id",
+        "originator",
+        "version",
+        "x-openai-fedramp",
+    ] {
+        assert!(
+            !ab_req.headers.contains_key(forbidden),
+            "Statsig request leaked {forbidden}"
+        );
+    }
+    let rewritten: Value = serde_json::from_slice(&ab_req.body).expect("rewritten statsig json");
+    assert_eq!(
+        rewritten["user"]["userID"],
+        format!("user-chatgpt-{ab_acct}")
+    );
+    assert_eq!(
+        rewritten["user"]["customIDs"]["account_id"],
+        format!("chatgpt-{ab_acct}")
+    );
+    assert_eq!(
+        rewritten["user"]["customIDs"]["device_id"],
+        "ios-device-keep"
+    );
+    assert_eq!(rewritten["user"]["appVersion"], "26.1222.1002638");
+    assert_eq!(rewritten["statsigMetadata"]["sdkType"], "ios-client");
+    assert!(rewritten["user"].get("email").is_none());
+    assert!(rewritten["user"].get("ip").is_none());
+    assert!(rewritten["user"].get("privateAttributes").is_none());
+
+    // 确认 chatgpt.com 配套请求同样保留 Skydive UA、不注入 originator/version，且未混入 Statsig Set-Cookie
+    let chatgpt_reqs = chatgpt.received_requests().await.expect("chatgpt requests");
+    for req in &chatgpt_reqs {
+        assert_eq!(req.headers["user-agent"], SKYDIVE_UA);
+        assert!(!req.headers.contains_key("originator"));
+        assert!(!req.headers.contains_key("version"));
+    }
+    for path in ["/backend-api/wham/usage", "/realtime/sd"] {
+        let request = chatgpt_reqs
+            .iter()
+            .find(|req| req.url.path() == path)
+            .expect("ChatGPT request");
+        assert_eq!(request.headers["cookie"], "oai-did=chatgpt_cookie");
+    }
+
+    // KEY_A 正在占用 tbo_acct 通话时，KEY_B 的预检自动绑定到另一空闲账号
+    let (key_b_preflight_acct, _, _, _) = execute_skydive(
+        &provider,
+        skydive_get_request("skydive-tbo-primary", None, &[]),
+        attempt_for(KEY_B, scope.clone(), AccountAffinity::Strict),
+    )
+    .await
+    .expect("key_b preflight");
+    assert_ne!(key_b_preflight_acct, tbo_acct);
+
+    // 若单账号池已被 KEY_A 占用，KEY_C 的只读/预检仍可借号成功，但 realtime/sd 与 feedback/complete 均严格拒绝
+    let single_busy_scope = scope_for_accounts(
+        &[tbo_acct.as_str()],
+        GroupPermissions::default(),
+        AccountModelAccess::all(),
+    );
+    let (borrowed_acct, borrowed_status, _, _) = execute_skydive(
+        &provider,
+        skydive_get_request("skydive-wham-usage", None, &[]),
+        attempt_for(KEY_C, single_busy_scope.clone(), AccountAffinity::Strict),
+    )
+    .await
+    .expect("borrowed wham/usage");
+    assert_eq!(borrowed_acct, tbo_acct);
+    assert_eq!(borrowed_status, Some(200));
+
+    let still_busy = execute_skydive(
+        &provider,
+        skydive_request(
+            "skydive-realtime-sd",
+            None,
+            &[],
+            Bytes::from_static(b"v=0\r\n"),
+        ),
+        attempt_for(KEY_C, single_busy_scope.clone(), AccountAffinity::Strict),
+    )
+    .await
+    .expect_err("realtime/sd busy");
+    assert_eq!(
+        still_busy.kind(),
+        ProviderErrorKind::AccountCapacityUnavailable
+    );
+
+    let feedback_busy = execute_skydive(
+        &provider,
+        skydive_request(
+            "skydive-feedback-complete",
+            None,
+            &[("content-type", b"application/json")],
+            Bytes::from_static(b"{\"conversation_id\":\"foreign_conv\"}"),
+        ),
+        attempt_for(KEY_C, single_busy_scope, AccountAffinity::Strict),
+    )
+    .await
+    .expect_err("feedback/complete busy");
+    assert_eq!(
+        feedback_busy.kind(),
+        ProviderErrorKind::AccountCapacityUnavailable
+    );
+    assert_eq!(feedback_busy.retry_after(), Some(Duration::from_secs(15)));
+    assert!(
+        chatgpt
+            .received_requests()
+            .await
+            .expect("chatgpt requests after foreign feedback")
+            .iter()
+            .all(
+                |req| req.url.path() != "/backend-api/conversation/voice/skydive/feedback/complete"
+            )
+    );
+
+    // 混合池场景：tbo_acct 健康且在 KEY_A 通话中，另一账号标记为 QuotaExhausted 时，
+    // KEY_C 的只读/预检仍能临时借用健康的 tbo_acct 返回 200，而 realtime/sd 与 feedback/complete 仍返回 503 容量繁忙
+    let exhausted_other = store
+        .account(&key_b_preflight_acct)
+        .expect("other account record");
+    store
+        .apply_quota_access(QuotaAccessChange {
+            account_id: exhausted_other.id().clone(),
+            expected_revision: exhausted_other.revision(),
+            state: QuotaState::exhausted(QuotaEvidence::UsageLimitReached, SystemTime::now(), None),
+        })
+        .await
+        .expect("exhaust second account in mixed pool");
+
+    let (mixed_borrowed_acct, mixed_borrowed_status, _, _) = execute_skydive(
+        &provider,
+        skydive_get_request("skydive-wham-usage", None, &[]),
+        attempt_for(KEY_C, scope.clone(), AccountAffinity::Strict),
+    )
+    .await
+    .expect("mixed pool wham/usage borrows healthy occupied account");
+    assert_eq!(mixed_borrowed_acct, tbo_acct);
+    assert_eq!(mixed_borrowed_status, Some(200));
+
+    for blocked_endpoint in ["skydive-realtime-sd", "skydive-feedback-complete"] {
+        let mixed_busy = execute_skydive(
+            &provider,
+            skydive_request(
+                blocked_endpoint,
+                None,
+                &[("content-type", b"application/json")],
+                Bytes::from_static(b"{}"),
+            ),
+            attempt_for(KEY_C, scope.clone(), AccountAffinity::Strict),
+        )
+        .await
+        .expect_err("mixed pool call and feedback must return busy");
+        assert_eq!(
+            mixed_busy.kind(),
+            ProviderErrorKind::AccountCapacityUnavailable
+        );
+        assert_eq!(mixed_busy.retry_after(), Some(Duration::from_secs(15)));
+    }
+}
+
+#[tokio::test]
+async fn skydive_statsig_initialize_removes_user_id_when_account_lacks_upstream_user_id() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let mut verified = profile("chatgpt-acct_no_user");
+    verified.chatgpt_user_id = String::new();
+    verified.plan_type = Some("plus".to_owned());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: "acct_no_user".to_owned(),
+            name: "acct_no_user".to_owned(),
+            secret: secret("at-acct_no_user"),
+            verified_account: verified,
+            next_refresh_at: Some(Utc::now() + chrono::Duration::minutes(30)),
+            enabled: true,
+        })
+        .await;
+
+    let chatgpt = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/tbo/primary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"primary": "healthy"})))
+        .mount(&chatgpt)
+        .await;
+    let statsig = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/initialize"))
+        .respond_with(|req: &wiremock::Request| {
+            if req
+                .headers
+                .get("statsig-api-key")
+                .and_then(|v| v.to_str().ok())
+                == Some("bad-client-statsig-key")
+            {
+                ResponseTemplate::new(401)
+                    .set_body_json(json!({"message": "Invalid Statsig SDK key"}))
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({"feature_gates": {}}))
+            }
+        })
+        .mount(&statsig)
+        .await;
+
+    let provider = provider_with_base_url(&store, format!("{}/backend-api", chatgpt.uri()));
+    let scope = scope_for_accounts(
+        &["acct_no_user"],
+        GroupPermissions::default(),
+        AccountModelAccess::all(),
+    );
+
+    let (_, status, _, _) = execute_skydive(
+        &provider,
+        skydive_request(
+            "skydive-ab-initialize",
+            None,
+            &[("content-type", b"application/json")],
+            Bytes::from(
+                json!({
+                    "user": {
+                        "userID": "downstream-foreign-user",
+                        "customIDs": {"device_id": "keep-device"}
+                    }
+                })
+                .to_string(),
+            ),
+        ),
+        attempt_with_middleware_and_rpm(
+            KEY_A,
+            scope.clone(),
+            AccountAffinity::Preferred,
+            0,
+            Some(Arc::new(StatsigLoopback {
+                uri: statsig.uri(),
+                rewrite: None,
+            })),
+        ),
+    )
+    .await
+    .expect("ab/initialize without upstream user id");
+    assert_eq!(status, Some(200));
+
+    let statsig_reqs = statsig.received_requests().await.expect("statsig requests");
+    assert_eq!(statsig_reqs.len(), 1);
+    let rewritten: Value =
+        serde_json::from_slice(&statsig_reqs[0].body).expect("rewritten statsig body");
+    assert!(
+        rewritten["user"].get("userID").is_none(),
+        "missing upstream_user_id must remove userID instead of substituting workspace account_id"
+    );
+    assert_eq!(
+        rewritten["user"]["customIDs"]["account_id"],
+        "chatgpt-acct_no_user"
+    );
+    assert_eq!(rewritten["user"]["customIDs"]["device_id"], "keep-device");
+
+    // Statsig 域流元数据不得携带 credential_revision，确保全局 AccountErrorProtection 不会因第三方 Statsig 响应冻结或清零 ChatGPT OAuth 账号保护计数
+    let ab_stream = Arc::clone(&provider)
+        .execute(
+            skydive_request(
+                "skydive-ab-initialize",
+                None,
+                &[("content-type", b"application/json")],
+                Bytes::from_static(b"{}"),
+            ),
+            attempt_with_middleware_and_rpm(
+                KEY_A,
+                scope.clone(),
+                AccountAffinity::Preferred,
+                0,
+                Some(Arc::new(StatsigLoopback {
+                    uri: statsig.uri(),
+                    rewrite: None,
+                })),
+            ),
+        )
+        .await
+        .expect("ab/initialize stream");
+    assert!(
+        ab_stream.metadata().credential_revision().is_none(),
+        "Statsig initialize stream must omit credential_revision to bypass AccountErrorProtection"
+    );
+    drop(ab_stream);
+
+    // 下游携带错误 statsig-api-key 导致 ab.chatgpt.com 返回 401 时，绝不能污染或禁用健康的 ChatGPT OAuth 账号
+    let statsig_401 = execute_skydive(
+        &provider,
+        skydive_request(
+            "skydive-ab-initialize",
+            None,
+            &[
+                ("content-type", b"application/json"),
+                ("statsig-api-key", b"bad-client-statsig-key"),
+            ],
+            Bytes::from_static(b"{}"),
+        ),
+        attempt_with_middleware_and_rpm(
+            KEY_B,
+            scope.clone(),
+            AccountAffinity::Preferred,
+            0,
+            Some(Arc::new(StatsigLoopback {
+                uri: statsig.uri(),
+                rewrite: None,
+            })),
+        ),
+    )
+    .await
+    .expect_err("statsig 401 forwarded to caller");
+    assert_eq!(statsig_401.upstream_status(), Some(401));
+
+    let (healthy_acct, healthy_status, _, _) = execute_skydive(
+        &provider,
+        skydive_get_request("skydive-tbo-primary", None, &[]),
+        attempt_for(KEY_A, scope, AccountAffinity::Preferred),
+    )
+    .await
+    .expect("chatgpt OAuth account remains healthy after Statsig 401");
+    assert_eq!(healthy_acct, "acct_no_user");
+    assert_eq!(healthy_status, Some(200));
+}
+
+#[tokio::test]
+async fn skydive_busy_pool_preflight_borrows_within_single_rpm_budget_without_pinning_affinity() {
+    let store = Arc::new(MemoryAccountStore::default());
+    seed_oauth_with_plan(&store, FIRST, Some("pro")).await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    leases.enable_rpm_enforcement();
+    let chatgpt = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/realtime/sd"))
+        .respond_with(ResponseTemplate::new(201).set_body_raw("v=0\r\n", "application/sdp"))
+        .mount(&chatgpt)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/wham/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"plan_type": "pro"})))
+        .mount(&chatgpt)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/tbo/primary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"primary": "ok"})))
+        .mount(&chatgpt)
+        .await;
+
+    let provider = provider_with_affinity_and_base_url_and_leases(
+        &store,
+        Arc::clone(&affinity),
+        format!("{}/backend-api", chatgpt.uri()),
+        Arc::clone(&leases),
+    );
+    let single_scope = scope_for_accounts(
+        &[FIRST],
+        GroupPermissions::default(),
+        AccountModelAccess::all(),
+    );
+
+    // KEY_A 发起活跃通话（消耗本分钟唯一 RPM 名额），随后进入下一分钟 RPM 窗口但通话仍在进行
+    execute_skydive(
+        &provider,
+        skydive_request(
+            "skydive-realtime-sd",
+            None,
+            &[],
+            Bytes::from_static(b"v=0\r\n"),
+        ),
+        attempt_with_middleware_and_rpm(
+            KEY_A,
+            single_scope.clone(),
+            AccountAffinity::Strict,
+            1,
+            None,
+        ),
+    )
+    .await
+    .expect("key_a call starts");
+    assert_eq!(leases.requests.lock().expect("lease requests").len(), 1);
+    leases.reset_rpm_window();
+
+    // RPM 上限仅为 1 时，KEY_B 执行 wham/usage（即使经 Stage::Attempt 改写为新会话）：
+    // 全池忙碌临时借号仅消费 1 次 RPM 且不写入亲和绑定，不会在 Stage::Attempt 后无谓重选双倍扣减 RPM
+    let rewriter_busy_borrow: Arc<dyn MiddlewarePlan> = Arc::new(AttemptSessionRewriter {
+        session_id: b"0195f3c0-0000-7000-8000-000000000301",
+    });
+    let (borrowed_acct, borrowed_status, _, _) = execute_skydive(
+        &provider,
+        skydive_get_request("skydive-wham-usage", None, &[]),
+        attempt_with_middleware_and_rpm(
+            KEY_B,
+            single_scope,
+            AccountAffinity::Strict,
+            1,
+            Some(rewriter_busy_borrow),
+        ),
+    )
+    .await
+    .expect("wham/usage succeeds within rpm_limit=1 without double lease consumption");
+    assert_eq!(borrowed_acct, FIRST);
+    assert_eq!(borrowed_status, Some(200));
+    assert_eq!(
+        leases.requests.lock().expect("lease requests").len(),
+        2,
+        "busy-pool preflight borrow must acquire a scheduling lease exactly once"
+    );
+
+    // 扩容加入空闲账号 SECOND 后，KEY_B 因未在借号时写死亲和，严格亲和下后续预检会自动落到空闲的 SECOND
+    seed_oauth_with_plan(&store, SECOND, Some("plus")).await;
+    leases.reset_rpm_window();
+    let expanded_scope = scope_for_accounts(
+        &[FIRST, SECOND],
+        GroupPermissions::default(),
+        AccountModelAccess::all(),
+    );
+    let (next_acct, next_status, _, _) = execute_skydive(
+        &provider,
+        skydive_get_request("skydive-tbo-primary", None, &[]),
+        attempt_with_middleware_and_rpm(
+            KEY_B,
+            expanded_scope.clone(),
+            AccountAffinity::Strict,
+            1,
+            None,
+        ),
+    )
+    .await
+    .expect("key_b routes to newly added idle account");
+    assert_eq!(next_acct, SECOND);
+    assert_eq!(next_status, Some(200));
+
+    // 同一 KEY_A 下无入站头的 wham/usage 被 Stage::Attempt 改写为新会话 S_2 时，自动从 FIRST 重定位到空闲的 SECOND
+    leases.reset_rpm_window();
+    let rewriter_preflight_s2: Arc<dyn MiddlewarePlan> = Arc::new(AttemptSessionRewriter {
+        session_id: b"0195f3c0-0000-7000-8000-000000000302",
+    });
+    let (relocated_acct, relocated_status, _, _) = execute_skydive(
+        &provider,
+        skydive_get_request("skydive-wham-usage", None, &[]),
+        attempt_with_middleware_and_rpm(
+            KEY_A,
+            expanded_scope,
+            AccountAffinity::Preferred,
+            2,
+            Some(rewriter_preflight_s2),
+        ),
+    )
+    .await
+    .expect("attempt-rewritten wham/usage relocates away from occupied default-ingress account");
+    assert_eq!(relocated_acct, SECOND);
+    assert_eq!(relocated_status, Some(200));
+}
+
+#[tokio::test]
+async fn skydive_companions_follow_active_call_over_preferred_primary_until_feedback() {
+    let store = Arc::new(MemoryAccountStore::default());
+    seed_oauth_with_plan(&store, FIRST, Some("pro")).await;
+    seed_oauth_with_plan(&store, SECOND, Some("plus")).await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/realtime/sd"))
+        .respond_with(ResponseTemplate::new(201).set_body_raw("v=0\r\n", "application/sdp"))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/backend-api/conversation/voice/skydive/feedback/complete",
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&upstream)
+        .await;
+    let statsig = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/initialize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&statsig)
+        .await;
+    let provider = provider_with_affinity_and_base_url_and_leases(
+        &store,
+        Arc::clone(&affinity),
+        format!("{}/backend-api", upstream.uri()),
+        Arc::clone(&leases),
+    );
+
+    let session_id = b"0195f3c0-0000-7000-8000-000000000311" as &[u8];
+    let direct = &[("session-id", session_id)][..];
+    let other = &[(
+        "session-id",
+        b"0195f3c0-0000-7000-8000-000000000312" as &[u8],
+    )][..];
+    let scope = scope_for_accounts(
+        &[FIRST, SECOND],
+        GroupPermissions::default(),
+        AccountModelAccess::all(),
+    );
+    let preferred = |rewrite: bool| {
+        let middleware = Some(Arc::new(StatsigLoopback {
+            uri: statsig.uri(),
+            rewrite: rewrite.then_some(session_id),
+        }) as Arc<dyn MiddlewarePlan>);
+        attempt_with_middleware_and_rpm(
+            KEY_A,
+            scope.clone(),
+            AccountAffinity::Preferred,
+            0,
+            middleware,
+        )
+    };
+    let usage =
+        |headers: &[(&str, &[u8])]| skydive_get_request("skydive-wham-usage", None, headers);
+    // 让三种入站方式都先绑定 FIRST，只有默认入口在建连时登记为通话别名
+    for headers in [direct, &[], other] {
+        let (primary, _, _, _) = execute_skydive(
+            &provider,
+            usage(headers),
+            attempt_for(
+                KEY_A,
+                scope_for_accounts(
+                    &[FIRST],
+                    GroupPermissions::default(),
+                    AccountModelAccess::all(),
+                ),
+                AccountAffinity::Preferred,
+            ),
+        )
+        .await
+        .expect("bind preferred primary");
+        assert_eq!(primary, FIRST);
+    }
+    let first = ProviderAccountId::new(FIRST).expect("first");
+    leases
+        .busy_accounts
+        .lock()
+        .expect("busy accounts")
+        .insert(first.clone());
+    let (owner, _, _, _) = execute_skydive(
+        &provider,
+        skydive_request(
+            "skydive-realtime-sd",
+            None,
+            &[],
+            Bytes::from_static(b"v=0\r\n"),
+        ),
+        preferred(true),
+    )
+    .await
+    .expect("dial on idle account");
+    assert_eq!(owner, SECOND);
+    leases
+        .busy_accounts
+        .lock()
+        .expect("busy accounts")
+        .remove(&first);
+
+    let feedback = || {
+        skydive_request(
+            "skydive-feedback-complete",
+            None,
+            direct,
+            Bytes::from_static(b"{}"),
+        )
+    };
+    let verify_companions = async || {
+        // 直传、命中入站别名、改写后才解析出归属，均应优先使用通话账号
+        let mut routed = Vec::new();
+        for (headers, rewrite) in [(direct, false), (&[][..], true), (other, true)] {
+            for request in [
+                skydive_get_request("skydive-tbo-primary", None, headers),
+                usage(headers),
+                skydive_request(
+                    "skydive-ab-initialize",
+                    None,
+                    headers,
+                    Bytes::from_static(b"{}"),
+                ),
+            ] {
+                let (account, _, _, _) = execute_skydive(&provider, request, preferred(rewrite))
+                    .await
+                    .expect("companion request");
+                routed.push(account);
+            }
+        }
+        assert_eq!(routed, [SECOND; 9]);
+    };
+    verify_companions().await;
+
+    // 挂断标记登记后暂停消费，取消时必须撤销标记并保留原通话
+    let context = preferred(false);
+    let cancellation = context.cancellation().clone();
+    let mut closing = Arc::clone(&provider)
+        .execute(feedback(), context)
+        .await
+        .expect("prepare feedback");
+    assert_eq!(closing.metadata().provider_account_id().as_str(), SECOND);
+    verify_companions().await;
+    cancellation.cancel();
+    let mut failure = None;
+    while let Some(event) = closing.next().await {
+        if let Err(error) = event {
+            failure = Some(error);
+        }
+    }
+    assert_eq!(
+        failure.expect("feedback cancelled").kind(),
+        ProviderErrorKind::Cancelled
+    );
+    drop(closing);
+    verify_companions().await;
+
+    let requests = statsig.received_requests().await.expect("Statsig requests");
+    assert_eq!(requests.len(), 9);
+    for request in requests {
+        assert_eq!(
+            request.headers["x-openai-authorization"],
+            format!("Bearer at-{SECOND}")
+        );
+        let body: Value = request.body_json().expect("Statsig body");
+        assert_eq!(body["user"]["userID"], format!("user-chatgpt-{SECOND}"));
+        assert_eq!(
+            body["user"]["customIDs"]["account_id"],
+            format!("chatgpt-{SECOND}")
+        );
+    }
+
+    // 同一查询实际使用通话账号、临时借号、挂断后恢复普通亲和，两个插件阶段都要看到相同的判断
+    let observed = Arc::new(AccountObservations::default());
+    let query = async || {
+        let context = attempt_with_middleware_and_rpm(
+            KEY_A,
+            scope.clone(),
+            AccountAffinity::Preferred,
+            0,
+            Some(observed.clone()),
+        );
+        execute_skydive(&provider, usage(direct), context)
+            .await
+            .expect("observe account relation")
+            .0
+    };
+    assert_eq!(query().await, SECOND);
+
+    // 归属账号自身满载时允许查询回退，不能重复领取空闲账号租约或迁移通话
+    let second = ProviderAccountId::new(SECOND).expect("second");
+    leases
+        .busy_accounts
+        .lock()
+        .expect("busy accounts")
+        .insert(second.clone());
+    assert_eq!(query().await, FIRST);
+    for headers in [&[][..], other] {
+        let before = leases.requests.lock().expect("lease requests").len();
+        let (fallback, _, _, _) = execute_skydive(&provider, usage(headers), preferred(true))
+            .await
+            .expect("fall back when call owner is busy");
+        assert_eq!(fallback, FIRST);
+        let idle_leases = leases.requests.lock().expect("lease requests")[before..]
+            .iter()
+            .filter(|request| request.account_id() == &first)
+            .count();
+        assert_eq!(idle_leases, 1);
+    }
+    leases
+        .busy_accounts
+        .lock()
+        .expect("busy accounts")
+        .remove(&second);
+
+    let (released, _, _, _) = execute_skydive(&provider, feedback(), preferred(false))
+        .await
+        .expect("release escaped call");
+    assert_eq!(released, SECOND);
+    assert_eq!(affinity.skydive_active_resource_count(), 0);
+    assert_eq!(query().await, FIRST);
+    use gateway_core::account::AccountRelation::{Different, Same};
+    observed.assert_relations(&[Same, Different, Same]);
+}
+
+#[tokio::test]
+async fn skydive_companions_and_feedback_resolve_owners_beyond_ingress_alias_capacity() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let accounts = [
+        "acct_01", "acct_02", "acct_03", "acct_04", "acct_05", "acct_06", "acct_07", "acct_08",
+        "acct_09",
+    ];
+    for account in accounts {
+        seed_oauth_with_plan(&store, account, Some("plus")).await;
+    }
+    let scope = scope_for_accounts(
+        &accounts,
+        GroupPermissions::default(),
+        AccountModelAccess::all(),
+    );
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/realtime/sd"))
+        .respond_with(ResponseTemplate::new(201).set_body_raw("v=0\r\n", "application/sdp"))
+        .expect(9)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/wham/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(10)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/backend-api/conversation/voice/skydive/feedback/complete",
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(9)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/tbo/primary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let statsig = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/initialize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&statsig)
+        .await;
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let provider = provider_with_affinity_and_base_url_and_leases(
+        &store,
+        Arc::new(MemorySessionAffinity::default()),
+        format!("{}/backend-api", upstream.uri()),
+        Arc::clone(&leases),
+    );
+    let attempt = |session_id: &'static [u8]| {
+        attempt_with_middleware_and_rpm(
+            KEY_A,
+            scope.clone(),
+            AccountAffinity::Preferred,
+            0,
+            Some(Arc::new(AttemptSessionRewriter { session_id })),
+        )
+    };
+
+    // 活跃入站提示溢出后，仍按中间件确认的生效会话定位各自的通话账号
+    let mut calls = Vec::new();
+    for session in [
+        b"0195f3c0-0000-7000-8000-000000000501",
+        b"0195f3c0-0000-7000-8000-000000000502",
+        b"0195f3c0-0000-7000-8000-000000000503",
+        b"0195f3c0-0000-7000-8000-000000000504",
+        b"0195f3c0-0000-7000-8000-000000000505",
+        b"0195f3c0-0000-7000-8000-000000000506",
+        b"0195f3c0-0000-7000-8000-000000000507",
+        b"0195f3c0-0000-7000-8000-000000000508",
+        b"0195f3c0-0000-7000-8000-000000000509",
+    ] {
+        let (owner, _, _, _) = execute_skydive(
+            &provider,
+            skydive_request(
+                "skydive-realtime-sd",
+                None,
+                &[],
+                Bytes::from_static(b"v=0\r\n"),
+            ),
+            attempt(session),
+        )
+        .await
+        .expect("dial distinct effective session");
+        calls.push((session, owner));
+    }
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(_, owner)| owner)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        accounts.len()
+    );
+    // 提示已不完整，严格排队也不能让第二路的配套请求等待第一路的繁忙账号
+    let first = ProviderAccountId::new(calls[0].1.clone()).expect("first account");
+    leases
+        .busy_accounts
+        .lock()
+        .expect("busy")
+        .insert(first.clone());
+    for request in [
+        skydive_get_request("skydive-tbo-primary", None, &[]),
+        skydive_get_request("skydive-wham-usage", None, &[]),
+        skydive_request(
+            "skydive-ab-initialize",
+            None,
+            &[],
+            Bytes::from_static(b"{}"),
+        ),
+    ] {
+        let attempt = queued_skydive_attempt(
+            KEY_A,
+            scope.clone(),
+            Some(Arc::new(StatsigLoopback {
+                uri: statsig.uri(),
+                rewrite: Some(calls[1].0),
+            })),
+        );
+        let (account, _, _, _) = execute_skydive(&provider, request, attempt)
+            .await
+            .expect("follow T2 without waiting for T1");
+        assert_eq!(account, calls[1].1);
+    }
+    leases.busy_accounts.lock().expect("busy").remove(&first);
+
+    // 先结束中间七路。第九路账号满载也不能影响第一路的用量查询和挂断
+    let busy = ProviderAccountId::new(calls[8].1.clone()).expect("ninth account");
+    leases
+        .busy_accounts
+        .lock()
+        .expect("busy")
+        .insert(busy.clone());
+    calls[..8].rotate_left(1);
+    for (session, owner) in calls {
+        if owner == busy.as_str() {
+            leases.busy_accounts.lock().expect("busy").remove(&busy);
+        }
+        for request in [
+            skydive_get_request("skydive-wham-usage", None, &[]),
+            skydive_request(
+                "skydive-feedback-complete",
+                None,
+                &[],
+                Bytes::from_static(b"{}"),
+            ),
+        ] {
+            let (account, _, _, _) = execute_skydive(&provider, request, attempt(session))
+                .await
+                .expect("follow effective owner");
+            assert_eq!(account, owner);
+        }
+    }
 }

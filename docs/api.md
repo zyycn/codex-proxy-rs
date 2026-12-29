@@ -31,7 +31,8 @@ Authorization: Bearer sk_...
 
 `/v1/messages`、`/v1/messages/count_tokens`、`/v1/models` 和 `/v1/models/{model_id}` 也接受 `x-api-key: <Client Key>`。
 GenAI 的 `/v1beta/models*` 和 `/v1beta:{method}` 入口也接受 `x-goog-api-key: <Client Key>`。
-同时提供两个认证头时优先使用 `Authorization`；客户端提交的是网关 Client Key，上游密钥由选中的账号提供
+[Skydive Statsig 初始化](#codex-skydive-语音通话) `/v1/openai/ab/initialize` 也接受 `X-OpenAI-Authorization: Bearer <Client Key>`（同时携带 `Authorization` 时两者必须一致，否则返回 `401`）。
+同时提供多个兼容认证头时按对应入口规则校验；客户端提交的是网关 Client Key，上游密钥由选中的账号提供
 
 启用[入口认证插件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#数据面入口认证)时，
 `Authorization` 可按插件协议校验，并由宿主将外部身份映射到明确绑定的 Client Key。
@@ -118,8 +119,11 @@ HTTPS 来源以及缺失、`null` 或非法来源保留 `Secure`。`HttpOnly`、
 压缩时返回 `Content-Encoding: gzip`，可协商的响应带 `Vary: accept-encoding`。
 压缩范围不包括小响应、SSE、其他流式正文及已有内容编码的响应。模型执行接口不经过管理端压缩层
 
-配置了 CORS 白名单 origin 时，跨域请求以凭据模式放行，仅允许 `GET`/`POST` 方法和
-`authorization`、`content-type`、`x-api-key`、`x-goog-api-key`、`anthropic-version`、`anthropic-beta` 和 request ID 请求头，不使用通配符
+配置 CORS 来源白名单后，网关只对允许的来源启用凭据模式。预检仅允许 `GET` 和 `POST`，请求头按以下清单放行，不使用通配符
+
+- 通用鉴权与内容协商使用 `authorization`、`content-type`、`content-encoding`、`x-api-key`、`x-goog-api-key`、`anthropic-version`、`anthropic-beta` 和配置的请求 ID 头
+- Skydive 会话识别使用 `session-id`、`voice-session-id`、`x-session-id` 或 `x-codex-turn-metadata`
+- Statsig 初始化可使用 `x-openai-authorization`、`statsig-api-key`、`statsig-client-time`、`statsig-sdk-type`、`statsig-sdk-version` 和 `statsig-encoded`。预检通过后，实际请求仍需按入口要求鉴权
 
 #### 管理响应与错误码
 
@@ -251,6 +255,9 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `POST` | `/v1/openai/backend-api/files` | 创建[视频](#视频直传与读取)或 [Sound 状态文件](#sound-声音生成)并获取上传地址 |
 | `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 直传完成后向创建账号确认文件 |
 | `POST` | `/v1/openai/backend-api/ps/mcp` | 发现并调用[视频工具](#视频直传与读取)和 [Sound](#sound-声音生成) |
+| `GET` | `/v1/openai/backend-api/tbo/primary` | 查询 [Skydive 会话主配置](#codex-skydive-语音通话)，原样返回上游响应 |
+| `GET` | `/v1/openai/backend-api/wham/usage` | 查询所选账号的 [Skydive 配额与套餐状态](#codex-skydive-语音通话)，原样返回上游响应 |
+| `POST` | `/v1/openai/ab/initialize` | 向 `ab.chatgpt.com` 初始化 [Skydive Statsig 实验配置](#codex-skydive-语音通话)，对齐所选账号身份 |
 | `POST` | `/v1/openai/realtime/sd` | 建立或重新协商 [Skydive 语音通话](#codex-skydive-语音通话) WebRTC SDP，原样返回上游响应 |
 | `POST` | `/v1/openai/backend-api/conversation/voice/skydive/feedback/complete` | 提交 [Skydive 通话结束反馈](#codex-skydive-语音通话)并释放当前会话占用的账号 |
 | `POST` | `/v1/images/generations` | 通过 OpenAI Provider 发起[图像生成](#images-请求)，支持 JSON 和 SSE 响应 |
@@ -1545,12 +1552,15 @@ Skydive 语音通话入口使用数据面 Client Key 鉴权，复用 [Live 分�
 
 | 方法 | 路由 | 上游目标 |
 | --- | --- | --- |
+| `GET` | `/v1/openai/backend-api/tbo/primary` | `GET /backend-api/tbo/primary` |
+| `GET` | `/v1/openai/backend-api/wham/usage` | `GET /backend-api/wham/usage` |
+| `POST` | `/v1/openai/ab/initialize` | `POST https://ab.chatgpt.com/v1/initialize` |
 | `POST` | `/v1/openai/realtime/sd` | `POST /realtime/sd`（剥离 `base_url` 路径尾部的 `/backend-api` 或 `/v1`，保留前置反代挂载前缀） |
 | `POST` | `/v1/openai/backend-api/conversation/voice/skydive/feedback/complete` | `POST /backend-api/conversation/voice/skydive/feedback/complete` |
 
-- **账号与权限**　绑定分组的 Client Key 需要启用分组允许 `allowLive`，否则返回 `403 live_disabled`。选号只使用网关已识别的非 Free 付费 ChatGPT OAuth 账号，排除 `Free`、未知套餐和 API Key 账号，不要求账号或分组的模型政策为 `all`
-- **透明转发与客户端身份**　入站支持 `identity`、`gzip`、`deflate` 与 `zstd` 请求解压，请求读取与解压后大小统一受[请求解压上限](#请求解压上限)（`responsesMaxDecompressedBodyBytes`）约束，超限返回 `413 request_too_large`。网关原样转发查询参数与 SDP。挂断反馈的 JSON 正文和出站请求头一同应用[隐私策略](#隐私策略)，未改写的正文保留原始字节。网关转发普通业务头，剥离下游凭据（含 `Authorization`、`X-OpenAI-Authorization`、`Cookie`）、账号身份与反代环境头。出站不附加 Codex 模型请求的 `originator` 与 `version`（非透传画像下同时过滤下游携带的这两个头）；入站携带非空 `User-Agent`（经隐私规则处理后仍有效）时原样保留客户端 `User-Agent`（如 `Skydive/<版本>`），缺失时回退请求画像 `User-Agent`。成功响应保留上游 `2xx` 状态码（含 `200`、`201`、`204`）、原始正文、可用的 `Content-Type` 与安全业务响应头（如 `OpenAI-Cache-Expires-At`）
-- **会话亲和与活跃通话避让**　优先按 `Session-Id`（或轮次元数据中的 `session_id`）及 `Voice-Session-Id` / `X-Session-Id` 识别会话，均未提供时按当前 Client Key 保持默认 Skydive 亲和。`POST /v1/openai/realtime/sd` 在发送前于 Redis 预占所选账号并在收到 `2xx` 响应头后维持 15 分钟活跃通话占用。协商或挂断已收到成功响应头时，后续正文断流或客户端取消都不会撤销已确认的通话状态变更或触发重放。同一会话的协商续连可继续命中该账号，其他会话选号时自动避开占用中的账号。可选付费账号均处于其他会话活跃通话或冲突冷却时，`realtime/sd` 与 `feedback/complete` 返回 `503 account_capacity_unavailable` 并附带 `Retry-After`；无合格付费 OAuth 账号时返回 `503 no_available_provider`。上游返回 `409` 时原样透传错误响应，并将该账号标记 5 分钟 Skydive 建连冲突冷却以便下次重试自动切至空闲账号。挂断反馈按生效会话路由至通话所属账号。发包前复核发现挂断范围内的通话属于另一账号时，网关返回 `503 account_capacity_unavailable`，不发送旧反馈，也不释放通话。原账号不可用或反馈发出后失败时不跨账号改投或重放。挂断发出时，尚未确认目标账号的早期首拨会在发包前被拦截，防止误建到另一账号。挂断成功后，尚未发出的首拨和重协商会在出站中间件处理后再次核对占用和挂断记录，已关闭的请求不再发送或重试。在途响应不能重新建立已结束的通话。换号期间，挂断反馈只投递给所选通话账号。挂断成功后，按通话身份清理同一生效会话中早于挂断的预占和原账号占用。之后发起的重拨不受影响
+- **账号与权限**　绑定分组的 Client Key 需要启用分组允许 `allowLive`，否则返回 `403 live_disabled`。选号只使用网关已识别的非 Free 付费 ChatGPT OAuth 账号，排除 `Free`、未知套餐和 API Key 账号，不要求账号或分组的模型政策为 `all`。`/v1/openai/ab/initialize` 除 `Authorization: Bearer <Client Key>` 外也接受 `X-OpenAI-Authorization: Bearer <Client Key>`；两者同时携带且不一致时返回 `401`
+- **透明转发与 Statsig 身份对齐**　`POST` 入站支持 `identity`、`gzip`、`deflate` 与 `zstd` 请求解压，请求读取与解压后大小统一受[请求解压上限](#请求解压上限)（`responsesMaxDecompressedBodyBytes`）约束，超限返回 `413 request_too_large`；`GET` 入口携带正文返回 `400`，`HEAD` 返回 `405`。网关原样转发查询参数、普通业务头（含 `statsig-*`）及响应正文，剥离下游凭据（`Authorization`、`X-OpenAI-Authorization`、`Cookie`）、账号身份与反代环境头。所有 Skydive 出站请求均不附加 Codex 模型请求的 `originator` 与 `version`（非透传画像下同时过滤下游携带的这两个头）；入站携带非空 `User-Agent`（经隐私规则处理后仍有效）时原样保留客户端 `User-Agent`（如 `Skydive/<版本>`），缺失时回退请求画像 `User-Agent`。`/v1/openai/ab/initialize` 要求 JSON 对象正文，出站经所选账号代理发往 `ab.chatgpt.com/v1/initialize`，仅通过 `X-OpenAI-Authorization: Bearer <OAuth Access Token>` 鉴权，不跨主机携带或写回 `chatgpt.com` Cookie，并将 `user.userID`（账号缺少上游用户标识时移除下游传入的 `user.userID`）与 `user.customIDs.account_id` 对齐到所选 OAuth 账号，移除下游 `email`、`ip` 与 `privateAttributes`，再将 JSON 正文与出站请求头一起应用[隐私策略](#隐私策略)。挂断反馈的 JSON 正文也遵循该策略，未改写时保留原始字节。SDP 和 GET 请求只处理请求头。成功响应保留上游 `2xx` 状态码（含 `200`、`201`、`204`）、原始正文、可用的 `Content-Type` 与安全业务响应头（如 `OpenAI-Cache-Expires-At`）
+- **会话亲和与活跃通话避让**　五个入口共用同一套会话识别：优先按 `Session-Id`（或轮次元数据中的 `session_id`）及 `Voice-Session-Id` / `X-Session-Id` 识别会话，均未提供时按当前 Client Key 保持默认 Skydive 亲和，使预检、初始化、建连与反馈稳定命中同一账号。网关在领取调度租约与提交亲和绑定前检查活跃通话占用，避免探测占用账号消耗 RPM 或提前污染亲和。`POST /v1/openai/realtime/sd` 在发送前于 Redis 预占所选账号并在收到 `2xx` 响应头后维持 15 分钟活跃通话占用。协商或挂断已收到成功响应头时，后续正文断流或客户端取消都不会撤销已确认的通话状态变更或触发重放。同一会话的预检与协商续连可继续命中该账号，其他会话优先选择空闲账号。挂断尚未成功时，配置、用量与 Statsig 初始化仍优先使用通话账号。挂断失败或收到成功响应头前取消时保留该归属，成功释放后恢复普通亲和。全池健康付费账号均处于其他会话活跃通话或冲突冷却时，`realtime/sd` 与 `feedback/complete` 返回 `503 account_capacity_unavailable` 并附带 `Retry-After`，而 `tbo/primary`、`wham/usage` 与 `ab/initialize` 允许临时借号完成只读/初始化请求且不覆盖会话绑定；无合格付费 OAuth 账号时返回 `503 no_available_provider`。上游 `realtime/sd` 返回 `409` 时原样透传错误响应，并将该账号标记 5 分钟 Skydive 冲突冷却以便下次自动切至空闲账号。挂断反馈按生效会话路由至通话所属账号。发包前复核发现挂断范围内的通话属于另一账号时，网关返回 `503 account_capacity_unavailable`，不发送旧反馈，也不释放通话。原账号不可用或反馈发出后失败时不跨账号改投或重放。挂断发出时，尚未确认目标账号的早期首拨会在发包前被拦截，防止误建到另一账号。挂断成功后，尚未发出的首拨和重协商会在出站中间件处理后再次核对占用和挂断记录，已关闭的请求不再发送或重试。在途响应不能重新建立已结束的通话。换号期间，挂断反馈只投递给所选通话账号。挂断成功后，按通话身份清理同一生效会话中早于挂断的预占和原账号占用。之后发起的重拨不受影响
 
 ## 4. 浏览器认证
 

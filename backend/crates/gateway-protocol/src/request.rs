@@ -234,3 +234,52 @@ fn document_has_image(block: &Value) -> bool {
             .as_array()
             .is_some_and(|parts| parts.iter().any(|part| part["type"] == "image"))
 }
+
+/// 顶层 JSON 对象流式语法检查失败分类
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonObjectSyntaxError {
+    MalformedJson,
+    ExpectedObject,
+}
+
+/// 零 DOM 分配校验输入是否为合法顶层 JSON 对象，避免在多阶段链路中重复构建 `Value` 树
+pub fn validate_top_level_json_object(body: &[u8]) -> Result<(), JsonObjectSyntaxError> {
+    struct TopLevelJsonObject;
+
+    impl<'de> serde::Deserialize<'de> for TopLevelJsonObject {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ObjectVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+                type Value = TopLevelJsonObject;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    formatter.write_str("a JSON object")
+                }
+
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    while map
+                        .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                        .is_some()
+                    {}
+                    Ok(TopLevelJsonObject)
+                }
+            }
+
+            deserializer.deserialize_map(ObjectVisitor)
+        }
+    }
+
+    serde_json::from_slice::<TopLevelJsonObject>(body)
+        .map(|_| ())
+        .map_err(|error| {
+            if error.is_data() {
+                JsonObjectSyntaxError::ExpectedObject
+            } else {
+                JsonObjectSyntaxError::MalformedJson
+            }
+        })
+}

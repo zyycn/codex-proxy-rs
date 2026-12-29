@@ -141,47 +141,82 @@ async fn configured_cors_origin_assembles_router_and_answers_preflight() {
     )
     .await;
 
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::OPTIONS)
-                .uri("/v1/messages")
-                .header("origin", "https://app.example.com")
-                .header("access-control-request-method", "POST")
-                .header(
-                    "access-control-request-headers",
-                    "x-api-key,content-type,anthropic-version,anthropic-beta",
-                )
-                .body(Body::empty())
-                .expect("build preflight request"),
-        )
-        .await
-        .expect("route preflight request");
+    for (path, method, requested) in [
+        (
+            "/v1/messages",
+            "POST",
+            "x-api-key,content-type,anthropic-version,anthropic-beta",
+        ),
+        (
+            "/v1/openai/ab/initialize",
+            "POST",
+            concat!(
+                "content-type,x-openai-authorization,statsig-api-key,statsig-client-time,",
+                "statsig-sdk-type,statsig-sdk-version,statsig-encoded,session-id",
+            ),
+        ),
+        (
+            "/v1/openai/backend-api/tbo/primary",
+            "GET",
+            "authorization,session-id",
+        ),
+        (
+            "/v1/openai/backend-api/wham/usage",
+            "GET",
+            "authorization,x-session-id",
+        ),
+        (
+            "/v1/openai/realtime/sd",
+            "POST",
+            "authorization,content-type,content-encoding,voice-session-id",
+        ),
+        (
+            "/v1/openai/backend-api/conversation/voice/skydive/feedback/complete",
+            "POST",
+            "authorization,content-type,x-codex-turn-metadata",
+        ),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri(path)
+                    .header("origin", "https://app.example.com")
+                    .header("access-control-request-method", method)
+                    .header("access-control-request-headers", requested)
+                    .body(Body::empty())
+                    .expect("build preflight request"),
+            )
+            .await
+            .expect("route preflight request");
 
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response
-            .headers()
-            .get("access-control-allow-origin")
-            .and_then(|value| value.to_str().ok()),
-        Some("https://app.example.com")
-    );
-    assert_eq!(
-        response
-            .headers()
-            .get("access-control-allow-credentials")
-            .and_then(|value| value.to_str().ok()),
-        Some("true")
-    );
-    let allow_headers = response
-        .headers()
-        .get("access-control-allow-headers")
-        .and_then(|value| value.to_str().ok())
-        .expect("allow-headers present");
-    assert!(allow_headers.contains("authorization"));
-    assert!(allow_headers.contains("x-api-key"));
-    assert!(allow_headers.contains("x-goog-api-key"));
-    assert!(allow_headers.contains("anthropic-version"));
-    assert!(allow_headers.contains("anthropic-beta"));
-    assert!(allow_headers.contains("x-request-id"));
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(
+            headers["access-control-allow-origin"],
+            "https://app.example.com"
+        );
+        assert_eq!(headers["access-control-allow-credentials"], "true");
+        assert!(
+            headers["access-control-allow-methods"]
+                .to_str()
+                .expect("methods")
+                .split(',')
+                .any(|allowed| allowed.trim() == method)
+        );
+        let allowed = headers["access-control-allow-headers"]
+            .to_str()
+            .expect("allow headers")
+            .split(',')
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        for name in requested
+            .split(',')
+            .chain(["x-goog-api-key", "x-request-id"])
+        {
+            assert!(allowed.contains(&name), "{path} missing {name}");
+        }
+        assert!(!allowed.contains(&"*"));
+    }
 }

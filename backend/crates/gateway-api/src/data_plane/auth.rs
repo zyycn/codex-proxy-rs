@@ -148,8 +148,9 @@ pub(crate) async fn authenticate_provider_client(
 pub(crate) async fn authenticate_openai_skydive_client(
     service: &DataPlaneService,
     headers: &HeaderMap,
+    accepted: ClientKeyHeaders,
 ) -> Result<AuthenticatedClient, ClientAccessError> {
-    let request = client_authentication_request(headers, ClientKeyHeaders::Bearer)?;
+    let request = client_authentication_request(headers, accepted)?;
     let client = service.authenticate(request).await?;
     if !is_skydive_only_client(headers)
         && let Some(error) = openai_client_rejection(client.snapshot(), headers)
@@ -195,9 +196,10 @@ pub(crate) async fn verify_client(
 }
 
 /// 入口声明其认证头合同，所有形式仍进入同一 Client Key 认证链路
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientKeyHeaders {
     Bearer,
+    OpenAiStatsig,
     Anthropic,
     GenAi,
 }
@@ -206,14 +208,16 @@ fn client_authentication_request(
     headers: &HeaderMap,
     accepted: ClientKeyHeaders,
 ) -> Result<ClientAuthenticationRequest, ClientApiKeyAuthError> {
-    let raw = if let Some(authorization) = headers.get(AUTHORIZATION) {
+    let raw = if accepted == ClientKeyHeaders::OpenAiStatsig {
+        statsig_authorization_header(headers)?
+    } else if let Some(authorization) = headers.get(AUTHORIZATION) {
         authorization
             .to_str()
             .map_err(|_| ClientApiKeyAuthError::MalformedAuthorization)?
             .to_owned()
     } else {
         let header = match accepted {
-            ClientKeyHeaders::Bearer => None,
+            ClientKeyHeaders::Bearer | ClientKeyHeaders::OpenAiStatsig => None,
             ClientKeyHeaders::Anthropic => Some(gateway_protocol::anthropic::API_KEY_HEADER),
             ClientKeyHeaders::GenAi => Some(gateway_protocol::genai::API_KEY_HEADER),
         };
@@ -341,6 +345,29 @@ pub fn identify_codex_client(headers: &HeaderMap) -> Option<IdentifiedCodexClien
         }
     }
     None
+}
+
+fn statsig_authorization_header(headers: &HeaderMap) -> Result<String, ClientApiKeyAuthError> {
+    let mut token = None;
+    for value in headers
+        .get_all(AUTHORIZATION)
+        .iter()
+        .chain(headers.get_all("x-openai-authorization").iter())
+    {
+        let current = value
+            .to_str()
+            .ok()
+            .and_then(|raw| raw.trim().strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or(ClientApiKeyAuthError::MalformedAuthorization)?;
+        if token.is_some_and(|first| first != current) {
+            return Err(ClientApiKeyAuthError::MalformedAuthorization);
+        }
+        token = Some(current);
+    }
+    let token = token.ok_or(ClientApiKeyAuthError::MissingAuthorization)?;
+    Ok(format!("Bearer {token}"))
 }
 
 fn product_separator(character: char) -> bool {

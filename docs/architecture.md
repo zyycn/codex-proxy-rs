@@ -479,7 +479,7 @@ xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error
 | 按目录指定 Provider 和操作 | 使用 `/v1/providers/{provider}/` 下的[固定操作](api.md#provider-自有操作)，由目录解析操作 ID | `/v1/providers/{provider}/http/{endpoint}` |
 | 使用 CPR 自有的数据面扩展 | 新增扩展使用 `/v1/cpr/` 前缀 | `/v1/cpr/link` |
 
-已有的 `/v1/live`、`/v1/alpha/search` 和 `/v1/usage` 保持原路径。只有客户端需要兼容不同路径时才为同一操作增加别名，例如 [Live 与 Realtime](api.md#codex-live-语音通话) 共用通话入口
+已有的 `/v1/live`、`/v1/alpha/search` 和 `/v1/usage` 保持原路径。只有客户端需要兼容不同路径时才为同一操作增加别名，例如 [Live 与 Realtime](api.md#codex-live-语音通话) 共用通话入口。承载在独立上游子域名上的平台专属接口在 `/v1/{provider}/` 后附加子域名段以区分目标源站，例如 `ab.chatgpt.com/v1/initialize` 对应 `/v1/openai/ab/initialize`
 
 ### 生成协议与转换
 

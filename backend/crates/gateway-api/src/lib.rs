@@ -254,7 +254,7 @@ pub fn initialize(
                     .map_err(|_| ApiError::Config(ApiConfigError::InvalidCorsOrigin))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        // credentials 模式禁止通配 allow_headers；显式列出鉴权与内容协商头
+        // 凭据模式只允许明确列出的请求头，包括 Skydive 会话和 Statsig 初始化使用的业务头
         router = router.layer(
             CorsLayer::new()
                 .allow_origin(origins)
@@ -262,6 +262,17 @@ pub fn initialize(
                 .allow_headers([
                     axum::http::header::AUTHORIZATION,
                     axum::http::header::CONTENT_TYPE,
+                    axum::http::header::CONTENT_ENCODING,
+                    HeaderName::from_static("session-id"),
+                    HeaderName::from_static("voice-session-id"),
+                    HeaderName::from_static("x-session-id"),
+                    HeaderName::from_static("x-codex-turn-metadata"),
+                    HeaderName::from_static("x-openai-authorization"),
+                    HeaderName::from_static("statsig-api-key"),
+                    HeaderName::from_static("statsig-client-time"),
+                    HeaderName::from_static("statsig-sdk-type"),
+                    HeaderName::from_static("statsig-sdk-version"),
+                    HeaderName::from_static("statsig-encoded"),
                     HeaderName::from_static(gateway_protocol::anthropic::API_KEY_HEADER),
                     HeaderName::from_static(gateway_protocol::genai::API_KEY_HEADER),
                     HeaderName::from_static("anthropic-version"),

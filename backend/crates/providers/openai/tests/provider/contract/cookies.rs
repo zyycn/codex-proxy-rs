@@ -2,7 +2,10 @@
 
 use super::*;
 
-fn cookie_provider(store: &Arc<MemoryAccountStore>, base_url: String) -> Arc<CodexProvider> {
+pub(in crate::provider) fn cookie_provider(
+    store: &Arc<MemoryAccountStore>,
+    base_url: String,
+) -> Arc<CodexProvider> {
     cookie_services(store, base_url).0
 }
 
