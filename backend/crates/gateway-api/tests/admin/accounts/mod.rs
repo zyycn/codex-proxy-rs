@@ -24,8 +24,8 @@ mod personal_info {
                 plan_type: Some("plus".to_owned()),
                 is_active: Some(true),
                 is_delinquent: Some(false),
-                delinquent_since: None,
-                grace_ends_at: None,
+                delinquent_since: Some(observed),
+                grace_ends_at: Some(observed + chrono::Duration::days(1)),
                 will_renew: None,
                 billing_period: None,
                 billing_currency: Some("USD".to_owned()),
@@ -39,7 +39,8 @@ mod personal_info {
                 "startsAt": null, "startsAtDisplay": null,
                 "expiresAt": "2026-09-14T00:00:00+00:00", "expiresAtDisplay": "2026-09-14 08:00:00",
                 "planType":"plus", "isActive":true, "isDelinquent":false,
-                "delinquentSince":null, "graceEndsAt":null,
+                "delinquentSince":"2026-09-14T00:00:00+00:00", "delinquentSinceDisplay":"2026-09-14 08:00:00",
+                "graceEndsAt":"2026-09-15T00:00:00+00:00", "graceEndsAtDisplay":"2026-09-15 08:00:00",
                 "willRenew": null, "billingPeriod": null, "billingCurrency": "USD",
                 "observedAt": "2026-09-14T00:00:00+00:00", "observedAtDisplay": "2026-09-14 08:00:00"
             })
@@ -71,6 +72,8 @@ mod personal_info {
         let value = serde_json::to_value(response).unwrap();
         assert!(value["profile"].is_null());
         assert_eq!(value["profileError"], "上游服务请求失败");
+        assert!(value["subscription"]["delinquentSinceDisplay"].is_null());
+        assert!(value["subscription"]["graceEndsAtDisplay"].is_null());
         assert_eq!(
             value["subscription"]["expiresAt"],
             "2026-09-14T00:00:00+00:00"

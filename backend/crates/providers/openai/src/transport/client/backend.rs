@@ -1076,6 +1076,10 @@ pub(in crate::transport) struct CappedResponseBody {
 }
 
 impl CappedResponseBody {
+    pub(in crate::transport) fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub(in crate::transport) const fn limit_exceeded(&self) -> bool {
         self.limit_exceeded
     }

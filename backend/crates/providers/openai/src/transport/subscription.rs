@@ -1,8 +1,9 @@
-//! 当前绑定账号的订阅与付款状态安全投影，与令牌有效期和额度状态无关
+//! 读取当前绑定账号的订阅对象，提取订阅周期与付款状态
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Utc};
+use serde_json::{Map, Value};
 
 use super::{
     CodexBackendClient, CodexRequestContext, client::read_capped_response_body,
@@ -67,35 +68,32 @@ impl CodexBackendClient {
             if body.limit_exceeded() {
                 return None;
             }
-            let value: serde_json::Value = serde_json::from_str(&body.into_string()).ok()?;
+            let Value::Object(value) = serde_json::from_slice(body.as_bytes()).ok()? else {
+                return None;
+            };
             if let Some(bound) = value.get("account_id").filter(|id| !id.is_null())
                 && bound.as_str()? != account_id
             {
                 return None;
             }
+            let expires_at = value.get("active_until").and_then(subscription_time);
             let plan_type = optional_short_text(&value, "plan_type");
-            let expires_at = match value.get("active_until") {
-                None | Some(serde_json::Value::Null) if plan_type.is_some() => None,
-                Some(end) => Some(subscription_time(end)?),
-                _ => return None,
-            };
+            if expires_at.is_none() && plan_type.is_none() {
+                return None;
+            }
             Some(CodexSubscription {
                 starts_at: value.get("active_start").and_then(subscription_time),
                 expires_at,
                 plan_type,
-                is_active: value.get("is_active").and_then(serde_json::Value::as_bool),
-                is_delinquent: value
-                    .get("is_delinquent")
-                    .and_then(serde_json::Value::as_bool),
+                is_active: value.get("is_active").and_then(Value::as_bool),
+                is_delinquent: value.get("is_delinquent").and_then(Value::as_bool),
                 delinquent_since: value
                     .get("became_delinquent_timestamp")
-                    .or_else(|| value.get("delinquent_since"))
-                    .and_then(subscription_time),
+                    .and_then(payment_time),
                 grace_ends_at: value
                     .get("grace_period_end_timestamp")
-                    .or_else(|| value.get("grace_period_ends_at"))
-                    .and_then(subscription_time),
-                will_renew: value.get("will_renew").and_then(serde_json::Value::as_bool),
+                    .and_then(payment_time),
+                will_renew: value.get("will_renew").and_then(Value::as_bool),
                 billing_period: optional_short_text(&value, "billing_period"),
                 billing_currency: optional_short_text(&value, "billing_currency"),
                 observed_at: Utc::now(),
@@ -107,20 +105,21 @@ impl CodexBackendClient {
     }
 }
 
-fn subscription_time(value: &serde_json::Value) -> Option<DateTime<Utc>> {
-    if let Some(text) = value.as_str() {
-        return DateTime::parse_from_rfc3339(text.trim())
-            .ok()
-            .map(|t| t.to_utc());
-    }
-    match value.as_i64()? {
-        seconds @ 1_000_000_000..=9_999_999_999 => DateTime::from_timestamp_secs(seconds),
-        millis @ 1_000_000_000_000..=9_999_999_999_999 => DateTime::from_timestamp_millis(millis),
-        _ => None,
-    }
+fn subscription_time(value: &Value) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value.as_str()?.trim())
+        .ok()
+        .map(|time| time.to_utc())
 }
 
-fn optional_short_text(value: &serde_json::Value, key: &str) -> Option<String> {
+fn payment_time(value: &Value) -> Option<DateTime<Utc>> {
+    let Some(seconds) = value.as_i64() else {
+        return subscription_time(value);
+    };
+    // 标准时间只接受 RFC 3339 的四位年份，不按数值大小猜测其他单位
+    DateTime::from_timestamp_secs(seconds).filter(|at| (0..=9999).contains(&at.year()))
+}
+
+fn optional_short_text(value: &Map<String, Value>, key: &str) -> Option<String> {
     value
         .get(key)?
         .as_str()
