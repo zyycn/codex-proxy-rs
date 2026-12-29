@@ -4,6 +4,85 @@ use super::*;
 use admin_observability::{UsageInsightMetric as Metric, UsageInsightsObservation};
 
 #[tokio::test]
+async fn dashboard_matches_usage_percentiles_across_full_and_partial_buckets() {
+    let Some(database) = TestDatabase::create("dashboard_percentiles").await else {
+        return;
+    };
+    let start = "2026-09-01T10:00:00Z".parse().unwrap();
+    let range = admin_observability::TimeRange::new(start, start + TimeDelta::minutes(37)).unwrap();
+    // 首桶有 20 个样本，中间空桶，末尾未完整的桶只有一个慢请求
+    for index in 0..=20 {
+        let minute = if index == 20 { 32 } else { 1 };
+        super::super::analytics::seed(
+            &database.pool,
+            &format!("request_{index}"),
+            start + TimeDelta::minutes(minute),
+            &[],
+        )
+        .await;
+    }
+    sqlx::query(
+        r#"update model_requests set request_observation_json = jsonb_set(
+            request_observation_json, '{timings}',
+            case when id='request_20' then
+              '{"local":{"firstTokenMs":1460,"latencyMs":12000},"upstream":{"responseMs":10000}}'::jsonb
+            else
+              '{"local":{"firstTokenMs":200,"latencyMs":1500},"upstream":{"responseMs":1000}}'::jsonb
+            end)"#,
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    super::super::drain_analytics(&database.pool).await;
+    let store = admin_observability_store(&database.pool);
+    let query = admin_observability::DashboardQuery::new(range, Default::default()).unwrap();
+    let granularity = query.granularity;
+    let dashboard = store.dashboard_summary(query, range.end).await.unwrap();
+    let full = store
+        .usage_insights_observation(range, Default::default(), granularity, false)
+        .await
+        .unwrap();
+    assert_eq!(dashboard.requests, full.overview.requests);
+    assert_eq!(dashboard.trend.len(), full.trend.len());
+    for (point, expected) in dashboard.trend.iter().zip(&full.trend) {
+        assert_eq!(point.metrics, expected.metrics);
+        assert_eq!(point.cost_coverage, expected.cost_coverage);
+    }
+    assert_eq!(dashboard.requests.first_token_latency_count, 21);
+    assert_eq!(dashboard.trend[1].metrics.first_token_latency_count, 0);
+    assert_eq!(dashboard.trend[2].metrics.first_token_latency_count, 1);
+    for (metrics, ttft, latency, throughput) in [
+        (&dashboard.requests, 200.0, 1_500.0, 20),
+        (&dashboard.trend[2].metrics, 1_460.0, 12_000.0, 2),
+    ] {
+        assert_percentile(
+            metrics
+                .first_token_latency_percentiles
+                .p95_ms
+                .map(|ms| ms.as_f64()),
+            Some(ttft),
+        );
+        assert_percentile(
+            metrics.latency_percentiles.p95_ms.map(|ms| ms.as_f64()),
+            Some(latency),
+        );
+        assert_eq!(metrics.output_throughput_p50, Some(throughput));
+    }
+    for metric in [Metric::FirstToken, Metric::Latency, Metric::Throughput] {
+        let usage = store
+            .usage_metric_observation(range, Default::default(), granularity, metric)
+            .await
+            .unwrap();
+        assert_selected_metrics(&usage.overview.requests, &dashboard.requests, metric);
+        assert_eq!(usage.trend.len(), dashboard.trend.len());
+        for (point, expected) in usage.trend.iter().zip(&dashboard.trend) {
+            assert_selected_metrics(&point.metrics, &expected.metrics, metric);
+        }
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn usage_metrics_preserve_selected_values_for_aggregate_and_exact_reads() {
     let Some(database) = TestDatabase::create("usage_metrics").await else {
         return;

@@ -67,37 +67,74 @@ async fn health_timeline_should_keep_exactly_china_day_quarter_hour_slots() {
 }
 
 #[tokio::test]
-async fn dashboard_summary_should_derive_first_token_average_from_trend() {
+async fn dashboard_latency_uses_range_metrics_and_preserves_each_bucket() {
     let now = Utc::now();
     let current_slot = quarter_hour_start(now);
-    let store = Arc::new(FixtureObservabilityStore::new(observation_range(now)));
+    let range = observation_range(now);
+    let store = Arc::new(FixtureObservabilityStore::new(range));
+    let p95 = |value| LatencyPercentiles {
+        p95_ms: Some(PercentileMilliseconds::new(value).unwrap()),
+        ..Default::default()
+    };
+    // 两次较快的请求和一次慢请求，区间 P95 在两个桶之间
+    store.overview.lock().unwrap().requests = RequestMetrics {
+        request_count: 3,
+        first_token_latency_sum_ms: 300,
+        first_token_latency_count: 3,
+        first_token_latency_percentiles: p95(168.0),
+        latency_percentiles: p95(2_800.0),
+        output_throughput_p50: Some(40),
+        ..Default::default()
+    };
     store.replace_trend(vec![
         health_metric_point(
             current_slot - Duration::minutes(15),
             RequestMetrics {
+                request_count: 2,
                 first_token_latency_sum_ms: 120,
                 first_token_latency_count: 2,
+                first_token_latency_percentiles: p95(60.0),
+                latency_percentiles: p95(1_000.0),
+                output_throughput_p50: Some(40),
                 ..RequestMetrics::default()
             },
         ),
         health_metric_point(
             current_slot,
             RequestMetrics {
+                request_count: 1,
                 first_token_latency_sum_ms: 180,
                 first_token_latency_count: 1,
+                first_token_latency_percentiles: p95(180.0),
+                latency_percentiles: p95(3_000.0),
+                output_throughput_p50: Some(10),
                 ..RequestMetrics::default()
             },
         ),
     ]);
     let services = observability_services(store).await;
 
-    let summary = services
-        .observability()
-        .dashboard_summary(observation_range(now), TrendKind::Usage)
+    let service = services.observability();
+    let dashboard = service
+        .dashboard_summary(range, TrendKind::Latency)
         .await
         .expect("dashboard summary");
-
-    assert_eq!(summary.average_first_token_latency_ms, Some(100));
+    let trend = service
+        .dashboard_trend(range, TrendKind::Latency)
+        .await
+        .expect("dashboard trend");
+    assert_eq!(dashboard.average_first_token_latency_ms, Some(100));
+    assert_eq!(dashboard.trend, trend);
+    assert_eq!(trend.kind, TrendKind::Latency);
+    assert_eq!(trend.summary.first_token_p95_ms, p95(168.0).p95_ms);
+    assert_eq!(trend.summary.latency_p95_ms, p95(2_800.0).p95_ms);
+    assert_eq!(trend.summary.output_throughput_p50, Some(40));
+    assert_eq!(
+        trend.points[1].metrics.first_token_latency_percentiles,
+        p95(180.0)
+    );
+    assert_eq!(trend.points[1].metrics.latency_percentiles, p95(3_000.0));
+    assert_eq!(trend.points[1].metrics.output_throughput_p50, Some(10));
 }
 
 #[test]

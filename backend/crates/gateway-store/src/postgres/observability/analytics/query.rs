@@ -32,6 +32,16 @@ pub(super) struct ReadSelection<'a> {
     pub(super) distribution_names: Option<&'a [&'a str]>,
 }
 
+impl ReadSelection<'_> {
+    const FULL: Self = Self {
+        distributions: DistributionRead::Full,
+        costs: true,
+        keys: None,
+        counters: None,
+        distribution_names: None,
+    };
+}
+
 impl<'a> AnalyticsSnapshot<'a> {
     pub async fn new(connection: &'a mut ObservabilityConnection) -> StoreResult<Self> {
         Self::begin(connection, true).await
@@ -135,13 +145,16 @@ impl<'a> AnalyticsSnapshot<'a> {
                 .ok_or_else(|| invalid("analytics time boundary overflow"))?,
         };
         let states = self
-            .load(
+            .load_selected(
                 range,
                 &UsageRecordFilter::default(),
                 None,
                 None,
                 Default::default(),
-                false,
+                ReadSelection {
+                    distributions: DistributionRead::None,
+                    ..ReadSelection::FULL
+                },
             )
             .await?;
         let state = merge_states(states.into_values())?;
@@ -244,18 +257,6 @@ impl<'a> AnalyticsSnapshot<'a> {
         })
     }
 
-    pub async fn overview(
-        &mut self,
-        range: ObservabilityRange,
-        filter: &UsageRecordFilter,
-    ) -> StoreResult<UsageOverview> {
-        let states = self
-            .load(range, filter, None, None, Default::default(), true)
-            .await?;
-        let state = merge_states(states.into_values())?;
-        self.overview_from_state(range, filter, state).await
-    }
-
     async fn overview_from_state(
         &mut self,
         range: ObservabilityRange,
@@ -324,15 +325,56 @@ impl<'a> AnalyticsSnapshot<'a> {
                 Some(granularity),
                 timezone,
                 ReadSelection {
-                    distributions: DistributionRead::Full,
                     costs: include_costs,
-                    keys: None,
-                    counters: None,
-                    distribution_names: None,
+                    ..ReadSelection::FULL
                 },
             )
             .await?;
         metric_points(range, granularity, timezone, &states, include_costs)
+    }
+
+    pub async fn dashboard_metrics(
+        &mut self,
+        range: ObservabilityRange,
+        granularity: ObservationGranularity,
+        timezone: gateway_core::time::DeploymentTimeZone,
+    ) -> StoreResult<(RequestMetrics, Vec<RequestMetricPoint>)> {
+        // 首页只合并请求指标和费用覆盖率，跳过尝试次数、图片计数与调度分布
+        let (total, trend, _) = self
+            .selected_trend(
+                range,
+                &UsageRecordFilter::default(),
+                granularity,
+                timezone,
+                ReadSelection {
+                    costs: false,
+                    counters: Some(&[
+                        "request_count",
+                        "success_count",
+                        "failure_count",
+                        "cancelled_count",
+                        "incomplete_count",
+                        "caller_error_count",
+                        "input_tokens",
+                        "output_tokens",
+                        "cached_input_tokens",
+                        "cache_write_input_tokens",
+                        "reasoning_output_tokens",
+                        "total_tokens",
+                        "cache_eligible_request_count",
+                        "cache_hit_request_count",
+                        "first_token_ms_sum",
+                        "latency_ms_sum",
+                        "provider_reported_count",
+                        "calculated_count",
+                        "unavailable_count",
+                    ]),
+                    distribution_names: Some(&["latency_ms", "first_token_ms", "throughput"]),
+                    ..ReadSelection::FULL
+                },
+            )
+            .await?;
+        Ok((total.request_metrics()?, trend))
     }
 
     pub async fn insights(
@@ -348,25 +390,16 @@ impl<'a> AnalyticsSnapshot<'a> {
         Vec<admin_observability::UsageProjectedCostPoint>,
         Vec<admin_observability::UsageConcurrencyPoint>,
     )> {
-        let states = self
-            .load(range, filter, None, Some(granularity), timezone, true)
+        let (total, trend, costs) = self
+            .selected_trend(range, filter, granularity, timezone, ReadSelection::FULL)
             .await?;
-        let trend = metric_points(range, granularity, timezone, &states, true)?;
-        let costs = projected_cost_points(&states)?;
         let concurrency = if include_concurrency {
             self.concurrency(range, filter, granularity, timezone)
                 .await?
         } else {
             Vec::new()
         };
-        // 趋势已包含可合并的完整指标和情景费用，概览直接复用同一份状态
-        // 精确分位数不可跨桶合并，明细回退时仍按完整区间单独计算概览
-        let overview = if states.values().any(MetricState::has_exact_percentiles) {
-            self.overview(range, filter).await?
-        } else {
-            self.overview_from_state(range, filter, merge_states(states.into_values())?)
-                .await?
-        };
+        let overview = self.overview_from_state(range, filter, total).await?;
         Ok((overview, trend, costs, concurrency))
     }
 
@@ -431,25 +464,9 @@ impl<'a> AnalyticsSnapshot<'a> {
             counters: Some(counters),
             distribution_names: Some(distribution_names),
         };
-        let states = self
-            .load_selected(range, filter, None, Some(granularity), timezone, selection)
+        let (total, trend, projected_costs) = self
+            .selected_trend(range, filter, granularity, timezone, selection)
             .await?;
-        let trend = metric_points(range, granularity, timezone, &states, costs)?;
-        let projected_costs = if costs {
-            projected_cost_points(&states)?
-        } else {
-            Vec::new()
-        };
-        // 明细筛选的精确分位数仍需按完整范围读取，不能合并各桶分位数
-        let total = if states.values().any(MetricState::has_exact_percentiles) {
-            merge_states(
-                self.load_selected(range, filter, None, None, timezone, selection)
-                    .await?
-                    .into_values(),
-            )?
-        } else {
-            merge_states(states.into_values())?
-        };
         let concurrency = if metric == UsageInsightMetric::Load {
             self.concurrency(range, filter, granularity, timezone)
                 .await?
@@ -469,6 +486,40 @@ impl<'a> AnalyticsSnapshot<'a> {
             costs: projected_costs,
             concurrency,
         })
+    }
+
+    async fn selected_trend(
+        &mut self,
+        range: ObservabilityRange,
+        filter: &UsageRecordFilter,
+        granularity: ObservationGranularity,
+        timezone: gateway_core::time::DeploymentTimeZone,
+        selection: ReadSelection<'_>,
+    ) -> StoreResult<(
+        MetricState,
+        Vec<RequestMetricPoint>,
+        Vec<admin_observability::UsageProjectedCostPoint>,
+    )> {
+        let states = self
+            .load_selected(range, filter, None, Some(granularity), timezone, selection)
+            .await?;
+        let trend = metric_points(range, granularity, timezone, &states, selection.costs)?;
+        let projected_costs = if selection.costs {
+            projected_cost_points(&states)?
+        } else {
+            Vec::new()
+        };
+        // 全区间分位数复用各桶的分布，明细查询已算出的精确分位数不能跨桶合并
+        let total = if states.values().any(MetricState::has_exact_percentiles) {
+            merge_states(
+                self.load_selected(range, filter, None, None, timezone, selection)
+                    .await?
+                    .into_values(),
+            )?
+        } else {
+            merge_states(states.into_values())?
+        };
+        Ok((total, trend, projected_costs))
     }
 
     async fn concurrency(
@@ -921,36 +972,6 @@ impl<'a> AnalyticsSnapshot<'a> {
             }
         }
         Ok(merged)
-    }
-
-    async fn load(
-        &mut self,
-        range: ObservabilityRange,
-        filter: &UsageRecordFilter,
-        dimension: Option<DiagnosticDimension>,
-        granularity: Option<ObservationGranularity>,
-        timezone: gateway_core::time::DeploymentTimeZone,
-        read_distributions: bool,
-    ) -> StoreResult<BTreeMap<(DateTime<Utc>, String), MetricState>> {
-        self.load_selected(
-            range,
-            filter,
-            dimension,
-            granularity,
-            timezone,
-            ReadSelection {
-                distributions: if read_distributions {
-                    DistributionRead::Full
-                } else {
-                    DistributionRead::None
-                },
-                costs: true,
-                keys: None,
-                counters: None,
-                distribution_names: None,
-            },
-        )
-        .await
     }
 
     async fn load_selected(

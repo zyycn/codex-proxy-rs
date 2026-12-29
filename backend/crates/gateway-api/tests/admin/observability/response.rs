@@ -124,6 +124,7 @@ async fn dashboard_summary_separates_model_rate_limits_from_unavailable_accounts
         .dashboard_observation
         .lock()
         .expect("dashboard observation") = Some(DashboardObservation {
+        requests: Default::default(),
         yesterday: Default::default(),
         analytics: gateway_admin::model::observability::AnalyticsMetadata {
             coverage_start: Some(now - Duration::hours(1)),
@@ -235,6 +236,7 @@ async fn dashboard_summary_should_keep_yesterday_comparison_separate_from_today_
         .dashboard_observation
         .lock()
         .expect("dashboard observation") = Some(DashboardObservation {
+        requests: Default::default(),
         yesterday: RequestMetrics {
             request_count: 7,
             input_tokens: 400,
@@ -328,6 +330,7 @@ async fn dashboard_summary_should_default_to_current_deployment_day() {
         .dashboard_observation
         .lock()
         .expect("dashboard observation") = Some(DashboardObservation {
+        requests: Default::default(),
         yesterday: Default::default(),
         analytics: Default::default(),
         runtime_slots: Default::default(),
@@ -1501,6 +1504,7 @@ async fn calendar_queries_and_display_follow_deployment_timezone_with_one_anchor
         let fixture = AdminTestFixture::with_timezone(timezone).await;
         fixture.auth.insert_session("valid-session");
         *fixture.dashboard_observation.lock().unwrap() = Some(DashboardObservation {
+            requests: Default::default(),
             yesterday: Default::default(),
             analytics: gateway_admin::model::observability::AnalyticsMetadata {
                 coverage_start: Some(range.start),
@@ -2069,7 +2073,10 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
     use chrono::Duration;
     use gateway_admin::model::{
         accounts::AccountUsage,
-        observability::{DashboardAccountUsage, DashboardObservation, TimeRange},
+        observability::{
+            DashboardAccountUsage, DashboardObservation, Granularity, LatencyPercentiles,
+            PercentileMilliseconds, RequestMetricPoint, RequestMetrics, TimeRange,
+        },
         provider_credentials::{ProviderQuotaWindow, QuotaLocalUsageAttribution},
     };
     use gateway_api::admin::observability;
@@ -2080,14 +2087,34 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let now = Utc::now();
+    let requests = RequestMetrics {
+        request_count: 10,
+        first_token_latency_percentiles: LatencyPercentiles {
+            p95_ms: Some(PercentileMilliseconds::new(500.5).unwrap()),
+            ..Default::default()
+        },
+        latency_percentiles: LatencyPercentiles {
+            p95_ms: Some(PercentileMilliseconds::new(47_250.0).unwrap()),
+            ..Default::default()
+        },
+        output_throughput_p50: Some(29),
+        ..Default::default()
+    };
     *fixture.dashboard_observation.lock().unwrap() = Some(DashboardObservation {
+        requests: requests.clone(),
         yesterday: Default::default(),
         analytics: Default::default(),
         runtime_slots: Default::default(),
         range: TimeRange::new(now - Duration::hours(1), now).unwrap(),
         totals: Default::default(),
         provider_accounts: Default::default(),
-        trend: Vec::new(),
+        trend: vec![RequestMetricPoint {
+            bucket_start: now - Duration::minutes(15),
+            granularity: Granularity::FifteenMinutes,
+            metrics: requests,
+            cost_coverage: Default::default(),
+            costs: Vec::new(),
+        }],
         account_usage: [
             (None, Some(2_000), Some(now)),
             (None, Some(0), None),
@@ -2219,6 +2246,15 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
             assert_eq!(item["metric"], metric);
             assert!(item["value"].is_string());
         }
+        if kind == "latency" {
+            assert_eq!(summary[0]["value"], "501 ms");
+            assert_eq!(summary[1]["value"], "47.3 s");
+            assert_eq!(summary[2]["value"], "29 tok/s");
+            assert_eq!(
+                value["data"]["trend"]["points"][0]["firstTokenP95Ms"],
+                500.5
+            );
+        }
     }
 }
 
@@ -2287,6 +2323,7 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
             fixture.auth.insert_session("valid-session");
             let last_used_at = elapsed_ms.map(|value| now - Duration::milliseconds(value));
             *fixture.dashboard_observation.lock().unwrap() = Some(DashboardObservation {
+                requests: Default::default(),
                 yesterday: Default::default(),
                 analytics: Default::default(),
                 runtime_slots: Default::default(),

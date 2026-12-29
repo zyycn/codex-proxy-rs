@@ -154,9 +154,11 @@ impl ObservabilityStore for FixtureObservabilityStore {
         if !dashboard_delay.is_zero() {
             tokio::time::sleep(dashboard_delay).await;
         }
+        let overview = self.overview.lock().expect("overview");
         Ok(DashboardObservation {
+            requests: overview.requests.clone(),
             yesterday: self.yesterday.lock().unwrap().clone(),
-            analytics: self.overview.lock().expect("overview").analytics.clone(),
+            analytics: overview.analytics.clone(),
             range: query.range,
             totals: Default::default(),
             provider_accounts: AccountPoolMetrics::default(),

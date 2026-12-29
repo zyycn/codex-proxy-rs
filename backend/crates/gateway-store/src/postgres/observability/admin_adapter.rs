@@ -117,7 +117,7 @@ impl PgObservabilityRepository {
             page_size: ObservabilityPageSize::new(query.recent_request_limit)
                 .map_err(|_| invalid("invalid dashboard page size"))?,
         };
-        let (totals, yesterday, trend, analytics, account_usage) = self
+        let (totals, yesterday, requests, trend, analytics, account_usage) = self
             .query_budget
             .run(
                 &self.pool,
@@ -126,20 +126,14 @@ impl PgObservabilityRepository {
                     let mut snapshot = analytics::AnalyticsSnapshot::new(&mut connection).await?;
                     let totals = snapshot.totals().await?;
                     let yesterday = snapshot.dashboard_card_metrics(yesterday_range).await?;
-                    let trend = snapshot
-                        .trend(
-                            range,
-                            &UsageRecordFilter::default(),
-                            query.granularity,
-                            self.timezone,
-                            false,
-                        )
+                    let (requests, trend) = snapshot
+                        .dashboard_metrics(range, query.granularity, self.timezone)
                         .await?;
                     let account_usage =
                         provider_account_usage(&mut snapshot, account_usage_query).await?;
                     let metadata = snapshot.metadata();
                     snapshot.finish().await?;
-                    Ok((totals, yesterday, trend, metadata, account_usage))
+                    Ok((totals, yesterday, requests, trend, metadata, account_usage))
                 },
             )
             .await?;
@@ -158,6 +152,7 @@ impl PgObservabilityRepository {
             analytics,
             range,
             totals,
+            requests,
             yesterday,
             provider_accounts: accounts.metrics,
             runtime_slots: accounts.slots,

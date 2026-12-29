@@ -117,10 +117,21 @@ impl DefaultObservabilityService {
         }
         Ok(detail)
     }
+}
 
-    async fn load_dashboard_summary(
+#[async_trait]
+impl ObservabilityService for DefaultObservabilityService {
+    async fn export_diagnostics(
+        &self,
+        target: crate::model::diagnostics::DiagnosticTarget,
+    ) -> Result<crate::model::diagnostics::DiagnosticBundle, AdminError> {
+        self.collect_diagnostics(target).await
+    }
+
+    async fn dashboard_summary(
         &self,
         range: TimeRange,
+        kind: TrendKind,
     ) -> Result<DashboardResult, AdminError> {
         let observed_at = Utc::now();
         let query = DashboardQuery::new(range, self.timezone)
@@ -151,19 +162,13 @@ impl DefaultObservabilityService {
             observation.totals.cached_input_tokens,
             observation.totals.input_tokens,
         );
-        let (first_token_latency_sum_ms, first_token_latency_count) = observation
-            .trend
-            .iter()
-            .fold((0_u64, 0_u64), |(sum, count), point| {
-                (
-                    sum.saturating_add(point.metrics.first_token_latency_sum_ms),
-                    count.saturating_add(point.metrics.first_token_latency_count),
-                )
-            });
-        let average_first_token_latency_ms =
-            average(first_token_latency_sum_ms, first_token_latency_count);
+        let average_first_token_latency_ms = average(
+            observation.requests.first_token_latency_sum_ms,
+            observation.requests.first_token_latency_count,
+        );
         let trend = trend(
-            TrendKind::Usage,
+            kind,
+            &observation.requests,
             observation.trend.clone(),
             observation.analytics.clone(),
         )?;
@@ -211,30 +216,6 @@ impl DefaultObservabilityService {
             wire_profiles,
         })
     }
-}
-
-#[async_trait]
-impl ObservabilityService for DefaultObservabilityService {
-    async fn export_diagnostics(
-        &self,
-        target: crate::model::diagnostics::DiagnosticTarget,
-    ) -> Result<crate::model::diagnostics::DiagnosticBundle, AdminError> {
-        self.collect_diagnostics(target).await
-    }
-
-    async fn dashboard_summary(
-        &self,
-        range: TimeRange,
-        kind: TrendKind,
-    ) -> Result<DashboardResult, AdminError> {
-        let mut result = self.load_dashboard_summary(range).await?;
-        result.trend = trend(
-            kind,
-            result.observation.trend.clone(),
-            result.observation.analytics.clone(),
-        )?;
-        Ok(result)
-    }
 
     async fn dashboard_trend(
         &self,
@@ -251,7 +232,12 @@ impl ObservabilityService for DefaultObservabilityService {
             )
             .await
             .map_err(|error| map_store_error(error, "dashboard trend"))?;
-        trend(kind, observation.trend, observation.overview.analytics)
+        trend(
+            kind,
+            &observation.overview.requests,
+            observation.trend,
+            observation.overview.analytics,
+        )
     }
 
     async fn usage_records(&self, query: UsageQuery) -> Result<UsagePage, AdminError> {
