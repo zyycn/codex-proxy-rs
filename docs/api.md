@@ -3350,15 +3350,15 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 
 ### 请求解压上限
 
-`responsesMaxDecompressedBodyBytes` 限制[生成与 Messages 输入计数请求的解压输出](#请求解压)、[语音听写](#语音听写)的完整请求表单以及插件受管 HTTP
-的实际出站正文（包括账号上游请求，无论是否压缩），单位字节，默认 67108864（64 MiB）。
+`responsesMaxDecompressedBodyBytes` 限制[生成与 Messages 输入计数请求的解压输出](#请求解压)、[语音听写](#语音听写)的完整请求表单、插件受管 HTTP
+的实际出站正文（包括账号上游请求，无论是否压缩），以及插件[受管上游 WebSocket](../backend/crates/gateway-plugin/sdk/docs/upstream-adapters.md#websocket-连接) 的单条发送消息，单位字节，默认 67108864（64 MiB）。
 必须为正整数，且可表示为进程平台的 `isize`；管理端以整数 MiB 编辑。
 插件模型调用从同一设置派生内部请求编码预算，具体边界见 [SDK 模型请求](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#key模型与模型调用)
 
 保存并发布成功后，新请求使用新值；在途模型请求及其路由、调度、attempt 和重试回调沿用冻结预算。
 显式 Key 的模型调用沿用当前父调用内绑定的快照，父调用结束后重新绑定时使用新值；无模型请求上下文的
 受管 HTTP 调用读取当前发布值，无需重启插件。调小该值可能使插件上传或转发返回 413，且不发送出站请求。
-调高上限会增加大请求的内存占用，不代表扩大模型 Token 上限、响应缓冲或整个进程的内存预算
+复用受管 WebSocket 时，每轮发送沿用该轮请求的预算。调高上限会增加大请求的内存占用，模型 Token 上限、接收消息限制和响应缓冲预算保持独立
 
 ### 智能调度
 

@@ -98,6 +98,18 @@ fn configuration(base: &str, streaming: bool) -> Value {
     })
 }
 
+fn websocket_configuration(base: &str) -> Value {
+    let mut config = configuration(base, false);
+    config["upstream_registration"]["adapters"][0]["transport"] = json!("websocket");
+    config["upstream_events"][1]["continuation"]["scope"] = json!("connection_local");
+    config["upstream_callbacks"] = json!([
+        {"method":"host.upstream.websocket.open","params":{"path":"responses","headers":[]}},
+        {"method":"host.upstream.websocket.send","params":{"kind":"text"},"body":"request"},
+        {"method":"host.upstream.websocket.read","params":{}}
+    ]);
+    config
+}
+
 async fn setup(
     config: Value,
 ) -> (
@@ -215,6 +227,35 @@ fn execute_with_context(
     context: AttemptContext,
     previous: Option<ProviderSessionState>,
 ) -> EventStream {
+    execute_operation(
+        account,
+        context,
+        generate_operation(json!("hello")),
+        previous,
+    )
+}
+
+fn generate_operation(input: Value) -> Operation {
+    Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object(
+            "openai",
+            [
+                ("model".into(), json!("native-model")),
+                ("input".into(), input),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap(),
+    ))
+}
+
+fn execute_operation(
+    account: Arc<Account>,
+    context: AttemptContext,
+    mut operation: Operation,
+    previous: Option<ProviderSessionState>,
+) -> EventStream {
     let provider = ProviderKind::new("openai").unwrap();
     let model = UpstreamModelId::new("native-model").unwrap();
     let adapter = context
@@ -227,16 +268,6 @@ fn execute_with_context(
         account.id.clone(),
         UpstreamTransport::new(adapter.transport()).unwrap(),
     );
-    let mut operation = Operation::Generate(GenerateRequest::from_protocol_payload(
-        ProtocolPayload::json_object(
-            "openai",
-            json!({"model":"native-model","input":"hello"})
-                .as_object()
-                .unwrap()
-                .clone(),
-        )
-        .unwrap(),
-    ));
     if let Some(previous) = previous {
         operation = operation.with_provider_session_state(previous);
     }
@@ -1085,17 +1116,11 @@ async fn adapter_replay_requires_a_single_managed_http_rejection_before_output()
     }
 }
 
-#[tokio::test]
-async fn adapter_rejection_with_pending_http_revokes_the_call_without_replay() {
+async fn pending_http_callback(
+    directory: &tempfile::TempDir,
+) -> (Value, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(429).set_body_string("{}"))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let directory = tempfile::tempdir().unwrap();
     let marker = directory.path().join("pending-http-received");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let pending_url = format!("http://{}/pending", listener.local_addr().unwrap());
@@ -1103,19 +1128,33 @@ async fn adapter_rejection_with_pending_http_revokes_the_call_without_replay() {
     let pending = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut bytes = [0; 4096];
-        assert_ne!(socket.read(&mut bytes).await.unwrap(), 0);
+        socket.read_exact(&mut bytes[..5]).await.unwrap();
+        assert_eq!(&bytes[..5], b"POST ");
         std::fs::write(received, b"received").unwrap();
         // 不返回响应头；父调用结束必须释放尚未确定结果的 HTTP 请求
         while socket.read(&mut bytes).await.unwrap() != 0 {}
         let _ = socket.shutdown().await;
     });
-    let mut config = configuration(&server.uri(), false);
-    let first = config["upstream_callbacks"][0].clone();
-    config["upstream_callbacks"] = json!([first, {
+    let callback = json!({
         "method":"host.upstream.http.do",
         "params":{"method":"POST","path":pending_url,"headers":[]},
         "pending_marker":marker
-    }]);
+    });
+    (callback, pending)
+}
+
+#[tokio::test]
+async fn adapter_rejection_with_pending_http_revokes_the_call_without_replay() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).set_body_string("{}"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let directory = tempfile::tempdir().unwrap();
+    let (callback, pending) = pending_http_callback(&directory).await;
+    let mut config = configuration(&server.uri(), false);
+    config["upstream_callbacks"] = json!([config["upstream_callbacks"][0], callback]);
     config["upstream_events"] = json!([{
         "event":{"facts":[]},
         "failure":{"kind":"rate_limited","status":429,"message":"fixture rejection"}
@@ -1393,6 +1432,164 @@ async fn account_scoped_adapter_rechecks_the_invocation_account_before_sending()
     super::wait_until_empty(cache.path()).await;
 }
 
+async fn websocket_continuation(mut stream: EventStream) -> ProviderSessionState {
+    let mut state = None;
+    while let Some(event) = stream.next().await {
+        state = event.unwrap().take_session_update().or(state);
+    }
+    let state = state.unwrap();
+    assert!(state.extension_owner().unwrap().connection_local);
+    state
+}
+
+async fn assert_websocket_rejected(
+    runtime: &gateway_plugin_runtime::PluginRuntime,
+    generation: &ExtensionSetReference,
+    key: &str,
+    state: ProviderSessionState,
+) {
+    let mut stream = execute(runtime, generation, Account::new(), key, Some(state));
+    let error = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+}
+
+#[tokio::test]
+async fn websocket_adapter_round_trips_large_messages_at_the_frozen_budget() {
+    use futures::SinkExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = websocket_configuration(&format!("http://{}", listener.local_addr().unwrap()));
+    // 读取整条上游消息后只交付业务事实，业务事件仍使用独立的编码预算
+    config["upstream_callbacks"][2]["expect_request_body"] = json!(true);
+    config["upstream_callbacks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "method":"host.upstream.websocket.read","params":{},"expected_payload_bytes":2
+        }));
+    config["upstream_events"][1]["wire"] = Value::Null;
+    let (cache, _, runtime) = setup(config).await;
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let operation = generate_operation(json!("x".repeat(8 * 1024 * 1024)));
+    let expected = operation.middleware_body().unwrap();
+    let context = context_with_body_limit(
+        &runtime,
+        &generation,
+        "key-one",
+        Default::default(),
+        expected.len(),
+    );
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let Message::Text(request) = ws.next().await.unwrap().unwrap() else {
+            panic!("应收到完整的文本请求")
+        };
+        assert!(request.as_bytes() == expected.as_ref());
+        ws.send(Message::Binary(request.into())).await.unwrap();
+        // 插件取完大消息时，末条消息与关闭帧可能已经到达
+        ws.send(Message::Text("{}".into())).await.unwrap();
+        ws.close(None).await.unwrap();
+    });
+    websocket_continuation(execute_operation(Account::new(), context, operation, None)).await;
+    drop(generation);
+    runtime.shutdown().await;
+    super::wait_until_empty(cache.path()).await;
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn websocket_adapter_rejects_oversized_send_before_writing_and_keeps_handshake_state() {
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = websocket_configuration(&format!("http://{}", listener.local_addr().unwrap()));
+    config["upstream_callbacks"][1]["params"]["kind"] = json!("binary");
+    config["upstream_callbacks"][1]["body"] = json!("x".repeat(257));
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        assert!(matches!(
+            ws.next().await,
+            None | Some(Err(_) | Ok(Message::Close(_)))
+        ));
+    });
+    let (cache, _, runtime) = setup(config).await;
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let context =
+        context_with_body_limit(&runtime, &generation, "key-one", Default::default(), 256);
+    let mut stream = execute_with_context(Account::new(), context, None);
+    let error = stream.next().await.unwrap().unwrap_err();
+    let raw: Value = serde_json::from_str(error.raw_upstream_error().unwrap().as_str()).unwrap();
+    let fault = &raw["fault"];
+    assert_eq!(fault["code"], "invalid_input");
+    assert_eq!(fault["send_state"], "not_sent");
+    assert_eq!(fault["details"]["reason"], "websocket_message_too_large");
+    assert_eq!(fault["details"]["actual_bytes"], 257);
+    assert_eq!(fault["details"]["limit_bytes"], 256);
+    assert_eq!(error.send_state(), UpstreamSendState::Sent);
+    drop(stream);
+    drop(generation);
+    runtime.shutdown().await;
+    super::wait_until_empty(cache.path()).await;
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn websocket_adapter_reports_receive_capacity_after_sending_request() {
+    use tokio::io::AsyncWriteExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = websocket_configuration(&format!("http://{}", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+        // 单帧长度已超限，仅读帧头就应报错，无需实际分配和写入全部载荷
+        let mut header = vec![0x82, 127];
+        header.extend((16 * 1024 * 1024 + 1_u64).to_be_bytes());
+        ws.get_mut().write_all(&header).await.unwrap();
+        assert!(matches!(
+            ws.next().await,
+            None | Some(Err(_) | Ok(Message::Close(_)))
+        ));
+    });
+    let (cache, _, runtime) = setup(config).await;
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let mut stream = execute(&runtime, &generation, Account::new(), "key-one", None);
+    let error = stream.next().await.unwrap().unwrap_err();
+    let raw: Value = serde_json::from_str(error.raw_upstream_error().unwrap().as_str()).unwrap();
+    assert_eq!(raw["fault"]["code"], "capacity");
+    assert_eq!(raw["fault"]["send_state"], "sent");
+    let details = &raw["fault"]["details"];
+    assert_eq!(details["reason"], "websocket_frame_too_large");
+    assert_eq!(details["actual_bytes"], 16 * 1024 * 1024 + 1);
+    assert_eq!(details["limit_bytes"], 16 * 1024 * 1024);
+    assert_eq!(error.send_state(), UpstreamSendState::Sent);
+    drop(stream);
+    drop(generation);
+    runtime.shutdown().await;
+    super::wait_until_empty(cache.path()).await;
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn websocket_continuation_reuses_exact_connection_and_consumes_each_handle_once() {
     use futures::SinkExt as _;
@@ -1425,47 +1622,25 @@ async fn websocket_continuation_reuses_exact_connection_and_consumes_each_handle
     });
     let records = tempfile::tempdir().unwrap();
     let marker = records.path().join("handshake.jsonl");
-    let mut config = configuration(&base, false);
+    let mut config = websocket_configuration(&base);
     config["upstream_http_marker"] = json!(marker);
-    config["upstream_registration"]["adapters"][0]["transport"] = json!("websocket");
-    config["upstream_events"][1]["continuation"]["scope"] = json!("connection_local");
-    config["upstream_callbacks"] = json!([
-        {"method":"host.upstream.websocket.open","params":{"path":"responses","headers":[]}},
-        {"method":"host.upstream.websocket.send","params":{"kind":"text"},"body":"request"},
-        {"method":"host.upstream.websocket.read","params":{}}
-    ]);
+    // 原连接按新一轮预算拒绝超限消息，随后仍能发送合法消息
+    let mut resumed = config["upstream_callbacks"].as_array().unwrap().clone();
+    resumed.insert(1, json!({
+        "method":"host.upstream.websocket.send","params":{"kind":"text"},"body":"x".repeat(257),
+        "expected_error":{"code":"invalid_input","send_state":"not_sent","reason":"websocket_message_too_large"}
+    }));
+    config["upstream_continuation_callbacks"] = Value::Array(resumed);
     let (cache, _, runtime) = setup(config).await;
     let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
         .await
         .unwrap();
-    let mut first = execute(&runtime, &generation, Account::new(), "key-one", None);
-    let mut state = None;
-    while let Some(event) = first.next().await {
-        state = event.unwrap().take_session_update().or(state);
-    }
-    drop(first);
-    let state = state.unwrap();
-    assert!(state.extension_owner().unwrap().connection_local);
-    let error = execute(
-        &runtime,
-        &generation,
-        Account::new(),
-        "key-two",
-        Some(state.clone()),
-    )
-    .next()
-    .await
-    .unwrap()
-    .err()
-    .unwrap();
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-    let mut second = execute(
-        &runtime,
-        &generation,
-        Account::new(),
-        "key-one",
-        Some(state.clone()),
-    );
+    let first = execute(&runtime, &generation, Account::new(), "key-one", None);
+    let state = websocket_continuation(first).await;
+    assert_websocket_rejected(&runtime, &generation, "key-two", state.clone()).await;
+    let context =
+        context_with_body_limit(&runtime, &generation, "key-one", Default::default(), 256);
+    let mut second = execute_with_context(Account::new(), context, Some(state.clone()));
     while let Some(event) = second.next().await {
         event.unwrap();
     }
@@ -1486,23 +1661,217 @@ async fn websocket_continuation_reuses_exact_connection_and_consumes_each_handle
             .contains(&json!(["x-bytes", STANDARD.encode("handshake-value")]))
     );
 
-    let error = execute(
+    assert_websocket_rejected(&runtime, &generation, "key-one", state).await;
+    drop(generation);
+    runtime.shutdown().await;
+    super::wait_until_empty(cache.path()).await;
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn idle_websocket(
+    runtime: &gateway_plugin_runtime::PluginRuntime,
+    generation: &ExtensionSetReference,
+    listener: &tokio::net::TcpListener,
+) -> (
+    ProviderSessionState,
+    tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) {
+    use futures::SinkExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let server = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let request = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&request).unwrap()["input"],
+            "hello"
+        );
+        ws.send(Message::Text("{}".into())).await.unwrap();
+        ws
+    };
+    let first = execute(runtime, generation, Account::new(), "key-one", None);
+    tokio::join!(websocket_continuation(first), server)
+}
+
+async fn disconnect_idle_websocket(
+    runtime: &gateway_plugin_runtime::PluginRuntime,
+    generation: &ExtensionSetReference,
+    listener: &tokio::net::TcpListener,
+) -> ProviderSessionState {
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (state, mut ws) = idle_websocket(runtime, generation, listener).await;
+    // 第一轮已归还连接后才发 Close，等待宿主确认或断流，避免依赖固定睡眠
+    ws.close(None).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .unwrap();
+    assert!(matches!(
+        closed,
+        None | Some(Err(_) | Ok(Message::Close(_)))
+    ));
+    state
+}
+
+#[tokio::test]
+async fn websocket_heartbeat_does_not_renew_the_idle_continuation() {
+    use futures::SinkExt as _;
+    use tokio::time::{advance, pause, resume, timeout};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = websocket_configuration(&format!("http://{}", listener.local_addr().unwrap()));
+    let records = tempfile::tempdir().unwrap();
+    let marker = records.path().join("executions.jsonl");
+    config["upstream_marker"] = json!(marker);
+    let (cache, _, runtime) = setup(config).await;
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let (state, mut ws) = idle_websocket(&runtime, &generation, &listener).await;
+    // 只推进空闲计时，真实网络交互期间恢复时钟，避免自动快进到 Pong 超时
+    pause();
+    advance(Duration::from_secs(30 * 60 - 5)).await;
+    resume();
+    let wait = Duration::from_secs(3);
+    assert!(matches!(
+        timeout(wait, ws.next()).await.unwrap(),
+        Some(Ok(Message::Ping(_)))
+    ));
+    // 库会先刷出匹配的 Pong，等待回包以确认宿主处理完心跳
+    ws.send(Message::Ping(vec![42].into())).await.unwrap();
+    assert!(
+        matches!(timeout(wait, ws.next()).await.unwrap(), Some(Ok(Message::Pong(data))) if data.as_ref() == [42])
+    );
+    pause();
+    advance(Duration::from_secs(6)).await;
+    resume();
+    assert!(matches!(
+        timeout(wait, ws.next()).await.unwrap(),
+        None | Some(Err(_) | Ok(Message::Close(_)))
+    ));
+    assert_websocket_rejected(&runtime, &generation, "key-one", state).await;
+    assert_eq!(std::fs::read_to_string(marker).unwrap().lines().count(), 1);
+    drop(generation);
+    runtime.shutdown().await;
+    super::wait_until_empty(cache.path()).await;
+}
+
+#[tokio::test]
+async fn websocket_idle_disconnect_keeps_pending_http_send_ambiguous() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = websocket_configuration(&format!("http://{}", listener.local_addr().unwrap()));
+    let directory = tempfile::tempdir().unwrap();
+    let (callback, pending) = pending_http_callback(&directory).await;
+    config["upstream_continuation_callbacks"] = json!([callback, config["upstream_callbacks"][0]]);
+    let (cache, _, runtime) = setup(config).await;
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let state = disconnect_idle_websocket(&runtime, &generation, &listener).await;
+    let mut stream = execute(
         &runtime,
         &generation,
         Account::new(),
         "key-one",
         Some(state),
-    )
-    .next()
-    .await
-    .unwrap()
-    .err()
-    .unwrap();
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    );
+    let error = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    let raw: Value = serde_json::from_str(error.raw_upstream_error().unwrap().as_str()).unwrap();
+    let fault = &raw["fault"];
+    assert_eq!(fault["code"], "rejected");
+    assert_eq!(
+        fault["details"]["reason"],
+        "continuation_connection_unavailable"
+    );
+    assert_eq!(fault["send_state"], "ambiguous");
+    assert_eq!(error.send_state(), UpstreamSendState::Ambiguous);
+    assert!(!error.replay_is_safe());
+    tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(stream);
     drop(generation);
     runtime.shutdown().await;
     super::wait_until_empty(cache.path()).await;
-    tokio::time::timeout(Duration::from_secs(2), server)
+}
+
+#[tokio::test]
+async fn websocket_idle_disconnect_requires_explicit_abandonment_before_full_recovery() {
+    use futures::SinkExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let records = tempfile::tempdir().unwrap();
+    let marker = records.path().join("recovery.jsonl");
+    let mut config = websocket_configuration(&format!("http://{}", listener.local_addr().unwrap()));
+    config["upstream_marker"] = json!(marker);
+    let mut stale_open = config["upstream_callbacks"][0].clone();
+    stale_open["expected_error"] = json!({
+        "code":"rejected","send_state":"not_sent","reason":"continuation_connection_unavailable"
+    });
+    config["upstream_continuation_callbacks"] = json!([
+        stale_open,
+        {"method":"host.upstream.websocket.send","params":{"kind":"text"},"body":"delta","expected_error":stale_open["expected_error"]},
+        stale_open,
+        {"method":"host.upstream.websocket.close","params":{}},
+        config["upstream_callbacks"][0],
+        config["upstream_callbacks"][1],
+        config["upstream_callbacks"][2]
+    ]);
+    let (cache, _, runtime) = setup(config).await;
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let state = disconnect_idle_websocket(&runtime, &generation, &listener).await;
+    assert_websocket_rejected(&runtime, &generation, "key-two", state.clone()).await;
+
+    let full = generate_operation(json!([
+        {"role":"user","content":"hello"},
+        {"role":"assistant","content":"hello!"},
+        {"role":"user","content":"continue"}
+    ]));
+    let expected = full.middleware_body().unwrap();
+    let second = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let request = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        assert_eq!(request.as_bytes(), expected.as_ref());
+        ws.send(Message::Text("{}".into())).await.unwrap();
+        assert!(ws.next().await.is_none_or(|result| result.is_err()));
+    });
+    websocket_continuation(execute_operation(
+        Account::new(),
+        context(&runtime, &generation, "key-one"),
+        full,
+        Some(state.clone()),
+    ))
+    .await;
+    assert_websocket_rejected(&runtime, &generation, "key-one", state).await;
+
+    // 错误归属和重复使用都必须在进入插件前被拒绝
+    let records = std::fs::read_to_string(marker).unwrap();
+    let mut calls = records
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    assert!(calls.next().unwrap()["continuation"].is_null());
+    let resumed = calls.next().unwrap();
+    assert_eq!(resumed["key"], "key-one");
+    assert_eq!(resumed["continuation"]["scope"], "connection_local");
+    assert!(calls.next().is_none());
+    drop(generation);
+    runtime.shutdown().await;
+    super::wait_until_empty(cache.path()).await;
+    tokio::time::timeout(Duration::from_secs(2), second)
         .await
         .unwrap()
         .unwrap();

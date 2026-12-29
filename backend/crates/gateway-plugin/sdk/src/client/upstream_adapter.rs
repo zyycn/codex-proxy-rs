@@ -45,6 +45,23 @@ pub struct UpstreamWebSocket {
 }
 
 impl HostClient {
+    /// 显式释放本次调用的 WebSocket，放弃原连接的续接约束
+    ///
+    /// 原连接已失效、无法从 `upstream_websocket` 取得连接对象或对象已读到 EOF 时使用
+    /// 调用后须丢弃原连接对象和连接内状态，再按上游协议发起新请求
+    ///
+    /// # Errors
+    /// 父调用已结束或宿主拒绝释放时失败
+    pub async fn close_upstream_websocket(&self) -> Result<(), PluginFault> {
+        empty_callback(
+            self,
+            upstream_adapter::WEBSOCKET_CLOSE,
+            serde_json::json!({}),
+            vec![],
+        )
+        .await
+    }
+
     /// 建立连接，续接时复用宿主恢复的同一连接
     ///
     /// # Errors
@@ -147,15 +164,7 @@ impl UpstreamWebSocket {
     /// 父调用已结束或宿主拒绝释放时失败
     pub async fn close(&self) -> Result<(), PluginFault> {
         self.closed
-            .get_or_try_init(|| async {
-                empty_callback(
-                    &self.host,
-                    upstream_adapter::WEBSOCKET_CLOSE,
-                    serde_json::json!({}),
-                    vec![],
-                )
-                .await
-            })
+            .get_or_try_init(|| self.host.close_upstream_websocket())
             .await?;
         // 活跃读取由宿主关闭唤醒；不等待读锁，避免 close 与 read 互相等待
         if let Ok(mut pending) = self.read.try_lock() {

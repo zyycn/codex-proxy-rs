@@ -282,18 +282,22 @@ pub(in crate::callback) fn http_error(error: HttpError) -> PluginFault {
         HttpErrorKind::Dns => (ErrorCode::Upstream, "域名解析失败，请检查宿主 DNS"),
         HttpErrorKind::Timeout => (ErrorCode::Timeout, "网络请求超时，请稍后重试"),
         HttpErrorKind::Transport => (ErrorCode::Upstream, "无法连接目标网站，请检查网络或代理"),
+        HttpErrorKind::Capacity if error.send_state == UpstreamSendState::Sent => {
+            (ErrorCode::Capacity, "WebSocket 接收数据超过上限")
+        }
         HttpErrorKind::Capacity => (ErrorCode::Capacity, "网络请求繁忙，请稍后重试"),
         HttpErrorKind::Response => (ErrorCode::Upstream, "目标网站响应读取失败"),
     };
     let mut fault = PluginFault::new(code, message);
-    fault.details = Some(serde_json::json!({
+    let mut details = serde_json::json!({
         "kind": error.kind(),
         "reason": error.reason(),
-    }));
-    fault.send_state = match error.send_state {
-        UpstreamSendState::NotSent => SendState::NotSent,
-        UpstreamSendState::Sent => SendState::Sent,
-        UpstreamSendState::Ambiguous => SendState::Ambiguous,
-    };
+    });
+    if let Some((actual, limit)) = error.size_limit() {
+        details["actual_bytes"] = actual.into();
+        details["limit_bytes"] = limit.into();
+    }
+    fault.details = Some(details);
+    fault.send_state = crate::callback::error::send_state(error.send_state);
     fault
 }

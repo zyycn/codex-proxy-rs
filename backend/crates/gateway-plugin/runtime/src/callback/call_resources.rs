@@ -1,7 +1,7 @@
 //! 单次宿主回调的资源状态、流式预算与统一终结
 
 use super::{CallbackScope, MiddlewareCallback, denied, http::middleware, model};
-use gateway_core::lifecycle::CancellationToken;
+use gateway_core::{lifecycle::CancellationToken, upstream::UpstreamSendState};
 use gateway_host::outbound::{HttpBody, HttpClient};
 use gateway_plugin_sdk::{CallContext, ErrorCode, PluginFault, client::CallDeadline};
 use std::{
@@ -105,7 +105,7 @@ impl CallResources {
             .drain(..)
             .filter_map(|attempt| attempt.upgrade())
         {
-            attempt.finish(gateway_core::upstream::UpstreamSendState::Ambiguous);
+            attempt.finish(UpstreamSendState::Ambiguous);
         }
         // RPC End 可以先于消费者取完已入队正文到达，这里只撤销新 callback
         // 正文包装器持有 invocation，最后一个 owner 释放时再关闭，保留计量和终态信封
@@ -141,6 +141,26 @@ impl CallResources {
             .retain(|attempt| attempt.strong_count() != 0);
         state.http_attempts.push(attempt.pending());
         Ok(attempt)
+    }
+
+    /// 另一个回调可能已写出请求但还没等到响应，只保守报告本次快照，不提前封存最终结果
+    pub(super) fn recovery_send_state(
+        &self,
+        watermark: &super::upstream::SendWatermark,
+    ) -> UpstreamSendState {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state
+            .http_attempts
+            .iter()
+            .any(|attempt| attempt.strong_count() != 0)
+        {
+            UpstreamSendState::Ambiguous
+        } else {
+            watermark.get()
+        }
     }
 
     pub(super) fn observe_dispatch(&self) -> Result<(), PluginFault> {

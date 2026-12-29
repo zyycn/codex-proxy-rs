@@ -1851,11 +1851,12 @@ impl Peer {
         )
         .await;
         let mut response_body = vec![];
-        for callback in self.configuration["upstream_callbacks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
+        let callbacks = request
+            .continuation
+            .as_ref()
+            .and_then(|_| self.configuration.get("upstream_continuation_callbacks"))
+            .unwrap_or(&self.configuration["upstream_callbacks"]);
+        for callback in callbacks.as_array().into_iter().flatten() {
             if let Some(marker) = callback["pending_marker"].as_str() {
                 // 等真实服务器确认收到字节，再报告失败，避免依赖回调调度顺序
                 let _pending = self
@@ -1890,17 +1891,36 @@ impl Peer {
                         .as_bytes()
                         .to_vec()
                 };
-                self.callback_payload(
+                let reply = self.callback_payload(
                     id,
                     callback["method"].as_str().unwrap(),
                     callback["params"].clone(),
                     payload,
-                )
+                );
+                async move {
+                    if let Some(expected) = callback.get("expected_error") {
+                        let error = reply.await.unwrap_err();
+                        assert_eq!(
+                            json!({
+                                "code":error.code,
+                                "send_state":error.send_state,
+                                "reason":error.details.unwrap()["reason"]
+                            }),
+                            *expected
+                        );
+                        Ok((Value::Null, vec![]))
+                    } else {
+                        reply.await
+                    }
+                }
             }))
             .await?;
             for (callback, (result, payload)) in callbacks.iter().zip(results) {
                 if let Some(expected) = callback["expected_payload_bytes"].as_u64() {
                     assert_eq!(payload.len(), usize::try_from(expected).unwrap());
+                }
+                if callback["expect_request_body"] == true {
+                    assert!(payload == body);
                 }
                 self.append_observation_marker("upstream_http_marker", &result);
                 if let Some(stream) = result["stream"].as_str() {

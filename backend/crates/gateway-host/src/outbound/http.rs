@@ -65,6 +65,7 @@ pub struct HttpBody {
 pub struct HttpError {
     reason: &'static str,
     kind: HttpErrorKind,
+    size_limit: Option<(usize, usize)>,
     pub send_state: UpstreamSendState,
 }
 
@@ -90,10 +91,21 @@ impl HttpError {
         self.reason
     }
 
+    /// 返回发现超限时的字节数和上限，分帧消息无需等到完整接收
+    pub const fn size_limit(&self) -> Option<(usize, usize)> {
+        self.size_limit
+    }
+
+    pub(super) fn with_size_limit(mut self, actual: usize, limit: usize) -> Self {
+        self.size_limit = Some((actual, limit));
+        self
+    }
+
     pub(super) fn invalid(reason: &'static str) -> Self {
         Self {
             reason,
             kind: HttpErrorKind::InvalidRequest,
+            size_limit: None,
             send_state: UpstreamSendState::NotSent,
         }
     }
@@ -106,6 +118,7 @@ impl HttpError {
         Self {
             reason,
             kind: HttpErrorKind::Response,
+            size_limit: None,
             send_state: UpstreamSendState::Sent,
         }
     }
@@ -252,11 +265,18 @@ impl HttpClient {
                 HeaderValue::from_bytes(&value).map_err(|_| HttpError::invalid("header"))?,
             );
         }
-        let permit = self
-            .requests
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| HttpError::invalid("capacity").with_kind(HttpErrorKind::Capacity))?;
+        let permit = match Arc::clone(&self.requests).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                // 刚丢弃的 WebSocket 要等收包任务释放两端，满载时仅让出一次调度，不排队
+                tokio::task::yield_now().await;
+                Arc::clone(&self.requests)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        HttpError::invalid("capacity").with_kind(HttpErrorKind::Capacity)
+                    })?
+            }
+        };
         let deadline = Instant::now() + timeout;
         let addresses =
             tokio::time::timeout_at(deadline, network::resolve(&self.resolver, &url, network))
@@ -327,11 +347,13 @@ impl HttpClient {
             .map_err(|_| HttpError {
                 reason: "request deadline",
                 kind: HttpErrorKind::Timeout,
+                size_limit: None,
                 send_state: UpstreamSendState::Ambiguous,
             })?
             .map_err(|error| HttpError {
                 reason: "transport",
                 kind: HttpErrorKind::Transport,
+                size_limit: None,
                 send_state: if error.is_connect() {
                     UpstreamSendState::NotSent
                 } else {

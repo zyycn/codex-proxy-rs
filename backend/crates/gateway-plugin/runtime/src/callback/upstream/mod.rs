@@ -1,6 +1,7 @@
 //! 插件受管上游请求与连接回调，跟踪发送状态并约束连接归属
 
 mod sessions;
+mod websocket;
 
 use std::sync::{
     Arc,
@@ -11,12 +12,11 @@ use gateway_core::{
     engine::{nested::ExecutionEffects, upstream_adapter::UpstreamAccountConnection},
     upstream::UpstreamSendState,
 };
-use gateway_host::outbound::{HttpRequest, ManagedWebSocket, WebSocketMessage};
+use gateway_host::outbound::HttpRequest;
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::{
         host as wire,
-        model::MAX_EXECUTION_PAYLOAD_BYTES,
         upstream_adapter::{self as adapter, UpstreamPathPurpose},
     },
 };
@@ -56,7 +56,7 @@ pub(crate) struct ManagedUpstream {
     pub(crate) replay: Arc<super::replay::HttpReplay>,
     pub(crate) effects: Option<Arc<ExecutionEffects>>,
     target: Arc<UpstreamTarget>,
-    socket: tokio::sync::Mutex<Option<(String, Arc<ManagedWebSocket>)>>,
+    websocket: tokio::sync::Mutex<websocket::SocketSlot>,
     pool: Arc<ConnectionPool>,
     owner: ConnectionOwner,
     websocket_allowed: bool,
@@ -72,10 +72,7 @@ impl ManagedUpstream {
         connection: Option<&str>,
         websocket_allowed: bool,
     ) -> Result<Arc<Self>, PluginFault> {
-        let socket = connection
-            .map(|id| pool.take(id, &owner))
-            .transpose()?
-            .map(|(url, socket)| (url, Arc::new(socket)));
+        let websocket = websocket::SocketSlot::checkout(&pool, &owner, connection)?;
         Ok(Arc::new(Self {
             account,
             target,
@@ -85,48 +82,8 @@ impl ManagedUpstream {
             websocket_allowed,
             send_state: Arc::default(),
             replay: Arc::default(),
-            socket: tokio::sync::Mutex::new(socket),
+            websocket: tokio::sync::Mutex::new(websocket),
         }))
-    }
-
-    pub(crate) async fn retain_connection(&self) -> Result<String, PluginFault> {
-        let (url, socket) = self.socket.lock().await.take().ok_or_else(denied)?;
-        // 旧调用仍在收发时不能把同一连接交给下一次执行
-        let socket = match Arc::try_unwrap(socket) {
-            Ok(socket) if !socket.is_closed() => socket,
-            Ok(_) => return Err(denied()),
-            Err(socket) => {
-                socket.close().await;
-                return Err(PluginFault::new(
-                    ErrorCode::Conflict,
-                    "upstream connection is still in use",
-                ));
-            }
-        };
-        self.pool.put(self.owner.clone(), (url, socket))
-    }
-
-    async fn connection(&self) -> Result<Arc<ManagedWebSocket>, PluginFault> {
-        self.socket
-            .lock()
-            .await
-            .as_ref()
-            .map(|(_, socket)| Arc::clone(socket))
-            .ok_or_else(denied)
-    }
-
-    async fn remove_closed_connection(&self, connection: &Arc<ManagedWebSocket>) {
-        if !connection.is_closed() {
-            return;
-        }
-        let mut socket = self.socket.lock().await;
-        // 关闭后的读取结果可能晚于下一次 open，不能移除新连接
-        if socket
-            .as_ref()
-            .is_some_and(|(_, current)| Arc::ptr_eq(current, connection))
-        {
-            socket.take();
-        }
     }
 
     fn request(
@@ -179,15 +136,7 @@ pub(super) async fn dispatch(
     params: serde_json::Value,
     payload: Vec<u8>,
 ) -> Result<RpcReply, PluginFault> {
-    let HttpCallbacks {
-        client,
-        network,
-        scope,
-        call,
-        maximum_buffered_body_bytes,
-        ..
-    } = *http;
-    let managed = scope.upstream.as_ref().ok_or_else(denied)?;
+    let managed = http.scope.upstream.as_ref().ok_or_else(denied)?;
     match method {
         adapter::HTTP_DO | adapter::HTTP_DO_STREAM => {
             let request = serde_json::from_value(params).map_err(|_| invalid())?;
@@ -197,7 +146,7 @@ pub(super) async fn dispatch(
                 request,
                 method == adapter::HTTP_DO_STREAM,
                 Some(purpose),
-                scope.proxy.as_ref(),
+                http.scope.proxy.as_ref(),
             )
             .await
         }
@@ -213,163 +162,21 @@ pub(super) async fn dispatch(
             )
             .await
         }
-        adapter::WEBSOCKET_OPEN => {
-            if !payload.is_empty() || !managed.websocket_allowed {
-                return Err(denied());
+        adapter::WEBSOCKET_OPEN => websocket::open(http, managed, params, payload).await,
+        adapter::WEBSOCKET_SEND => websocket::send(http, managed, params, payload).await,
+        adapter::WEBSOCKET_READ | adapter::WEBSOCKET_CLOSE => {
+            if params != serde_json::json!({}) || !payload.is_empty() {
+                return Err(invalid());
             }
-            let request: adapter::UpstreamWebSocketRequest =
-                serde_json::from_value(params).map_err(|_| invalid())?;
-            let (request, purpose) = managed.request(
-                adapter::UpstreamHttpRequest {
-                    method: "GET".into(),
-                    path: request.path,
-                    query: request.query,
-                    headers: request.headers,
-                },
-                vec![],
-                0,
-            )?;
-            if purpose != UpstreamPathPurpose::Inference {
-                return Err(denied());
-            }
-            let mut socket = managed.socket.try_lock().map_err(|_| denied())?;
-            if let Some((url, connection)) = socket
-                .as_ref()
-                .filter(|(_, connection)| !connection.is_closed())
-            {
-                if *url != request.url {
-                    return Err(denied());
-                }
-                return Ok(RpcReply {
-                    result: serde_json::to_value(wire::HttpResponse {
-                        status: 101,
-                        http_version: format!("{:?}", connection.handshake_version()),
-                        headers: connection.handshake_headers().to_vec(),
-                        stream: None,
-                        trailers: Vec::new(),
-                    })
-                    .map_err(|_| invalid())?,
+            if method == adapter::WEBSOCKET_READ {
+                websocket::read(http, managed).await
+            } else {
+                managed.close_websocket().await;
+                Ok(RpcReply {
+                    result: serde_json::json!({}),
                     payload: vec![],
-                });
-            }
-            let url = request.url.clone();
-            let attempt = scope.start_upstream(Some(UpstreamPathPurpose::Inference));
-            let response = client
-                .open_websocket(
-                    request,
-                    managed.account.outbound_proxy(),
-                    network,
-                    call.network_timeout()?,
-                )
-                .await;
-            // 握手也已向上游发送账号身份；失败不能伪装成未出站或跳过账号反馈
-            attempt.finish(
-                response
-                    .as_ref()
-                    .map_or_else(|error| error.send_state, |_| UpstreamSendState::Sent),
-            );
-            let mut response = response.map_err(super::http::http_error)?;
-            let headers = response.headers;
-            let mut trailers = Vec::new();
-            let mut payload = Vec::new();
-            if let Some(body) = response.body.as_mut() {
-                while let Some(chunk) = body
-                    .read(wire::HTTP_CHUNK_BYTES)
-                    .await
-                    .map_err(super::http::http_error)?
-                {
-                    if payload.len() + chunk.len() > maximum_buffered_body_bytes {
-                        return Err(invalid());
-                    }
-                    payload.extend_from_slice(&chunk);
-                }
-                trailers = body.take_trailers();
-            }
-            if let Some(connection) = response.connection {
-                *socket = Some((url, Arc::new(connection)));
-            }
-            Ok(RpcReply {
-                result: serde_json::to_value(wire::HttpResponse {
-                    status: response.status,
-                    http_version: format!("{:?}", response.version),
-                    headers,
-                    stream: None,
-                    trailers,
                 })
-                .map_err(|_| invalid())?,
-                payload,
-            })
-        }
-        adapter::WEBSOCKET_SEND => {
-            let message: adapter::UpstreamWebSocketMessage =
-                serde_json::from_value(params).map_err(|_| invalid())?;
-            let message = match message.kind {
-                adapter::WebSocketMessageKind::Text => {
-                    WebSocketMessage::Text(String::from_utf8(payload).map_err(|_| invalid())?)
-                }
-                adapter::WebSocketMessageKind::Binary => WebSocketMessage::Binary(payload.into()),
-            };
-            let socket = managed.connection().await?;
-            let attempt = scope.start_upstream(Some(UpstreamPathPurpose::Inference));
-            let result = socket.send(message, call.network_timeout()?).await;
-            attempt.finish(
-                result
-                    .as_ref()
-                    .map_or_else(|error| error.send_state, |()| UpstreamSendState::Sent),
-            );
-            managed.remove_closed_connection(&socket).await;
-            result.map_err(super::http::http_error)?;
-            Ok(RpcReply {
-                result: serde_json::json!({}),
-                payload: vec![],
-            })
-        }
-        adapter::WEBSOCKET_READ => {
-            if params != serde_json::json!({}) || !payload.is_empty() {
-                return Err(invalid());
             }
-            let connection = managed.connection().await?;
-            let result = connection.read(call.network_timeout()?).await;
-            managed.remove_closed_connection(&connection).await;
-            let result = result.map_err(super::http::http_error)?;
-            let (kind, payload) = match result {
-                Some(WebSocketMessage::Text(text)) => {
-                    (Some(adapter::WebSocketMessageKind::Text), text.into_bytes())
-                }
-                Some(WebSocketMessage::Binary(bytes)) => {
-                    (Some(adapter::WebSocketMessageKind::Binary), bytes.to_vec())
-                }
-                None => (None, vec![]),
-            };
-            if payload.len() > MAX_EXECUTION_PAYLOAD_BYTES {
-                connection.close().await;
-                managed.remove_closed_connection(&connection).await;
-                return Err(PluginFault::new(
-                    ErrorCode::Capacity,
-                    "upstream websocket message exceeds the payload limit",
-                ));
-            }
-            Ok(RpcReply {
-                result: serde_json::to_value(adapter::UpstreamWebSocketRead {
-                    eof: kind.is_none(),
-                    kind,
-                })
-                .map_err(|_| invalid())?,
-                payload,
-            })
-        }
-        adapter::WEBSOCKET_CLOSE => {
-            if params != serde_json::json!({}) || !payload.is_empty() {
-                return Err(invalid());
-            }
-            let socket = managed.socket.lock().await.take();
-            if let Some((_, socket)) = socket {
-                socket.close().await;
-            }
-            Ok(RpcReply {
-                result: serde_json::json!({}),
-                payload: vec![],
-            })
         }
         _ => Err(denied()),
     }
