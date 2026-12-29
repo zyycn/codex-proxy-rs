@@ -382,6 +382,8 @@ where
                 started_at: request.started_at,
             }),
             request_reasoning_effort: request.reasoning_effort.clone(),
+            provider_http_sequence: matches!(operation, Operation::ProviderHttp(_))
+                .then(Arc::default),
             pending_request: Some(request),
             request_persisted: false,
             response_control,
@@ -546,6 +548,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     /// 会话级 deadline 计时器；deadline 固定，帧循环内复用而非逐事件新建
     deadline_timer: Fuse<BoxFuture<'static, ()>>,
     lease_metadata: Arc<crate::provider_ports::ProviderLeaseMetadata>,
+    provider_http_sequence: Option<Arc<std::sync::OnceLock<u64>>>,
     pending_request: Option<NewModelRequest>,
     request_reasoning_effort: Option<String>,
     requested_model: Option<crate::routing::PublicModelId>,
@@ -1389,6 +1392,9 @@ where
         .with_continuation_attempt(self.continuation_attempt)
         .with_continuation_retry_after_limit(self.continuation_retry_after_limit())
         .with_transport(attempt_transport);
+        context
+            .provider_http_sequence
+            .clone_from(&self.provider_http_sequence);
         context.history_unavailable = self.history_unavailable;
         context.journal = self.engine.journal.clone();
         let trigger = if self.attempts == 0 {

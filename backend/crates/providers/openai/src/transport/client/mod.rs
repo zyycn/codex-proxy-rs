@@ -8,6 +8,7 @@ mod live;
 mod mcp;
 mod messages;
 mod projection;
+mod skydive;
 mod stream;
 mod transcription;
 

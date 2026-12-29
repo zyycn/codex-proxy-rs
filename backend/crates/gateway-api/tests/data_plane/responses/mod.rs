@@ -606,6 +606,10 @@ fn decoder_should_preserve_ordinary_request_headers_as_opaque_multivalues() {
     headers.insert("authorization", HeaderValue::from_static("Bearer client"));
     headers.insert("x-api-key", HeaderValue::from_static("client-key"));
     headers.insert(
+        "x-openai-authorization",
+        HeaderValue::from_static("Bearer client"),
+    );
+    headers.insert(
         "x-openai-actor-authorization",
         HeaderValue::from_static("proxy-managed"),
     );
@@ -704,6 +708,7 @@ fn decoder_should_preserve_ordinary_request_headers_as_opaque_multivalues() {
         "content-length",
         "authorization",
         "x-api-key",
+        "x-openai-authorization",
         "x-openai-actor-authorization",
         "cookie",
         "chatgpt-account-id",

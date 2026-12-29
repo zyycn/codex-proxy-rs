@@ -6,14 +6,14 @@ use gateway_core::account::AccountRelation;
 use gateway_core::engine::middleware::outbound::{self, Request, Target};
 
 #[derive(Debug, Default)]
-pub(super) struct AccountObservations(Mutex<Vec<(MiddlewareMount, AccountRelation)>>);
+pub(in crate::provider) struct AccountObservations(Mutex<Vec<(MiddlewareMount, AccountRelation)>>);
 
 impl AccountObservations {
     pub(super) fn context(self: &Arc<Self>, request_id: &str) -> AttemptContext {
         context_with_middleware(request_id, self.clone(), FastMode::Default)
     }
 
-    pub(super) fn assert_relations(&self, expected: &[AccountRelation]) {
+    pub(in crate::provider) fn assert_relations(&self, expected: &[AccountRelation]) {
         let expected = expected
             .iter()
             .flat_map(|&relation| {

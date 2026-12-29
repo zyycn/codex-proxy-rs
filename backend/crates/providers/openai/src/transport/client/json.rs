@@ -76,7 +76,7 @@ impl CodexBackendClient {
             }
         };
         let scope = CorrelationScope::for_request(&context);
-        let body = if endpoint_path == super::super::endpoints::CODEX_ALPHA_SEARCH_PATH {
+        let mut body = if endpoint_path == super::super::endpoints::CODEX_ALPHA_SEARCH_PATH {
             super::super::correlation::scope_search_body(body, scope)
         } else {
             body
@@ -108,27 +108,7 @@ impl CodexBackendClient {
                 return self.apps_mcp(&url, request, body, headers, &profile).await;
             }
         }
-        let body = if self.privacy.is_some() {
-            let mut value: serde_json::Value =
-                serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
-            let mut projection = gateway_core::settings::privacy::PrivacyProjection::default();
-            self.apply_privacy(&mut value, &mut headers, Some(&mut projection))?;
-            if let Some(restore) = projection.restore {
-                let edited =
-                    serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?;
-                restore(&mut value);
-                // 多步改写可能互相抵消，保留未变化的原始空白及重复字段
-                if matches_encoded_json(&value, &edited) {
-                    body
-                } else {
-                    Bytes::from(edited)
-                }
-            } else {
-                body
-            }
-        } else {
-            body
-        };
+        self.apply_json_privacy(&mut body, &mut headers)?;
 
         let outbound = self.prepare_http_request(url, headers, body).await?;
         let mode = if matches!(endpoint, JsonEndpoint::Native(_)) {
@@ -137,6 +117,30 @@ impl CodexBackendClient {
             EndpointMode::MediaFile
         };
         self.send_endpoint(outbound, mode, context).await
+    }
+
+    /// JSON 正文和最终请求头按同一规则顺序处理一次，未修改的正文保留原始字节
+    pub(super) fn apply_json_privacy(
+        &self,
+        body: &mut Bytes,
+        headers: &mut HeaderMap,
+    ) -> CodexClientResult<()> {
+        if self.privacy.is_none() {
+            return Ok(());
+        }
+        let mut value: serde_json::Value =
+            serde_json::from_slice(body).map_err(CodexClientError::RequestBodyEncode)?;
+        let mut projection = gateway_core::settings::privacy::PrivacyProjection::default();
+        self.apply_privacy(&mut value, headers, Some(&mut projection))?;
+        if let Some(restore) = projection.restore {
+            let edited = serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?;
+            restore(&mut value);
+            // 多步改写可能互相抵消，保留未变化的原始空白及重复字段
+            if !matches_encoded_json(&value, &edited) {
+                *body = Bytes::from(edited);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn endpoint_origin(&self, path: &str) -> Result<url::Url, url::ParseError> {

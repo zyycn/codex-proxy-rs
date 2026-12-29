@@ -78,7 +78,7 @@ pub fn build_codex_profile_headers(profile: &CodexWireProfile) -> CodexClientRes
     Ok(headers)
 }
 
-fn apply_routing_headers(
+pub(super) fn apply_routing_headers(
     headers: &mut HeaderMap,
     profile: &CodexWireProfile,
 ) -> CodexClientResult<()> {

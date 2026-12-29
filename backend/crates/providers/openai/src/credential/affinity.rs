@@ -326,6 +326,48 @@ pub(crate) fn derive_live_session_affinity(
     session_affinity_with_headers(&Map::new(), &Map::new(), &effective, client_api_key_id)
 }
 
+/// Skydive 会话优先消费显式会话头，缺省时按 Client Key 稳定亲和，保证预检、建连与反馈同号
+pub(crate) fn derive_skydive_session_affinity(
+    request: &gateway_core::operation::ProviderHttpRequest,
+    headers: &[gateway_core::engine::middleware::MiddlewareHeader],
+    client_api_key_id: &ClientApiKeyId,
+) -> Option<CodexSessionAffinity> {
+    let mut effective = headers.to_vec();
+    effective.extend(
+        request
+            .headers()
+            .iter()
+            .filter(|h| {
+                !headers
+                    .iter()
+                    .any(|override_header| override_header.name().eq_ignore_ascii_case(h.name()))
+            })
+            .map(|h| {
+                gateway_core::engine::middleware::MiddlewareHeader::new(h.name(), h.value().clone())
+            }),
+    );
+    if let Some(affinity) =
+        session_affinity_with_headers(&Map::new(), &Map::new(), &effective, client_api_key_id)
+    {
+        return Some(affinity);
+    }
+    for name in ["voice-session-id", "x-session-id"] {
+        if let Some(id) = effective
+            .iter()
+            .filter(|header| header.name().eq_ignore_ascii_case(name))
+            .find_map(|header| non_empty(std::str::from_utf8(header.value()).ok()))
+        {
+            return session_affinity("skydive-voice-session", id, None, client_api_key_id);
+        }
+    }
+    session_affinity(
+        "skydive-client-key",
+        client_api_key_id.as_str(),
+        None,
+        client_api_key_id,
+    )
+}
+
 pub(crate) fn session_affinity_with_headers(
     body: &Map<String, Value>,
     context: &Map<String, Value>,

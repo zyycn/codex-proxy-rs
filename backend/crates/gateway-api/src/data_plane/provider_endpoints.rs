@@ -400,27 +400,29 @@ fn connection_options(headers: &[ProviderResponseHeader]) -> Vec<String> {
 
 fn request_header_is_forwardable(name: &HeaderName, connection_options: &[String]) -> bool {
     let name = name.as_str();
-    !matches!(
-        name,
-        "authorization"
-            | "proxy-authorization"
-            | "x-api-key"
-            | "api-key"
-            | "cookie"
-            | "host"
-            | "content-length"
-            | "transfer-encoding"
-            | "connection"
-            | "keep-alive"
-            | "upgrade"
-            | "trailer"
-            | "forwarded"
-            | "x-forwarded-for"
-            | "x-forwarded-host"
-            | "x-forwarded-proto"
-            | "cf-connecting-ip"
-            | "x-real-ip"
-    ) && !name.starts_with("proxy-")
+    !gateway_protocol::request::is_client_credential_header(name)
+        && !matches!(
+            name,
+            "authorization"
+                | "proxy-authorization"
+                | "x-api-key"
+                | "api-key"
+                | "cookie"
+                | "host"
+                | "content-length"
+                | "transfer-encoding"
+                | "connection"
+                | "keep-alive"
+                | "upgrade"
+                | "trailer"
+                | "forwarded"
+                | "x-forwarded-for"
+                | "x-forwarded-host"
+                | "x-forwarded-proto"
+                | "cf-connecting-ip"
+                | "x-real-ip"
+        )
+        && !name.starts_with("proxy-")
         && !connection_options.iter().any(|option| option == name)
 }
 

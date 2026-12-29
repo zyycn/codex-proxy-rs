@@ -59,6 +59,19 @@ impl<T> Binding<T> {
     pub fn matches(&self, account: &ProviderAccount) -> bool {
         self.account == *account.id() && self.record.identity == oauth_identity_key(account)
     }
+
+    pub fn identity(&self) -> &str {
+        &self.record.identity
+    }
+
+    // 原地更新数据时沿用已核对的账号和客户端身份，换用新版本参与下一次比较
+    pub fn encode_replacement(&mut self) -> Result<Vec<u8>, ProviderStoreError>
+    where
+        T: Serialize,
+    {
+        self.record.revision = Uuid::new_v4().to_string();
+        serde_json::to_vec(&self.record).map_err(|_| invalid_record())
+    }
 }
 
 pub(super) fn store_error(state: UpstreamSendState) -> ProviderError {
@@ -86,20 +99,47 @@ impl ResourceBindings {
         Self { provider, affinity }
     }
 
+    pub fn key(
+        &self,
+        domain: &str,
+        id: &str,
+    ) -> Result<ProviderSessionAffinityKey, ProviderStoreError> {
+        opaque_affinity_key(domain, id).ok_or_else(invalid_record)
+    }
+
+    pub fn encode<T: Serialize>(
+        &self,
+        account: &ProviderAccount,
+        client: &ClientApiKeyId,
+        data: T,
+    ) -> Result<Vec<u8>, ProviderStoreError> {
+        serde_json::to_vec(&Record {
+            revision: Uuid::new_v4().to_string(),
+            client: client.as_str().to_owned(),
+            account: account.id().as_str().to_owned(),
+            identity: oauth_identity_key(account),
+            data,
+        })
+        .map_err(|_| invalid_record())
+    }
+
+    pub async fn load_raw(
+        &self,
+        key: &ProviderSessionAffinityKey,
+    ) -> Result<Option<Vec<u8>>, ProviderStoreError> {
+        let read = self.affinity.resources().load_resource(&self.provider, key);
+        tokio::time::timeout(SESSION_AFFINITY_TIMEOUT, read)
+            .await
+            .map_err(timeout_error)?
+    }
+
     pub async fn load<T: DeserializeOwned>(
         &self,
         domain: &str,
         id: &str,
     ) -> Result<Option<Binding<T>>, ProviderStoreError> {
         let key = opaque_affinity_key(domain, id).ok_or_else(invalid_record)?;
-        let read = self
-            .affinity
-            .resources()
-            .load_resource(&self.provider, &key);
-        let Some(raw) = tokio::time::timeout(SESSION_AFFINITY_TIMEOUT, read)
-            .await
-            .map_err(timeout_error)??
-        else {
+        let Some(raw) = self.load_raw(&key).await? else {
             return Ok(None);
         };
         let record: Record<T> = serde_json::from_slice(&raw).map_err(|_| invalid_record())?;
@@ -123,15 +163,8 @@ impl ResourceBindings {
         ttl: Duration,
     ) -> Result<(), ProviderError> {
         let failure = || store_error(UpstreamSendState::Sent);
-        let key = opaque_affinity_key(domain, id).ok_or_else(failure)?;
-        let value = serde_json::to_vec(&Record {
-            revision: Uuid::new_v4().to_string(),
-            client: client.as_str().to_owned(),
-            account: account.id().as_str().to_owned(),
-            identity: oauth_identity_key(account),
-            data,
-        })
-        .map_err(|_| failure())?;
+        let key = self.key(domain, id).map_err(|_| failure())?;
+        let value = self.encode(account, client, data).map_err(|_| failure())?;
         if !self
             .update(&key, ResourceUpdate::Create { value: &value, ttl })
             .await

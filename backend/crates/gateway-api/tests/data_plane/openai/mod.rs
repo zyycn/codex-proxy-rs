@@ -4,5 +4,6 @@ mod endpoints;
 mod images;
 mod live;
 mod search;
+mod skydive;
 mod transcription;
 mod video;

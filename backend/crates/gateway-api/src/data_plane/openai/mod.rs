@@ -1,9 +1,10 @@
-//! 绑定 OpenAI Provider 的 Images、独立搜索、视频、听写与 Live 客户端入口
+//! 绑定 OpenAI Provider 的 Images、独立搜索、视频、听写、Live 与 Skydive 客户端入口
 
 mod endpoints;
 mod images;
 mod live;
 mod search;
+mod skydive;
 mod transcription;
 mod video;
 
@@ -49,5 +50,6 @@ pub(crate) fn router() -> Router<crate::ApiState> {
         .route(SEARCH_PATH, post(search::standalone_search))
         .route(TRANSCRIPTIONS_PATH, post(transcription::transcribe))
         .merge(live::router())
+        .merge(skydive::router())
         .merge(video::router())
 }

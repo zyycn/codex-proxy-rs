@@ -244,6 +244,8 @@ impl CodexProvider {
                 attempt: &context,
                 session_affinity: session_affinity.as_ref(),
                 model: CodexSelectionModel::Live(upstream_model.as_str()),
+                pre_lease_check: None,
+                wait_for_capacity: true,
             })
             .await
             .map_err(map_selection_error)?;

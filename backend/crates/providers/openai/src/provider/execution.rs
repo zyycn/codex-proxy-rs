@@ -703,6 +703,8 @@ impl CodexProvider {
                 attempt: &context,
                 session_affinity: request.session_affinity.as_ref(),
                 model,
+                pre_lease_check: None,
+                wait_for_capacity: true,
             })
             .await
             .map_err(map_selection_error)?;
@@ -1220,7 +1222,7 @@ fn correlation_scope<'a>(
     }
 }
 
-fn codex_request_context<'a>(
+pub(super) fn codex_request_context<'a>(
     context: &'a AttemptContext,
     account: &'a ProviderAccount,
     installation_id: &'a str,
@@ -1241,7 +1243,7 @@ fn codex_request_context<'a>(
     }
 }
 
-fn build_cookie_header(
+pub(super) fn build_cookie_header(
     cookies: &[RuntimeCodexCookie],
 ) -> Result<Option<SecretString>, ProviderError> {
     if cookies.is_empty() {

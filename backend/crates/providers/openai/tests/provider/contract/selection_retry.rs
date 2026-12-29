@@ -20,10 +20,13 @@ use gateway_core::routing::AccountRoutingSnapshot;
 use gateway_core::runtime::RuntimeSnapshotHandle;
 use tokio::net::TcpSocket;
 
-struct NoopExecutionStore;
+#[derive(Default)]
+pub(in crate::provider) struct TestExecutionStore {
+    pub(in crate::provider) before_retry: crate::support::TestPause,
+}
 
 #[async_trait]
-impl ExecutionStore for NoopExecutionStore {
+impl ExecutionStore for TestExecutionStore {
     async fn create_model_request(&self, _: NewModelRequest) -> Result<(), StoreError> {
         Ok(())
     }
@@ -54,6 +57,7 @@ impl ExecutionStore for NoopExecutionStore {
     }
 
     async fn record_intermediate_failure(&self, _: IntermediateFailure) -> Result<(), StoreError> {
+        self.before_retry.wait_if_armed().await;
         Ok(())
     }
 
@@ -188,8 +192,10 @@ async fn contributed_model_scope_survives_affinity_and_account_rotation() {
         let providers =
             ProviderRegistry::new([provider as Arc<dyn gateway_core::engine::provider::Provider>])
                 .unwrap();
-        let coordinator =
-            AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+        let coordinator = AttemptCoordinator::new(GatewayEngine::new(
+            Arc::<TestExecutionStore>::default(),
+            providers,
+        ));
         let mut session = coordinator
             .start(
                 execution_request("req_scope_rotation", &operation, Duration::from_secs(10)),
@@ -236,8 +242,10 @@ async fn cyber_policy_rotation_preserves_upstream_response_and_next_request_stay
     let providers =
         ProviderRegistry::new([provider as Arc<dyn gateway_core::engine::provider::Provider>])
             .unwrap();
-    let coordinator =
-        AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+    let coordinator = AttemptCoordinator::new(GatewayEngine::new(
+        Arc::<TestExecutionStore>::default(),
+        providers,
+    ));
     let operation = turn_request("policy-session", "policy-turn");
     let plan = execution_plan(&operation);
     let request = |id| execution_request(id, &operation, Duration::from_secs(10));
@@ -369,8 +377,10 @@ async fn streaming_not_found_preserves_accounts_and_stops_gateway_retries() {
         let providers =
             ProviderRegistry::new([provider as Arc<dyn gateway_core::engine::provider::Provider>])
                 .unwrap();
-        let coordinator =
-            AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+        let coordinator = AttemptCoordinator::new(GatewayEngine::new(
+            Arc::<TestExecutionStore>::default(),
+            providers,
+        ));
         let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
             ProtocolPayload::json_object(
                 "openai",
@@ -503,8 +513,10 @@ async fn retry_settings_separate_account_eligibility_from_transient_failures() {
         let providers =
             ProviderRegistry::new([provider as Arc<dyn gateway_core::engine::provider::Provider>])
                 .unwrap();
-        let coordinator =
-            AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+        let coordinator = AttemptCoordinator::new(GatewayEngine::new(
+            Arc::<TestExecutionStore>::default(),
+            providers,
+        ));
         let operation = http_generate_operation();
         let plan = execution_plan_with_settings(
             &operation,
@@ -594,7 +606,7 @@ async fn refused_connections_respect_the_same_rotation_limit_over_http_and_webso
             ])
             .unwrap();
             let coordinator = AttemptCoordinator::new(GatewayEngine::new(
-                Arc::new(NoopExecutionStore),
+                Arc::<TestExecutionStore>::default(),
                 providers,
             ));
             let settings = SettingsValues::new(3, "smart", Default::default(), None, None)
@@ -688,8 +700,10 @@ async fn unreachable_proxy_is_skipped_across_rotations_and_reconsidered_on_the_n
     let providers =
         ProviderRegistry::new([provider as Arc<dyn gateway_core::engine::provider::Provider>])
             .unwrap();
-    let coordinator =
-        AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+    let coordinator = AttemptCoordinator::new(GatewayEngine::new(
+        Arc::<TestExecutionStore>::default(),
+        providers,
+    ));
     let run = async |id: &'static str| {
         // 每个请求启动独立会话，避免已有的会话亲和优先于测试设置的账号权重
         let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
@@ -801,8 +815,10 @@ async fn stalled_proxy_recovery(websocket: bool) {
     let providers =
         ProviderRegistry::new([provider as Arc<dyn gateway_core::engine::provider::Provider>])
             .unwrap();
-    let coordinator =
-        AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+    let coordinator = AttemptCoordinator::new(GatewayEngine::new(
+        Arc::<TestExecutionStore>::default(),
+        providers,
+    ));
     let operation = Operation::Generate(generate_with_session_context(
         "budget-session",
         Some("budget-session"),
@@ -920,7 +936,7 @@ impl NativeContinuationPort for MemoryContinuations {
     }
 }
 
-impl ClientAdmissionPort for NoopExecutionStore {
+impl ClientAdmissionPort for TestExecutionStore {
     fn abandon(&self, _: &ClientApiKeyId, _: &ModelRequestId) {}
 
     fn admit(
@@ -946,7 +962,7 @@ impl ClientAdmissionPort for NoopExecutionStore {
     }
 }
 
-impl ClientApiKeyUsageSink for NoopExecutionStore {
+impl ClientApiKeyUsageSink for TestExecutionStore {
     fn record_used(&self, _: &ClientApiKeyId) {}
 }
 
@@ -964,16 +980,20 @@ pub(super) fn continuation_service(
     let snapshot = execution_snapshot(OperationKind::Generate, settings, vec![client]);
     DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(snapshot),
-        Arc::new(NoopExecutionStore),
+        Arc::<TestExecutionStore>::default(),
         ProviderRegistry::new([provider]).unwrap(),
-        Arc::new(NoopExecutionStore),
+        Arc::<TestExecutionStore>::default(),
         Arc::new(MemoryContinuations::default()),
-        Arc::new(NoopExecutionStore),
+        Arc::<TestExecutionStore>::default(),
         Arc::new(crate::RecordingDiagnostics::default()),
     )
 }
 
-fn execution_request(id: &str, operation: &Operation, timeout: Duration) -> NewModelRequest {
+pub(in crate::provider) fn execution_request(
+    id: &str,
+    operation: &Operation,
+    timeout: Duration,
+) -> NewModelRequest {
     NewModelRequest {
         admission_decision_ms: None,
         id: ModelRequestId::new(id).unwrap(),

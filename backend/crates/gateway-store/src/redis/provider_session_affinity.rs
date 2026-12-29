@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gateway_core::account::ProviderAccountId;
+use gateway_core::account::{MAX_SESSION_AFFINITY_TTL, ProviderAccountId};
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{
     ProviderAccountAdmission, ProviderResourceStore, ProviderSessionAffinityKey,
@@ -15,9 +15,6 @@ use redis::aio::ConnectionManager;
 use crate::StoreResult;
 
 use super::{namespace, resource_fingerprint};
-
-const MAX_SESSION_AFFINITY_TTL: Duration =
-    Duration::from_secs(gateway_core::account::MAX_SESSION_AFFINITY_TTL_HOURS as u64 * 3600);
 
 const CURSOR_TTL_MILLIS: u64 = 24 * 60 * 60 * 1000;
 

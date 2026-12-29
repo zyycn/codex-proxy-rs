@@ -31,7 +31,9 @@ use super::scheduling_projection::SchedulingProjectionCache;
 pub use cloudflare::CloudflareCookieSnapshot;
 pub use feedback::CodexAccountFailure;
 pub use scheduling::{CodexCredentialLease, SelectCodexCredential};
-pub(crate) use scheduling::{GenerationConstraints, SelectCodexProviderEndpointCredential};
+pub(crate) use scheduling::{
+    GenerationConstraints, PreLeaseAccountCheck, SelectCodexProviderEndpointCredential,
+};
 
 const CYBER_POLICY_TIMEOUT: Duration = Duration::from_millis(100);
 const MAX_ACCOUNT_SNAPSHOT_RETRIES: u32 = 3;

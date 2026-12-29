@@ -24,7 +24,10 @@ pub(crate) use response_stream::ResponseChunk;
 pub(crate) mod routing_affinity;
 pub(crate) mod session;
 pub mod subscription;
-pub(crate) use endpoints::{TRANSCRIBE_PATH, parse_upstream_base_url};
+pub(crate) use endpoints::{
+    SKYDIVE_FEEDBACK_COMPLETE_PATH, SKYDIVE_REALTIME_SD_PATH, TRANSCRIBE_PATH,
+    parse_upstream_base_url,
+};
 pub mod tls;
 pub mod usage;
 pub mod websocket;

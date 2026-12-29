@@ -809,6 +809,49 @@ async fn resource_lease_is_exclusive_across_instances_and_fences_stale_releases(
 }
 
 #[tokio::test]
+async fn resource_counter_accepts_the_maximum_ttl_on_create_and_replacement() {
+    use gateway_core::account::MAX_SESSION_AFFINITY_TTL;
+    use gateway_core::provider_ports::ProviderStoreErrorKind;
+    use gateway_core::provider_ports::ResourceUpdate::{Create, ReplaceWithTtl};
+
+    let Some((repo, _, _)) = affinity_repository().await else {
+        return;
+    };
+    let provider = ProviderKind::new("openai").unwrap();
+    let key = ProviderSessionAffinityKey::try_new("dial-sequence").unwrap();
+    let store = repo.resources();
+    let first = 1_u64.to_be_bytes();
+    let second = 2_u64.to_be_bytes();
+    for (ttl, accepted) in [
+        (MAX_SESSION_AFFINITY_TTL * 3, false),
+        (MAX_SESSION_AFFINITY_TTL, true),
+    ] {
+        for update in [
+            Create { value: &first, ttl },
+            ReplaceWithTtl {
+                expected: &first,
+                value: &second,
+                ttl,
+            },
+        ] {
+            let result = store.update_resource(&provider, &key, update).await;
+            if accepted {
+                assert!(result.unwrap());
+            } else {
+                assert_eq!(
+                    result.unwrap_err().kind(),
+                    ProviderStoreErrorKind::InvalidData
+                );
+            }
+        }
+    }
+    assert_eq!(
+        store.load_resource(&provider, &key).await.unwrap().unwrap(),
+        second
+    );
+}
+
+#[tokio::test]
 async fn resource_replacement_changes_lifetime_only_for_the_expected_snapshot() {
     use gateway_core::provider_ports::ResourceUpdate::{Create, ReplaceWithTtl};
     let Some((repo, mut connection, namespace)) = affinity_repository().await else {

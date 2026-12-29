@@ -12,8 +12,13 @@ pub const CODEX_IMAGE_EDITS_PATH: &str = "/codex/images/edits";
 pub(crate) const TRANSCRIBE_PATH: &str = "/transcribe";
 /// `/codex/alpha/search`
 pub const CODEX_ALPHA_SEARCH_PATH: &str = "/codex/alpha/search";
-/// `/codex/realtime/calls`；语音通话 SDP 引导端点。
+/// `/codex/realtime/calls`；语音通话 SDP 引导端点
 pub const CODEX_REALTIME_CALLS_PATH: &str = "/codex/realtime/calls";
+/// `/realtime/sd`；Skydive WebRTC SDP 信令根路径端点，不挂在 `/backend-api` 下
+pub(crate) const SKYDIVE_REALTIME_SD_PATH: &str = "/realtime/sd";
+/// `/conversation/voice/skydive/feedback/complete`；Skydive 通话结束反馈上报端点
+pub(crate) const SKYDIVE_FEEDBACK_COMPLETE_PATH: &str =
+    "/conversation/voice/skydive/feedback/complete";
 
 /// 拼接完整 endpoint URL
 pub fn endpoint_url(base_url: &str, endpoint_path: &str) -> String {
@@ -22,6 +27,24 @@ pub fn endpoint_url(base_url: &str, endpoint_path: &str) -> String {
         base_url.trim_end_matches('/'),
         endpoint_path.trim_start_matches('/')
     )
+}
+
+/// 保留上游协议、主机、端口与自定义反代挂载前缀，仅剥离尾部的 `/backend-api` 或 `/v1`
+pub(crate) fn origin_endpoint_url(base_url: &str, root_path: &str) -> Option<String> {
+    let mut url = parse_upstream_base_url(base_url)?;
+    let trimmed = url.path().trim_end_matches('/');
+    let prefix = trimmed
+        .strip_suffix("/backend-api")
+        .or_else(|| trimmed.strip_suffix("/v1"))
+        .unwrap_or(trimmed);
+    let suffix = root_path.trim_start_matches('/');
+    let next_path = if prefix.is_empty() {
+        format!("/{suffix}")
+    } else {
+        format!("{prefix}/{suffix}")
+    };
+    url.set_path(&next_path);
+    Some(url.to_string())
 }
 
 /// 共用上游地址格式校验；启动配置可在解析结果上施加更严格的传输约束

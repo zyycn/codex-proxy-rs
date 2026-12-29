@@ -6,7 +6,7 @@
 | --- | --- |
 | 选择凭据与处理响应 | [Client Key 鉴权](#数据面客户端接口) · [管理鉴权](#管理接口) · [错误码](#管理响应与错误码) · [浏览器会话](#统一登录与会话) · [Key 自助页](#key-用量与客户端配置) |
 | 选择模型与协议 | [路由与上游支持矩阵](#3-模型数据面与模型目录) · [模型目录](#模型目录) · [Provider 自有操作](#provider-自有操作) |
-| 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [视频直传与读取](#视频直传与读取) · [Sound](#sound-声音生成) · [语音听写](#语音听写) · [Live](#codex-live-语音通话) |
+| 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [视频直传与读取](#视频直传与读取) · [Sound](#sound-声音生成) · [语音听写](#语音听写) · [Live](#codex-live-语音通话) · [Skydive](#codex-skydive-语音通话) |
 | 处理断线与失败 | [请求 ID 与错误头](#响应标识与错误头) · [WebSocket 与续接](#websocket-与上游传输) · [透传与重试](#透传与错误恢复) · [额度耗尽](#额度耗尽与续写) |
 | 管理账号与授权 | [账号](#5-账号) · [导入与 OAuth](#账号能力导入与-oauth) · [代理](#独立代理管理--managed-proxies) · [分组](#6-账号分组) · [Client Key](#7-client-key) |
 | 查询额度与用量 | [Key 额度](#api-key-额度查询) · [CPR 互联](#cpr-互联只读协议) · [统计与诊断](#10-dashboard用量与错误) · [费用与服务档位](#费用与服务档位) |
@@ -56,7 +56,8 @@ Key 可使用多个平台时，模型目录仅展示获准平台的模型。共�
 - `minCodexDesktopVersion` 和 `minCodexCliVersion` 独立于开关，只对识别到的对应客户端生效。取值为 SemVer 或 `null`（不限制），比较时忽略 `+` 后的构建元数据。要求版本时，版本缺失、非法或过低均返回不可重试的 `400 Bad Request`
 
 网关通过 `User-Agent` 中的产品名识别客户端，也接受值为 `Codex Desktop` 的 `originator` 头。
-单独提供 `version` 不能识别客户端。请求头可以伪造，这项检查无法证明请求来自官方软件
+单独提供 `version` 不能识别客户端。请求头可以伪造，这项检查无法证明请求来自官方软件。
+[Skydive 语音通话](#codex-skydive-语音通话)专属入口在开启 `requireCodexClient` 时另接受 `User-Agent` 中的 `Skydive/<版本>` 产品标识，其他 OpenAI 入口不接受该标识
 
 `minCodexCliVersion` 检查官方客户端 User-Agent 产品段中的 Core 版本，支持
 `codex_cli_rs`、`codex-cli`、`codex-tui`、`codex_exec`、`codex_vscode`、`codex_sdk_ts`、
@@ -250,6 +251,8 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `POST` | `/v1/openai/backend-api/files` | 创建[视频](#视频直传与读取)或 [Sound 状态文件](#sound-声音生成)并获取上传地址 |
 | `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 直传完成后向创建账号确认文件 |
 | `POST` | `/v1/openai/backend-api/ps/mcp` | 发现并调用[视频工具](#视频直传与读取)和 [Sound](#sound-声音生成) |
+| `POST` | `/v1/openai/realtime/sd` | 建立或重新协商 [Skydive 语音通话](#codex-skydive-语音通话) WebRTC SDP，原样返回上游响应 |
+| `POST` | `/v1/openai/backend-api/conversation/voice/skydive/feedback/complete` | 提交 [Skydive 通话结束反馈](#codex-skydive-语音通话)并释放当前会话占用的账号 |
 | `POST` | `/v1/images/generations` | 通过 OpenAI Provider 发起[图像生成](#images-请求)，支持 JSON 和 SSE 响应 |
 | `POST` | `/v1/images/edits` | 通过 OpenAI Provider 发起[图像编辑](#images-请求)；JSON 原样转发，multipart 上传转为原生 Images JSON |
 | `GET` | `/v1/models` | 返回当前 Client Key 可见的模型；OpenAI、Codex 和 Messages 三种响应格式见[模型目录](#模型目录) |
@@ -1536,6 +1539,19 @@ sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关�
 - 标准实时 WebSocket（`GET /v1/realtime?model=…`）、realtime client secrets、legacy sessions、
   transcription/translation 会话与 SIP 控制返回 `501 realtime_capability_not_supported`。
 
+### Codex Skydive 语音通话
+
+Skydive 语音通话入口使用数据面 Client Key 鉴权，复用 [Live 分组权限](#分组功能权限)与 OpenAI OAuth 账号池、出口代理、Cookie 与连接池，WebRTC 媒体流不经过网关
+
+| 方法 | 路由 | 上游目标 |
+| --- | --- | --- |
+| `POST` | `/v1/openai/realtime/sd` | `POST /realtime/sd`（剥离 `base_url` 路径尾部的 `/backend-api` 或 `/v1`，保留前置反代挂载前缀） |
+| `POST` | `/v1/openai/backend-api/conversation/voice/skydive/feedback/complete` | `POST /backend-api/conversation/voice/skydive/feedback/complete` |
+
+- **账号与权限**　绑定分组的 Client Key 需要启用分组允许 `allowLive`，否则返回 `403 live_disabled`。选号只使用网关已识别的非 Free 付费 ChatGPT OAuth 账号，排除 `Free`、未知套餐和 API Key 账号，不要求账号或分组的模型政策为 `all`
+- **透明转发与客户端身份**　入站支持 `identity`、`gzip`、`deflate` 与 `zstd` 请求解压，请求读取与解压后大小统一受[请求解压上限](#请求解压上限)（`responsesMaxDecompressedBodyBytes`）约束，超限返回 `413 request_too_large`。网关原样转发查询参数与 SDP。挂断反馈的 JSON 正文和出站请求头一同应用[隐私策略](#隐私策略)，未改写的正文保留原始字节。网关转发普通业务头，剥离下游凭据（含 `Authorization`、`X-OpenAI-Authorization`、`Cookie`）、账号身份与反代环境头。出站不附加 Codex 模型请求的 `originator` 与 `version`（非透传画像下同时过滤下游携带的这两个头）；入站携带非空 `User-Agent`（经隐私规则处理后仍有效）时原样保留客户端 `User-Agent`（如 `Skydive/<版本>`），缺失时回退请求画像 `User-Agent`。成功响应保留上游 `2xx` 状态码（含 `200`、`201`、`204`）、原始正文、可用的 `Content-Type` 与安全业务响应头（如 `OpenAI-Cache-Expires-At`）
+- **会话亲和与活跃通话避让**　优先按 `Session-Id`（或轮次元数据中的 `session_id`）及 `Voice-Session-Id` / `X-Session-Id` 识别会话，均未提供时按当前 Client Key 保持默认 Skydive 亲和。`POST /v1/openai/realtime/sd` 在发送前于 Redis 预占所选账号并在收到 `2xx` 响应头后维持 15 分钟活跃通话占用。协商或挂断已收到成功响应头时，后续正文断流或客户端取消都不会撤销已确认的通话状态变更或触发重放。同一会话的协商续连可继续命中该账号，其他会话选号时自动避开占用中的账号。可选付费账号均处于其他会话活跃通话或冲突冷却时，`realtime/sd` 与 `feedback/complete` 返回 `503 account_capacity_unavailable` 并附带 `Retry-After`；无合格付费 OAuth 账号时返回 `503 no_available_provider`。上游返回 `409` 时原样透传错误响应，并将该账号标记 5 分钟 Skydive 建连冲突冷却以便下次重试自动切至空闲账号。挂断反馈按生效会话路由至通话所属账号。发包前复核发现挂断范围内的通话属于另一账号时，网关返回 `503 account_capacity_unavailable`，不发送旧反馈，也不释放通话。原账号不可用或反馈发出后失败时不跨账号改投或重放。挂断发出时，尚未确认目标账号的早期首拨会在发包前被拦截，防止误建到另一账号。挂断成功后，尚未发出的首拨和重协商会在出站中间件处理后再次核对占用和挂断记录，已关闭的请求不再发送或重试。在途响应不能重新建立已结束的通话。换号期间，挂断反馈只投递给所选通话账号。挂断成功后，按通话身份清理同一生效会话中早于挂断的预占和原账号占用。之后发起的重拨不受影响
+
 ## 4. 浏览器认证
 
 ### 统一登录与会话
@@ -1951,7 +1967,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 Images 和 Search 按原始请求正文的模型 ID 检查，不依赖模型目录或全局模型映射；可手动添加目录未列出的模型 ID。
 Images 和 Search 的模型缺失、重复或无法识别时，账号模型政策须为 `all`。对于绑定分组的 Key，还须有至少一个包含该账号的启用分组允许全部模型。
 Search 的选号限制不约束插件在选号后主动改写正文。
-Live 按归一后的语音模型检查。听写、未绑定模型的 MCP 和媒体文件按[分组功能权限](#分组功能权限)检查，不要求模型政策为 `all`。
+Live 按归一后的语音模型检查。听写、Skydive、未绑定模型的 MCP 和媒体文件按[分组功能权限](#分组功能权限)检查，不要求模型政策为 `all`。
 管理员连接测试的选项包含上游目录和账号白名单中的 ID。连接测试跳过普通选号的模型政策、目录资格筛选与模型拒绝冷却，成功表示指定账号可调用测试使用的端点与模型。
 普通 `/v1/models` 和单模型查询将已发现的 OpenAI、xAI 和 Antigravity 模型关联到来源账号，至少一个来源账号在当前 Key 范围内且政策允许时才展示；
 同 Provider 中未发现该模型的 `all` 账号不会使它进入列表。原生目录保留已有来源选择和完整模型对象
@@ -2789,7 +2805,7 @@ HTTP 请求头及新建 WS 的握手提示按当时的最终出站档位构造�
 | `allowSound` | 隐藏 [Sound 工具](#sound-声音生成)，调用、创建文件和确认上传返回 `403 sound_disabled` |
 | `allowVideoUnderstanding` | 隐藏[视频工具](#视频直传与读取)，调用、创建文件和确认上传返回 `403 video_understanding_disabled` |
 | `allowTranscription` | [语音听写](#语音听写)返回 `403 transcription_disabled` |
-| `allowLive` | [创建通话](#codex-live-语音通话)返回 `403 live_disabled`，重新连接返回 `403 realtime_call_scope_mismatch`。已连接的通话可继续或挂断 |
+| `allowLive` | [创建 Live](#codex-live-语音通话)与 [Skydive 通话](#codex-skydive-语音通话)返回 `403 live_disabled`，重新连接 Live 返回 `403 realtime_call_scope_mismatch`。已连接的 Live 通话可继续或挂断 |
 
 MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时，成功的 `tools/list` 返回空列表。
 媒体文件按创建时的连接器检查权限，未指定连接器时按视频处理。文件绑定了 `codex_model` 时还要通过模型限制
@@ -3370,7 +3386,7 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 
 ### 请求解压上限
 
-`responsesMaxDecompressedBodyBytes` 限制[生成与 Messages 输入计数请求的解压输出](#请求解压)、[语音听写](#语音听写)的完整请求表单、插件受管 HTTP
+`responsesMaxDecompressedBodyBytes` 限制[生成与 Messages 输入计数请求的解压输出](#请求解压)、[语音听写](#语音听写)的完整请求表单、[Skydive POST 请求](#codex-skydive-语音通话)的读取与解压输出、插件受管 HTTP
 的实际出站正文（包括账号上游请求，无论是否压缩），以及插件[受管上游 WebSocket](../backend/crates/gateway-plugin/sdk/docs/upstream-adapters.md#websocket-连接) 的单条发送消息，单位字节，默认 67108864（64 MiB）。
 必须为正整数，且可表示为进程平台的 `isize`；管理端以整数 MiB 编辑。
 插件模型调用从同一设置派生内部请求编码预算，具体边界见 [SDK 模型请求](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#key模型与模型调用)

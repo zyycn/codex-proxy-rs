@@ -614,6 +614,7 @@ impl RequestAttemptContext {
 #[derive(Debug, Clone)]
 pub struct AttemptContext {
     request: RequestAttemptContext,
+    provider_http_sequence: Option<Arc<std::sync::OnceLock<u64>>>,
     journal: Option<Arc<dyn budget::ClientChargeJournal>>,
     attempt_index: NonZeroU32,
     deadline: Deadline,
@@ -629,6 +630,25 @@ pub struct AttemptContext {
 }
 
 impl AttemptContext {
+    /// 同一 Provider HTTP 操作的各次尝试共用首次取得的顺序号
+    ///
+    /// # Errors
+    ///
+    /// Provider 取得顺序号失败时返回原错误
+    pub async fn provider_http_sequence(
+        &self,
+        allocate: impl Future<Output = Result<u64, ProviderError>>,
+    ) -> Result<u64, ProviderError> {
+        let Some(sequence) = &self.provider_http_sequence else {
+            return allocate.await;
+        };
+        if let Some(value) = sequence.get() {
+            return Ok(*value);
+        }
+        let value = allocate.await?;
+        Ok(*sequence.get_or_init(|| value))
+    }
+
     /// 账号队首在申请容量前复核登记时冻结的准入版本
     pub async fn verify_admission_revision(&self) -> Result<(), ProviderError> {
         if let Some(journal) = &self.journal {
@@ -809,6 +829,7 @@ impl AttemptContext {
         };
         Self {
             request,
+            provider_http_sequence: None,
             journal: None,
             attempt_index,
             deadline: deadline.into(),
@@ -920,6 +941,26 @@ impl AttemptContext {
         {
             edit.apply(body);
         }
+    }
+
+    /// 选号前只查询本次尝试是否命中冻结的中间件计划，实际执行仍需持有账号租约
+    #[must_use]
+    pub fn matches_attempt_middleware(
+        &self,
+        operation: crate::operation::OperationKind,
+        provider: &ProviderKind,
+        model: Option<String>,
+        account_id: &ProviderAccountId,
+    ) -> bool {
+        self.request.middleware.as_ref().is_some_and(|plan| {
+            plan.matches_request(&self.middleware_context(
+                middleware::MiddlewareMount::Attempt,
+                Some(operation),
+                provider.clone(),
+                model,
+                account_id.clone(),
+            ))
+        })
     }
 
     /// 在已选账号并持有其 lease 后，以 owned terminal 执行本次 retry 的中间件链

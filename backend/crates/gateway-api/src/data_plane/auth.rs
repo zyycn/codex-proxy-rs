@@ -144,6 +144,21 @@ pub(crate) async fn authenticate_provider_client(
     Ok(client)
 }
 
+/// Skydive 语音通话入口在开启 Codex 客户端门禁时额外接纳官方 Skydive UA，不放宽其他入口
+pub(crate) async fn authenticate_openai_skydive_client(
+    service: &DataPlaneService,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedClient, ClientAccessError> {
+    let request = client_authentication_request(headers, ClientKeyHeaders::Bearer)?;
+    let client = service.authenticate(request).await?;
+    if !is_skydive_only_client(headers)
+        && let Some(error) = openai_client_rejection(client.snapshot(), headers)
+    {
+        return Err(ClientAccessError::Rejected(error));
+    }
+    Ok(client)
+}
+
 fn openai_client_rejection(
     snapshot: &RuntimeSnapshot,
     headers: &HeaderMap,
@@ -260,17 +275,7 @@ pub fn identify_codex_client(headers: &HeaderMap) -> Option<IdentifiedCodexClien
 
     let ascii_header = |name: &'static str| headers.get(name).and_then(|value| value.to_str().ok());
     let raw_user_agent = ascii_header("user-agent");
-    // 截断时舍弃不完整的产品名或版本，避免把前缀当成完整标识
-    let user_agent = raw_user_agent.map(|ua| {
-        let Some((prefix, tail)) = ua.split_at_checked(MAXIMUM_HEADER_LENGTH) else {
-            return ua;
-        };
-        if tail.is_empty() || tail.starts_with(product_separator) || tail.starts_with('/') {
-            prefix
-        } else {
-            prefix.trim_end_matches(|ch| ch != '/' && !product_separator(ch))
-        }
-    });
+    let user_agent = raw_user_agent.map(bounded_user_agent);
     let mut desktop_products = user_agent
         .into_iter()
         .flat_map(desktop_product_suffixes)
@@ -340,6 +345,43 @@ pub fn identify_codex_client(headers: &HeaderMap) -> Option<IdentifiedCodexClien
 
 fn product_separator(character: char) -> bool {
     character.is_ascii_whitespace() || matches!(character, '(' | ')' | ';' | ',' | '[' | ']')
+}
+
+// 截断时舍弃不完整的产品名或版本，避免把前缀当成完整标识
+fn bounded_user_agent(ua: &str) -> &str {
+    const MAXIMUM_HEADER_LENGTH: usize = 4096;
+    let Some((prefix, tail)) = ua.split_at_checked(MAXIMUM_HEADER_LENGTH) else {
+        return ua;
+    };
+    if tail.is_empty() || tail.starts_with(product_separator) || tail.starts_with('/') {
+        prefix
+    } else {
+        prefix.trim_end_matches(|ch| ch != '/' && !product_separator(ch))
+    }
+}
+
+fn is_skydive_only_client(headers: &HeaderMap) -> bool {
+    identify_codex_client(headers).is_none() && is_skydive_client(headers)
+}
+
+fn is_skydive_client(headers: &HeaderMap) -> bool {
+    let Some(user_agent) = headers
+        .get("user-agent")
+        .and_then(|value| value.to_str().ok())
+        .map(bounded_user_agent)
+    else {
+        return false;
+    };
+    user_agent.split(product_separator).any(|product| {
+        let Some((name, version)) = product.split_once('/') else {
+            return false;
+        };
+        name.eq_ignore_ascii_case("Skydive")
+            && !version.is_empty()
+            && version.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+' | b'_')
+            })
+    })
 }
 
 // Desktop 产品名本身含空格，先匹配完整名称再区分 Core 前缀和应用版本后缀

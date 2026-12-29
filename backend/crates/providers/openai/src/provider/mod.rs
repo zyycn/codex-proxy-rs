@@ -109,6 +109,7 @@ mod media;
 mod messages;
 mod observation;
 mod resources;
+mod skydive;
 mod upstream_adapter;
 pub(crate) mod workers;
 pub(crate) use live::CodexLiveGateway;
@@ -723,6 +724,9 @@ impl Provider for CodexProvider {
                 "video-files" | "video-uploaded" | "video-mcp"
             ) {
                 return self.execute_media(request, context).await;
+            }
+            if skydive::is_skydive_endpoint(request.endpoint()) {
+                return self.execute_skydive(request.clone(), context).await;
             }
             return self
                 .execute_live_call(request.clone(), candidate.upstream_model(), context)

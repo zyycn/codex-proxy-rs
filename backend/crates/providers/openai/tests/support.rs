@@ -1129,6 +1129,28 @@ fn rebuild_account(current: &ProviderAccount, rebuild: AccountRebuild) -> Provid
 }
 
 #[derive(Default)]
+pub(crate) struct TestPause {
+    next: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+}
+
+impl TestPause {
+    pub(crate) fn arm(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *self.next.lock().expect("test pause") = Some((Arc::clone(&entered), Arc::clone(&release)));
+        (entered, release)
+    }
+
+    pub(crate) async fn wait_if_armed(&self) {
+        let barrier = self.next.lock().expect("test pause").take();
+        if let Some((entered, release)) = barrier {
+            entered.notify_one();
+            release.notified().await;
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct TestLeaseCoordinator {
     pub(crate) requests: Mutex<Vec<ProviderSchedulingLeaseRequest>>,
     pub(crate) busy: Mutex<bool>,
@@ -1137,6 +1159,20 @@ pub(crate) struct TestLeaseCoordinator {
     pub(crate) reserved_signals: Mutex<BTreeMap<ProviderAccountId, AccountRuntimeSignals>>,
     round_robin_cursor: Mutex<u64>,
     refresh_accounts: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
+    enforce_rpm: std::sync::atomic::AtomicBool,
+    rpm_counts: Mutex<BTreeMap<ProviderAccountId, u32>>,
+    pub(crate) before_scheduling_acquire: TestPause,
+}
+
+impl TestLeaseCoordinator {
+    pub(crate) fn enable_rpm_enforcement(&self) {
+        self.enforce_rpm
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn reset_rpm_window(&self) {
+        self.rpm_counts.lock().expect("rpm counts lock").clear();
+    }
 }
 
 struct TestRefreshGuard {
@@ -1238,16 +1274,37 @@ impl ProviderLeasePort for TestLeaseCoordinator {
             let ProviderLeaseRequest::Scheduling(request) = request else {
                 panic!("expected scheduling lease request");
             };
+            self.before_scheduling_acquire.wait_if_armed().await;
             let account_busy = self
                 .busy_accounts
                 .lock()
                 .expect("busy account lock")
                 .contains(request.account_id());
+            let busy = account_busy || *self.busy.lock().expect("lease busy lock");
+            let rpm_exhausted = if !busy
+                && self.enforce_rpm.load(std::sync::atomic::Ordering::Relaxed)
+                && request.rpm_limit() > 0
+            {
+                let mut counts = self.rpm_counts.lock().expect("rpm counts lock");
+                let entry = counts.entry(request.account_id().clone()).or_insert(0);
+                if *entry >= request.rpm_limit() {
+                    true
+                } else {
+                    *entry += 1;
+                    false
+                }
+            } else {
+                false
+            };
             self.requests
                 .lock()
                 .expect("lease requests lock")
                 .push(request);
-            if *self.busy.lock().expect("lease busy lock") || account_busy {
+            if rpm_exhausted {
+                Ok(ProviderLeaseAcquisition::Busy {
+                    retry_after: Some(Duration::from_secs(60)),
+                })
+            } else if busy {
                 Ok(ProviderLeaseAcquisition::Busy {
                     retry_after: Some(Duration::from_millis(25)),
                 })
@@ -1261,6 +1318,15 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
     resources: Mutex<BTreeMap<String, TestResource>>,
+    pub(crate) before_resource_create: TestPause,
+    pub(crate) after_resource_create: TestPause,
+    pub(crate) fail_resource_creates: AtomicUsize,
+    pub(crate) fail_resource_replaces: AtomicUsize,
+    pub(crate) fail_resource_read_at: AtomicUsize,
+    pub(crate) fail_resource_removes: AtomicUsize,
+    pub(crate) after_resource_read: TestPause,
+    pub(crate) after_resource_replace: TestPause,
+    pub(crate) after_resource_remove: TestPause,
 
     cursors: Mutex<BTreeMap<(ClientApiKeyId, ProviderKind), u64>>,
     operation_delay: Duration,
@@ -1271,6 +1337,8 @@ pub(crate) struct MemorySessionAffinity {
     lookups: Mutex<Vec<String>>,
     renewal_ttls: Mutex<Vec<Duration>>,
     alias_ttls: Mutex<Vec<Duration>>,
+    enforce_resource_ttl: std::sync::atomic::AtomicBool,
+    resource_touches: std::sync::atomic::AtomicUsize,
 }
 
 impl MemorySessionAffinity {
@@ -1350,17 +1418,47 @@ impl MemorySessionAffinity {
 struct TestResource {
     value: Vec<u8>,
     ttl: Duration,
+    expires_at: tokio::time::Instant,
     token: Option<String>,
 }
 
 impl MemorySessionAffinity {
+    pub(crate) fn enable_resource_ttl_expiration(&self) {
+        self.enforce_resource_ttl
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn resource_touch_count(&self) -> usize {
+        self.resource_touches
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn evict_expired_resources(&self, resources: &mut BTreeMap<String, TestResource>) {
+        if self
+            .enforce_resource_ttl
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let now = tokio::time::Instant::now();
+            resources.retain(|_, entry| entry.expires_at > now);
+        }
+    }
+
     pub(crate) fn resource_ttls(&self) -> Vec<Duration> {
-        self.resources
-            .lock()
-            .unwrap()
+        let mut resources = self.resources.lock().unwrap();
+        self.evict_expired_resources(&mut resources);
+        resources.values().map(|entry| entry.ttl).collect()
+    }
+
+    pub(crate) fn skydive_active_resource_count(&self) -> usize {
+        let mut resources = self.resources.lock().unwrap();
+        self.evict_expired_resources(&mut resources);
+        resources
             .values()
-            .map(|entry| entry.ttl)
-            .collect()
+            .filter(|entry| {
+                let text = String::from_utf8_lossy(&entry.value);
+                text.contains("\"call_id\"") || text.contains("\"Conflict\"")
+            })
+            .count()
     }
 
     pub(crate) fn expire_resources(&self) {
@@ -1376,13 +1474,28 @@ impl ProviderResourceStore for MemorySessionAffinity {
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, ProviderStoreError>> {
         Box::pin(async move {
             assert_eq!(provider.as_str(), "openai");
+            if self
+                .fail_resource_read_at
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
+                == Ok(1)
+            {
+                return Err(ProviderStoreError::new(
+                    gateway_core::provider_ports::ProviderStoreErrorKind::Unavailable,
+                    "resource read unavailable",
+                ));
+            }
             self.delay_operation().await;
-            Ok(self
-                .resources
-                .lock()
-                .unwrap()
-                .get(key.expose_to_store())
-                .map(|entry| entry.value.clone()))
+            let value = {
+                let mut resources = self.resources.lock().expect("test resources");
+                self.evict_expired_resources(&mut resources);
+                resources
+                    .get(key.expose_to_store())
+                    .map(|entry| entry.value.clone())
+            };
+            self.after_resource_read.wait_if_armed().await;
+            Ok(value)
         })
     }
 
@@ -1394,66 +1507,128 @@ impl ProviderResourceStore for MemorySessionAffinity {
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async move {
             assert_eq!(provider.as_str(), "openai");
-            let mut resources = self.resources.lock().unwrap();
-            let key = key.expose_to_store();
-            let Some(entry) = resources.get_mut(key) else {
-                if let ResourceUpdate::Create { value, ttl } = update {
-                    resources.insert(
-                        key.to_owned(),
-                        TestResource {
-                            value: value.to_vec(),
-                            ttl,
-                            token: None,
-                        },
-                    );
-                    return Ok(true);
+            let created = matches!(update, ResourceUpdate::Create { .. });
+            if created {
+                self.before_resource_create.wait_if_armed().await;
+                if self
+                    .fail_resource_creates
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+                {
+                    return Err(ProviderStoreError::new(
+                        gateway_core::provider_ports::ProviderStoreErrorKind::Unavailable,
+                        "resource create unavailable",
+                    ));
                 }
-                return Ok(false);
-            };
-            match update {
-                ResourceUpdate::Touch { expected, ttl } if expected == entry.value => {
-                    entry.ttl = ttl
+            }
+            let removed = matches!(update, ResourceUpdate::Remove { .. });
+            if removed
+                && self
+                    .fail_resource_removes
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+            {
+                return Err(ProviderStoreError::new(
+                    gateway_core::provider_ports::ProviderStoreErrorKind::Unavailable,
+                    "resource removal unavailable",
+                ));
+            }
+            let replaced = matches!(update, ResourceUpdate::ReplaceWithTtl { .. });
+            if replaced
+                && self
+                    .fail_resource_replaces
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+            {
+                return Err(ProviderStoreError::new(
+                    gateway_core::provider_ports::ProviderStoreErrorKind::Unavailable,
+                    "resource replace unavailable",
+                ));
+            }
+            'write: {
+                let mut resources = self.resources.lock().unwrap();
+                self.evict_expired_resources(&mut resources);
+                let now = tokio::time::Instant::now();
+                let key = key.expose_to_store();
+                let Some(entry) = resources.get_mut(key) else {
+                    if let ResourceUpdate::Create { value, ttl } = update {
+                        resources.insert(
+                            key.to_owned(),
+                            TestResource {
+                                value: value.to_vec(),
+                                ttl,
+                                expires_at: now + ttl,
+                                token: None,
+                            },
+                        );
+                        break 'write;
+                    }
+                    return Ok(false);
+                };
+                match update {
+                    ResourceUpdate::Touch { expected, ttl } if expected == entry.value => {
+                        entry.ttl = ttl;
+                        entry.expires_at = now + ttl;
+                        self.resource_touches
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    ResourceUpdate::Replace { expected, value } if expected == entry.value => {
+                        entry.value = value.to_vec()
+                    }
+                    ResourceUpdate::ReplaceWithTtl {
+                        expected,
+                        value,
+                        ttl,
+                    } if expected == entry.value => {
+                        entry.value = value.to_vec();
+                        entry.ttl = ttl;
+                        entry.expires_at = now + ttl;
+                    }
+                    ResourceUpdate::Remove { expected } if expected == entry.value => {
+                        resources.remove(key);
+                    }
+                    ResourceUpdate::Claim {
+                        expected,
+                        ttl,
+                        token,
+                        ..
+                    } if expected == entry.value && entry.token.is_none() => {
+                        entry.token = Some(token.to_owned());
+                        entry.ttl = ttl;
+                    }
+                    ResourceUpdate::Renew {
+                        expected,
+                        ttl,
+                        token,
+                        ..
+                    } if expected == entry.value && entry.token.as_deref() == Some(token) => {
+                        entry.ttl = ttl
+                    }
+                    ResourceUpdate::Release {
+                        expected,
+                        ttl,
+                        token,
+                    } if expected == entry.value && entry.token.as_deref() == Some(token) => {
+                        entry.token = None;
+                        entry.ttl = ttl;
+                    }
+                    _ => return Ok(false),
                 }
-                ResourceUpdate::Replace { expected, value } if expected == entry.value => {
-                    entry.value = value.to_vec()
-                }
-                ResourceUpdate::ReplaceWithTtl {
-                    expected,
-                    value,
-                    ttl,
-                } if expected == entry.value => {
-                    entry.value = value.to_vec();
-                    entry.ttl = ttl;
-                }
-                ResourceUpdate::Remove { expected } if expected == entry.value => {
-                    resources.remove(key);
-                }
-                ResourceUpdate::Claim {
-                    expected,
-                    ttl,
-                    token,
-                    ..
-                } if expected == entry.value && entry.token.is_none() => {
-                    entry.token = Some(token.to_owned());
-                    entry.ttl = ttl;
-                }
-                ResourceUpdate::Renew {
-                    expected,
-                    ttl,
-                    token,
-                    ..
-                } if expected == entry.value && entry.token.as_deref() == Some(token) => {
-                    entry.ttl = ttl
-                }
-                ResourceUpdate::Release {
-                    expected,
-                    ttl,
-                    token,
-                } if expected == entry.value && entry.token.as_deref() == Some(token) => {
-                    entry.token = None;
-                    entry.ttl = ttl;
-                }
-                _ => return Ok(false),
+            }
+            if created {
+                self.after_resource_create.wait_if_armed().await;
+            }
+            if removed {
+                self.after_resource_remove.wait_if_armed().await;
+            }
+            if replaced {
+                self.after_resource_replace.wait_if_armed().await;
             }
             Ok(true)
         })

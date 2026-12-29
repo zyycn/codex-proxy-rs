@@ -18,7 +18,8 @@ pub fn is_model_refresh_header(name: &str) -> bool {
 pub(crate) fn is_private_request_header(name: &str) -> bool {
     matches!(
         name,
-        "x-openai-actor-authorization"
+        "x-openai-authorization"
+            | "x-openai-actor-authorization"
             | "chatgpt-account-id"
             | "chatgpt-project-id"
             | "openai-organization"

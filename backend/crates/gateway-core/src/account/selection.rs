@@ -54,6 +54,10 @@ impl RotationStrategy {
 /// 会话绑定与轮次关联共用的保留时长上限，单位小时
 pub const MAX_SESSION_AFFINITY_TTL_HOURS: u32 = 720;
 
+/// 会话绑定与资源存储接受的最长保留时间
+pub const MAX_SESSION_AFFINITY_TTL: Duration =
+    Duration::from_hours(MAX_SESSION_AFFINITY_TTL_HOURS as u64);
+
 /// 本次选中账号相对已有状态或会话绑定的关系，不授予状态复用权限
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AccountRelation {

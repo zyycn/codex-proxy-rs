@@ -43,11 +43,23 @@ impl CodexBackendClient {
     pub(super) async fn prepare_http_request(
         &self,
         endpoint: String,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> CodexClientResult<reqwest::Request> {
+        self.prepare_http_request_with_method(Method::POST, endpoint, headers, body)
+            .await
+    }
+
+    pub(super) async fn prepare_http_request_with_method(
+        &self,
+        method: Method,
+        endpoint: String,
         mut headers: HeaderMap,
         body: Bytes,
     ) -> CodexClientResult<reqwest::Request> {
         self.apply_peer_route(&endpoint, &mut headers)?;
-        self.prepare_http_outbound(endpoint, headers, body).await
+        self.prepare_http_outbound(method, endpoint, headers, body)
+            .await
     }
 
     pub(super) fn apply_peer_route(
@@ -65,24 +77,28 @@ impl CodexBackendClient {
 
     async fn prepare_http_outbound(
         &self,
+        method: Method,
         endpoint: String,
         headers: HeaderMap,
         body: Bytes,
     ) -> CodexClientResult<reqwest::Request> {
         let Some(pipeline) = &self.outbound_middleware else {
             // 未命中出站插件时沿用原生 RequestBuilder 的请求构造语义
-            return self
+            let builder = self
                 .client
-                .post(endpoint)
-                .headers(headers)
-                .body(body)
-                .build()
-                .map_err(CodexClientError::Http);
+                .request(method.clone(), endpoint)
+                .headers(headers);
+            let builder = if method == Method::GET && body.is_empty() {
+                builder
+            } else {
+                builder.body(body)
+            };
+            return builder.build().map_err(CodexClientError::Http);
         };
         let prepared = pipeline
             .prepare(Request {
                 target: Target::Http {
-                    method: Method::POST,
+                    method,
                     uri: endpoint.parse().map_err(|_| invalid_request())?,
                 },
                 headers: headers
@@ -108,9 +124,11 @@ impl CodexBackendClient {
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
             return Err(invalid_request());
         }
-        let mut request = reqwest::Request::new(method, url);
+        let mut request = reqwest::Request::new(method.clone(), url);
         *request.headers_mut() = headers;
-        *request.body_mut() = Some(prepared.body.into());
+        if !(method == Method::GET && prepared.body.is_empty()) {
+            *request.body_mut() = Some(prepared.body.into());
+        }
         Ok(request)
     }
 

@@ -67,11 +67,20 @@ pub struct SelectCodexCredential<'a> {
     pub session_affinity_key: Option<&'a ProviderSessionAffinityKey>,
 }
 
+pub(crate) type PreLeaseAccountCheck<'a> = &'a (
+        dyn Fn(
+    ProviderAccount,
+) -> futures::future::BoxFuture<'a, Result<bool, CredentialSelectionError>>
+            + Sync
+    );
+
 pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
     pub request_url: &'a Url,
     pub attempt: &'a AttemptContext,
     pub session_affinity: Option<&'a CodexSessionAffinity>,
     pub model: CodexSelectionModel<'a>,
+    pub pre_lease_check: Option<PreLeaseAccountCheck<'a>>,
+    pub wait_for_capacity: bool,
 }
 
 pub(crate) struct GenerationConstraints<'a> {
@@ -91,6 +100,8 @@ struct CredentialSelectionInput<'a> {
     attempt: &'a AttemptContext,
     session_affinity_key: Option<&'a ProviderSessionAffinityKey>,
     session_affinity_observation: Option<&'a CodexSessionAffinity>,
+    pre_lease_check: Option<PreLeaseAccountCheck<'a>>,
+    wait_for_capacity: bool,
     /// Codex Guardian 自动审批请求；仅在配置独立额度时使用审批容量池
     guardian: bool,
 }
@@ -400,6 +411,8 @@ impl CodexCredentialSelector {
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
             session_affinity_observation: None,
+            pre_lease_check: None,
+            wait_for_capacity: true,
             guardian: false,
         };
         self.select_inner(
@@ -459,6 +472,8 @@ impl CodexCredentialSelector {
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
             session_affinity_observation: constraints.session_affinity,
+            pre_lease_check: None,
+            wait_for_capacity: true,
             guardian: constraints.guardian,
         };
         self.select_inner(
@@ -535,6 +550,8 @@ impl CodexCredentialSelector {
             attempt: request.attempt,
             session_affinity_key: request.session_affinity.map(CodexSessionAffinity::key),
             session_affinity_observation: request.session_affinity,
+            pre_lease_check: request.pre_lease_check,
+            wait_for_capacity: request.wait_for_capacity,
             guardian: false,
         };
         self.select_inner(&input, None, request.model).await
@@ -563,6 +580,16 @@ impl CodexCredentialSelector {
             )
         };
         let selection = async {
+            if !request.wait_for_capacity {
+                return select(
+                    ConcurrencyQueuePolicy {
+                        max_waiting: 0,
+                        ..policy.queue_policy()
+                    },
+                    None,
+                )
+                .await;
+            }
             if request.attempt.continuation_attempt()
                 == ContinuationAttempt::RotateForClientReplay(
                     ClientReplayTrigger::AccountQueueTimeout,
@@ -1041,6 +1068,8 @@ impl CodexCredentialSelector {
                 .filter(|&queued| {
                     !force_full
                         && !single_account
+                        // 端点占用会改变等待目标，唤醒时仍须看见可分流的其他账号
+                        && request.pre_lease_check.is_none()
                         && queued_binding == binding
                         && request.attempt.request_policy_context().is_none()
                         && (pinned_account == Some(queued)
@@ -1390,15 +1419,12 @@ impl CodexCredentialSelector {
                 .prepare_cyber_policy_scope(cyber_policy_session_key)
                 .await;
             let follow_account = bound_account.filter(|_| follow_only);
-            let ownership = AccountScheduleOwnership {
-                bound_account: bound_account.filter(|_| !selection_hint),
-                follow_only,
-                pinned_account,
-            };
             let session_exclusions = cyber_policy_scope
                 .as_ref()
                 .and_then(|scope| scope.state.as_ref());
-            let excluded = constraints.excluded_accounts(&candidates, session_exclusions);
+            let mut excluded = constraints.excluded_accounts(&candidates, session_exclusions);
+            // 租约前发现的占用只影响本轮候选，排队唤醒后重新核对
+            let mut binding_occupied = false;
             let mut shortest_retry = None;
             let mut busy_accounts = BTreeSet::new();
             let binding_wait_error = |rejection| {
@@ -1428,6 +1454,11 @@ impl CodexCredentialSelector {
                 }
             };
             loop {
+                let ownership = AccountScheduleOwnership {
+                    bound_account: bound_account.filter(|_| !selection_hint && !binding_occupied),
+                    follow_only,
+                    pinned_account,
+                };
                 let preferred = pinned_account.or_else(|| affinity.preferred_account());
                 let mut context = AccountSelectionContext {
                     policy,
@@ -1505,8 +1536,8 @@ impl CodexCredentialSelector {
                     }
                 };
                 // 绑定和排队只查目标账号，普通选号成功时无需构建和排序全池等待列表
-                let can_wait_for = |id: &ProviderAccountId| {
-                    candidates.iter().any(|candidate| {
+                let wait_candidate = |id: &ProviderAccountId| {
+                    candidates.iter().find(|candidate| {
                         candidate.account.id() == id
                             && AccountSelector.can_wait_for(candidate, &context)
                     })
@@ -1515,7 +1546,7 @@ impl CodexCredentialSelector {
                     if waiting.can_try(queued) && selection.is_some() {
                         // 目标已有空位，恢复完整容量观测后再尝试准入
                         refresh_candidates = true;
-                    } else if follow_only || can_wait_for(queued) {
+                    } else if follow_only || wait_candidate(queued).is_some() {
                         waiting
                             .wait(std::slice::from_ref(queued))
                             .await
@@ -1525,12 +1556,14 @@ impl CodexCredentialSelector {
                     }
                     continue 'capacity;
                 }
-                let preferred_wait = preferred.filter(|account| {
-                    !diagnostic
-                        && (affinity_mode == AccountAffinity::Strict || pinned_account.is_some())
-                        && queue_policy.max_waiting > 0
-                        && can_wait_for(account)
-                });
+                let preferred_wait = preferred
+                    .filter(|_| {
+                        !diagnostic
+                            && (affinity_mode == AccountAffinity::Strict
+                                || pinned_account.is_some())
+                            && queue_policy.max_waiting > 0
+                    })
+                    .and_then(wait_candidate);
                 let selection = affinity.apply_preference(
                     selection,
                     &candidates,
@@ -1549,6 +1582,20 @@ impl CodexCredentialSelector {
                             )
                         )
                 });
+                // 并发满载时未必会尝试租约，严格亲和入队前也要排除被其他会话占用的账号
+                if selection.is_none()
+                    && !follow_only
+                    && let Some(target) = preferred_wait
+                    && let Some(check) = request.pre_lease_check
+                    && !check(target.account.clone()).await?
+                {
+                    let id = target.account.id();
+                    binding_occupied |= bound_account == Some(id);
+                    excluded.insert(id.clone());
+                    affinity.escape(AffinityEscapeReason::LeaseSaturated);
+                    continue;
+                }
+                let preferred_wait = preferred_wait.map(|target| target.account.id());
                 request.attempt.trace().account_selection(
                     &candidates,
                     &context,
@@ -1648,6 +1695,26 @@ impl CodexCredentialSelector {
                     refresh_candidates = true;
                     continue 'capacity;
                 };
+                // 租约准入前检查端点专属资源占用，避免为其他会话占用的账号扣除 RPM 或提前提交亲和绑定
+                if !diagnostic
+                    && let Some(check) = request.pre_lease_check
+                    && !check(account.clone()).await?
+                {
+                    let id = account.id();
+                    binding_occupied |= bound_account == Some(id);
+                    excluded.insert(id.clone());
+                    if affinity.preferred_account() == Some(id) {
+                        affinity.escape(AffinityEscapeReason::LeaseSaturated);
+                    }
+                    if projection.is_some() {
+                        if let Some(key) = projection_key.as_ref() {
+                            self.scheduling_projection.invalidate(key);
+                        }
+                        refresh_candidates = true;
+                        continue 'capacity;
+                    }
+                    continue;
+                }
                 // 凭据重读和插件选号都可能挂起，取得租约前再次让位于新队首
                 if !waiting.can_try(account.id()) {
                     busy_accounts.insert(account.id().clone());
@@ -1704,6 +1771,7 @@ impl CodexCredentialSelector {
                 if affinity_mode == AccountAffinity::Preferred
                     && !binding_off_shift
                     && let Some(primary) = binding.as_ref()
+                    && !binding_occupied
                     && (primary.account_id() == account.id()
                         || pinned_account.is_some()
                         || !self
