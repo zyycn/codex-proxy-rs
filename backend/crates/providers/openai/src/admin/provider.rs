@@ -910,11 +910,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         account_id: &ProviderAccountId,
         expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
-        if self.account(account_id).await?.authentication_kind()
-            != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
-        {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
-        }
         self.profile_statistics
             .subscription(account_id, expected_proxy)
             .await
@@ -957,11 +952,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<ProviderProfileStatistics, ProviderAdminError> {
-        if self.account(account_id).await?.authentication_kind()
-            != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
-        {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
-        }
         let statistics = self
             .profile_statistics
             .profile_statistics(account_id)
@@ -974,11 +964,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<ProviderProfileAvatar, ProviderAdminError> {
-        if self.account(account_id).await?.authentication_kind()
-            != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
-        {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
-        }
         self.profile_statistics
             .profile_avatar(account_id)
             .await
