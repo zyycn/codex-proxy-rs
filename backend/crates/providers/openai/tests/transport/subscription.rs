@@ -80,7 +80,8 @@ async fn subscription_without_period_preserves_unknown_payment_status() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "plan_type": "free", "active_until": null, "is_delinquent": "false"
+            "plan_type": "free", "active_until": null, "is_delinquent": "false",
+            "grace_period_end_timestamp": 1_576_022_400_000_i64
         })))
         .expect(1)
         .mount(&server)
@@ -113,6 +114,9 @@ async fn subscription_failures_are_unknown_without_retry() {
         ResponseTemplate::new(200)
             .set_body_json(json!({"active_until":"invalid","will_renew":false})),
         ResponseTemplate::new(200).set_body_json(json!({"will_renew":true})),
+        ResponseTemplate::new(200).set_body_json(json!([{"plan_type":"plus"}])),
+        ResponseTemplate::new(200).set_body_json(json!(null)),
+        ResponseTemplate::new(200).set_body_bytes(b"{\"plan_type\":\"\xff\"}".as_slice()),
         ResponseTemplate::new(200).set_body_string("x".repeat(65537)),
     ] {
         let server = MockServer::start().await;

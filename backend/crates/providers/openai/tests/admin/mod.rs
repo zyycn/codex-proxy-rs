@@ -251,7 +251,7 @@ fn provider_ports_with_affinity(
     )
 }
 
-fn account_record(account: &ProviderAccount) -> AccountRecord {
+pub(crate) fn account_record(account: &ProviderAccount) -> AccountRecord {
     let now = Utc::now();
     AccountRecord {
         quota_paused: false,
@@ -261,7 +261,7 @@ fn account_record(account: &ProviderAccount) -> AccountRecord {
         outbound_proxy_enabled: true,
         notes: None,
         model_access: Default::default(),
-        outbound_proxy: None,
+        outbound_proxy: account.outbound_proxy().cloned(),
         id: account.id().to_string(),
         provider_kind: account.provider().clone(),
         groups: Vec::new(),
