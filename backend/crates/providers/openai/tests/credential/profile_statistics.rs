@@ -337,12 +337,10 @@ async fn subscription_is_read_only_and_makes_one_bound_account_request_per_query
     let (store, service) = service("acct_subscription", &server).await;
     let account = store.account("acct_subscription").expect("account");
     let other = gateway_core::account::OutboundProxy::parse("http://proxy.example:8080").unwrap();
-    assert!(
-        service
-            .subscription(account.id(), Some(&other))
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        service.subscription(account.id(), Some(&other)).await,
+        Err(provider_openai::credential::CodexProfileStatisticsError::ProxyBindingChanged)
+    ));
     assert!(server.received_requests().await.unwrap().is_empty());
     Mock::given(method("GET"))
         .and(path("/backend-api/subscriptions"))
@@ -367,6 +365,30 @@ async fn subscription_is_read_only_and_makes_one_bound_account_request_per_query
     assert_eq!(after.revision(), account.revision());
     assert_eq!(after.quota(), account.quota());
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn subscription_uses_the_matching_proxy_instead_of_the_origin() {
+    let origin = MockServer::start().await;
+    let proxy = MockServer::start().await;
+    let (store, service) = service("acct_bound", &origin).await;
+    let bound = gateway_core::account::OutboundProxy::parse(&proxy.uri()).unwrap();
+    store.set_egress("acct_bound", Some(bound.clone()), None);
+    Mock::given(method("GET"))
+        .and(path("/backend-api/subscriptions"))
+        .and(query_param("account_id", "chatgpt-acct_bound"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"plan_type":"plus"})))
+        .expect(1)
+        .mount(&proxy)
+        .await;
+    let account = store.account("acct_bound").unwrap();
+    let data = service
+        .subscription(account.id(), Some(&bound))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(data.plan_type.as_deref(), Some("plus"));
+    assert!(origin.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

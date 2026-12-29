@@ -25,6 +25,10 @@ const PROFILE_AVATAR_SOURCE_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Error)]
 pub enum CodexProfileStatisticsError {
+    #[error("Codex profile queries require an OAuth account")]
+    UnsupportedAuthentication,
+    #[error("Codex subscription proxy binding changed")]
+    ProxyBindingChanged,
     #[error("Codex profile-statistics credential data is invalid")]
     InvalidCredentialData,
     #[error("Codex OAuth access token must be refreshed before querying profile statistics")]
@@ -46,6 +50,8 @@ pub enum CodexProfileStatisticsError {
 impl std::fmt::Debug for CodexProfileStatisticsError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::UnsupportedAuthentication => formatter.write_str("UnsupportedAuthentication"),
+            Self::ProxyBindingChanged => formatter.write_str("ProxyBindingChanged"),
             Self::InvalidCredentialData => formatter.write_str("InvalidCredentialData"),
             Self::CredentialRefreshRequired { .. } => {
                 formatter.write_str("CredentialRefreshRequired { upstream_body: <redacted> }")
@@ -160,7 +166,7 @@ impl CodexCredentialProfileService {
         let identity = self.account_authentication(account_id).await?;
         let account = &identity.account;
         if expected_proxy.is_some() && account.outbound_proxy() != expected_proxy {
-            return Err(CodexProfileStatisticsError::TransportUnavailable);
+            return Err(CodexProfileStatisticsError::ProxyBindingChanged);
         }
         let Some(upstream_account_id) = account.upstream_account_id() else {
             return Ok(None);
@@ -231,6 +237,9 @@ impl CodexCredentialProfileService {
             })?
             .filter(|account| account.provider().as_str() == "openai")
             .ok_or(CodexProfileStatisticsError::NotFound)?;
+        if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
+            return Err(CodexProfileStatisticsError::UnsupportedAuthentication);
+        }
         if account
             .access_token_expires_at()
             .is_some_and(|expires_at| expires_at <= SystemTime::now())
