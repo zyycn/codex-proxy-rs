@@ -266,7 +266,7 @@ async fn worker_detects_early_resets_without_unlocking_other_exhausted_windows()
 }
 
 #[tokio::test]
-async fn plan_change_requires_confirmed_access_and_nonfull_general_windows() {
+async fn early_plan_change_recovery_requires_confirmed_access_and_nonfull_general_windows() {
     let now = Utc::now().timestamp();
     let weekly = json!({"limit_window_seconds":604800,"used_percent":0,"reset_at":now+604800});
     let available = json!({"allowed":true,"primary_window":weekly});
@@ -296,6 +296,13 @@ async fn plan_change_requires_confirmed_access_and_nonfull_general_windows() {
             false,
         ),
         ("plus", "prolite", json!({"primary_window":weekly}), false),
+        // 即便同一窗口的 reset 推进且用量回落，换套餐后提前恢复仍须明确放行
+        (
+            "plus",
+            "prolite",
+            json!({"primary_window":{"limit_window_seconds":18000,"used_percent":1,"reset_at":now+7200}}),
+            false,
+        ),
         ("plus", "prolite", json!({"allowed":true}), false),
         (
             "plus",

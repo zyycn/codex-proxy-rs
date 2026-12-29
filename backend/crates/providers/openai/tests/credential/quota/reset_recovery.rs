@@ -78,7 +78,12 @@ async fn allowed_refresh_recovers_full_windows_only_after_the_confirmed_resets()
             false,
         ),
     ] {
-        for worker in [false, true] {
+        for (worker, new_plan) in [
+            (false, None),
+            (true, None),
+            (false, Some("prolite")),
+            (true, Some("prolite")),
+        ] {
             let store = Arc::new(MemoryAccountStore::default());
             let account_id = format!("acct_reset_{name}_{worker}");
             create_account(&store, &account_id).await;
@@ -90,21 +95,28 @@ async fn allowed_refresh_recovers_full_windows_only_after_the_confirmed_resets()
                 .filter_map(|reset| *reset)
                 .min()
                 .map(|offset| SystemTime::UNIX_EPOCH + Duration::from_secs((now + offset) as u64));
-            let old_usage = usage(now, &resets, Some(false));
+            let mut old_usage = usage(now, &resets, Some(false));
+            let mut refreshed_usage = usage(now, &resets, allowed);
+            if let Some(plan) = new_plan {
+                old_usage["plan_type"] = json!("plus");
+                refreshed_usage["plan_type"] = json!(plan);
+            }
             let account =
                 seed_exhaustion(&store, &account_id, old_usage, observed_at, reset_at).await;
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/api/codex/usage"))
-                .respond_with(
-                    ResponseTemplate::new(200).set_body_json(usage(now, &resets, allowed)),
-                )
+                .respond_with(ResponseTemplate::new(200).set_body_json(refreshed_usage))
                 .mount(&server)
                 .await;
             let service = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
             if worker {
                 let summary = service.synchronize().await.expect("worker refresh");
-                assert_eq!(summary.updated, u64::from(recovered), "{name}");
+                assert_eq!(
+                    summary.updated,
+                    u64::from(recovered),
+                    "{name}, plan={new_plan:?}"
+                );
             } else {
                 service
                     .refresh_account(account.id())
@@ -119,7 +131,7 @@ async fn allowed_refresh_recovers_full_windows_only_after_the_confirmed_resets()
             assert_eq!(
                 refreshed.quota().is_exhausted(),
                 !recovered,
-                "{name}, worker={worker}"
+                "{name}, worker={worker}, plan={new_plan:?}"
             );
             assert!(
                 refreshed

@@ -148,6 +148,27 @@ impl QuotaRecovery {
         recovery
     }
 
+    // 已确认窗口全部到期后，明确放行可以覆盖滞后的百分比
+    fn pending_resets_confirmed(
+        &self,
+        refreshed: &CodexAccountQuotaSnapshot,
+        has_window_hint: bool,
+    ) -> bool {
+        !self.pending.is_empty()
+            && refreshed.quota().access() == QuotaAccessState::Allowed
+            && self.pending.iter().all(|(key, reset)| {
+                let reported = !has_window_hint
+                    || refreshed
+                        .general_windows()
+                        .any(|w| w.key() == key && w.used_percent().is_some());
+                reported
+                    && reset.is_some_and(|reset| {
+                        reset.timestamp_micros() > self.exhausted_at_micros
+                            && SystemTime::from(reset) <= refreshed.observed_at()
+                    })
+            })
+    }
+
     fn observe(&mut self, refreshed: &CodexAccountQuotaSnapshot, has_window_hint: bool) -> bool {
         let access = refreshed.quota().access();
         // 拒绝仍有效时，即便被点名的窗口已滚动，也要等待账号放行
@@ -162,21 +183,7 @@ impl QuotaRecovery {
         }
         let had_baseline = self.unmatched.is_some() || !self.pending.is_empty();
         self.unmatched.take_if(|reset| reset.recovered(refreshed));
-        // 已确认窗口全部到期后，明确放行可以覆盖滞后的百分比
-        if !self.pending.is_empty()
-            && access == QuotaAccessState::Allowed
-            && self.pending.iter().all(|(key, reset)| {
-                let reported = !has_window_hint
-                    || refreshed
-                        .general_windows()
-                        .any(|w| w.key() == key && w.used_percent().is_some());
-                reported
-                    && reset.is_some_and(|reset| {
-                        reset.timestamp_micros() > self.exhausted_at_micros
-                            && SystemTime::from(reset) <= refreshed.observed_at()
-                    })
-            })
-        {
+        if self.pending_resets_confirmed(refreshed, has_window_hint) {
             self.pending.clear();
             self.candidates.clear();
             return self.unmatched.is_none();
@@ -347,12 +354,16 @@ pub(super) fn reconcile_refresh(
     } else {
         QuotaRecovery::new(state, refreshed)
     };
+    let has_window_hint = state.limit_window_minutes().is_some();
     if let Some(old) = recovery.exhausted_plan.as_deref()
         && let Some(new) = refreshed.plan_type().and_then(known_plan_name)
         && plan_changed(old, new)
     {
-        // 换套餐后原窗口可能不再返回，只接受新套餐明确、完整的放行证据
-        if refreshed.confirms_available_quota() {
+        // 换套餐只改变提前恢复的条件，仍可按已确认的窗口到期恢复
+        if refreshed.confirms_available_quota()
+            || (recovery.unmatched.is_none()
+                && recovery.pending_resets_confirmed(refreshed, has_window_hint))
+        {
             return Ok(refreshed.quota());
         }
         recovery.candidates.clear();
@@ -361,9 +372,7 @@ pub(super) fn reconcile_refresh(
             state = refreshed.quota();
             recovery = QuotaRecovery::new(state, refreshed);
         }
-    } else if current.is_exhausted()
-        && recovery.observe(refreshed, state.limit_window_minutes().is_some())
-    {
+    } else if current.is_exhausted() && recovery.observe(refreshed, has_window_hint) {
         return Ok(QuotaState::allowed(refreshed.observed_at()));
     }
     if recovery.exhausted_plan.is_none() {
