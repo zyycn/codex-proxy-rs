@@ -106,6 +106,7 @@ async fn weekly_limit_blocks_the_next_request_after_an_inflight_update() {
         let Err(error) = execute("req_after_weekly_limit").await else {
             panic!("paused account admitted a new request")
         };
+        assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
         assert_eq!(error.send_state(), UpstreamSendState::NotSent);
         assert_eq!(leases.requests.lock().unwrap().len(), 1);
     }
@@ -504,12 +505,16 @@ async fn exhausted_pool_reports_the_earliest_complete_reset_in_scope() {
         ("acct_provider_contract", 60, 100, 100, Some(now + 7200)),
         ("acct_scope_new", 3600, 100, 40, Some(now + 7200)),
         ("acct_outside_scope", 30, 100, 40, Some(now + 7200)),
-        // 只有整号拒绝，两个窗口均未触顶
-        ("acct_scope_old", 120, 40, 40, Some(now + 7200)),
+        // 达到本地上限且上游整号拒绝，两个窗口均未用完
+        ("acct_scope_old", 120, 95, 40, Some(now + 7200)),
         // 两个窗口均已耗尽，其中一个缺少重置时间
         ("acct_scope_same", 180, 100, 100, None),
     ] {
         create_account(&store, id).await;
+        store.set_quota_settings(
+            id,
+            serde_json::from_value(json!({"codex:18000s": {"limitPercent": 95}})).unwrap(),
+        );
         let account = store.account(id).unwrap();
         let mut weekly = json!({"used_percent": weekly_used, "limit_window_seconds": 604800});
         if let Some(reset) = weekly_reset {
@@ -528,27 +533,30 @@ async fn exhausted_pool_reports_the_earliest_complete_reset_in_scope() {
             .mount_as_scoped(&server)
             .await;
         quota.refresh_account(account.id()).await.unwrap();
+        let refreshed = store.account(id).unwrap();
+        assert!(refreshed.quota_paused());
+        assert!(refreshed.quota().is_exhausted());
         // 复查照常从第一个到期窗口开始，不跟随客户端的重试建议
-        assert_eq!(
-            store.account(id).unwrap().quota().reset_at(),
-            Some(at(short))
-        );
+        assert_eq!(refreshed.quota().reset_at(), Some(at(short)));
     }
     // 同时验证热缓存和重新从持久化额度恢复的投影
     for provider in [provider, provider_with_base_url(&store, server.uri())] {
-        let Err(error) = provider
-            .execute(
-                planned_request("openai", http_generate_operation()),
-                context("req_exhausted_pool_reset", CancellationToken::new()),
-            )
-            .await
-        else {
-            panic!("exhausted pool must fail before opening an upstream stream");
-        };
-        assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
-        assert!(error.retry_after().is_some());
-        let gateway = gateway_core::error::GatewayError::from_provider(&error);
-        assert_eq!(gateway.quota_reset_at(), Some(at(3600)));
+        for operation in [http_generate_operation(), generate_operation()] {
+            let Err(error) = Arc::clone(&provider)
+                .execute(
+                    planned_request("openai", operation),
+                    context("req_exhausted_pool_reset", CancellationToken::new()),
+                )
+                .await
+            else {
+                panic!("exhausted pool must fail before opening an upstream stream");
+            };
+            assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+            assert!(error.retry_after().is_some());
+            let gateway = gateway_core::error::GatewayError::from_provider(&error);
+            assert_eq!(gateway.quota_reset_at(), Some(at(3600)));
+        }
     }
 }
 

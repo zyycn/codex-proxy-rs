@@ -360,12 +360,11 @@ impl<'a> AccountConstraints<'a> {
             .account_eligibility()
             .bypasses_local_eligibility()
         {
+            // 额度暂停由账号状态统一拦截，提前排除会掩盖同时发生的上游耗尽
             for candidate in candidates {
-                // 额度暂停只排除本轮候选，严格跟随的子线程仍可等待额度恢复或根线程迁移
-                if candidate.account.quota_paused()
-                    || self
-                        .attempt
-                        .excludes_proxy(candidate.account.outbound_proxy())
+                if self
+                    .attempt
+                    .excludes_proxy(candidate.account.outbound_proxy())
                 {
                     excluded.insert(candidate.account.id().clone());
                 }
