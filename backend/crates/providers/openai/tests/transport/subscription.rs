@@ -1,4 +1,4 @@
-//! 验证订阅查询的账号绑定、安全投影与未知状态保留
+//! 验证订阅查询的账号绑定、完整对象与标准字段
 
 use super::{CodexBackendClient, CodexRequestContext, read_http_request, test_wire_profile};
 use serde_json::json;
@@ -21,24 +21,26 @@ fn client(base: &str) -> CodexBackendClient {
 }
 
 #[tokio::test]
-async fn subscription_uses_exact_bound_account_and_projects_only_safe_facts() {
+async fn subscription_uses_exact_bound_account_and_preserves_the_upstream_object() {
     let server = MockServer::start().await;
     let account = "personal/account + A";
+    let upstream = json!({
+        "id":"subscription-not-account", "plan_type":"enterprise",
+        "extension": {"facts": [false, null, 123.45, "new"]},
+        "active_start":"2019-12-02T08:00:00+08:00",
+        "account_id": account, "is_active": true, "is_delinquent": true,
+        "became_delinquent_timestamp":"2019-12-05T08:00:00+08:00",
+        "grace_period_end_timestamp": 1576022400,
+        "active_until":" 2020-01-02T08:00:00+08:00 ", "will_renew":true,
+        "billing_period":"monthly", "billing_currency":"USD"
+    });
     Mock::given(method("GET"))
         .and(path("/backend-api/subscriptions"))
         .and(query_param("account_id", account))
         .and(header("chatgpt-account-id", account))
         .and(header("authorization", "Bearer fixture"))
         .and(header("accept", "*/*"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id":"subscription-not-account", "plan_type":"enterprise", "secret":"ignored",
-            "active_start":"2019-12-02T08:00:00+08:00",
-            "account_id": account, "is_active": true, "is_delinquent": true,
-            "became_delinquent_timestamp":"2019-12-05T08:00:00+08:00",
-            "grace_period_end_timestamp": 1576022400,
-            "active_until":" 2020-01-02T08:00:00+08:00 ", "will_renew":true,
-            "billing_period":"monthly", "billing_currency":"USD"
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&upstream))
         .expect(1)
         .mount(&server)
         .await;
@@ -54,6 +56,10 @@ async fn subscription_uses_exact_bound_account_and_projects_only_safe_facts() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        result.upstream.expose_to_provider(),
+        upstream.as_object().unwrap()
+    );
     assert_eq!(
         result.starts_at.unwrap().to_rfc3339(),
         "2019-12-02T00:00:00+00:00"
@@ -97,6 +103,39 @@ async fn subscription_without_period_preserves_unknown_payment_status() {
     assert_eq!(result.expires_at, None);
     assert_eq!(result.is_delinquent, None);
     assert_eq!(result.grace_ends_at, None);
+    assert_eq!(
+        result.upstream.expose_to_provider()["grace_period_end_timestamp"],
+        1_576_022_400_000_i64
+    );
+}
+
+#[tokio::test]
+async fn subscription_preserves_unknown_fields_without_a_recognized_plan_or_period() {
+    for upstream in [
+        json!({"active_until":"invalid","will_renew":false}),
+        json!({"will_renew":true}),
+        json!({"new_plan": {"period": [1, 2], "reason": null}}),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&upstream))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let subscription = client(&server.uri())
+            .fetch_subscription(
+                CodexRequestContext::auxiliary("Bearer fixture", Some("account"), "req", None),
+                "account",
+            )
+            .await
+            .unwrap();
+        assert_eq!(subscription.expires_at, None);
+        assert_eq!(subscription.plan_type, None);
+        assert_eq!(
+            subscription.upstream.expose_to_provider(),
+            upstream.as_object().unwrap()
+        );
+    }
 }
 
 #[tokio::test]
@@ -111,9 +150,6 @@ async fn subscription_failures_are_unknown_without_retry() {
         ResponseTemplate::new(429),
         ResponseTemplate::new(500),
         ResponseTemplate::new(200).set_body_string("not json"),
-        ResponseTemplate::new(200)
-            .set_body_json(json!({"active_until":"invalid","will_renew":false})),
-        ResponseTemplate::new(200).set_body_json(json!({"will_renew":true})),
         ResponseTemplate::new(200).set_body_json(json!([{"plan_type":"plus"}])),
         ResponseTemplate::new(200).set_body_json(json!(null)),
         ResponseTemplate::new(200).set_body_bytes(b"{\"plan_type\":\"\xff\"}".as_slice()),

@@ -3904,6 +3904,7 @@ fn empty_profile_statistics() -> ProviderProfileStatistics {
 
 fn personal_info_subscription() -> ProviderSubscription {
     ProviderSubscription {
+        upstream: OpaqueProviderData::new(Default::default()),
         starts_at: None,
         expires_at: Some(Utc::now()),
         plan_type: Some("plus".to_owned()),
@@ -3973,6 +3974,11 @@ async fn public_service_subscription_checks_binding_and_preserves_unknown_fields
     let mut plan = personal_info_subscription();
     plan.is_delinquent = None;
     plan.will_renew = Some(false);
+    let upstream = json!({
+        "id": "subscription-test", "plan_type": "plus",
+        "future": {"status": [false, null, 42, "new"]},
+    });
+    plan.upstream = OpaqueProviderData::new(upstream.as_object().unwrap().clone());
     *provider.subscription_result.lock().unwrap() = Ok(Some(plan));
     let services = accounts_service(
         provider.clone(),
@@ -3992,6 +3998,16 @@ async fn public_service_subscription_checks_binding_and_preserves_unknown_fields
     assert_eq!(data["plan_type"], "plus");
     assert_eq!(data.get("is_delinquent"), Some(&serde_json::Value::Null));
     assert_eq!(data["will_renew"], false);
+    assert_eq!(data["upstream"], upstream);
+    *provider.subscription_result.lock().unwrap() = Err(ProviderAdminErrorKind::Conflict);
+    assert_eq!(
+        registry
+            .call(operation, bound.clone())
+            .await
+            .unwrap_err()
+            .kind,
+        "conflict"
+    );
     *provider.subscription_result.lock().unwrap() = Ok(None);
     assert!(registry.call(operation, bound).await.unwrap().is_null());
 }

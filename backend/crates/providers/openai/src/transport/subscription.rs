@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike as _, Utc};
+use gateway_core::account::OpaqueProviderData;
 use serde_json::{Map, Value};
 
 use super::{
@@ -14,6 +15,7 @@ const MAX_SUBSCRIPTION_BODY_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexSubscription {
+    pub upstream: OpaqueProviderData,
     pub starts_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,
     pub plan_type: Option<String>,
@@ -76,15 +78,11 @@ impl CodexBackendClient {
             {
                 return None;
             }
-            let expires_at = value.get("active_until").and_then(subscription_time);
-            let plan_type = optional_short_text(&value, "plan_type");
-            if expires_at.is_none() && plan_type.is_none() {
-                return None;
-            }
+            // 插件可独立识别新字段，单个标准字段缺失或格式变化不丢弃原始对象
             Some(CodexSubscription {
                 starts_at: value.get("active_start").and_then(subscription_time),
-                expires_at,
-                plan_type,
+                expires_at: value.get("active_until").and_then(subscription_time),
+                plan_type: optional_short_text(&value, "plan_type"),
                 is_active: value.get("is_active").and_then(Value::as_bool),
                 is_delinquent: value.get("is_delinquent").and_then(Value::as_bool),
                 delinquent_since: value
@@ -97,6 +95,7 @@ impl CodexBackendClient {
                 billing_period: optional_short_text(&value, "billing_period"),
                 billing_currency: optional_short_text(&value, "billing_currency"),
                 observed_at: Utc::now(),
+                upstream: OpaqueProviderData::new(value),
             })
         })
         .await

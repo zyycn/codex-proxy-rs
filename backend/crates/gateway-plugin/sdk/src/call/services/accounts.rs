@@ -5,6 +5,7 @@ use super::Operation;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderSubscription {
+    pub upstream: serde_json::Map<String, serde_json::Value>,
     pub starts_at: Option<String>,
     pub expires_at: Option<String>,
     pub plan_type: Option<String>,
