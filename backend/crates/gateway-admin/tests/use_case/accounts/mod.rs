@@ -348,6 +348,7 @@ impl ProviderAdmin for FakeProviderAdmin {
     async fn subscription(
         &self,
         _: &ProviderAccountId,
+        _: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
         self.record("provider.subscription");
         self.wait_personal_info_queries().await;
@@ -3904,12 +3905,61 @@ fn empty_profile_statistics() -> ProviderProfileStatistics {
 fn personal_info_subscription() -> ProviderSubscription {
     ProviderSubscription {
         starts_at: None,
-        expires_at: Utc::now(),
+        expires_at: Some(Utc::now()),
+        plan_type: Some("plus".to_owned()),
+        is_active: Some(true),
+        is_delinquent: Some(false),
+        delinquent_since: None,
+        grace_ends_at: None,
         will_renew: Some(true),
         billing_period: Some("monthly".to_owned()),
         billing_currency: Some("USD".to_owned()),
         observed_at: Utc::now(),
     }
+}
+
+#[tokio::test]
+async fn subscription_queries_only_the_bound_account_and_keeps_a_plan_without_a_period() {
+    let events = events();
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    let mut plan = personal_info_subscription();
+    plan.expires_at = None;
+    *provider.subscription_result.lock().unwrap() = Ok(Some(plan.clone()));
+    let services =
+        accounts_service(provider, FakeAccountStore::new("openai", events.clone())).await;
+    let account_id = ProviderAccountId::new("acct_test").unwrap();
+    assert!(
+        services
+            .accounts()
+            .subscription(&account_id, Some("proxy_other"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        services
+            .accounts()
+            .subscription(&account_id, None)
+            .await
+            .unwrap(),
+        Some(plan)
+    );
+    assert_eq!(
+        recorded(&events),
+        [
+            "store.load_account",
+            "store.load_account",
+            "provider.subscription"
+        ]
+    );
+    assert!(
+        services
+            .accounts()
+            .personal_info(&account_id)
+            .await
+            .unwrap()
+            .subscription
+            .is_none()
+    );
 }
 
 #[tokio::test]

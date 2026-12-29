@@ -2638,7 +2638,11 @@ async fn api_key_admin_exposes_only_configuration_and_preserves_key_when_rotatin
         ProviderAdminErrorKind::Unsupported
     );
     assert_eq!(
-        admin.subscription(account.id()).await.unwrap_err().kind(),
+        admin
+            .subscription(account.id(), None)
+            .await
+            .unwrap_err()
+            .kind(),
         ProviderAdminErrorKind::Unsupported
     );
     assert_eq!(

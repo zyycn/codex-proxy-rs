@@ -956,7 +956,12 @@ pub(crate) fn explicit_plan_type(value: Option<&str>) -> Option<&str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSubscription {
     pub starts_at: Option<DateTime<Utc>>,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub plan_type: Option<String>,
+    pub is_active: Option<bool>,
+    pub is_delinquent: Option<bool>,
+    pub delinquent_since: Option<DateTime<Utc>>,
+    pub grace_ends_at: Option<DateTime<Utc>>,
     pub will_renew: Option<bool>,
     pub billing_period: Option<String>,
     pub billing_currency: Option<String>,

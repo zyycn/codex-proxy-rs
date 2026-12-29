@@ -33,6 +33,10 @@ where
         )
         .route("/api/admin/accounts/quota", get(account_quota::<S>))
         .route(
+            "/api/admin/accounts/subscription",
+            get(account_subscription::<S>),
+        )
+        .route(
             "/api/admin/accounts/personal-info",
             get(account_personal_info::<S>),
         )
@@ -427,6 +431,32 @@ where
             result,
             crate::time::TimePresenter::new(state.admin_services().timezone()),
         ))),
+    ))
+}
+
+async fn account_subscription<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<AccountSubscriptionQuery>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let time = crate::time::TimePresenter::new(state.admin_services().timezone());
+    let account_id = AccountIdQuery {
+        account_id: query.account_id,
+    }
+    .into_id()
+    .map_err(map_wire_error)?;
+    let result = state
+        .admin_services()
+        .accounts()
+        .subscription(&account_id, query.expected_proxy_id.as_deref())
+        .await
+        .map_err(map_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(result.map(|value| AccountSubscriptionData::from((value, time)))),
     ))
 }
 

@@ -155,9 +155,13 @@ impl CodexCredentialProfileService {
     pub async fn subscription(
         &self,
         account_id: &ProviderAccountId,
+        expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<CodexSubscription>, CodexProfileStatisticsError> {
         let identity = self.account_authentication(account_id).await?;
         let account = &identity.account;
+        if expected_proxy.is_some() && account.outbound_proxy() != expected_proxy {
+            return Err(CodexProfileStatisticsError::TransportUnavailable);
+        }
         let Some(upstream_account_id) = account.upstream_account_id() else {
             return Ok(None);
         };

@@ -1645,6 +1645,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游；Provider 未提供额度能力时返回空额度投影 |
 | `GET` | `/api/admin/accounts/quota-forecast` | `accountId` | 按需读取周/月容量预测、源窗口剩余估算与采样依据，不刷新上游额度 |
 | `POST` | `/api/admin/accounts/quota/refresh` | `{ accountId }` | 按账号来源刷新原生或互联额度，同时同步额度所属状态 |
+| `GET` | `/api/admin/accounts/subscription` | `accountId`，可选 `expectedProxyId` | 仅查询当前订阅及付款状态，不查询个人资料 |
 | `GET` | `/api/admin/accounts/personal-info` | `accountId` | 按需汇聚 Provider 上游个人资料、累计活动与订阅信息，不更新额度或 credential |
 | `GET` | `/api/admin/accounts/devices` | `accountId` | 点击后查询登录设备，仅支持声明 `devices` 能力的账号 |
 | `POST` | `/api/admin/accounts/devices/sign-out` | `{ accountId, version, scope, deviceId?, confirmed? }` | 登出单台或全部设备，全部登出必须确认 |
@@ -2602,6 +2603,11 @@ OAuth 账号的额度、个人资料、订阅、登录设备与重置卡请求�
 
 #### 订阅信息
 
+`GET /api/admin/accounts/subscription?accountId=...` 使用管理鉴权，每次只查询订阅，不同时读取个人资料。
+可选 `expectedProxyId` 只检查账号现有绑定，不能用于更换出口。绑定不符或代理停用时返回 409，不发起上游请求。
+成功时 `data` 直接返回下表的对象或 `null`。有套餐但没有周期结束时间时仍可读取付款状态，`expiresAt` 与 `expiresAtDisplay` 均为 `null`。
+`personal-info` 的 `subscription` 仍只包含有有效周期的结果
+
 OpenAI 使用当前凭据、绑定的上游账号 ID 和账号出站代理访问 `/backend-api/subscriptions?account_id=...`，
 不枚举其他账号，不返回上游订阅 ID 或原始响应
 
@@ -2609,15 +2615,20 @@ OpenAI 使用当前凭据、绑定的上游账号 ID 和账号出站代理访问
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
+| `planType` | string 或 null | 上游套餐标识 |
+| `isActive` | boolean 或 null | 订阅是否生效 |
+| `isDelinquent` | boolean 或 null | 付款是否逾期，与订阅生效状态分别读取 |
+| `delinquentSince` | RFC 3339 字符串或 null | 上游返回的逾期开始时间 |
+| `graceEndsAt` | RFC 3339 字符串或 null | 上游返回的宽限截止时间，不单凭时间推断是否逾期 |
 | `startsAt` | RFC 3339 字符串或 null | 上游本期开始时间 |
-| `expiresAt` | RFC 3339 字符串 | 上游本期结束时间，不代表自动续费账号最终失效 |
+| `expiresAt` | RFC 3339 字符串或 null | 上游本期结束时间，不代表自动续费账号最终失效 |
 | `willRenew` | boolean 或 null | 自动续费状态；未知不推断为 false |
 | `billingPeriod` | string 或 null | 上游计费周期标识 |
 | `billingCurrency` | string 或 null | 上游计费币种 |
 | `observedAt` | RFC 3339 字符串 | 本次查询时间 |
 
 订阅不写入额度快照或数据库，不参与账号状态或调度；OpenAI 查询含 404 回退共用最多 5 秒预算，响应最多 64 KiB。
-上游失败或未提供有效周期时返回未知，不据此标记免费、过期或禁用；请求期间账号身份或 credential
+上游查询无可用数据时返回未知，不据此标记免费、过期或禁用；请求期间账号身份或 credential
 revision 变化时丢弃结果
 
 ### 主动额度重置卡

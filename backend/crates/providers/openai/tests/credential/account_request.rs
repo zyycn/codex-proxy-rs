@@ -89,7 +89,11 @@ async fn desktop_requests_bind_device_and_routing_to_the_selected_account() {
             .await
             .unwrap();
         admin.profile_statistics(account.id()).await.unwrap();
-        admin.subscription(account.id()).await.unwrap().unwrap();
+        admin
+            .subscription(account.id(), None)
+            .await
+            .unwrap()
+            .unwrap();
 
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len() - before, 5);

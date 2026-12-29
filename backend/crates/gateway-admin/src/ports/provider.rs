@@ -490,11 +490,11 @@ pub trait ProviderAdmin: Send + Sync {
         None
     }
 
-    /// 查询 Provider 官方个人资料统计；不支持该能力的 Provider 使用默认拒绝
-    /// 只由个人信息显式查询，不在额度刷新或后台任务中预取
+    /// 按需查询订阅，指定出口时必须使用匹配的账号代理
     async fn subscription(
         &self,
         _account_id: &ProviderAccountId,
+        _expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
         Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
     }

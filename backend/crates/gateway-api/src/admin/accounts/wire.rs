@@ -613,6 +613,14 @@ impl AccountIdQuery {
     }
 }
 
+/// 订阅查询允许调用方约束现有代理绑定
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AccountSubscriptionQuery {
+    pub account_id: String,
+    pub expected_proxy_id: Option<String>,
+}
+
 /// 头像 GET 的固定 query；`version` 只参与浏览器缓存键，不进入上游请求
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -899,8 +907,13 @@ impl From<(AccountPersonalInfo, crate::time::TimePresenter)> for AccountPersonal
 pub struct AccountSubscriptionData {
     pub starts_at: Option<String>,
     pub starts_at_display: Option<String>,
-    pub expires_at: String,
-    pub expires_at_display: String,
+    pub expires_at: Option<String>,
+    pub expires_at_display: Option<String>,
+    pub plan_type: Option<String>,
+    pub is_active: Option<bool>,
+    pub is_delinquent: Option<bool>,
+    pub delinquent_since: Option<String>,
+    pub grace_ends_at: Option<String>,
     pub will_renew: Option<bool>,
     pub billing_period: Option<String>,
     pub billing_currency: Option<String>,
@@ -916,8 +929,13 @@ impl From<(ProviderSubscription, crate::time::TimePresenter)> for AccountSubscri
                 .as_ref()
                 .map(|value| time.datetime(value)),
             starts_at: subscription.starts_at.map(|value| value.to_rfc3339()),
-            expires_at_display: time.datetime(&subscription.expires_at),
-            expires_at: subscription.expires_at.to_rfc3339(),
+            expires_at_display: subscription.expires_at.map(|end| time.datetime(&end)),
+            expires_at: subscription.expires_at.map(|end| end.to_rfc3339()),
+            plan_type: subscription.plan_type,
+            is_active: subscription.is_active,
+            is_delinquent: subscription.is_delinquent,
+            delinquent_since: subscription.delinquent_since.map(|at| at.to_rfc3339()),
+            grace_ends_at: subscription.grace_ends_at.map(|at| at.to_rfc3339()),
             will_renew: subscription.will_renew,
             billing_period: subscription.billing_period,
             billing_currency: subscription.billing_currency,

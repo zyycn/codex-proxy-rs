@@ -64,7 +64,7 @@ async fn profile_subscription_and_avatar_follow_global_identity_changes() {
         );
         let before = server.received_requests().await.unwrap().len();
         service.profile_statistics(account.id()).await.unwrap();
-        service.subscription(account.id()).await.unwrap();
+        service.subscription(account.id(), None).await.unwrap();
         let mut avatar = service.profile_avatar(account.id()).await.unwrap();
         while avatar.body.try_next().await.unwrap().is_some() {}
         let requests = server.received_requests().await.unwrap();
@@ -336,6 +336,14 @@ async fn subscription_is_read_only_and_makes_one_bound_account_request_per_query
     let server = MockServer::start().await;
     let (store, service) = service("acct_subscription", &server).await;
     let account = store.account("acct_subscription").expect("account");
+    let other = gateway_core::account::OutboundProxy::parse("http://proxy.example:8080").unwrap();
+    assert!(
+        service
+            .subscription(account.id(), Some(&other))
+            .await
+            .is_err()
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
     Mock::given(method("GET"))
         .and(path("/backend-api/subscriptions"))
         .and(query_param("account_id", "chatgpt-acct_subscription"))
@@ -348,7 +356,11 @@ async fn subscription_is_read_only_and_makes_one_bound_account_request_per_query
         .mount(&server)
         .await;
     for _ in 0..2 {
-        let subscription = service.subscription(account.id()).await.unwrap().unwrap();
+        let subscription = service
+            .subscription(account.id(), None)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(subscription.will_renew, Some(true));
     }
     let after = store.account("acct_subscription").expect("account");
@@ -376,7 +388,7 @@ async fn subscription_discards_response_when_credential_rotates_during_query() {
         .expect(1)
         .mount(&server)
         .await;
-    let (result, ()) = tokio::join!(service.subscription(account.id()), async {
+    let (result, ()) = tokio::join!(service.subscription(account.id(), None), async {
         tokio::time::timeout(std::time::Duration::from_secs(3), requested.notified())
             .await
             .unwrap();

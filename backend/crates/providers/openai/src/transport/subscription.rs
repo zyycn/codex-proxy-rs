@@ -1,4 +1,4 @@
-//! 当前绑定账号的订阅周期安全投影，与令牌有效期和额度状态无关
+//! 当前绑定账号的订阅与付款状态安全投影，与令牌有效期和额度状态无关
 
 use std::time::Duration;
 
@@ -14,7 +14,12 @@ const MAX_SUBSCRIPTION_BODY_BYTES: usize = 64 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexSubscription {
     pub starts_at: Option<DateTime<Utc>>,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub plan_type: Option<String>,
+    pub is_active: Option<bool>,
+    pub is_delinquent: Option<bool>,
+    pub delinquent_since: Option<DateTime<Utc>>,
+    pub grace_ends_at: Option<DateTime<Utc>>,
     pub will_renew: Option<bool>,
     pub billing_period: Option<String>,
     pub billing_currency: Option<String>,
@@ -63,17 +68,33 @@ impl CodexBackendClient {
                 return None;
             }
             let value: serde_json::Value = serde_json::from_str(&body.into_string()).ok()?;
-            let expires_at =
-                DateTime::parse_from_rfc3339(value.get("active_until")?.as_str()?.trim())
-                    .ok()?
-                    .with_timezone(&Utc);
+            if let Some(bound) = value.get("account_id").filter(|id| !id.is_null())
+                && bound.as_str()? != account_id
+            {
+                return None;
+            }
+            let plan_type = optional_short_text(&value, "plan_type");
+            let expires_at = match value.get("active_until") {
+                None | Some(serde_json::Value::Null) if plan_type.is_some() => None,
+                Some(end) => Some(subscription_time(end)?),
+                _ => return None,
+            };
             Some(CodexSubscription {
-                starts_at: value
-                    .get("active_start")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|value| DateTime::parse_from_rfc3339(value.trim()).ok())
-                    .map(|value| value.with_timezone(&Utc)),
+                starts_at: value.get("active_start").and_then(subscription_time),
                 expires_at,
+                plan_type,
+                is_active: value.get("is_active").and_then(serde_json::Value::as_bool),
+                is_delinquent: value
+                    .get("is_delinquent")
+                    .and_then(serde_json::Value::as_bool),
+                delinquent_since: value
+                    .get("became_delinquent_timestamp")
+                    .or_else(|| value.get("delinquent_since"))
+                    .and_then(subscription_time),
+                grace_ends_at: value
+                    .get("grace_period_end_timestamp")
+                    .or_else(|| value.get("grace_period_ends_at"))
+                    .and_then(subscription_time),
                 will_renew: value.get("will_renew").and_then(serde_json::Value::as_bool),
                 billing_period: optional_short_text(&value, "billing_period"),
                 billing_currency: optional_short_text(&value, "billing_currency"),
@@ -83,6 +104,19 @@ impl CodexBackendClient {
         .await
         .ok()
         .flatten()
+    }
+}
+
+fn subscription_time(value: &serde_json::Value) -> Option<DateTime<Utc>> {
+    if let Some(text) = value.as_str() {
+        return DateTime::parse_from_rfc3339(text.trim())
+            .ok()
+            .map(|t| t.to_utc());
+    }
+    match value.as_i64()? {
+        seconds @ 1_000_000_000..=9_999_999_999 => DateTime::from_timestamp_secs(seconds),
+        millis @ 1_000_000_000_000..=9_999_999_999_999 => DateTime::from_timestamp_millis(millis),
+        _ => None,
     }
 }
 

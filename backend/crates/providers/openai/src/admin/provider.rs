@@ -908,6 +908,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
     async fn subscription(
         &self,
         account_id: &ProviderAccountId,
+        expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
         if self.account(account_id).await?.authentication_kind()
             != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
@@ -915,12 +916,17 @@ impl ProviderAdmin for OpenAiAdminProvider {
             return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
         }
         self.profile_statistics
-            .subscription(account_id)
+            .subscription(account_id, expected_proxy)
             .await
             .map(|subscription| {
                 subscription.map(|subscription| ProviderSubscription {
                     starts_at: subscription.starts_at,
                     expires_at: subscription.expires_at,
+                    plan_type: subscription.plan_type,
+                    is_active: subscription.is_active,
+                    is_delinquent: subscription.is_delinquent,
+                    delinquent_since: subscription.delinquent_since,
+                    grace_ends_at: subscription.grace_ends_at,
                     will_renew: subscription.will_renew,
                     billing_period: subscription.billing_period,
                     billing_currency: subscription.billing_currency,

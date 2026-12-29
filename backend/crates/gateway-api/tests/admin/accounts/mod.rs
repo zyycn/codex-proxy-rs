@@ -20,7 +20,12 @@ mod personal_info {
         let response = AccountSubscriptionData::from((
             ProviderSubscription {
                 starts_at: None,
-                expires_at: observed,
+                expires_at: Some(observed),
+                plan_type: Some("plus".to_owned()),
+                is_active: Some(true),
+                is_delinquent: Some(false),
+                delinquent_since: None,
+                grace_ends_at: None,
                 will_renew: None,
                 billing_period: None,
                 billing_currency: Some("USD".to_owned()),
@@ -33,6 +38,8 @@ mod personal_info {
             json!({
                 "startsAt": null, "startsAtDisplay": null,
                 "expiresAt": "2026-09-14T00:00:00+00:00", "expiresAtDisplay": "2026-09-14 08:00:00",
+                "planType":"plus", "isActive":true, "isDelinquent":false,
+                "delinquentSince":null, "graceEndsAt":null,
                 "willRenew": null, "billingPeriod": null, "billingCurrency": "USD",
                 "observedAt": "2026-09-14T00:00:00+00:00", "observedAtDisplay": "2026-09-14 08:00:00"
             })
@@ -47,7 +54,12 @@ mod personal_info {
                 profile: Err(AdminError::bad_gateway("上游服务请求失败")),
                 subscription: Some(ProviderSubscription {
                     starts_at: None,
-                    expires_at: observed,
+                    expires_at: Some(observed),
+                    plan_type: None,
+                    is_active: None,
+                    is_delinquent: None,
+                    delinquent_since: None,
+                    grace_ends_at: None,
                     will_renew: None,
                     billing_period: None,
                     billing_currency: None,
