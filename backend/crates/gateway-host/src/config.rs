@@ -155,6 +155,27 @@ pub struct GatewayRelayConfig {
 }
 
 impl GatewayRelayConfig {
+    /// 构造已解析的中继端点配置，并应用与环境加载相同的地址限制。
+    pub fn new(
+        cluster: String,
+        tls_dir: PathBuf,
+        bind: SocketAddr,
+        advertise: SocketAddr,
+    ) -> Result<Self, ConfigError> {
+        if !valid_relay_address(&bind) {
+            return Err(ConfigError::InvalidField("gateway_relay.bind"));
+        }
+        if !valid_relay_address(&advertise) || advertise.ip().to_canonical().is_unspecified() {
+            return Err(ConfigError::InvalidField("gateway_relay.advertise"));
+        }
+        Ok(Self {
+            cluster,
+            tls_dir,
+            bind,
+            advertise,
+        })
+    }
+
     pub async fn from_env(cluster: String) -> Result<Self, ConfigError> {
         const BIND: &str = "CPR_CLUSTER_BIND";
         const ADVERTISE: &str = "CPR_CLUSTER_ADVERTISE";

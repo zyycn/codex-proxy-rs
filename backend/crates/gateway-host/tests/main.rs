@@ -13,6 +13,7 @@ mod process;
 mod proxy_probe;
 mod retention;
 mod serve;
+mod socket_relay;
 mod support;
 mod system_update;
 mod workers;

@@ -26,6 +26,7 @@ use gateway_core::{
 };
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
+    client::{WebPkiServerVerifier, danger::ServerCertVerifier},
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     server::WebPkiClientVerifier,
 };
@@ -372,7 +373,9 @@ fn reload_tls_state(
     let candidate = match build_tls(files) {
         Ok(candidate) => Arc::new(candidate),
         Err(error) => {
-            state.rejected_digest = Some(files.digest);
+            if error.stage != "certificate_not_yet_valid" {
+                state.rejected_digest = Some(files.digest);
+            }
             return Err(error);
         }
     };
@@ -402,9 +405,14 @@ fn build_tls(files: &RelayTlsFiles) -> Result<RelayTls, TlsBuildError> {
         not_after: parsed.validity().not_after.timestamp(),
     };
     let now = chrono::Utc::now().timestamp();
-    if now < identity.not_before || now >= identity.not_after {
+    if now < identity.not_before {
         return Err(TlsBuildError {
-            stage: "leaf_certificate_outside_validity",
+            stage: "certificate_not_yet_valid",
+        });
+    }
+    if now >= identity.not_after {
+        return Err(TlsBuildError {
+            stage: "leaf_certificate_expired",
         });
     }
     let key = PrivateKeyDer::from_pem_slice(&files.key).map_err(|_| TlsBuildError {
@@ -418,17 +426,51 @@ fn build_tls(files: &RelayTlsFiles) -> Result<RelayTls, TlsBuildError> {
     }
     let roots = Arc::new(root_store);
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let verifier = WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
-        .build()
-        .map_err(|_| TlsBuildError {
-            stage: "invalid_client_verifier",
+    let server_verifier =
+        WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
+            .build()
+            .map_err(|_| TlsBuildError {
+                stage: "invalid_server_verifier",
+            })?;
+    let server_name = GATEWAY_NAME.try_into().map_err(|_| TlsBuildError {
+        stage: "invalid_gateway_server_name",
+    })?;
+    server_verifier
+        .verify_server_cert(
+            leaf,
+            &cert[1..],
+            &server_name,
+            &[],
+            rustls::pki_types::UnixTime::now(),
+        )
+        .map_err(|error| TlsBuildError {
+            stage: if certificate_not_yet_valid(&error) {
+                "certificate_not_yet_valid"
+            } else {
+                "invalid_server_certificate"
+            },
+        })?;
+    let client_verifier =
+        WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
+            .build()
+            .map_err(|_| TlsBuildError {
+                stage: "invalid_client_verifier",
+            })?;
+    client_verifier
+        .verify_client_cert(leaf, &cert[1..], rustls::pki_types::UnixTime::now())
+        .map_err(|error| TlsBuildError {
+            stage: if certificate_not_yet_valid(&error) {
+                "certificate_not_yet_valid"
+            } else {
+                "invalid_client_certificate"
+            },
         })?;
     let server = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|_| TlsBuildError {
             stage: "invalid_tls_versions",
         })?
-        .with_client_cert_verifier(verifier)
+        .with_client_cert_verifier(client_verifier)
         .with_single_cert(cert.clone(), key.clone_key())
         .map_err(|_| TlsBuildError {
             stage: "certificate_key_mismatch_or_invalid_server_chain",
@@ -449,6 +491,16 @@ fn build_tls(files: &RelayTlsFiles) -> Result<RelayTls, TlsBuildError> {
         bundle_digest: files.digest,
         identity,
     })
+}
+
+fn certificate_not_yet_valid(error: &rustls::Error) -> bool {
+    matches!(
+        error,
+        rustls::Error::InvalidCertificate(
+            rustls::CertificateError::NotValidYet
+                | rustls::CertificateError::NotValidYetContext { .. }
+        )
+    )
 }
 
 fn peer_certificate_identity(
@@ -663,339 +715,5 @@ fn link(stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static) -> SocketL
     SocketLink {
         send: Box::pin(send),
         receive: receive.boxed(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rcgen::{
-        BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
-        KeyPair,
-    };
-    use std::{collections::HashMap, net::SocketAddr};
-
-    use gateway_core::{
-        lifecycle::{CancellationToken, ConnectionDraining, ConnectionGuard},
-        upstream::{ProxySocketBudget, ProxySocketLease, SocketRegistration},
-    };
-
-    fn test_issuer() -> CertifiedIssuer<'static, KeyPair> {
-        let mut params = CertificateParams::default();
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
-        CertifiedIssuer::self_signed(params, KeyPair::generate().expect("test CA key"))
-            .expect("test CA")
-    }
-
-    fn fixture_files(issuer: &CertifiedIssuer<'_, KeyPair>) -> RelayTlsFiles {
-        let key = KeyPair::generate().expect("test leaf key");
-        let mut params =
-            CertificateParams::new(vec![GATEWAY_NAME.to_owned()]).expect("test leaf parameters");
-        params.extended_key_usages = vec![
-            ExtendedKeyUsagePurpose::ServerAuth,
-            ExtendedKeyUsagePurpose::ClientAuth,
-        ];
-        let certificate = params
-            .signed_by(&key, issuer)
-            .expect("test leaf certificate");
-        let mut files = RelayTlsFiles {
-            ca: issuer.pem().into_bytes(),
-            certificate: certificate.pem().into_bytes(),
-            key: key.serialize_pem().into_bytes(),
-            digest: [0; 32],
-        };
-        let mut digest = Sha256::new();
-        for bytes in [&files.ca, &files.certificate, &files.key] {
-            digest.update((bytes.len() as u64).to_be_bytes());
-            digest.update(bytes);
-        }
-        files.digest = digest.finalize().into();
-        files
-    }
-
-    fn write_files(directory: &std::path::Path, files: &RelayTlsFiles) {
-        std::fs::create_dir_all(directory).expect("create test TLS directory");
-        std::fs::write(directory.join("ca.crt"), &files.ca).expect("write test CA");
-        std::fs::write(directory.join("tls.crt"), &files.certificate).expect("write test cert");
-        std::fs::write(directory.join("tls.key"), &files.key).expect("write test key");
-    }
-
-    #[derive(Default)]
-    struct TestDirectory(std::sync::RwLock<HashMap<String, SocketAddr>>);
-
-    struct TestRegistration;
-    impl SocketRegistration for TestRegistration {
-        fn superseded(self: Box<Self>) {}
-    }
-
-    struct TestLease;
-    #[async_trait]
-    impl ProxySocketLease for TestLease {
-        async fn lost(&self) {}
-    }
-
-    #[async_trait]
-    impl ProxySocketBudget for TestDirectory {
-        async fn acquire_proxy(
-            &self,
-            _: &str,
-            _: usize,
-        ) -> io::Result<Option<Box<dyn ProxySocketLease>>> {
-            Ok(Some(Box::new(TestLease)))
-        }
-    }
-
-    #[async_trait]
-    impl SocketDirectory for TestDirectory {
-        async fn set_gateway_address(
-            &self,
-            instance: &str,
-            address: Option<SocketAddr>,
-        ) -> io::Result<()> {
-            let mut addresses = self.0.write().expect("directory lock");
-            if let Some(address) = address {
-                addresses.insert(instance.to_owned(), address);
-            } else {
-                addresses.remove(instance);
-            }
-            Ok(())
-        }
-
-        async fn gateway_address(&self, instance: &str) -> Option<SocketAddr> {
-            self.0
-                .read()
-                .expect("directory lock")
-                .get(instance)
-                .copied()
-        }
-
-        async fn publish(&self, _: &str, _: &str) -> io::Result<Box<dyn SocketRegistration>> {
-            Ok(Box::new(TestRegistration))
-        }
-
-        async fn authorize(&self, _: &str, _: &str) -> io::Result<()> {
-            Ok(())
-        }
-
-        async fn redeem(&self, _: &str, _: &str, _: &str, _: &str) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    struct TestLifecycle(CancellationToken);
-    struct TestGuard;
-    impl ConnectionGuard for TestGuard {}
-    impl ConnectionLifecycle for TestLifecycle {
-        fn try_register(&self) -> Result<Box<dyn ConnectionGuard>, ConnectionDraining> {
-            Ok(Box::new(TestGuard))
-        }
-
-        fn cancellation(&self) -> CancellationToken {
-            self.0.clone()
-        }
-
-        fn is_draining(&self) -> bool {
-            false
-        }
-    }
-
-    async fn health_round_trip(
-        stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    ) -> io::Result<()> {
-        write_frame(stream, TLS_HEALTH_REQUEST).await?;
-        let response = read_frame(stream, 64).await?;
-        if response.as_ref() == TLS_HEALTH_RESPONSE {
-            Ok(())
-        } else {
-            Err(io::ErrorKind::InvalidData.into())
-        }
-    }
-
-    async fn serve_health_round_trip(
-        stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    ) -> io::Result<()> {
-        let request = read_frame(stream, 64).await?;
-        if request.as_ref() != TLS_HEALTH_REQUEST {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        write_frame(stream, TLS_HEALTH_RESPONSE).await
-    }
-
-    #[test]
-    fn should_build_tls_and_report_leaf_identity() {
-        let issuer = test_issuer();
-        let files = fixture_files(&issuer);
-        let tls = build_tls(&files).expect("valid synthetic certificate fixture");
-        let leaf = CertificateDer::pem_slice_iter(&files.certificate)
-            .next()
-            .expect("leaf certificate")
-            .expect("valid leaf PEM");
-        assert_eq!(
-            tls.identity.sha256,
-            hex::encode(Sha256::digest(leaf.as_ref()))
-        );
-        assert!(tls.identity.not_after > chrono::Utc::now().timestamp());
-    }
-
-    #[test]
-    fn should_keep_active_tls_when_replacement_is_invalid() {
-        let issuer = test_issuer();
-        let initial_files = fixture_files(&issuer);
-        let initial = Arc::new(build_tls(&initial_files).expect("valid fixture"));
-        let mut state = TlsState {
-            active: initial.clone(),
-            rejected_digest: None,
-        };
-        let mut invalid = fixture_files(&issuer);
-        invalid.certificate = b"not a certificate".to_vec();
-        invalid.digest = Sha256::digest(&invalid.certificate).into();
-
-        let result = reload_tls_state(&mut state, &invalid);
-        assert!(result.is_err());
-        assert!(Arc::ptr_eq(&state.active, &initial));
-        assert_eq!(state.rejected_digest, Some(invalid.digest));
-        assert!(
-            reload_tls_state(&mut state, &invalid)
-                .expect("rejected snapshot is memoized")
-                .is_none()
-        );
-
-        let mut recovered = fixture_files(&issuer);
-        recovered.digest = [7; 32];
-        assert!(
-            reload_tls_state(&mut state, &recovered)
-                .expect("valid snapshot recovers")
-                .is_some()
-        );
-        assert_eq!(state.active.bundle_digest, recovered.digest);
-        assert_eq!(state.rejected_digest, None);
-    }
-
-    #[tokio::test]
-    async fn should_probe_mutually_and_preserve_in_flight_tls_during_rotation() {
-        let issuer = test_issuer();
-        let first_files = fixture_files(&issuer);
-        let second_files = fixture_files(&issuer);
-        let temp = tempfile::tempdir().expect("test TLS root");
-        let a_dir = temp.path().join("a");
-        let b_dir = temp.path().join("b");
-        write_files(&a_dir, &first_files);
-        write_files(&b_dir, &first_files);
-        let directory = Arc::new(TestDirectory::default());
-        let lifecycle = Arc::new(TestLifecycle(CancellationToken::new()));
-        let a = SocketRelay::bind(
-            GatewayRelayConfig {
-                cluster: "test-cluster".into(),
-                tls_dir: a_dir.clone(),
-                bind: "127.0.0.1:0".parse().expect("bind address"),
-                advertise: "127.0.0.1:1".parse().expect("advertise address"),
-            },
-            "a",
-            lifecycle.clone(),
-            directory.clone(),
-        )
-        .await
-        .expect("bind A");
-        let b = SocketRelay::bind(
-            GatewayRelayConfig {
-                cluster: "test-cluster".into(),
-                tls_dir: b_dir.clone(),
-                bind: "127.0.0.1:0".parse().expect("bind address"),
-                advertise: "127.0.0.1:1".parse().expect("advertise address"),
-            },
-            "b",
-            lifecycle,
-            directory.clone(),
-        )
-        .await
-        .expect("bind B");
-        let b_address = b.listener.local_addr().expect("B listener address");
-        directory
-            .set_gateway_address("b", Some(b_address))
-            .await
-            .expect("register B");
-
-        let old_tls_a = a.active_tls().expect("A initial TLS");
-        let old_tls_b = b.active_tls().expect("B initial TLS");
-        let old_server_identity = old_tls_b.identity.sha256.clone();
-        let b_for_old = b.clone();
-        let old_server = tokio::spawn(async move {
-            let (socket, _) = b_for_old
-                .listener
-                .accept()
-                .await
-                .expect("accept old connection");
-            let mut stream = old_tls_b.acceptor.accept(socket).await.expect("old mTLS");
-            let peer = peer_certificate_identity(stream.get_ref().1.peer_certificates())
-                .expect("old client certificate");
-            serve_health_round_trip(&mut stream)
-                .await
-                .expect("old health round trip");
-            serve_health_round_trip(&mut stream)
-                .await
-                .expect("old connection survives rotation");
-            peer
-        });
-        let tcp = TcpStream::connect(b_address)
-            .await
-            .expect("connect old relay");
-        let name = GATEWAY_NAME.try_into().expect("server name");
-        let mut old_client = old_tls_a
-            .connector
-            .connect(name, tcp)
-            .await
-            .expect("old mTLS client");
-        let old_peer = peer_certificate_identity(old_client.get_ref().1.peer_certificates())
-            .expect("old server certificate");
-        health_round_trip(&mut old_client)
-            .await
-            .expect("initial old health round trip");
-
-        write_files(&a_dir, &second_files);
-        write_files(&b_dir, &second_files);
-        assert!(a.reload_tls().expect("reload A"));
-        assert!(b.reload_tls().expect("reload B"));
-        health_round_trip(&mut old_client)
-            .await
-            .expect("established connection still works after rotation");
-        let old_client_identity = old_tls_a.identity.sha256.clone();
-        assert_eq!(old_client_identity, old_peer.sha256);
-        assert_eq!(
-            old_server.await.expect("old server result").sha256,
-            old_client_identity
-        );
-
-        let new_tls_a = a.active_tls().expect("A new TLS");
-        let new_tls_b = b.active_tls().expect("B new TLS");
-        assert_ne!(new_tls_a.identity.sha256, old_client_identity);
-        let expected_new_server = new_tls_b.identity.sha256.clone();
-        let b_for_new = b.clone();
-        let expected_new_peer = new_tls_a.identity.sha256.clone();
-        let new_server = tokio::spawn(async move {
-            let (socket, _) = b_for_new
-                .listener
-                .accept()
-                .await
-                .expect("accept new connection");
-            let mut stream = new_tls_b.acceptor.accept(socket).await.expect("new mTLS");
-            let peer = peer_certificate_identity(stream.get_ref().1.peer_certificates())
-                .expect("new client certificate");
-            let request = read_frame(&mut stream, 64).await.expect("health request");
-            assert_eq!(request.as_ref(), TLS_HEALTH_REQUEST);
-            write_frame(&mut stream, TLS_HEALTH_RESPONSE)
-                .await
-                .expect("health response");
-            peer
-        });
-        let (new_client_identity, new_peer_identity) =
-            a.probe_peer_once("b").await.expect("new mutual TLS probe");
-        assert_eq!(new_client_identity.sha256, expected_new_peer);
-        assert_eq!(new_peer_identity.sha256, expected_new_server);
-        assert_eq!(
-            new_server.await.expect("new server result").sha256,
-            expected_new_peer
-        );
-        assert_ne!(old_server_identity, expected_new_server);
     }
 }
