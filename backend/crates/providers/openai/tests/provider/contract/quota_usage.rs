@@ -1,6 +1,115 @@
 //! 验证推理失败与真实使用在额度恢复和预热中的不同作用
 
 use super::*;
+use gateway_core::engine::provider::ProviderStream;
+
+// 消费首个业务事件，确保额度头或事件已被采集，流仍未结束
+async fn wait_for_quota_observation(stream: &mut ProviderStream) {
+    timeout(Duration::from_secs(5), async {
+        while let Some(event) = stream.next().await {
+            if event
+                .unwrap()
+                .wire_event()
+                .is_some_and(|wire| wire.event_type() == Some("response.created"))
+            {
+                return;
+            }
+        }
+        panic!("stream ended before quota update");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn weekly_limit_blocks_the_next_request_after_an_inflight_update() {
+    for change_settings in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let id = "acct_provider_contract";
+        create_account(&store, id).await;
+        let configure = || {
+            store.set_quota_settings(
+                id,
+                serde_json::from_value(json!({
+                    "codex:18000s":{"limitPercent":95},
+                    "codex:604800s":{"limitPercent":98}
+                }))
+                .unwrap(),
+            );
+        };
+        let (base_url, release, server) =
+            paused_quota_stream(false, true, "completed", Utc::now().timestamp() + 604800).await;
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let (provider, quota) = provider_and_quota_with_affinity_and_base_url_and_leases(
+            &store,
+            Arc::new(MemorySessionAffinity::default()),
+            base_url,
+            leases.clone(),
+            0,
+        );
+        let initial = crate::support::quota_header_observations(
+            &[
+                ("x-codex-primary-used-percent".into(), "94".into()),
+                ("x-codex-primary-window-minutes".into(), "300".into()),
+                ("x-codex-secondary-used-percent".into(), "97".into()),
+                ("x-codex-secondary-window-minutes".into(), "10080".into()),
+            ],
+            SystemTime::now(),
+        );
+        assert!(
+            quota
+                .synchronize_passive_rate_limits(&store.account(id).unwrap(), &initial)
+                .await
+                .unwrap()
+        );
+        if !change_settings {
+            configure();
+        }
+        let execute = |request_id| {
+            provider.clone().execute(
+                planned_request("openai", http_generate_operation()),
+                context(request_id, CancellationToken::new()),
+            )
+        };
+        let mut stream = execute("req_weekly_limit").await.unwrap();
+        wait_for_quota_observation(&mut stream).await;
+        if change_settings {
+            configure();
+        } else {
+            let named = crate::support::quota_header_observations(
+                &[
+                    ("x-codex-bengalfox-primary-used-percent".into(), "13".into()),
+                    (
+                        "x-codex-bengalfox-primary-window-minutes".into(),
+                        "300".into(),
+                    ),
+                ],
+                SystemTime::now(),
+            );
+            assert!(
+                quota
+                    .synchronize_passive_rate_limits(&store.account(id).unwrap(), &named)
+                    .await
+                    .unwrap()
+            );
+        }
+        release.send(()).unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        server.await.unwrap();
+        drop(stream);
+        assert!(
+            store.account(id).unwrap().quota_paused(),
+            "change_settings={change_settings}"
+        );
+        let Err(error) = execute("req_after_weekly_limit").await else {
+            panic!("paused account admitted a new request")
+        };
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert_eq!(leases.requests.lock().unwrap().len(), 1);
+    }
+}
 
 #[tokio::test]
 async fn inflight_quota_observations_preserve_a_newer_refresh() {
@@ -35,21 +144,7 @@ async fn inflight_quota_observations_preserve_a_newer_refresh() {
                     )
                     .await
                     .unwrap();
-                // 已消费首个业务事件，保证此前额度头或事件已被采集，流仍未结束
-                timeout(Duration::from_secs(5), async {
-                    while let Some(event) = stream.next().await {
-                        if event
-                            .unwrap()
-                            .wire_event()
-                            .is_some_and(|wire| wire.event_type() == Some("response.created"))
-                        {
-                            return;
-                        }
-                    }
-                    panic!("stream ended before refresh");
-                })
-                .await
-                .unwrap();
+                wait_for_quota_observation(&mut stream).await;
 
                 let usage_server = MockServer::start().await;
                 Mock::given(method("GET"))
@@ -122,14 +217,14 @@ async fn paused_quota_stream(
     let task = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let quota_headers = [
-            ("x-codex-primary-used-percent", "95".to_owned()),
+            ("x-codex-primary-used-percent", "98".to_owned()),
             ("x-codex-primary-window-minutes", "10080".to_owned()),
             ("x-codex-primary-reset-at", reset_at.to_string()),
         ];
         let mut initial = Vec::new();
         if !headers {
             initial.push(json!({"type": "codex.rate_limits", "rate_limits": {
-                "primary": {"used_percent": 95, "window_minutes": 10080, "reset_at": reset_at}
+                "primary": {"used_percent": 98, "window_minutes": 10080, "reset_at": reset_at}
             }}));
         }
         initial.push(json!({"type": "response.created", "response": {"id": "resp_quota_usage", "model": "gpt-5.4"}}));

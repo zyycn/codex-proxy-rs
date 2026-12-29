@@ -95,5 +95,7 @@ pub struct QuotaMergeBase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaPauseDecision {
     pub limits: AccountQuotaSettings,
+    /// 与快照时间共同校验合并基线，防止同一快照时间内的访问更新被覆盖
+    pub expected_access_observed_at: Option<std::time::SystemTime>,
     pub paused: bool,
 }

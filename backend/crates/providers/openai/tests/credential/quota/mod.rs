@@ -830,7 +830,75 @@ async fn passive_merge_conflict_discards_only_observations_older_than_refresh() 
 }
 
 #[tokio::test]
+async fn quota_retry_rejects_feedback_from_an_older_credential_revision() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_old_quota_response";
+    create_account(&store, id).await;
+    let original = store.account(id).unwrap();
+    let loaded = store
+        .load_credential(original.id(), original.revision())
+        .await
+        .unwrap();
+    let service = quota_service(&store);
+    let observations = crate::support::quota_header_observations(
+        &[
+            ("x-codex-primary-used-percent".into(), "95".into()),
+            ("x-codex-primary-window-minutes".into(), "300".into()),
+        ],
+        SystemTime::now(),
+    );
+    store
+        .compare_and_swap_session_data(&original, loaded.credential)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !service
+            .synchronize_passive_rate_limits(&original, &observations)
+            .await
+            .unwrap()
+    );
+    assert!(store.quota_json(id).is_none());
+}
+
+#[tokio::test]
+async fn refresh_rechecks_a_limit_saved_during_the_quota_read() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_changed_threshold";
+    create_account(&store, id).await;
+    let account = store.account(id).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "rate_limit": {"primary_window": {"limit_window_seconds": 18000, "used_percent": 95}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let service = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
+    let (read, commit) = store.hold_next_quota_read();
+    let mut refresh = std::pin::pin!(service.refresh_account(account.id()));
+    tokio::select! {
+        result = &mut refresh => panic!("refresh completed before configuration: {result:?}"),
+        ready = read => ready.unwrap(),
+    }
+    store.set_quota_settings(
+        id,
+        serde_json::from_value(json!({"codex:18000s": {"limitPercent": 95}})).unwrap(),
+    );
+    commit.send(()).unwrap();
+    refresh.await.unwrap();
+    assert!(store.account(id).unwrap().quota_paused());
+}
+
+#[tokio::test]
 async fn concurrent_named_usage_preserves_newly_paused_general_window() {
+    check_concurrent_named_usage(false).await;
+    check_concurrent_named_usage(true).await;
+}
+
+async fn check_concurrent_named_usage(named_first: bool) {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_concurrent_threshold";
     create_account(&store, id).await;
@@ -864,7 +932,7 @@ async fn concurrent_named_usage_preserves_newly_paused_general_window() {
             "300".to_owned(),
         ),
     ];
-    // 刷新先发起，两次读取都看到空快照，但刷新先写入达限结论
+    // 刷新先发起，两次读取都看到空快照，按两种顺序提交
     let (read, commit_refresh) = store.hold_next_quota_read();
     let mut refresh = std::pin::pin!(service.refresh_account(account.id()));
     tokio::select! {
@@ -879,11 +947,18 @@ async fn concurrent_named_usage_preserves_newly_paused_general_window() {
         result = &mut passive => panic!("passive write finished before merge: {result:?}"),
         ready = read => ready.unwrap(),
     }
-    commit_refresh.send(()).unwrap();
-    refresh.await.unwrap();
-    assert!(store.account(id).unwrap().quota_paused());
-    commit_passive.send(()).unwrap();
-    assert!(passive.await.unwrap());
+    if named_first {
+        commit_passive.send(()).unwrap();
+        assert!(passive.await.unwrap());
+        commit_refresh.send(()).unwrap();
+        refresh.await.unwrap();
+    } else {
+        commit_refresh.send(()).unwrap();
+        refresh.await.unwrap();
+        assert!(store.account(id).unwrap().quota_paused());
+        commit_passive.send(()).unwrap();
+        assert!(passive.await.unwrap());
+    }
 
     assert!(store.account(id).unwrap().quota_paused());
     let snapshot = service.read_account(account.id()).await.unwrap().unwrap();
@@ -895,6 +970,112 @@ async fn concurrent_named_usage_preserves_newly_paused_general_window() {
                 .any(|w| w.source() == source && w.used_percent() == Some(percent))
         );
     }
+}
+
+#[tokio::test]
+async fn delayed_general_feedback_keeps_newer_metadata_and_recovers_only_on_new_usage() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_late_general";
+    create_account(&store, id).await;
+    store.set_quota_settings(
+        id,
+        serde_json::from_value(json!({"codex:18000s": {"limitPercent": 95}})).unwrap(),
+    );
+    let account = store.account(id).unwrap();
+    let latest = SystemTime::now();
+    let general = |age, used| {
+        crate::support::quota_header_observations(
+            &[
+                ("x-codex-plan-type".into(), "plus".into()),
+                ("x-codex-primary-used-percent".into(), format!("{used}")),
+                ("x-codex-primary-window-minutes".into(), "300".into()),
+                ("x-codex-bengalfox-primary-used-percent".into(), "7".into()),
+                (
+                    "x-codex-bengalfox-primary-window-minutes".into(),
+                    "300".into(),
+                ),
+            ],
+            latest - Duration::from_secs(age),
+        )
+    };
+    let named = crate::support::quota_header_observations(
+        &[
+            ("x-codex-plan-type".into(), "pro".into()),
+            ("x-codex-bengalfox-primary-used-percent".into(), "13".into()),
+            (
+                "x-codex-bengalfox-primary-window-minutes".into(),
+                "300".into(),
+            ),
+        ],
+        latest,
+    );
+    let service = quota_service(&store);
+    let initial = [general(5, 94), named].concat();
+    assert!(
+        service
+            .synchronize_passive_rate_limits(&account, &initial)
+            .await
+            .unwrap()
+    );
+    for (age, used, applied, paused) in [
+        (3, 95, true, true),
+        (4, 94, false, true),
+        (1, 94, true, false),
+        (2, 96, false, false),
+    ] {
+        let service = quota_service(&store);
+        assert_eq!(
+            service
+                .synchronize_passive_rate_limits(&account, &general(age, used))
+                .await
+                .unwrap(),
+            applied
+        );
+        let current = store.account(id).unwrap();
+        assert_eq!(current.quota_paused(), paused);
+        assert_eq!(current.plan_type(), Some("pro"));
+        let snapshot = service.read_account(account.id()).await.unwrap().unwrap();
+        assert_eq!(snapshot.observed_at(), latest);
+        assert!(snapshot.windows().iter().any(|window| {
+            window.source() == "codex_bengalfox" && window.used_percent() == Some(13.0)
+        }));
+    }
+}
+
+#[tokio::test]
+async fn partial_update_in_the_same_stream_keeps_the_other_windows_limit() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_partial_stream";
+    create_account(&store, id).await;
+    store.set_quota_settings(
+        id,
+        serde_json::from_value(json!({
+            "codex:18000s": {"limitPercent": 95},
+            "codex:604800s": {"limitPercent": 98}
+        }))
+        .unwrap(),
+    );
+    let account = store.account(id).unwrap();
+    let service = quota_service(&store);
+    let reading = |minutes, used| {
+        parse_rate_limits_event(&json!({
+            "type": "codex.rate_limits",
+            "rate_limits": {"primary": {"used_percent": used, "window_minutes": minutes}}
+        }))
+        .unwrap()
+    };
+    let stream = rate_limit_observations(&[reading(300, 95), reading(10080, 97)]);
+    service
+        .synchronize_passive_rate_limits(&account, &stream)
+        .await
+        .unwrap();
+    assert!(store.account(id).unwrap().quota_paused());
+    let recovered = rate_limit_observations(&[reading(300, 94)]);
+    service
+        .synchronize_passive_rate_limits(&account, &recovered)
+        .await
+        .unwrap();
+    assert!(!store.account(id).unwrap().quota_paused());
 }
 
 #[tokio::test]

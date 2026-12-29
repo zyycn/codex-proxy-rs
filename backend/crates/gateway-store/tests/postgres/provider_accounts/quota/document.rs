@@ -138,6 +138,7 @@ async fn large_quota_uses_shared_snapshot_and_cannot_reappear_after_revocation()
 
 #[tokio::test]
 async fn quota_merge_can_only_replace_the_snapshot_it_read() {
+    use gateway_admin::model::accounts::PreparedQuotaPause;
     use gateway_core::account::{QuotaMergeBase, QuotaPauseDecision};
     let Some(database) = TestDatabase::create("quota_merge_base").await else {
         return;
@@ -163,6 +164,7 @@ async fn quota_merge_can_only_replace_the_snapshot_it_read() {
         merge_base: Some(QuotaMergeBase { observed_at: base }),
         quota_pause: Some(QuotaPauseDecision {
             limits: limits.clone(),
+            expected_access_observed_at: None,
             paused,
         }),
         expected_connection: None,
@@ -203,6 +205,67 @@ async fn quota_merge_can_only_replace_the_snapshot_it_read() {
     );
     assert!(
         !repository
+            .get_account(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .quota_paused()
+    );
+    // 快照时间不变，补入访问事实后，按旧基线合并的更新也必须重读
+    let mut delayed = observed(Some(later), later, true);
+    delayed.state = QuotaState::allowed(start);
+    assert_eq!(
+        repository.compare_and_swap_quota(delayed).await.unwrap(),
+        QuotaWriteOutcome::Updated
+    );
+    assert_eq!(
+        write(Some(later), later + Duration::from_secs(1), false)
+            .await
+            .unwrap(),
+        QuotaWriteOutcome::Conflict
+    );
+    let current = repository.get_account(&id).await.unwrap().unwrap();
+    assert!(current.quota_paused());
+    assert_eq!(current.quota().observed_at(), Some(start));
+
+    // 同一时间的展示快照不能让管理员按补写前的旧用量取消暂停
+    let save = |access_observed_at, paused| {
+        let pause = PreparedQuotaPause {
+            settings: limits.clone(),
+            previous_settings: limits.clone(),
+            revision: gateway_admin::model::Revision::new(1).unwrap(),
+            observed_at: Some(later.into()),
+            access_observed_at,
+            paused,
+        };
+        repository.batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
+            account_ids: vec![id.as_str().into()],
+            pauses: BTreeMap::from([(id.as_str().into(), pause)]),
+            quota_settings: Some(limits.clone()),
+            auto_use_quota_credits: None,
+            outbound_proxy: None,
+            platform_icon: None,
+            name: None,
+            notes: None,
+            enabled: None,
+            concurrency_limit: None,
+            rpm_limit: None,
+            weight: None,
+            model_access: None,
+            group_ids: None,
+            audit: audit("audit_quota_settings", "update", id.as_str()),
+        })
+    };
+    assert!(matches!(
+        save(None, false).await,
+        Err(StoreError::Conflict {
+            kind: ConflictKind::StaleRevision,
+            ..
+        })
+    ));
+    save(Some(start.into()), true).await.unwrap();
+    assert!(
+        repository
             .get_account(&id)
             .await
             .unwrap()

@@ -220,9 +220,11 @@ impl CodexAccountQuotaSnapshot {
     pub(super) fn pause_decision(
         &self,
         limits: &gateway_core::account::AccountQuotaSettings,
+        prior: QuotaState,
     ) -> gateway_core::account::QuotaPauseDecision {
         gateway_core::account::QuotaPauseDecision {
             limits: limits.clone(),
+            expected_access_observed_at: prior.observed_at(),
             paused: self
                 .limit_usage()
                 .any(|(key, used)| limits.reached(key, Some(used))),

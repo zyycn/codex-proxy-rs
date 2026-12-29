@@ -25,7 +25,11 @@ impl CodexCredentialQuotaService {
         {
             return Ok(false);
         }
-        for _ in 0..QUOTA_MERGE_ATTEMPTS {
+        for attempt in 0..QUOTA_MERGE_ATTEMPTS {
+            let account = match self.quota_merge_account(account, attempt).await {
+                Err(CodexCredentialQuotaError::RevisionConflict) => return Ok(false),
+                result => result?,
+            };
             let existing = self
                 .store
                 .get_quotas(std::slice::from_ref(account.id()))
@@ -38,22 +42,22 @@ impl CodexCredentialQuotaService {
             let merge_base = QuotaMergeBase {
                 observed_at: existing.as_ref().map(|obs| obs.observed_at),
             };
-            // 每条事实按采集时间过滤，后来的具名桶事件不能替旧的通用额度续期
-            // 冲突重读也重新筛选，流结束和落库重试都不产生新的上游观测
-            let mut fresh: Vec<_> = observations
-                .iter()
-                .filter(|observation| {
-                    merge_base
-                        .observed_at
-                        .is_none_or(|at| observation.observed_at > at)
-                })
-                .collect();
-            fresh.sort_by_key(|observation| observation.observed_at);
-            let Some(latest) = fresh.last() else {
+            let prior = existing
+                .as_ref()
+                .map_or_else(|| account.quota(), |obs| obs.state);
+            let mut general_at = existing.as_ref().and_then(document::general_observed_at);
+            // 具名桶可以先写入，迟到的响应只补通用桶，不能回退套餐、点数或访问结论
+            let pending = pending_observations(observations, existing.as_ref());
+            let Some(latest) = pending.last() else {
                 return Ok(false);
             };
-            let observed_at = latest.observed_at;
-            let has_quota_facts = fresh.iter().any(|observation| {
+            let observed_at = merge_base
+                .observed_at
+                .map_or(latest.observed_at, |base| base.max(latest.observed_at));
+            let late_count =
+                pending.partition_point(|obs| Some(obs.observed_at) < merge_base.observed_at);
+            let fresh = &pending[late_count..];
+            let has_quota_facts = pending.iter().any(|observation| {
                 observation
                     .rate_limits
                     .limits
@@ -76,27 +80,25 @@ impl CodexCredentialQuotaService {
                             .contains_key(WEEKLY_PROGRESS_FIELD)
                 })
                 .and_then(quota_snapshot_from_observation);
-            let existing_state = existing.as_ref().map(|observation| observation.state);
-            let existing = existing
+            if !has_quota_facts && existing.is_none() {
+                return Ok(false);
+            }
+            let mut quota = existing
                 .map(|observation| observation.quota.into_inner())
                 .unwrap_or_default();
             let plan_type = observed_account_plan(account.plan_type(), observed_plan);
-            if !has_quota_facts && existing_state.is_none() {
-                return Ok(false);
-            }
-            let prior = existing_state.unwrap_or_else(|| account.quota());
             // 同一条流可能跨越午夜，逐条按采集时间记账，只把最终快照写回一次
-            let mut quota = existing;
-            let mut updated_default = false;
+            let mut general_state = None;
             let mut snapshot = None;
-            for (index, observation) in fresh.iter().enumerate() {
+            for (index, observation) in pending.iter().enumerate() {
                 let updated;
                 (quota, updated) = merge_passive_quota(
                     quota,
                     &observation.rate_limits,
                     request_used_quota.then_some(observation.observed_at),
+                    index < late_count,
                 );
-                if !updated && index + 1 != fresh.len() {
+                if !updated && index + 1 != pending.len() {
                     continue;
                 }
                 let mut current = parse_account_quota_snapshot(
@@ -106,49 +108,39 @@ impl CodexCredentialQuotaService {
                     &Value::Object(quota.clone()),
                 )?;
                 if updated {
-                    updated_default = true;
+                    general_at = Some(observation.observed_at);
+                    general_state = Some(current.quota());
                     current.record_weekly_usage(previous.as_ref(), self.timezone, &mut quota);
                 }
+                current.retain_limit_evidence(
+                    account.quota_settings(),
+                    snapshot.as_ref().or(previous.as_ref()),
+                    &mut quota,
+                );
                 snapshot = Some(current);
             }
-            let Some(mut snapshot) = snapshot else {
+            let Some(snapshot) = snapshot else {
                 return Ok(false);
             };
-            snapshot.retain_limit_evidence(account.quota_settings(), previous.as_ref(), &mut quota);
-            let credit_access = prior.evidence() == Some(QuotaEvidence::CreditsAvailable);
+            document::record_general_time(&mut quota, observed_at, general_at);
             let fresh_credits = fresh
                 .iter()
                 .any(|observation| observation.rate_limits.credits.is_some());
-            // 具名桶和元数据不改变套餐结论；点数不能再用时，仍须撤销原先仅凭点数的放行
-            let subscription = if !updated_default
-                || (snapshot.quota().access() == QuotaAccessState::Unknown
-                    && (credit_access || prior.is_exhausted()))
-            {
-                if credit_access {
-                    QuotaState::exhausted(
-                        QuotaEvidence::AccountLimitReached,
-                        observed_at,
-                        prior.reset_at(),
-                    )
-                } else {
-                    prior
-                }
-            } else if snapshot.quota().is_exhausted() {
-                snapshot.quota()
-            } else {
-                QuotaState::allowed(observed_at)
-            };
-            // 套餐刚耗尽时不能拿合并快照里的旧余额作为首次放行依据
-            let state = snapshot.access_with_credits(
-                subscription,
-                account.auto_use_quota_credits()
-                    && (credit_access || (updated_default && fresh_credits)),
+            let state = passive_access(
+                &snapshot,
+                prior,
+                general_state,
+                fresh_credits,
+                account.auto_use_quota_credits(),
             );
+            if fresh.is_empty() && state.observed_at() <= prior.observed_at() {
+                return Ok(false);
+            }
             let outcome = self
                 .store
                 .compare_and_swap_quota(QuotaObservation {
                     merge_base: Some(merge_base),
-                    quota_pause: Some(snapshot.pause_decision(account.quota_settings())),
+                    quota_pause: Some(snapshot.pause_decision(account.quota_settings(), prior)),
                     expected_connection: None,
                     plan_type,
                     account_id: account.id().clone(),
@@ -162,12 +154,70 @@ impl CodexCredentialQuotaService {
                 continue;
             }
             if has_quota_facts {
-                self.scheduling.observe(&snapshot.with_quota_state(state));
+                self.scheduling.observe(
+                    &snapshot
+                        .with_observed_at(observed_at)
+                        .with_quota_state(state),
+                );
             }
             return Ok(true);
         }
         Ok(false)
     }
+}
+
+fn pending_observations<'a>(
+    observations: &'a [CodexRateLimitObservation],
+    current: Option<&QuotaObservation>,
+) -> Vec<&'a CodexRateLimitObservation> {
+    let mut pending: Vec<_> = observations
+        .iter()
+        .filter(|observation| {
+            let at = observation.observed_at;
+            current.is_none_or(|current| {
+                at > current.observed_at
+                    || (observation
+                        .rate_limits
+                        .limits
+                        .contains_key(DEFAULT_CODEX_LIMIT_ID)
+                        && !default_limit_is_named_alias(&observation.rate_limits)
+                        && document::can_merge_delayed_general(current, at))
+            })
+        })
+        .collect();
+    pending.sort_by_key(|observation| observation.observed_at);
+    pending
+}
+
+fn passive_access(
+    snapshot: &CodexAccountQuotaSnapshot,
+    prior: QuotaState,
+    general: Option<QuotaState>,
+    fresh_credits: bool,
+    credits_enabled: bool,
+) -> QuotaState {
+    let credit_access = prior.evidence() == Some(QuotaEvidence::CreditsAvailable);
+    // 具名桶和元数据不改变套餐结论，点数不能再用时仍须撤销原先仅凭点数的放行
+    let subscription = match general {
+        Some(state) if state.is_exhausted() => state,
+        Some(state)
+            if state.access() != QuotaAccessState::Unknown
+                || !(credit_access || prior.is_exhausted()) =>
+        {
+            QuotaState::allowed(state.observed_at().unwrap_or(snapshot.observed_at()))
+        }
+        _ if credit_access => QuotaState::exhausted(
+            QuotaEvidence::AccountLimitReached,
+            snapshot.observed_at(),
+            prior.reset_at(),
+        ),
+        _ => prior,
+    };
+    // 套餐刚耗尽时不能拿合并快照里的旧余额作为首次放行依据
+    snapshot.access_with_credits(
+        subscription,
+        credits_enabled && (credit_access || (general.is_some() && fresh_credits)),
+    )
 }
 
 pub(crate) fn response_used_quota_credits(parsed: &ParsedRateLimits) -> bool {
@@ -188,7 +238,7 @@ pub(crate) fn observed_quota_window(
     key: &str,
 ) -> Option<CodexQuotaWindow> {
     // 只解释本次响应，不借用当前快照补全旧观测或把具名桶镜像当作账号额度
-    let (quota, _) = merge_passive_quota(Map::new(), parsed, None);
+    let (quota, _) = merge_passive_quota(Map::new(), parsed, None, false);
     snapshot::quota_windows(&quota)
         .ok()?
         .into_iter()
@@ -199,6 +249,7 @@ fn merge_passive_quota(
     mut quota: Map<String, Value>,
     rate_limits: &ParsedRateLimits,
     used_at: Option<SystemTime>,
+    general_only: bool,
 ) -> (Map<String, Value>, bool) {
     let mut updated_default = false;
     let mut snapshots = RateLimitSnapshotsByLimitId::take_from_document(&mut quota);
@@ -213,6 +264,9 @@ fn merge_passive_quota(
         let Some(limit_id) = snapshots.resolve_limit_id(details) else {
             continue;
         };
+        if general_only && limit_id != DEFAULT_CODEX_LIMIT_ID {
+            continue;
+        }
         let Some(rate_limit) = passive_rate_limit_snapshot(details) else {
             continue;
         };
@@ -230,7 +284,13 @@ fn merge_passive_quota(
             })
         })
         .or_else(|| resolved_limit_ids.get(DEFAULT_CODEX_LIMIT_ID).cloned());
-    if let Some(active_limit) = active_limit {
+    if let Some(active_limit) = active_limit.filter(|_| {
+        !general_only
+            || rate_limits
+                .active_limit
+                .as_deref()
+                .is_none_or(|active| active == DEFAULT_CODEX_LIMIT_ID)
+    }) {
         if let Some(used_at) = used_at {
             let usage = quota
                 .entry(super::BUCKET_USAGE_FIELD)
@@ -242,9 +302,13 @@ fn merge_passive_quota(
                 );
             }
         }
-        quota.insert("active_limit".to_owned(), Value::String(active_limit));
+        if !general_only {
+            quota.insert("active_limit".to_owned(), Value::String(active_limit));
+        }
     }
-    merge_passive_metadata(&mut quota, rate_limits);
+    if !general_only {
+        merge_passive_metadata(&mut quota, rate_limits);
+    }
     snapshots.write_to_document(&mut quota);
     (quota, updated_default)
 }

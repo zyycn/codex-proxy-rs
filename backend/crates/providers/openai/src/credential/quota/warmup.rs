@@ -128,7 +128,7 @@ impl CodexCredentialQuotaService {
         model: &str,
     ) -> Result<CodexWarmupSummary, CodexCredentialQuotaError> {
         let mut accounts = self.repository.list_for_provider(false).await?;
-        accounts.retain(warmup_account_is_available);
+        accounts.retain(|account| warmup_account_is_available(account) && !account.quota_paused());
         let mut summary = CodexWarmupSummary::default();
         if accounts.is_empty() {
             return Ok(summary);

@@ -592,10 +592,12 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                     }
                     let updated = sqlx::query("update provider_accounts set quota_settings = $2, quota_paused = $3
                         where id = $1 and credential_revision = $4 and quota_settings = $6
-                          and ($7 or quota_observed_at is not distinct from $5)")
+                          and ($7 or (quota_observed_at is not distinct from $5
+                                      and quota_access_observed_at is not distinct from $8))")
                         .bind(id).bind(sqlx::types::Json(&pause.settings)).bind(pause.paused)
                         .bind(to_i64(pause.revision.get())?).bind(pause.observed_at)
                         .bind(sqlx::types::Json(&pause.previous_settings)).bind(pause.settings.is_empty())
+                        .bind(pause.access_observed_at)
                         .execute(&mut *transaction).await.map_err(|source| postgres_unavailable("set account quota settings", source))?;
                     if updated.rows_affected() == 0 {
                         return Err(StoreError::Conflict { source: None, entity: ENTITY, id: id.clone(), kind: ConflictKind::StaleRevision });
@@ -1497,6 +1499,11 @@ where
     let observed_at = DateTime::<Utc>::from(observation.observed_at);
     let access_observed_at = state.observed_at().map(DateTime::<Utc>::from);
     let merge_base = observation.merge_base;
+    // 合并必须推进版本，快照时间不变时只允许补入严格介于两次观测之间的访问事实
+    let expected_access = observation
+        .quota_pause
+        .as_ref()
+        .and_then(|d| d.expected_access_observed_at);
     let result = sqlx::query(
         "update provider_accounts
              set provider_quota_json = $3, quota_observed_at = $4, quota_group_limited_until = $16,
@@ -1529,8 +1536,10 @@ where
                  updated_at = greatest(now(), updated_at, $4, $7)
              where id = $1 and credential_revision = $2
                and (quota_observed_at is null or quota_observed_at <= $4)
-               and ($11::jsonb is null or (quota_settings = $11 and quota_observed_at is distinct from $4))
-               and (not $12 or (quota_observed_at is not distinct from $13 and quota_observed_at is distinct from $4))",
+               and ($11::jsonb is null or (quota_settings = $11 and quota_access_observed_at is not distinct from $17))
+               and (not $12 or quota_observed_at is not distinct from $13)
+               and (quota_observed_at is distinct from $4 or ($11 is null and not $12)
+                    or ($11 is not null and $12 and $7 < $4 and ($17 is null or $17 < $7)))",
     )
     .bind(account_id)
     .bind(to_i64(expected_revision.get())?)
@@ -1553,6 +1562,7 @@ where
     .bind(state.limit_window_minutes().map(i32::from))
     .bind(state.exhaustion_deadline().map(DateTime::<Utc>::from))
     .bind(state.group_limited_until().map(DateTime::<Utc>::from))
+    .bind(expected_access.map(DateTime::<Utc>::from))
     .execute(executor)
     .await
     .map_err(|source| postgres_unavailable("compare and swap provider quota", source))?;

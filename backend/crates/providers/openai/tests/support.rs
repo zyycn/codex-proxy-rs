@@ -413,6 +413,7 @@ impl ProviderAccountStore for MemoryAccountStore {
             || stored.account.quota_settings() != update.account.quota_settings()
             || stored.account.credential_state() != update.account.credential_state()
             || stored.account.quota().access() != update.account.quota().access()
+            || stored.account.quota().observed_at() != update.account.quota().observed_at()
             || stored.account.quota_paused() != update.account.quota_paused()
             || stored.quota.as_ref().map(|quota| quota.observed_at)
                 != update.expected_quota_observed_at
@@ -841,9 +842,15 @@ impl ProviderAccountStore for MemoryAccountStore {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         let current_version = stored.quota.as_ref().map(|quota| quota.observed_at);
+        let current = stored.account.quota();
+        let advances_access = observation.merge_base.is_some()
+            && observation.state.observed_at().is_some_and(|at| {
+                at < observation.observed_at && current.observed_at().is_none_or(|prior| at > prior)
+            });
         if observation.quota_pause.as_ref().is_some_and(|decision| {
             &decision.limits != stored.account.quota_settings()
-                || current_version == Some(observation.observed_at)
+                || decision.expected_access_observed_at != current.observed_at()
+                || (current_version == Some(observation.observed_at) && !advances_access)
         }) || observation
             .merge_base
             .is_some_and(|base| base.observed_at != current_version)
@@ -858,7 +865,6 @@ impl ProviderAccountStore for MemoryAccountStore {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         // 与 PostgreSQL 一致，展示快照与访问事实分别按各自观察时间隔离
-        let current = stored.account.quota();
         let quota = if observation
             .state
             .observed_at()

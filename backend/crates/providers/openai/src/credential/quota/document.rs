@@ -1,12 +1,73 @@
 //! OpenAI quota 文档的规范化 map 与上游 `/usage` 输入适配
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
+use chrono::{DateTime, Utc};
+use gateway_core::account::QuotaObservation;
 use gateway_protocol::openai::events::{RateLimitDetails, RateLimitKeySource};
 use serde_json::{Map, Value};
 
 pub(super) const DEFAULT_CODEX_LIMIT_ID: &str = "codex";
 pub(super) const RATE_LIMITS_BY_LIMIT_ID: &str = "rate_limits_by_limit_id";
+const GENERAL_OBSERVED_AT_FIELD: &str = "_cpr_general_observed_at";
+
+// 仅当通用桶落后于整份快照时单独记时，旧快照沿用原观测时间，null 表示尚未收到通用桶
+pub(super) fn general_observed_at(observation: &QuotaObservation) -> Option<SystemTime> {
+    match observation
+        .quota
+        .expose_to_provider()
+        .get(GENERAL_OBSERVED_AT_FIELD)
+    {
+        Some(Value::Null) => None,
+        Some(Value::String(at)) => Some(
+            at.parse::<DateTime<Utc>>()
+                .map(SystemTime::from)
+                .unwrap_or(observation.observed_at),
+        ),
+        _ => Some(observation.observed_at),
+    }
+}
+
+pub(super) fn record_general_time(
+    document: &mut Map<String, Value>,
+    observed_at: SystemTime,
+    general_at: Option<SystemTime>,
+) {
+    if general_at == Some(observed_at) {
+        document.remove(GENERAL_OBSERVED_AT_FIELD);
+    } else {
+        document.insert(
+            GENERAL_OBSERVED_AT_FIELD.into(),
+            serde_json::json!(general_at.map(DateTime::<Utc>::from)),
+        );
+    }
+}
+
+pub(super) fn can_merge_delayed_general(current: &QuotaObservation, at: SystemTime) -> bool {
+    at < current.observed_at
+        && general_observed_at(current).is_none_or(|previous| at > previous)
+        && current
+            .state
+            .observed_at()
+            .is_none_or(|previous| at > previous)
+}
+
+/// 刷新晚于具名桶提交时，只取该次刷新中的通用窗口
+pub(super) fn merge_delayed_usage(
+    current: QuotaObservation,
+    mut usage: Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    let mut buckets = RateLimitSnapshotsByLimitId::take_from_document(&mut usage);
+    let general = buckets.snapshots.remove(DEFAULT_CODEX_LIMIT_ID)?;
+    let mut document = current.quota.into_inner();
+    let mut previous = RateLimitSnapshotsByLimitId::take_from_document(&mut document);
+    previous
+        .snapshots
+        .insert(DEFAULT_CODEX_LIMIT_ID.into(), general);
+    previous.write_to_document(&mut document);
+    Some(document)
+}
 
 /// 官方新协议的多桶视图：每个 `limit_id` 对应一个独立快照
 #[derive(Debug, Default)]
