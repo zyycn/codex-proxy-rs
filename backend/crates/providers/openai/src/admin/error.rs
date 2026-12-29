@@ -223,6 +223,13 @@ pub(super) fn map_profile_statistics_error(
     use CodexProfileStatisticsError as Error;
 
     match error {
+        Error::UnsupportedAuthentication => {
+            provider_admin_error(ProviderAdminErrorKind::Unsupported)
+        }
+        Error::ProxyBindingChanged => provider_admin_error(ProviderAdminErrorKind::Conflict)
+            .with_public_message("账号代理绑定已变化或不可用"),
+        Error::AccountChanged => provider_admin_error(ProviderAdminErrorKind::Conflict)
+            .with_public_message("账号信息已变化，请刷新后重试"),
         Error::InvalidCredentialData => provider_admin_error(ProviderAdminErrorKind::Invalid),
         Error::NotFound => provider_admin_error(ProviderAdminErrorKind::NotFound),
         Error::Store { .. } | Error::TransportUnavailable => {

@@ -1,8 +1,9 @@
-//! 当前绑定账号的订阅周期安全投影，与令牌有效期和额度状态无关
+//! 读取当前绑定账号的订阅对象，提取订阅周期与付款状态
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Utc};
+use serde_json::{Map, Value};
 
 use super::{
     CodexBackendClient, CodexRequestContext, client::read_capped_response_body,
@@ -14,7 +15,12 @@ const MAX_SUBSCRIPTION_BODY_BYTES: usize = 64 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexSubscription {
     pub starts_at: Option<DateTime<Utc>>,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub plan_type: Option<String>,
+    pub is_active: Option<bool>,
+    pub is_delinquent: Option<bool>,
+    pub delinquent_since: Option<DateTime<Utc>>,
+    pub grace_ends_at: Option<DateTime<Utc>>,
     pub will_renew: Option<bool>,
     pub billing_period: Option<String>,
     pub billing_currency: Option<String>,
@@ -62,19 +68,32 @@ impl CodexBackendClient {
             if body.limit_exceeded() {
                 return None;
             }
-            let value: serde_json::Value = serde_json::from_str(&body.into_string()).ok()?;
-            let expires_at =
-                DateTime::parse_from_rfc3339(value.get("active_until")?.as_str()?.trim())
-                    .ok()?
-                    .with_timezone(&Utc);
+            let Value::Object(value) = serde_json::from_slice(body.as_bytes()).ok()? else {
+                return None;
+            };
+            if let Some(bound) = value.get("account_id").filter(|id| !id.is_null())
+                && bound.as_str()? != account_id
+            {
+                return None;
+            }
+            let expires_at = value.get("active_until").and_then(subscription_time);
+            let plan_type = optional_short_text(&value, "plan_type");
+            if expires_at.is_none() && plan_type.is_none() {
+                return None;
+            }
             Some(CodexSubscription {
-                starts_at: value
-                    .get("active_start")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|value| DateTime::parse_from_rfc3339(value.trim()).ok())
-                    .map(|value| value.with_timezone(&Utc)),
+                starts_at: value.get("active_start").and_then(subscription_time),
                 expires_at,
-                will_renew: value.get("will_renew").and_then(serde_json::Value::as_bool),
+                plan_type,
+                is_active: value.get("is_active").and_then(Value::as_bool),
+                is_delinquent: value.get("is_delinquent").and_then(Value::as_bool),
+                delinquent_since: value
+                    .get("became_delinquent_timestamp")
+                    .and_then(payment_time),
+                grace_ends_at: value
+                    .get("grace_period_end_timestamp")
+                    .and_then(payment_time),
+                will_renew: value.get("will_renew").and_then(Value::as_bool),
                 billing_period: optional_short_text(&value, "billing_period"),
                 billing_currency: optional_short_text(&value, "billing_currency"),
                 observed_at: Utc::now(),
@@ -86,7 +105,21 @@ impl CodexBackendClient {
     }
 }
 
-fn optional_short_text(value: &serde_json::Value, key: &str) -> Option<String> {
+fn subscription_time(value: &Value) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value.as_str()?.trim())
+        .ok()
+        .map(|time| time.to_utc())
+}
+
+fn payment_time(value: &Value) -> Option<DateTime<Utc>> {
+    let Some(seconds) = value.as_i64() else {
+        return subscription_time(value);
+    };
+    // 标准时间只接受 RFC 3339 的四位年份，不按数值大小猜测其他单位
+    DateTime::from_timestamp_secs(seconds).filter(|at| (0..=9999).contains(&at.year()))
+}
+
+fn optional_short_text(value: &Map<String, Value>, key: &str) -> Option<String> {
     value
         .get(key)?
         .as_str()

@@ -907,20 +907,30 @@ impl ProviderAdmin for OpenAiAdminProvider {
 
     async fn subscription(
         &self,
-        account_id: &ProviderAccountId,
+        record: &AccountRecord,
+        expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
-        if self.account(account_id).await?.authentication_kind()
-            != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
+        let id = ProviderAccountId::new(record.id.clone())
+            .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Invalid))?;
+        let account = self.account(&id).await?;
+        if !account_matches_record(&account, record)
+            || account.revision().get() != record.credential_revision.get()
         {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
+            return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
+                .with_public_message("账号身份已变化，请刷新信息后重试"));
         }
         self.profile_statistics
-            .subscription(account_id)
+            .subscription(account, expected_proxy)
             .await
             .map(|subscription| {
                 subscription.map(|subscription| ProviderSubscription {
                     starts_at: subscription.starts_at,
                     expires_at: subscription.expires_at,
+                    plan_type: subscription.plan_type,
+                    is_active: subscription.is_active,
+                    is_delinquent: subscription.is_delinquent,
+                    delinquent_since: subscription.delinquent_since,
+                    grace_ends_at: subscription.grace_ends_at,
                     will_renew: subscription.will_renew,
                     billing_period: subscription.billing_period,
                     billing_currency: subscription.billing_currency,
@@ -951,11 +961,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<ProviderProfileStatistics, ProviderAdminError> {
-        if self.account(account_id).await?.authentication_kind()
-            != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
-        {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
-        }
         let statistics = self
             .profile_statistics
             .profile_statistics(account_id)
@@ -968,11 +973,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<ProviderProfileAvatar, ProviderAdminError> {
-        if self.account(account_id).await?.authentication_kind()
-            != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
-        {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
-        }
         self.profile_statistics
             .profile_avatar(account_id)
             .await

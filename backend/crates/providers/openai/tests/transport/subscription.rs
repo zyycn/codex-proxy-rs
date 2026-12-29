@@ -33,6 +33,9 @@ async fn subscription_uses_exact_bound_account_and_projects_only_safe_facts() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id":"subscription-not-account", "plan_type":"enterprise", "secret":"ignored",
             "active_start":"2019-12-02T08:00:00+08:00",
+            "account_id": account, "is_active": true, "is_delinquent": true,
+            "became_delinquent_timestamp":"2019-12-05T08:00:00+08:00",
+            "grace_period_end_timestamp": 1576022400,
             "active_until":" 2020-01-02T08:00:00+08:00 ", "will_renew":true,
             "billing_period":"monthly", "billing_currency":"USD"
         })))
@@ -55,15 +58,53 @@ async fn subscription_uses_exact_bound_account_and_projects_only_safe_facts() {
         result.starts_at.unwrap().to_rfc3339(),
         "2019-12-02T00:00:00+00:00"
     );
+    assert_eq!(result.plan_type.as_deref(), Some("enterprise"));
+    assert_eq!(result.is_active, Some(true));
+    assert_eq!(result.is_delinquent, Some(true));
+    assert_eq!(
+        result.delinquent_since.unwrap().to_rfc3339(),
+        "2019-12-05T00:00:00+00:00"
+    );
+    assert_eq!(result.grace_ends_at.unwrap().timestamp(), 1576022400);
     assert_eq!(result.billing_period.as_deref(), Some("monthly"));
     assert_eq!(result.billing_currency.as_deref(), Some("USD"));
-    assert_eq!(result.expires_at.to_rfc3339(), "2020-01-02T00:00:00+00:00");
+    assert_eq!(
+        result.expires_at.unwrap().to_rfc3339(),
+        "2020-01-02T00:00:00+00:00"
+    );
     assert_eq!(result.will_renew, Some(true));
+}
+
+#[tokio::test]
+async fn subscription_without_period_preserves_unknown_payment_status() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "plan_type": "free", "active_until": null, "is_delinquent": "false",
+            "grace_period_end_timestamp": 1_576_022_400_000_i64
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let result = client(&server.uri())
+        .fetch_subscription(
+            CodexRequestContext::auxiliary("Bearer fixture", Some("account"), "req", None),
+            "account",
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.plan_type.as_deref(), Some("free"));
+    assert_eq!(result.expires_at, None);
+    assert_eq!(result.is_delinquent, None);
+    assert_eq!(result.grace_ends_at, None);
 }
 
 #[tokio::test]
 async fn subscription_failures_are_unknown_without_retry() {
     for response in [
+        ResponseTemplate::new(200).set_body_json(json!({
+            "account_id": "different", "active_until":"2026-10-01T00:00:00Z"
+        })),
         ResponseTemplate::new(204),
         ResponseTemplate::new(401),
         ResponseTemplate::new(403),
@@ -73,6 +114,9 @@ async fn subscription_failures_are_unknown_without_retry() {
         ResponseTemplate::new(200)
             .set_body_json(json!({"active_until":"invalid","will_renew":false})),
         ResponseTemplate::new(200).set_body_json(json!({"will_renew":true})),
+        ResponseTemplate::new(200).set_body_json(json!([{"plan_type":"plus"}])),
+        ResponseTemplate::new(200).set_body_json(json!(null)),
+        ResponseTemplate::new(200).set_body_bytes(b"{\"plan_type\":\"\xff\"}".as_slice()),
         ResponseTemplate::new(200).set_body_string("x".repeat(65537)),
     ] {
         let server = MockServer::start().await;

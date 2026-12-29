@@ -2,6 +2,78 @@
 
 use super::*;
 
+#[tokio::test]
+async fn subscription_rejects_stale_identity_and_proxy_changes_before_sending() {
+    let origin = MockServer::start().await;
+    let proxy = MockServer::start().await;
+    let bound = gateway_core::account::OutboundProxy::parse(&proxy.uri()).unwrap();
+    let store = Arc::new(MemoryAccountStore::default());
+    let admin = initialized_test_bundle(store.clone(), origin.uri())
+        .await
+        .admin;
+    let id = "acct_subscription_binding";
+    let seed = async |workspace: &str| {
+        store
+            .seed_oauth_credential(ImportCodexOAuthCredential {
+                account_id: id.to_owned(),
+                name: id.to_owned(),
+                secret: secret("fixture"),
+                verified_account: profile(workspace),
+                next_refresh_at: None,
+                enabled: true,
+            })
+            .await;
+        store.set_egress(id, Some(bound.clone()), None);
+        store.account(id).unwrap()
+    };
+    let first = seed("workspace-a").await;
+    let original = account_record(&first);
+    // 同一个本地 ID 和代理下换成另一身份，即使凭据版本相同也不能沿用目录快照
+    store.delete_account(first.id()).await.unwrap();
+    let second = seed("workspace-b").await;
+    let before_rotation = account_record(&second);
+    assert_eq!(
+        admin
+            .subscription(&original, Some(&bound))
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderAdminErrorKind::Conflict
+    );
+    store
+        .repository()
+        .rotate_refreshed_oauth_secret(&second, secret("rotated"), None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        admin
+            .subscription(&before_rotation, None)
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderAdminErrorKind::Conflict
+    );
+
+    let current = account_record(&store.account(id).unwrap());
+    store.on_credential_load(Arc::new(|store, id, _| {
+        Box::pin(async move {
+            store.set_egress(id.as_str(), None, None);
+            Ok(())
+        })
+    }));
+    assert_eq!(
+        admin
+            .subscription(&current, Some(&bound))
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderAdminErrorKind::Conflict
+    );
+    assert!(store.account(id).unwrap().outbound_proxy().is_none());
+    assert!(origin.received_requests().await.unwrap().is_empty());
+    assert!(proxy.received_requests().await.unwrap().is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn first_catalog_sync_honors_successful_startup_restore_and_cancellation() {
     use gateway_core::task::WorkerCycleContext;
@@ -2638,7 +2710,11 @@ async fn api_key_admin_exposes_only_configuration_and_preserves_key_when_rotatin
         ProviderAdminErrorKind::Unsupported
     );
     assert_eq!(
-        admin.subscription(account.id()).await.unwrap_err().kind(),
+        admin
+            .subscription(&account_record(&account), None)
+            .await
+            .unwrap_err()
+            .kind(),
         ProviderAdminErrorKind::Unsupported
     );
     assert_eq!(
