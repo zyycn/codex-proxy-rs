@@ -347,7 +347,7 @@ impl ProviderAdmin for FakeProviderAdmin {
 
     async fn subscription(
         &self,
-        _: &ProviderAccountId,
+        _: &AccountRecord,
         _: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
         self.record("provider.subscription");

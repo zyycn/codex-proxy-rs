@@ -1278,23 +1278,20 @@ impl AccountsService for DefaultAccountsService {
         expected_proxy_id: Option<&str>,
     ) -> Result<Option<ProviderSubscription>, AdminError> {
         let (item, provider) = self.provider_for_account(account_id).await?;
+        let account = &item.account;
         // 预期代理只约束当前绑定，调用方不能借此指定新的出口
-        let expected_proxy = if let Some(id) = expected_proxy_id {
-            let account = &item.account;
-            if !account.outbound_proxy_enabled || account.outbound_proxy_id.as_deref() != Some(id) {
-                return Err(AdminError::conflict("账号代理绑定已变化或不可用"));
+        let expected_proxy = match (expected_proxy_id, account.outbound_proxy.as_ref()) {
+            (None, _) => None,
+            (Some(id), Some(proxy))
+                if account.outbound_proxy_enabled
+                    && account.outbound_proxy_id.as_deref() == Some(id) =>
+            {
+                Some(proxy)
             }
-            Some(
-                account
-                    .outbound_proxy
-                    .as_ref()
-                    .ok_or_else(|| AdminError::unavailable("账号代理不可用"))?,
-            )
-        } else {
-            None
+            _ => return Err(AdminError::conflict("账号代理绑定已变化或不可用")),
         };
         provider
-            .subscription(account_id, expected_proxy)
+            .subscription(account, expected_proxy)
             .await
             .map_err(|error| map_provider_error(error, "provider subscription"))
     }
@@ -1307,7 +1304,7 @@ impl AccountsService for DefaultAccountsService {
         // 两项读取相互独立；不因其中一项失败而取消另一项，也不触发凭据或额度刷新
         let (profile, subscription) = futures::join!(
             provider.profile_statistics(account_id),
-            provider.subscription(account_id, None),
+            provider.subscription(&initial.account, None),
         );
         let profile =
             profile.map_err(|error| map_provider_error(error, "provider profile statistics"));

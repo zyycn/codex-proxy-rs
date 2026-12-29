@@ -907,11 +907,20 @@ impl ProviderAdmin for OpenAiAdminProvider {
 
     async fn subscription(
         &self,
-        account_id: &ProviderAccountId,
+        record: &AccountRecord,
         expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
+        let id = ProviderAccountId::new(record.id.clone())
+            .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Invalid))?;
+        let account = self.account(&id).await?;
+        if !account_matches_record(&account, record)
+            || account.revision().get() != record.credential_revision.get()
+        {
+            return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
+                .with_public_message("账号身份已变化，请刷新信息后重试"));
+        }
         self.profile_statistics
-            .subscription(account_id, expected_proxy)
+            .subscription(account, expected_proxy)
             .await
             .map(|subscription| {
                 subscription.map(|subscription| ProviderSubscription {

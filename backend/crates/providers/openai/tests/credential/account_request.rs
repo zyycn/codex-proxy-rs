@@ -9,7 +9,7 @@ use provider_openai::credential::ImportCodexOAuthCredential;
 use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
-use crate::admin::initialized_test_bundle;
+use crate::admin::{account_record, initialized_test_bundle};
 use crate::support::{MemoryAccountStore, fedramp_secret, profile, secret};
 
 #[tokio::test]
@@ -90,7 +90,7 @@ async fn desktop_requests_bind_device_and_routing_to_the_selected_account() {
             .unwrap();
         admin.profile_statistics(account.id()).await.unwrap();
         admin
-            .subscription(account.id(), None)
+            .subscription(&account_record(&account), None)
             .await
             .unwrap()
             .unwrap();

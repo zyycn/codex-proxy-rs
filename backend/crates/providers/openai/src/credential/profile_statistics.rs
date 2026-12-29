@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use gateway_core::account::ProviderAccountId;
+use gateway_core::account::{ProviderAccount, ProviderAccountId};
 use gateway_core::provider_ports::ProviderRuntimePolicyPort;
 use reqwest::Client;
 use thiserror::Error;
@@ -19,7 +19,9 @@ use crate::transport::{
     CodexProfileStatistics,
 };
 
-use super::{CodexCredentialRepository, account_request::AccountRequestIdentity};
+use super::{
+    CodexCredentialRepository, CredentialRepositoryError, account_request::AccountRequestIdentity,
+};
 
 const PROFILE_AVATAR_SOURCE_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -29,6 +31,8 @@ pub enum CodexProfileStatisticsError {
     UnsupportedAuthentication,
     #[error("Codex subscription proxy binding changed")]
     ProxyBindingChanged,
+    #[error("Codex account changed while loading credentials")]
+    AccountChanged,
     #[error("Codex profile-statistics credential data is invalid")]
     InvalidCredentialData,
     #[error("Codex OAuth access token must be refreshed before querying profile statistics")]
@@ -52,6 +56,7 @@ impl std::fmt::Debug for CodexProfileStatisticsError {
         match self {
             Self::UnsupportedAuthentication => formatter.write_str("UnsupportedAuthentication"),
             Self::ProxyBindingChanged => formatter.write_str("ProxyBindingChanged"),
+            Self::AccountChanged => formatter.write_str("AccountChanged"),
             Self::InvalidCredentialData => formatter.write_str("InvalidCredentialData"),
             Self::CredentialRefreshRequired { .. } => {
                 formatter.write_str("CredentialRefreshRequired { upstream_body: <redacted> }")
@@ -160,14 +165,14 @@ impl CodexCredentialProfileService {
     /// 订阅只按需读取；不缓存、不刷新凭据，也不更新额度状态
     pub async fn subscription(
         &self,
-        account_id: &ProviderAccountId,
+        account: ProviderAccount,
         expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<CodexSubscription>, CodexProfileStatisticsError> {
-        let identity = self.account_authentication(account_id).await?;
-        let account = &identity.account;
         if expected_proxy.is_some() && account.outbound_proxy() != expected_proxy {
             return Err(CodexProfileStatisticsError::ProxyBindingChanged);
         }
+        let identity = self.authenticate(account).await?;
+        let account = &identity.account;
         let Some(upstream_account_id) = account.upstream_account_id() else {
             return Ok(None);
         };
@@ -181,7 +186,7 @@ impl CodexCredentialProfileService {
         let current = self
             .repository
             .store()
-            .get_account(account_id)
+            .get_account(account.id())
             .await
             .map_err(|error| CodexProfileStatisticsError::Store {
                 detail: error.to_string(),
@@ -189,6 +194,7 @@ impl CodexCredentialProfileService {
         if !current.is_some_and(|current| {
             current.provider() == account.provider()
                 && current.revision() == account.revision()
+                && current.upstream_user_id() == account.upstream_user_id()
                 && current.upstream_account_id() == Some(upstream_account_id)
         }) {
             return Ok(None);
@@ -237,6 +243,13 @@ impl CodexCredentialProfileService {
             })?
             .filter(|account| account.provider().as_str() == "openai")
             .ok_or(CodexProfileStatisticsError::NotFound)?;
+        self.authenticate(account).await
+    }
+
+    async fn authenticate(
+        &self,
+        account: ProviderAccount,
+    ) -> Result<AccountRequestIdentity, CodexProfileStatisticsError> {
         if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
             return Err(CodexProfileStatisticsError::UnsupportedAuthentication);
         }
@@ -251,7 +264,17 @@ impl CodexCredentialProfileService {
         self.repository
             .load_account_request_identity(account)
             .await
-            .map_err(|_| CodexProfileStatisticsError::InvalidCredentialData)
+            .map_err(|error| match error {
+                CredentialRepositoryError::RevisionConflict(_) => {
+                    CodexProfileStatisticsError::AccountChanged
+                }
+                CredentialRepositoryError::Store(error) => CodexProfileStatisticsError::Store {
+                    detail: error.to_string(),
+                },
+                CredentialRepositoryError::InvalidCredentialData(_) => {
+                    CodexProfileStatisticsError::InvalidCredentialData
+                }
+            })
     }
 
     pub async fn profile_avatar(

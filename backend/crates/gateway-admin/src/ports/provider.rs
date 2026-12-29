@@ -490,10 +490,10 @@ pub trait ProviderAdmin: Send + Sync {
         None
     }
 
-    /// 按需查询订阅，指定出口时必须使用匹配的账号代理
+    /// 按目录快照查询订阅，发送前核对身份、凭据版本和预期代理
     async fn subscription(
         &self,
-        _account_id: &ProviderAccountId,
+        _account: &crate::model::accounts::AccountRecord,
         _expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
         Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
