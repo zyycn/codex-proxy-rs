@@ -953,7 +953,7 @@ pub(crate) fn explicit_plan_type(value: Option<&str>) -> Option<&str> {
 }
 
 /// 按需查询的订阅周期，不参与额度或账号可用性判断
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ProviderSubscription {
     pub starts_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,

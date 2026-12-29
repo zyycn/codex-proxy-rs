@@ -1,4 +1,4 @@
-//! 账号自动重置的公开操作声明，复用账号用例及宿主签发的审计上下文
+//! 账号订阅与自动重置的公开操作声明，复用账号用例及宿主签发的审计上下文
 
 use crate::{AccountsService, model::AdminError};
 use gateway_core::account::ProviderAccountId;
@@ -17,6 +17,14 @@ pub(super) fn register(
             })?;
         }};
     }
+    register!(
+        GetSubscription,
+        subscription,
+        (String, Option<String>),
+        (account_id, expected_proxy_id),
+        &ProviderAccountId::new(account_id).map_err(|_| AdminError::invalid("账号 ID 无效"))?,
+        expected_proxy_id.as_deref()
+    );
     register!(
         GetResetCreditAutomation,
         reset_credit_automation_status,

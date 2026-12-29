@@ -200,7 +200,7 @@ SDK 的 TRACE 事件 `plugin.rpc.decode` 记录 JSON 数据段的字节数和解
 
 ### 生成服务合同
 
-设置与账号自动重置服务的 SDK 类型和操作由宿主领域类型及[操作声明](../../gateway-admin/src/public_service)生成，SDK 构建不依赖宿主源码。
+设置、账号订阅与自动重置服务的 SDK 类型和操作由宿主领域类型及[操作声明](../../gateway-admin/src/public_service)生成，SDK 构建不依赖宿主源码。
 修改宿主合同后，在仓库根目录更新生成文件；Admin 合同测试会检查生成结果是否同步：
 
 ```bash

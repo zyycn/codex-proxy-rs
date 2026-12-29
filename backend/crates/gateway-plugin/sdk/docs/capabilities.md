@@ -388,6 +388,10 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 
 `openai_request_settings.correlation_scope` 控制[关联标识与缓存键的隔离范围](../../../../../docs/api.md#关联标识隔离范围)。默认值 `OpenAiCorrelationScope::ClientAccount` 按账号隔离，`OpenAiCorrelationScope::ClientKey` 允许同一 Client Key 跨账号沿用。
 
+`accounts::GetSubscription` 接收 `(account_id, expected_proxy_id)`，只调用 Provider 订阅查询，返回 `Option<ProviderSubscription>`。
+传入 `Some(proxy_id)` 要求当前账号仍绑定该可用代理，不能改选出口。未取得有效订阅数据时返回 `None`，不得据此推断付款状态。
+字段含义见[订阅信息](../../../../../docs/api.md#订阅信息)，SDK 字段使用 snake_case，时间为 RFC 3339，不含展示文本、账号凭据或原始响应
+
 `accounts::GetResetCreditAutomation` 接收账号 ID，返回 `ResetCreditAutomationStatus`：开关、全局提前分钟数、是否同时按临期触发（`also_on_expiry`）、
 生效的周额度触发值（临期模式为 `None`）、下次发现与使用时间、最近结果；时间为 RFC 3339 字符串，无计划时为 `None`。
 `accounts::SetResetCreditAutomation` 接收 `(account_id, enabled)`，返回保存后的同一状态；审计主体与调用标识由宿主提供。
