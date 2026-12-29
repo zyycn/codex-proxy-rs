@@ -1,16 +1,18 @@
 # 项目协作约定
 
-按意图和上下文主动执行下表技能，包括“继续”“验收一下”等省略请求，无需用户点名
+每轮结合上文补全“优化下”“修复”“回复”“继续”等短指令的对象，按本轮要求逐项匹配并执行下表技能。一个请求可以同时命中多项，无需用户点名
 
 | 任务 | 技能 |
 | --- | --- |
-| 评估、排障、开发、审查、常规文档或验收，含“看下这个 Issue”“改弹窗文案” | [cpr-dev-guide](.agents/skills/cpr-dev-guide/SKILL.md) |
-| 准备、创建、更新、审查 PR、回复讨论或处理审查意见 | [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md)，自审、审查或修改实现与文档时叠加开发指南 |
-| 草拟、提交、补充或回复 Issue | [cpr-github-issue](.agents/skills/cpr-github-issue/SKILL.md) |
+| 评估、排障、开发、优化、修复、重构、审查、常规文档或验收，含“看下这个 Issue”“改弹窗文案” | [cpr-dev-guide](.agents/skills/cpr-dev-guide/SKILL.md) |
+| 准备、创建、更新、审查 PR，回复 PR 评论或处理审查意见 | [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md)，创建 PR、向 PR 推送、审查或修改实现与文档时叠加开发指南 |
+| 草拟、提交、补充 Issue，回复原帖或 Issue 评论 | [cpr-github-issue](.agents/skills/cpr-github-issue/SKILL.md) |
 | 独立网关插件开发、接入排查、审查、验收、构建、打包或分发 | [cpr-plugin-dev](.agents/skills/cpr-plugin-dev/SKILL.md)，仅构建、打包或分发已有插件时无需开发指南。仅改宿主走开发指南的插件分支 |
 | 版本规划、发布说明编写或审阅、Telegram 版本公告、发行 tag、正式或预发行发布、失败恢复与产物验收 | [cpr-release](.agents/skills/cpr-release/SKILL.md) |
 
-首次完整读取命中的 `SKILL.md`。按行为和文件叠加领域，确定方案或给出审查结论前读完适用规范及其必读引用。流程读全文，指定章节只读该节，其他资料按需查阅
+“回复”“回他”按提问所在的讨论选择技能。排查 Issue 后说“优化下，提 PR，回复”，依次执行开发、PR 和 Issue 技能，回原 Issue。答复 PR 审查人走 PR 技能。两种回复起草前都读 [GitHub 回复口吻](CONTRIBUTING.md#github-回复口吻)。回复目标不清时先做明确的部分，发送前确认目标
+
+首次完整读取命中的 `SKILL.md`。从排查转入修改、提交或回复时，补读新增技能和适用规范。按行为和文件叠加领域，确定方案或给出审查结论前读完适用规范及其必读引用。流程读全文，指定章节只读该节，其他资料按需查阅
 
 审查默认只读。修复、提交、推送、发布和合并按当前授权执行。普通提交不创建 PR，排障不发布 Issue，发版准备不写远端。不得读取无关凭据或在提交、截图和报告中泄露密钥、代理认证、令牌或请求转储
 

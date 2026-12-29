@@ -1,6 +1,6 @@
 ---
 name: cpr-dev-guide
-description: Codex Proxy RS 的需求评估、排障、开发、代码审查、文档维护与验收，含接入官方接口、对齐客户端或 SDK、排查上游协议差异
+description: Codex Proxy RS 的需求评估、排障、开发、优化、修复、重构、审查、文档维护与验收。适用于“优化下”“修一下”“改一下”等追问，也用于 Issue 和 PR 中的技术处理、官方接口接入、客户端或 SDK 对齐与上游协议排查
 ---
 
 # 开发指南
