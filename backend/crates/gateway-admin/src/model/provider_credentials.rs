@@ -952,9 +952,10 @@ pub(crate) fn explicit_plan_type(value: Option<&str>) -> Option<&str> {
     })
 }
 
-/// 按需查询的订阅周期，不参与额度或账号可用性判断
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 按需查询的订阅事实，完整上游对象仅随插件服务返回
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ProviderSubscription {
+    pub upstream: OpaqueProviderData,
     pub starts_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,
     pub plan_type: Option<String>,

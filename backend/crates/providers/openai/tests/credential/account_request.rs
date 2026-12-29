@@ -89,11 +89,15 @@ async fn desktop_requests_bind_device_and_routing_to_the_selected_account() {
             .await
             .unwrap();
         admin.profile_statistics(account.id()).await.unwrap();
-        admin
+        let subscription = admin
             .subscription(&account_record(&account), None)
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(
+            subscription.upstream.expose_to_provider()["active_until"],
+            "2027-01-01T00:00:00Z"
+        );
 
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len() - before, 5);

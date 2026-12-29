@@ -456,7 +456,11 @@ where
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(result.map(|value| AccountSubscriptionData::from((value, time)))),
+        AdminEnvelope::ok(
+            result
+                .filter(|value| value.expires_at.is_some() || value.plan_type.is_some())
+                .map(|value| AccountSubscriptionData::from((value, time))),
+        ),
     ))
 }
 

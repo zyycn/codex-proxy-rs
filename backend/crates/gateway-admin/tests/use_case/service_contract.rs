@@ -423,6 +423,12 @@ fn sdk_settings_contract_matches_host_declarations() {
 #[test]
 fn sdk_accounts_contract_matches_host_declarations() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let subscription = source(root, "src/model/provider_credentials.rs")
+        .items
+        .into_iter()
+        .find(|item| matches!(item, Item::Struct(item) if item.ident == "ProviderSubscription"))
+        .unwrap();
+    let subscription = contract_type(subscription, "ProviderSubscription");
     let status = source(root, "src/model/reset_credit_automation.rs")
         .items
         .into_iter()
@@ -436,12 +442,13 @@ fn sdk_accounts_contract_matches_host_declarations() {
         "AccountsService",
     );
     let generated = quote! {
-        //! 账号自动重置的类型化操作与状态合同
+        //! 账号订阅与自动重置的类型化操作与状态合同
         //!
         //! 从宿主状态类型与 public_service/accounts.rs 生成；更新命令见 SDK 维护说明
 
         use super::Operation;
         use serde::{Deserialize, Serialize};
+        #subscription
         #status
         #(#operations)*
     };

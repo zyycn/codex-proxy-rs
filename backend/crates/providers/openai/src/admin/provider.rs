@@ -924,6 +924,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .await
             .map(|subscription| {
                 subscription.map(|subscription| ProviderSubscription {
+                    upstream: subscription.upstream,
                     starts_at: subscription.starts_at,
                     expires_at: subscription.expires_at,
                     plan_type: subscription.plan_type,

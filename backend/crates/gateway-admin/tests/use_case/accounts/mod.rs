@@ -3904,6 +3904,7 @@ fn empty_profile_statistics() -> ProviderProfileStatistics {
 
 fn personal_info_subscription() -> ProviderSubscription {
     ProviderSubscription {
+        upstream: OpaqueProviderData::new(Default::default()),
         starts_at: None,
         expires_at: Some(Utc::now()),
         plan_type: Some("plus".to_owned()),
@@ -3960,6 +3961,55 @@ async fn subscription_queries_only_the_bound_account_and_keeps_a_plan_without_a_
             .subscription
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn public_service_subscription_checks_binding_and_preserves_unknown_fields() {
+    let events = events();
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    let mut account = account_record("openai");
+    account.outbound_proxy_id = Some("proxy_bound".into());
+    account.outbound_proxy =
+        Some(gateway_core::account::OutboundProxy::parse("http://proxy.example:8080").unwrap());
+    let mut plan = personal_info_subscription();
+    plan.is_delinquent = None;
+    plan.will_renew = Some(false);
+    let upstream = json!({
+        "id": "subscription-test", "plan_type": "plus",
+        "future": {"status": [false, null, 42, "new"]},
+    });
+    plan.upstream = OpaqueProviderData::new(upstream.as_object().unwrap().clone());
+    *provider.subscription_result.lock().unwrap() = Ok(Some(plan));
+    let services = accounts_service(
+        provider.clone(),
+        FakeAccountStore::with_account(account, events.clone()),
+    )
+    .await;
+    let registry = services.public_services();
+    let operation = "accounts.subscription";
+    let bound = serde_json::json!(["acct_test", "proxy_bound"]);
+    let error = registry
+        .call(operation, serde_json::json!(["acct_test", "proxy_other"]))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, "conflict");
+    assert_eq!(recorded(&events), ["store.load_account"]);
+    let data = registry.call(operation, bound.clone()).await.unwrap();
+    assert_eq!(data["plan_type"], "plus");
+    assert_eq!(data.get("is_delinquent"), Some(&serde_json::Value::Null));
+    assert_eq!(data["will_renew"], false);
+    assert_eq!(data["upstream"], upstream);
+    *provider.subscription_result.lock().unwrap() = Err(ProviderAdminErrorKind::Conflict);
+    assert_eq!(
+        registry
+            .call(operation, bound.clone())
+            .await
+            .unwrap_err()
+            .kind,
+        "conflict"
+    );
+    *provider.subscription_result.lock().unwrap() = Ok(None);
+    assert!(registry.call(operation, bound).await.unwrap().is_null());
 }
 
 #[tokio::test]

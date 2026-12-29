@@ -12,6 +12,7 @@ mod personal_info {
         provider_credentials::{AccountPersonalInfo, ProviderSubscription},
     };
     use gateway_api::admin::accounts::{AccountPersonalInfoData, AccountSubscriptionData};
+    use gateway_core::account::OpaqueProviderData;
     use serde_json::json;
 
     #[test]
@@ -19,6 +20,9 @@ mod personal_info {
         let observed = Utc.with_ymd_and_hms(2026, 9, 14, 0, 0, 0).unwrap();
         let response = AccountSubscriptionData::from((
             ProviderSubscription {
+                upstream: OpaqueProviderData::new(
+                    serde_json::from_value(json!({"id":"private", "unknown": 1})).unwrap(),
+                ),
                 starts_at: None,
                 expires_at: Some(observed),
                 plan_type: Some("plus".to_owned()),
@@ -54,6 +58,7 @@ mod personal_info {
             AccountPersonalInfo {
                 profile: Err(AdminError::bad_gateway("上游服务请求失败")),
                 subscription: Some(ProviderSubscription {
+                    upstream: OpaqueProviderData::new(Default::default()),
                     starts_at: None,
                     expires_at: Some(observed),
                     plan_type: None,
@@ -72,6 +77,7 @@ mod personal_info {
         let value = serde_json::to_value(response).unwrap();
         assert!(value["profile"].is_null());
         assert_eq!(value["profileError"], "上游服务请求失败");
+        assert!(value["subscription"].get("upstream").is_none());
         assert!(value["subscription"]["delinquentSinceDisplay"].is_null());
         assert!(value["subscription"]["graceEndsAtDisplay"].is_null());
         assert_eq!(
