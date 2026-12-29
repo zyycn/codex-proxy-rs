@@ -14,6 +14,8 @@ async fn gateway_relay_only_advertises_concrete_endpoints() {
     const TEST: &str = "config::gateway_relay_only_advertises_concrete_endpoints";
     const BIND: &str = "CPR_CLUSTER_BIND";
     const ADVERTISE: &str = "CPR_CLUSTER_ADVERTISE";
+    const MODE: &str = "CPR_GATEWAY_RELAY_MODE";
+    const TLS_DIR: &str = "CPR_GATEWAY_TLS_DIR";
     if std::env::var(CHILD_PROCESS_ENV).as_deref() == Ok(TEST) {
         let expected = std::env::var("EXPECTED_RELAY").unwrap();
         match GatewayRelayConfig::from_env("east-1".to_owned()).await {
@@ -27,29 +29,78 @@ async fn gateway_relay_only_advertises_concrete_endpoints() {
         return;
     }
     // 每组在独立进程中读取真实环境，避免并行用例互相覆盖配置
-    for (bind, advertise, expected) in [
-        ("127.0.0.1:9101", None, "127.0.0.1:9101"),
-        ("[2001:db8::1]:9101", None, "[2001:db8::1]:9101"),
-        ("0.0.0.0:9101", Some("192.0.2.1:19101"), "192.0.2.1:19101"),
+    for (bind, advertise, mode, tls_dir, expected) in [
+        ("127.0.0.1:9101", None, None, Some("tls"), "127.0.0.1:9101"),
+        (
+            "[2001:db8::1]:9101",
+            None,
+            Some("native"),
+            Some("tls"),
+            "[2001:db8::1]:9101",
+        ),
+        ("127.0.0.1:9101", None, Some("mesh"), None, "127.0.0.1:9101"),
+        (
+            "127.0.0.1:9101",
+            None,
+            Some("mesh"),
+            Some("ignored-in-mesh-mode"),
+            "127.0.0.1:9101",
+        ),
+        ("127.0.0.1:9101", None, Some("automatic"), Some("tls"), MODE),
+        ("127.0.0.1:9101", None, None, None, TLS_DIR),
+        (
+            "0.0.0.0:9101",
+            Some("192.0.2.1:19101"),
+            None,
+            Some("tls"),
+            "192.0.2.1:19101",
+        ),
         (
             "[::]:9101",
             Some("[2001:db8::1]:9102"),
+            None,
+            Some("tls"),
             "[2001:db8::1]:9102",
         ),
-        ("0.0.0.0:9101", None, ADVERTISE),
-        ("127.0.0.1:9101", Some(""), ADVERTISE),
-        ("127.0.0.1:9101", Some("[::]:9102"), ADVERTISE),
-        ("127.0.0.1:9101", Some("224.0.0.1:9102"), ADVERTISE),
-        ("127.0.0.1:9101", Some("192.0.2.1:0"), ADVERTISE),
-        ("127.0.0.1:0", None, BIND),
-        ("192.0.2.1", None, BIND),
+        ("0.0.0.0:9101", None, None, Some("tls"), ADVERTISE),
+        ("127.0.0.1:9101", Some(""), None, Some("tls"), ADVERTISE),
+        (
+            "127.0.0.1:9101",
+            Some("[::]:9102"),
+            None,
+            Some("tls"),
+            ADVERTISE,
+        ),
+        (
+            "127.0.0.1:9101",
+            Some("224.0.0.1:9102"),
+            None,
+            Some("tls"),
+            ADVERTISE,
+        ),
+        (
+            "127.0.0.1:9101",
+            Some("192.0.2.1:0"),
+            None,
+            Some("tls"),
+            ADVERTISE,
+        ),
+        ("127.0.0.1:0", None, None, Some("tls"), BIND),
+        ("192.0.2.1", None, None, Some("tls"), BIND),
     ] {
         let mut child = child_command(TEST);
         child
             .env(BIND, bind)
             .env_remove(ADVERTISE)
-            .env("CPR_GATEWAY_TLS_DIR", "tls")
+            .env_remove(MODE)
+            .env_remove(TLS_DIR)
             .env("EXPECTED_RELAY", expected);
+        if let Some(value) = mode {
+            child.env(MODE, value);
+        }
+        if let Some(value) = tls_dir {
+            child.env(TLS_DIR, value);
+        }
         if let Some(value) = advertise {
             child.env(ADVERTISE, value);
         }

@@ -19,7 +19,7 @@ flowchart LR
   Client[客户端和管理端] --> Entry[负载均衡]
   Entry --> A[Gateway A]
   Entry --> B[Gateway B]
-  A <-->|双向 TLS 直连| B
+  A <-->|默认 CPR mTLS；显式网格模式由网格 mTLS 保护| B
   A & B --> Up[上游服务]
   A & B --> PG[(PostgreSQL)]
   A & B --> Redis[(Redis)]
@@ -35,6 +35,19 @@ flowchart LR
 - **部署方式**　同一版本的二进制或容器镜像可由进程管理器或编排平台启动。多个进程可以在同一台主机运行。要承受主机故障，需将同一角色的副本分散到不同主机，并保障入口和共享存储的可用性
 
 各角色的分工与故障边界见[系统架构](../docs/architecture.md#部署角色)
+
+### Gateway 中继加密模式
+
+Gateway 之间的委托通道默认由 CPR 在应用层执行双向 TLS 1.3。只有部署者明确设置 `CPR_GATEWAY_RELAY_MODE=mesh` 时，才由部署网络提供这段通道的加密和双方身份验证
+
+| 模式 | Gateway 间通道 | 中继证书 |
+| --- | --- | --- |
+| 默认或 `native` | CPR mTLS | 每个 Gateway 都要挂载 `ca.crt`、`tls.crt` 和 `tls.key` |
+| `mesh` | 网格 mTLS 隧道内的 CPR 委托帧 | 不读取或要求 `CPR_GATEWAY_TLS_DIR` |
+
+网格模式改变了信任边界：CPR 不再加密 Gateway 到本机网格代理这一段。部署者必须保证双向流量都经过网格强制 mTLS，只允许同一部署的 Gateway 工作负载身份互连，并在网络层拒绝绕过代理直连 Gateway 中继端口。仅安装网格、注入代理或启用宽松模式不满足这些条件；例如允许明文入站的策略会让中继帧暴露给旁路连接
+
+客户端 HTTPS、Gateway 到上游的 TLS、Gateway 身份密钥和连接委托的一次性校验在两种模式下保持不变。缺少原生证书、证书无效或 TLS 握手失败不会切换到网格模式；变更模式需要显式调整配置并重启实例
 
 ## 单机迁入
 
@@ -81,7 +94,7 @@ flowchart LR
 1. 以 [config.example.yaml](config.example.yaml) 为模板准备 `deploy/config.yaml`。填写各实例可达的 `store.database.url`、`store.redis.url` 和各自的 `password`，按[密码要求](README.md#设置密码)设置管理员初始密码。统一 `host.timezone`，可移除 Compose 专用的 `services` 段
 2. 配置 `host.listen`，让负载均衡器和健康检查能访问对应端口。使用标准镜像时，把配置挂到 `/app/deploy/config.yaml`，设置 `api.asset_directory: '../web/dist'` 或 `CPR_WEB_DIST_DIR=/app/web/dist`。默认模板只监听本机，容器使用独立网络时通常设置 `CPR_SERVER_HOST=0.0.0.0`
 3. 新部署只生成一次 `identity_hmac_secret`，内容为 32 字节随机值编码成的 64 个十六进制字符，不加换行。两个常驻角色共用并长期保管这个文件。迁入时必须沿用原文件
-4. 给 Gateway 准备本部署专用的 CA 信任根 `ca.crt`、叶证书链 `tls.crt` 和私钥 `tls.key`。叶证书的 DNS SAN 包含 `cpr-gateway.internal`，允许 `serverAuth` 和 `clientAuth`，通道使用双向 TLS 1.3。CA 私钥只留在签发端。入口 HTTPS 使用独立证书
+4. 默认原生模式下，给 Gateway 准备本部署专用的 CA 信任根 `ca.crt`、叶证书链 `tls.crt` 和私钥 `tls.key`。叶证书的 DNS SAN 包含 `cpr-gateway.internal`，允许 `serverAuth` 和 `clientAuth`，通道使用双向 TLS 1.3。CA 私钥只留在签发端。选择网格模式时，按[网格模式的信任边界](#gateway-中继加密模式)配置双向强制 mTLS 和拒绝旁路，并且不需要这些中继证书。入口 HTTPS 使用独立证书
 
 下面的命令只用于新部署，在受保护且尚无同名文件的密钥目录中执行。通过密钥管理系统分发文件，避免在命令行或日志中显示内容
 
@@ -95,7 +108,8 @@ flowchart LR
 | --- | --- |
 | `CPR_CLUSTER_ID` | Gateway 和 Worker 必填且相同。1 到 63 个小写字母、数字和连字符，首尾不能是连字符。不同部署使用不同 ID |
 | `CPR_IDENTITY_SECRET_FILE` | Gateway 和 Worker 必填，指向同一份身份密钥的本机路径 |
-| `CPR_GATEWAY_TLS_DIR` | 仅 Gateway 必填，包含三个 TLS 文件的目录 |
+| `CPR_GATEWAY_RELAY_MODE` | 仅 Gateway 可选，`native` 或 `mesh`；省略时为 `native`。只有明确设为 `mesh` 才跳过 CPR 中继 TLS |
+| `CPR_GATEWAY_TLS_DIR` | 原生模式仅 Gateway 必填，包含三个 TLS 文件的目录。网格模式不读取此变量 |
 | `CPR_CLUSTER_BIND` | 仅 Gateway 必填，内部通道本地监听的 `IP:端口`，IPv6 使用 `[地址]:端口`。端口范围为 1 到 65535 |
 | `CPR_CLUSTER_ADVERTISE` | 其他 Gateway 连接本实例的 `IP:端口` 或 `主机名:端口`。省略时沿用具体监听地址。绑定 `0.0.0.0` 或 `[::]` 时必须填写 |
 | `CPR_SERVER_HOST`、`CPR_SERVER_PORT` | 可分别覆盖 `host.listen.host` 和 `host.listen.port`。Gateway 在此提供业务和探针，Worker 只提供探针 |

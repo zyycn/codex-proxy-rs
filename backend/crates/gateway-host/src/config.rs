@@ -149,7 +149,7 @@ pub struct ListenConfig {
 #[derive(Debug)]
 pub struct GatewayRelayConfig {
     pub(crate) cluster: String,
-    pub(crate) tls_dir: PathBuf,
+    pub(crate) tls_dir: Option<PathBuf>,
     pub bind: SocketAddr,
     pub advertise: SocketAddr,
 }
@@ -159,6 +159,7 @@ impl GatewayRelayConfig {
         const BIND: &str = "CPR_CLUSTER_BIND";
         const ADVERTISE: &str = "CPR_CLUSTER_ADVERTISE";
         const TLS_DIR: &str = "CPR_GATEWAY_TLS_DIR";
+        const MODE: &str = "CPR_GATEWAY_RELAY_MODE";
 
         let bind = optional_environment_value(BIND)?
             .and_then(|value| value.parse::<SocketAddr>().ok())
@@ -181,11 +182,18 @@ impl GatewayRelayConfig {
         if advertise.ip().to_canonical().is_unspecified() {
             return Err(ConfigError::InvalidEnvironment(ADVERTISE));
         }
-        let tls_dir =
-            optional_environment_value(TLS_DIR)?.ok_or(ConfigError::InvalidEnvironment(TLS_DIR))?;
+        let tls_dir = match optional_environment_value(MODE)?.as_deref() {
+            None | Some("native") => Some(
+                optional_environment_value(TLS_DIR)?
+                    .ok_or(ConfigError::InvalidEnvironment(TLS_DIR))?
+                    .into(),
+            ),
+            Some("mesh") => None,
+            _ => return Err(ConfigError::InvalidEnvironment(MODE)),
+        };
         Ok(Self {
             cluster,
-            tls_dir: tls_dir.into(),
+            tls_dir,
             bind,
             advertise,
         })

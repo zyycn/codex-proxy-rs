@@ -48,8 +48,8 @@ pub struct SocketRelay {
     advertise: SocketAddr,
     directory: Arc<dyn SocketDirectory>,
     listener: TcpListener,
-    acceptor: TlsAcceptor,
-    connector: TlsConnector,
+    acceptor: Option<TlsAcceptor>,
+    connector: Option<TlsConnector>,
     lifecycle: Arc<dyn ConnectionLifecycle>,
 }
 
@@ -74,44 +74,15 @@ impl SocketRelay {
         lifecycle: Arc<dyn ConnectionLifecycle>,
         directory: Arc<dyn SocketDirectory>,
     ) -> io::Result<Arc<Self>> {
-        let dir = config.tls_dir;
-        let certificates = |file: &str| -> io::Result<Vec<_>> {
-            CertificateDer::pem_file_iter(dir.join(file))
-                .map_err(io::Error::other)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(io::Error::other)
-        };
-        let mut roots = RootCertStore::empty();
-        for certificate in certificates("ca.crt")? {
-            roots.add(certificate).map_err(io::Error::other)?;
-        }
-        let roots = Arc::new(roots);
-        let cert = certificates("tls.crt")?;
-        let key = PrivateKeyDer::from_pem_file(dir.join("tls.key")).map_err(io::Error::other)?;
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let verifier = WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
-            .build()
-            .map_err(io::Error::other)?;
-        let server = ServerConfig::builder_with_provider(provider.clone())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(io::Error::other)?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(cert.clone(), key.clone_key())
-            .map_err(io::Error::other)?;
-        let client = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(io::Error::other)?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(cert, key)
-            .map_err(io::Error::other)?;
+        let (acceptor, connector) = build_tls(config.tls_dir)?;
         Ok(Arc::new(Self {
             cluster: config.cluster,
             instance: instance.to_owned(),
             advertise: config.advertise,
             directory,
             listener: TcpListener::bind(config.bind).await?,
-            acceptor: TlsAcceptor::from(Arc::new(server)),
-            connector: TlsConnector::from(Arc::new(client)),
+            acceptor,
+            connector,
             lifecycle,
         }))
     }
@@ -183,8 +154,15 @@ impl SocketRelay {
 
     async fn accept(&self, socket: TcpStream) -> io::Result<(Authorization, SocketLink)> {
         socket.set_nodelay(true)?;
-        let mut stream = self.acceptor.accept(socket).await?;
-        let header = read_frame(&mut stream, MAX_HELLO).await?;
+        let (header, link) = if let Some(acceptor) = &self.acceptor {
+            let mut stream = acceptor.accept(socket).await?;
+            let header = read_frame(&mut stream, MAX_HELLO).await?;
+            (header, link(stream))
+        } else {
+            let mut stream = socket;
+            let header = read_frame(&mut stream, MAX_HELLO).await?;
+            (header, link(stream))
+        };
         let auth: Authorization = serde_json::from_slice(&header)?;
         if auth.version != 1
             || auth.cluster != self.cluster
@@ -202,7 +180,198 @@ impl SocketRelay {
                 &auth.generation,
             )
             .await?;
-        Ok((auth, link(stream)))
+        Ok((auth, link))
+    }
+}
+
+fn build_tls(
+    dir: Option<std::path::PathBuf>,
+) -> io::Result<(Option<TlsAcceptor>, Option<TlsConnector>)> {
+    let Some(dir) = dir else {
+        return Ok((None, None));
+    };
+    let certificates = |file: &str| -> io::Result<Vec<_>> {
+        CertificateDer::pem_file_iter(dir.join(file))
+            .map_err(io::Error::other)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io::Error::other)
+    };
+    let mut roots = RootCertStore::empty();
+    for certificate in certificates("ca.crt")? {
+        roots.add(certificate).map_err(io::Error::other)?;
+    }
+    let roots = Arc::new(roots);
+    let cert = certificates("tls.crt")?;
+    let key = PrivateKeyDer::from_pem_file(dir.join("tls.key")).map_err(io::Error::other)?;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
+        .build()
+        .map_err(io::Error::other)?;
+    let server = ServerConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(io::Error::other)?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(cert.clone(), key.clone_key())
+        .map_err(io::Error::other)?;
+    let client = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(io::Error::other)?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(cert, key)
+        .map_err(io::Error::other)?;
+    Ok((
+        Some(TlsAcceptor::from(Arc::new(server))),
+        Some(TlsConnector::from(Arc::new(client))),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Authorization, SocketRelay, build_tls, write_frame};
+    use async_trait::async_trait;
+    use gateway_core::{
+        lifecycle::CancellationToken,
+        upstream::{ProxySocketBudget, ProxySocketLease, SocketDirectory, SocketRegistration},
+    };
+    use sha2::{Digest, Sha256};
+    use std::{
+        io,
+        net::SocketAddr,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+    use tokio::net::{TcpListener, TcpStream};
+
+    struct Registration;
+
+    impl SocketRegistration for Registration {
+        fn superseded(self: Box<Self>) {}
+    }
+
+    struct ReplayDirectory {
+        expected_scope: String,
+        redeemed: AtomicBool,
+    }
+
+    #[async_trait]
+    impl ProxySocketBudget for ReplayDirectory {
+        async fn acquire_proxy(
+            &self,
+            _: &str,
+            _: usize,
+        ) -> std::io::Result<Option<Box<dyn ProxySocketLease>>> {
+            Ok(None)
+        }
+    }
+
+    #[async_trait]
+    impl SocketDirectory for ReplayDirectory {
+        async fn set_gateway_address(&self, _: &str, _: Option<SocketAddr>) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        async fn gateway_address(&self, instance: &str) -> Option<SocketAddr> {
+            (instance == "gateway-b").then_some("127.0.0.1:8443".parse().unwrap())
+        }
+
+        async fn publish(&self, _: &str, _: &str) -> std::io::Result<Box<dyn SocketRegistration>> {
+            Ok(Box::new(Registration))
+        }
+
+        async fn authorize(&self, _: &str, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        async fn redeem(
+            &self,
+            attempt: &str,
+            scope: &str,
+            socket: &str,
+            generation: &str,
+        ) -> std::io::Result<()> {
+            if attempt != "attempt-1"
+                || scope != self.expected_scope
+                || socket != "socket-1"
+                || generation != "generation-1"
+                || self.redeemed.swap(true, Ordering::SeqCst)
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        }
+    }
+
+    fn socket_relay(listener: TcpListener, directory: Arc<ReplayDirectory>) -> SocketRelay {
+        SocketRelay {
+            cluster: "cluster-1".to_owned(),
+            instance: "gateway-a".to_owned(),
+            advertise: listener.local_addr().unwrap(),
+            directory,
+            listener,
+            acceptor: None,
+            connector: None,
+            lifecycle: Arc::new(crate::serve::ConnectionTracker::new(
+                CancellationToken::new(),
+            )),
+        }
+    }
+
+    async fn accept_authorization(
+        relay: &SocketRelay,
+        listener: &TcpListener,
+        header: &[u8],
+    ) -> std::io::Result<()> {
+        let address = listener.local_addr()?;
+        let mut client = TcpStream::connect(address).await?;
+        let (server, _) = listener.accept().await?;
+        write_frame(&mut client, header).await?;
+        let (authorization, link) = relay.accept(server).await?;
+        assert_eq!(authorization.attempt, "attempt-1");
+        drop(link);
+        Ok(())
+    }
+
+    #[test]
+    fn mesh_mode_builds_without_certificate_files_and_native_mode_fails_closed() {
+        let (acceptor, connector) = build_tls(None).expect("mesh mode has no CPR TLS layer");
+        assert!(acceptor.is_none());
+        assert!(connector.is_none());
+
+        let missing =
+            std::env::temp_dir().join(format!("cpr-relay-missing-tls-{}", uuid::Uuid::new_v4()));
+        assert!(build_tls(Some(missing)).is_err());
+    }
+
+    #[tokio::test]
+    async fn mesh_relay_rejects_a_second_redemption_of_the_same_delegation() {
+        let authorization = Authorization {
+            version: 1,
+            cluster: "cluster-1".to_owned(),
+            source: "gateway-b".to_owned(),
+            target: "gateway-a".to_owned(),
+            attempt: "attempt-1".to_owned(),
+            socket: "socket-1".to_owned(),
+            generation: "generation-1".to_owned(),
+            scope: "responses".to_owned(),
+        };
+        let header = serde_json::to_vec(&authorization).unwrap();
+        let scope = hex::encode(Sha256::digest(&header));
+        let directory = Arc::new(ReplayDirectory {
+            expected_scope: scope,
+            redeemed: AtomicBool::new(false),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = socket_relay(listener, directory);
+
+        accept_authorization(&relay, &relay.listener, &header)
+            .await
+            .expect("first authorized delegation is accepted");
+        let error = accept_authorization(&relay, &relay.listener, &header)
+            .await
+            .expect_err("replayed delegation is rejected");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 }
 
@@ -295,13 +464,19 @@ impl SocketRelayPort for SocketRelay {
             }
             let tcp = TcpStream::connect(address).await?;
             tcp.set_nodelay(true)?;
-            let name = GATEWAY_NAME.try_into().map_err(io::Error::other)?;
-            let mut stream = self.connector.connect(name, tcp).await?;
-            self.directory
-                .authorize(attempt, &hex::encode(Sha256::digest(&header)))
-                .await?;
-            write_frame(&mut stream, &header).await?;
-            Ok(link(stream))
+            let scope_hash = hex::encode(Sha256::digest(&header));
+            if let Some(connector) = &self.connector {
+                let name = GATEWAY_NAME.try_into().map_err(io::Error::other)?;
+                let mut stream = connector.connect(name, tcp).await?;
+                self.directory.authorize(attempt, &scope_hash).await?;
+                write_frame(&mut stream, &header).await?;
+                Ok(link(stream))
+            } else {
+                let mut stream = tcp;
+                self.directory.authorize(attempt, &scope_hash).await?;
+                write_frame(&mut stream, &header).await?;
+                Ok(link(stream))
+            }
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
