@@ -223,11 +223,19 @@ enum KnownChatgptPlan {
     EduPro,
 }
 
-// 只有能识别的非 Free 套餐可承接付费工具，保留 claims 解析时对新套餐的兼容性
-pub(super) fn known_paid_plan(plan: &str) -> bool {
+fn known_plan(plan: &str) -> Option<KnownChatgptPlan> {
     let normalized = plan.trim().to_ascii_lowercase();
     let plan = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&normalized);
-    KnownChatgptPlan::deserialize(plan).is_ok_and(|plan| !matches!(plan, KnownChatgptPlan::Free))
+    KnownChatgptPlan::deserialize(plan).ok()
+}
+
+pub(super) fn known_plan_name(plan: &str) -> Option<&'static str> {
+    known_plan(plan).map(KnownChatgptPlan::raw_value)
+}
+
+// 只有能识别的非 Free 套餐可承接付费工具，保留 claims 解析时对新套餐的兼容性
+pub(super) fn known_paid_plan(plan: &str) -> bool {
+    known_plan(plan).is_some_and(|plan| !matches!(plan, KnownChatgptPlan::Free))
 }
 
 impl KnownChatgptPlan {
