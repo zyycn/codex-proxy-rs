@@ -1,6 +1,6 @@
-//! Gateway 之间的单次委托，独立监听、双向 TLS 和一次性授权
+//! Gateway 间的单次委托，由 CPR 或服务网格提供双向 TLS，统一核销一次性授权
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -48,9 +48,13 @@ pub struct SocketRelay {
     advertise: SocketAddr,
     directory: Arc<dyn SocketDirectory>,
     listener: TcpListener,
-    acceptor: Option<TlsAcceptor>,
-    connector: Option<TlsConnector>,
+    tls: Option<RelayTls>,
     lifecycle: Arc<dyn ConnectionLifecycle>,
+}
+
+struct RelayTls {
+    acceptor: TlsAcceptor,
+    connector: TlsConnector,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,22 +71,20 @@ struct Authorization {
 }
 
 impl SocketRelay {
-    /// 证书链必须由本部署 Gateway 专属根签发，禁用系统信任与环境代理
     pub async fn bind(
         config: GatewayRelayConfig,
         instance: &str,
         lifecycle: Arc<dyn ConnectionLifecycle>,
         directory: Arc<dyn SocketDirectory>,
     ) -> io::Result<Arc<Self>> {
-        let (acceptor, connector) = build_tls(config.tls_dir)?;
+        let tls = config.tls_dir.as_deref().map(build_tls).transpose()?;
         Ok(Arc::new(Self {
             cluster: config.cluster,
             instance: instance.to_owned(),
             advertise: config.advertise,
             directory,
             listener: TcpListener::bind(config.bind).await?,
-            acceptor,
-            connector,
+            tls,
             lifecycle,
         }))
     }
@@ -154,15 +156,19 @@ impl SocketRelay {
 
     async fn accept(&self, socket: TcpStream) -> io::Result<(Authorization, SocketLink)> {
         socket.set_nodelay(true)?;
-        let (header, link) = if let Some(acceptor) = &self.acceptor {
-            let mut stream = acceptor.accept(socket).await?;
-            let header = read_frame(&mut stream, MAX_HELLO).await?;
-            (header, link(stream))
+        if let Some(tls) = &self.tls {
+            self.accept_delegation(tls.acceptor.accept(socket).await?)
+                .await
         } else {
-            let mut stream = socket;
-            let header = read_frame(&mut stream, MAX_HELLO).await?;
-            (header, link(stream))
-        };
+            self.accept_delegation(socket).await
+        }
+    }
+
+    async fn accept_delegation(
+        &self,
+        mut stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    ) -> io::Result<(Authorization, SocketLink)> {
+        let header = read_frame(&mut stream, MAX_HELLO).await?;
         let auth: Authorization = serde_json::from_slice(&header)?;
         if auth.version != 1
             || auth.cluster != self.cluster
@@ -180,16 +186,26 @@ impl SocketRelay {
                 &auth.generation,
             )
             .await?;
-        Ok((auth, link))
+        // 核销成功后再启动保活，避免被拒的委托留下后台任务
+        Ok((auth, link(stream)))
+    }
+
+    async fn send_delegation(
+        &self,
+        mut stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        attempt: &str,
+        header: &[u8],
+    ) -> io::Result<SocketLink> {
+        self.directory
+            .authorize(attempt, &hex::encode(Sha256::digest(header)))
+            .await?;
+        write_frame(&mut stream, header).await?;
+        Ok(link(stream))
     }
 }
 
-fn build_tls(
-    dir: Option<std::path::PathBuf>,
-) -> io::Result<(Option<TlsAcceptor>, Option<TlsConnector>)> {
-    let Some(dir) = dir else {
-        return Ok((None, None));
-    };
+// 原生模式只信任本部署 Gateway 专属根
+fn build_tls(dir: &Path) -> io::Result<RelayTls> {
     let certificates = |file: &str| -> io::Result<Vec<_>> {
         CertificateDer::pem_file_iter(dir.join(file))
             .map_err(io::Error::other)?
@@ -219,10 +235,10 @@ fn build_tls(
         .with_root_certificates(roots)
         .with_client_auth_cert(cert, key)
         .map_err(io::Error::other)?;
-    Ok((
-        Some(TlsAcceptor::from(Arc::new(server))),
-        Some(TlsConnector::from(Arc::new(client))),
-    ))
+    Ok(RelayTls {
+        acceptor: TlsAcceptor::from(Arc::new(server)),
+        connector: TlsConnector::from(Arc::new(client)),
+    })
 }
 
 struct GatewayHeartbeat {
@@ -314,18 +330,12 @@ impl SocketRelayPort for SocketRelay {
             }
             let tcp = TcpStream::connect(address).await?;
             tcp.set_nodelay(true)?;
-            let scope_hash = hex::encode(Sha256::digest(&header));
-            if let Some(connector) = &self.connector {
+            if let Some(tls) = &self.tls {
                 let name = GATEWAY_NAME.try_into().map_err(io::Error::other)?;
-                let mut stream = connector.connect(name, tcp).await?;
-                self.directory.authorize(attempt, &scope_hash).await?;
-                write_frame(&mut stream, &header).await?;
-                Ok(link(stream))
+                let stream = tls.connector.connect(name, tcp).await?;
+                self.send_delegation(stream, attempt, &header).await
             } else {
-                let mut stream = tcp;
-                self.directory.authorize(attempt, &scope_hash).await?;
-                write_frame(&mut stream, &header).await?;
-                Ok(link(stream))
+                self.send_delegation(tcp, attempt, &header).await
             }
         })
         .await
