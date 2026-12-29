@@ -1,14 +1,47 @@
 //! 验证受管 WebSocket 的消息收发、关闭、超时与代理隔离
 
+mod pump;
+mod write;
+
 use std::time::Duration;
 
 use futures::{SinkExt as _, StreamExt as _};
 use gateway_core::{account::OutboundProxy, upstream::UpstreamSendState};
 use gateway_host::outbound::{
-    HttpClient, HttpErrorKind, HttpRequest, NetworkPolicy, WebSocketMessage,
+    HttpClient, HttpErrorKind, HttpRequest, ManagedWebSocket, NetworkPolicy, WebSocketMessage,
 };
-use tokio::net::TcpListener;
-use tokio_tungstenite::tungstenite::Message;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
+
+const WAIT: Duration = Duration::from_secs(5);
+const MIB: usize = 1024 * 1024;
+
+async fn pair() -> (ManagedWebSocket, WebSocketStream<TcpStream>) {
+    pair_with_client(&HttpClient::new().unwrap()).await
+}
+
+async fn pair_with_client(client: &HttpClient) -> (ManagedWebSocket, WebSocketStream<TcpStream>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/responses", listener.local_addr().unwrap());
+    let network = network();
+    let (opened, peer) = tokio::join!(
+        client.open_websocket(request(url), None, &network, WAIT),
+        async {
+            let (socket, _) = listener.accept().await.unwrap();
+            accept_async(socket).await.unwrap()
+        }
+    );
+    tokio::task::yield_now().await;
+    (opened.unwrap().connection.unwrap(), peer)
+}
+
+// 网络交互使用真实时钟，避免等待回环 TCP 时自动推进到下一次心跳
+async fn elapse(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+}
 
 fn request(url: String) -> HttpRequest {
     HttpRequest {
@@ -272,4 +305,36 @@ async fn websocket_refuses_invalid_upgrade_and_header_injection() {
         .unwrap();
     assert_eq!(error.send_state, UpstreamSendState::Sent);
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn dropping_or_losing_a_socket_immediately_frees_its_outbound_slot() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let client = HttpClient::new().unwrap();
+    let network = network();
+    let open = || client.open(request(server.uri()), None, &network, WAIT);
+    let mut pending = Vec::new();
+    for _ in 0..127 {
+        pending.push(open().await.unwrap());
+    }
+
+    let (connection, _peer) = pair_with_client(&client).await;
+    let failure = open().await.err().unwrap();
+    assert_eq!(failure.kind(), HttpErrorKind::Capacity);
+    drop(connection);
+    // 单线程上不让出调度，排除后台任务恰好已退出的情况
+    drop(open().await.unwrap());
+
+    let (connection, mut peer) = pair_with_client(&client).await;
+    peer.close(None).await.unwrap();
+    tokio::time::timeout(WAIT, connection.closed())
+        .await
+        .unwrap();
+    assert!(open().await.is_ok());
 }

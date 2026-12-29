@@ -8,6 +8,10 @@ use std::{
 
 use gateway_host::outbound::ManagedWebSocket;
 use gateway_plugin_sdk::{ErrorCode, PluginFault};
+use tokio::time::Instant;
+
+const MAX_IDLE_CONNECTIONS: usize = 64;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ConnectionOwner {
@@ -24,7 +28,9 @@ pub(crate) struct ConnectionPool {
 
 struct IdleConnection {
     owner: ConnectionOwner,
+    // 对端断开后仅保留归属，直到原期限或首次取回
     socket: Option<(String, ManagedWebSocket)>,
+    deadline: Instant,
     expires: tokio::task::JoinHandle<()>,
 }
 
@@ -39,28 +45,21 @@ impl ConnectionPool {
         &self,
         id: &str,
         owner: &ConnectionOwner,
-    ) -> Result<(String, ManagedWebSocket), PluginFault> {
+    ) -> Result<Option<(String, ManagedWebSocket)>, PluginFault> {
         let mut idle = self
             .idle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !idle
             .get(id)
-            .is_some_and(|connection| connection.owner == *owner)
+            .is_some_and(|entry| entry.owner == *owner && entry.deadline > Instant::now())
         {
             return Err(PluginFault::new(
                 ErrorCode::Rejected,
                 "upstream continuation connection is unavailable",
             ));
         }
-        idle.remove(id)
-            .and_then(|mut connection| connection.socket.take())
-            .ok_or_else(|| {
-                PluginFault::new(
-                    ErrorCode::Rejected,
-                    "upstream continuation connection is unavailable",
-                )
-            })
+        Ok(idle.remove(id).and_then(|mut entry| entry.socket.take()))
     }
 
     pub(crate) fn put(
@@ -72,17 +71,47 @@ impl ConnectionPool {
             .idle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if idle.len() >= 64 {
-            return Err(PluginFault::new(
-                ErrorCode::Capacity,
-                "upstream continuation capacity exhausted",
-            ));
+        let now = Instant::now();
+        if idle.len() >= MAX_IDLE_CONNECTIONS {
+            // 失效记录也受容量约束，优先让位给新连接
+            let oldest = idle
+                .iter()
+                .filter(|(_, entry)| {
+                    entry.deadline <= now
+                        || entry
+                            .socket
+                            .as_ref()
+                            .is_none_or(|(_, socket)| socket.is_closed())
+                })
+                .min_by_key(|(_, entry)| entry.deadline)
+                .map(|(id, _)| id.clone());
+            if let Some(id) = oldest {
+                idle.remove(&id);
+            } else {
+                return Err(PluginFault::new(
+                    ErrorCode::Capacity,
+                    "upstream continuation capacity exhausted",
+                ));
+            }
         }
         let id = uuid::Uuid::new_v4().to_string();
         let weak = Arc::downgrade(self);
         let expired_id = id.clone();
+        let deadline = now + IDLE_TIMEOUT;
+        let closed = socket.1.closed();
         let expires = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+            if tokio::time::timeout_at(deadline, closed).await.is_ok() {
+                if let Some(pool) = weak.upgrade()
+                    && let Some(entry) = pool
+                        .idle
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_mut(&expired_id)
+                {
+                    entry.socket.take();
+                }
+                tokio::time::sleep_until(deadline).await;
+            }
             if let Some(pool) = weak.upgrade() {
                 pool.idle
                     .lock()
@@ -95,6 +124,7 @@ impl ConnectionPool {
             IdleConnection {
                 owner,
                 socket: Some(socket),
+                deadline,
                 expires,
             },
         );

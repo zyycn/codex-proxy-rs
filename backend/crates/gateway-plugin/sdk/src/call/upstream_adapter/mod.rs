@@ -17,6 +17,8 @@ pub const WEBSOCKET_OPEN: &str = "host.upstream.websocket.open";
 pub const WEBSOCKET_SEND: &str = "host.upstream.websocket.send";
 pub const WEBSOCKET_READ: &str = "host.upstream.websocket.read";
 pub const WEBSOCKET_CLOSE: &str = "host.upstream.websocket.close";
+/// 受管连接内续接失效时 `PluginFault.details.reason` 的稳定值
+pub const CONTINUATION_CONNECTION_UNAVAILABLE: &str = "continuation_connection_unavailable";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -70,10 +70,22 @@ WebSocket 使用 `call.host.upstream_websocket(request).await?`，返回
 `UpstreamWebSocketUpgrade::Connected { http_version, headers, connection }` 或 `Rejected { status, http_version, headers, body, trailers }`。
 连接提供 `send(kind, body)`、`read()`、`close()`，支持完整文本与二进制消息，Ping/Pong 由宿主处理。
 读写可同时进行，等待上游输出时可以发送控制消息；有先后依赖的消息须顺序等待 `send`。
-上游单条消息读取上限为 8 MiB。超过上限时宿主关闭连接并返回 `capacity`。
 同一时刻只允许一个读取者；取消一次 `read()` 等待后，再次读取继续同一次接收，不跳过消息。
 `close` 会唤醒在途操作并释放连接，并发关闭等待同一次完成；读取超时或连接错误也会关闭连接。
 握手拒绝保留 HTTP 状态、正文和 trailers；连接复用返回该连接最初的握手版本和响应头。底层 `host.upstream.*` 是 SDK 使用的资源协议
+
+每次 `send` 以完整消息的字节数检查[本轮请求预算](../../../../../docs/api.md#请求解压上限)，文本按 UTF-8 编码计算。宿主分帧发送大消息，保留消息边界。适配器自行解释上游握手头和更小的业务限制。
+宿主持续读取上游消息，按到达顺序交给 `read()`。接收限制独立于发送预算，也独立于适配器输出的[业务事件编码预算](#失败与重试)
+
+| 触发条件 | `PluginFault.code` | `details.reason` | 处理 |
+| --- | --- | --- | --- |
+| 发送超过本轮请求预算 | `invalid_input` | `websocket_message_too_large` | 本条未写入，连接保留 |
+| 接收单帧超过 16 MiB | `capacity` | `websocket_frame_too_large` | 关闭连接 |
+| 接收单条消息重组后超过 64 MiB | `capacity` | `websocket_message_too_large` | 关闭连接 |
+| 接收队列已达 1024 条或再入队将超过 64 MiB，等待 1 秒仍无足够空间 | `capacity` | `websocket_queue_full` | 关闭连接 |
+
+单帧和单条消息超限时，`details.actual_bytes` 与 `details.limit_bytes` 分别给出发现超限时的大小和上限。队列空间不足时宿主保留当前消息并暂停读取上游，插件及时取走消息后继续按序交付。接收失败前已经入队的完整消息仍可按序读取，随后 `read()` 返回错误。
+发送前拒绝的 `not_sent` 只描述该条消息，之前的握手、发送或其他副作用仍计入本轮执行。接收超限后不能假定上游尚未执行请求
 
 ```rust,ignore
 let (message, ()) = tokio::try_join!(
@@ -137,5 +149,13 @@ Core 仍复核续接归属、外部副作用、交付与重试预算；这不保
 
 此处代次指插件进程的握手身份；配置未变化的实例在宿主发布集合之间复用时，该身份保持不变。
 连接内状态不能跨账号、Key、凭据版本、插件进程或代次复用，失效时拒绝续接，不重新建立连接假装原生续接成功。
-每个适配器代次最多保留 64 条闲置连接，闲置期限 30 分钟；保留连接不占用上一轮账号租约。
-显式 `close()` 放弃连接内续接。普通成功、错误、取消与退出释放未保留连接
+每个适配器代次最多保留 64 条闲置连接，闲置期限 30 分钟。保留连接不占用上一轮账号租约。宿主每 25 秒尝试发送 Ping，业务写入时可跳过本次心跳。等待匹配的 Pong 超过 10 秒则关闭连接，因接收队列满而暂停读取的时间不计入这 10 秒。心跳不延长闲置期限。
+空闲断线后，宿主释放连接并在原期限内保留一次性失效记录。记录计入同一容量，满时优先淘汰最早到期的失效记录。已过期、已淘汰、已取回或归属不符的句柄在调用适配器前被拒绝
+
+取回失效记录，或取回后发现原连接已断开时，`upstream_websocket()` 或 `send()` 返回 `rejected`，`details.reason` 为 `continuation_connection_unavailable`。重复打开不会建立新连接。复用检查无法排除检查之后发生的断线
+
+1. 仅在上述错误的 `send_state` 为 `not_sent`、本轮没有其他未决发送或已发生的副作用，且持有完整输入时，适配器才可在本轮放弃增量重新发起。已发送或结果不确定时不要重放
+2. 连接对象仍可用时调用 `connection.close().await?`。打开失败或对象已读到 EOF 时调用 `call.host.close_upstream_websocket().await?`。两者都释放本轮连接并放弃旧续接，重复释放空连接无副作用
+3. 丢弃旧连接对象、旧响应 ID 和连接内状态。重新调用 `upstream_websocket()` 后按新握手结果发送完整请求。宿主不补全历史或自动重发
+
+普通成功、错误、取消与退出释放未保留连接

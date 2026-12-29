@@ -1,15 +1,15 @@
 //! 受管 WebSocket 的握手、消息收发、超时与连接关闭
 
-use std::time::Duration;
+mod pump;
+mod write;
+
+use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
-use futures::{
-    SinkExt as _, StreamExt as _,
-    stream::{SplitSink, SplitStream},
-};
+use futures::stream::SplitSink;
 use gateway_core::account::OutboundProxy;
 use hyper_util::rt::TokioIo;
-use tokio::sync::{Mutex, OwnedSemaphorePermit, watch};
+use tokio::sync::{Mutex, watch};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -21,16 +21,18 @@ use tokio_tungstenite::{
 
 use super::{HttpBody, HttpClient, HttpError, HttpErrorKind, HttpRequest, NetworkPolicy};
 
-const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 type Socket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
+type Writer = Arc<Mutex<Option<SplitSink<Socket, Message>>>>;
 
 /// 读写分别串行，允许等待输出时发送控制消息；关闭会唤醒在途操作并释放容量
 pub struct ManagedWebSocket {
     handshake_version: http::Version,
     handshake_headers: Vec<(String, Vec<u8>)>,
-    writer: Mutex<Option<(SplitSink<Socket, Message>, OwnedSemaphorePermit)>>,
-    reader: Mutex<Option<SplitStream<Socket>>>,
+    writer: Writer,
+    reader: Mutex<pump::Receiver>,
     closed: watch::Sender<bool>,
 }
 
@@ -109,11 +111,11 @@ impl HttpClient {
         .map_err(|_| HttpError::sent("WebSocket upgrade"))?;
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_MESSAGE_BYTES));
+            .max_frame_size(Some(MAX_FRAME_BYTES));
         let socket =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Client, Some(config))
                 .await;
-        let (writer, reader) = socket.split();
+        let (writer, reader, closed) = pump::start(socket, response.permit);
         Ok(WebSocketResponse {
             status: response.status,
             version: response.response.version(),
@@ -121,9 +123,9 @@ impl HttpClient {
             connection: Some(ManagedWebSocket {
                 handshake_version: response.response.version(),
                 handshake_headers: response.headers,
-                writer: Mutex::new(Some((writer, response.permit))),
-                reader: Mutex::new(Some(reader)),
-                closed: watch::channel(false).0,
+                writer,
+                reader: Mutex::new(reader),
+                closed,
             }),
             body: None,
         })
@@ -142,76 +144,12 @@ impl ManagedWebSocket {
         &self.handshake_headers
     }
 
-    pub async fn send(
-        &self,
-        message: WebSocketMessage,
-        timeout: Duration,
-    ) -> Result<(), HttpError> {
-        let message = match message {
-            WebSocketMessage::Text(text) if text.len() <= MAX_MESSAGE_BYTES => {
-                Message::Text(text.into())
-            }
-            WebSocketMessage::Binary(bytes) if bytes.len() <= MAX_MESSAGE_BYTES => {
-                Message::Binary(bytes)
-            }
-            _ => return Err(HttpError::invalid("WebSocket message limits")),
-        };
-        let mut closed = self.closed.subscribe();
-        let result = tokio::select! {
-            biased;
-            _ = closed.wait_for(|closed| *closed) => Err(HttpError::sent("WebSocket closed")),
-            result = tokio::time::timeout(timeout, async {
-                let mut writer = self.writer.lock().await;
-                let (writer, _) = writer.as_mut().ok_or_else(|| HttpError::invalid("WebSocket closed"))?;
-                writer.send(message).await.map_err(|_| HttpError::sent("WebSocket send"))
-            }) => result.unwrap_or_else(|_| Err(timeout_error())),
-        };
-        if result.is_err() {
-            self.close().await;
-        }
-        result
-    }
-
     pub async fn read(&self, timeout: Duration) -> Result<Option<WebSocketMessage>, HttpError> {
-        let mut closed = self.closed.subscribe();
-        let result = tokio::select! {
-            biased;
-            _ = closed.wait_for(|closed| *closed) => Ok(None),
-            result = tokio::time::timeout(timeout, self.receive()) => result.unwrap_or_else(|_| Err(timeout_error())),
-        };
-        if !matches!(result, Ok(Some(_))) {
-            self.close().await;
-        }
-        result
-    }
-
-    async fn receive(&self) -> Result<Option<WebSocketMessage>, HttpError> {
-        let mut reader = self.reader.lock().await;
-        let Some(reader) = reader.as_mut() else {
-            return Ok(None);
-        };
-        loop {
-            match reader.next().await {
-                Some(Ok(Message::Text(text))) => {
-                    return Ok(Some(WebSocketMessage::Text(text.to_string())));
-                }
-                Some(Ok(Message::Binary(bytes))) => {
-                    return Ok(Some(WebSocketMessage::Binary(bytes)));
-                }
-                Some(Ok(Message::Ping(_))) => {
-                    let mut writer = self.writer.lock().await;
-                    let Some((writer, _)) = writer.as_mut() else {
-                        return Ok(None);
-                    };
-                    writer
-                        .flush()
-                        .await
-                        .map_err(|_| HttpError::sent("WebSocket heartbeat"))?;
-                }
-                Some(Ok(Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_))) | None => return Ok(None),
-                Some(Ok(Message::Frame(_))) => return Err(HttpError::sent("WebSocket frame")),
-                Some(Err(_)) => return Err(HttpError::sent("WebSocket receive")),
+        match tokio::time::timeout(timeout, async { self.reader.lock().await.read().await }).await {
+            Ok(result) => result,
+            Err(_) => {
+                self.close().await;
+                Err(timeout_error())
             }
         }
     }
@@ -221,13 +159,24 @@ impl ManagedWebSocket {
         *self.closed.borrow()
     }
 
-    /// 先取消在途读写，再释放两端；返回时连接与容量均已回收
+    /// 允许空闲连接池订阅终止事件，不持有连接及其接收队列
+    pub fn closed(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let mut signal = self.closed.subscribe();
+        async move {
+            let _ = signal.wait_for(|closed| *closed).await;
+        }
+    }
+
+    /// 取消在途读写，等待收包任务释放两端与容量
     pub async fn close(&self) {
         self.closed.send_replace(true);
-        let mut writer = self.writer.lock().await;
-        let mut reader = self.reader.lock().await;
-        reader.take();
-        writer.take();
+        self.reader.lock().await.close().await;
+    }
+}
+
+impl Drop for ManagedWebSocket {
+    fn drop(&mut self) {
+        self.closed.send_replace(true);
     }
 }
 

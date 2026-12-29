@@ -51,13 +51,17 @@ pub(super) fn gateway(error: GatewayError) -> PluginFault {
     fault
 }
 
-fn provider(error: &ProviderError) -> PluginFault {
-    let mut fault = gateway(GatewayError::from_provider(error));
-    fault.send_state = match error.send_state() {
+pub(super) fn send_state(state: UpstreamSendState) -> SendState {
+    match state {
         UpstreamSendState::NotSent => SendState::NotSent,
         UpstreamSendState::Sent => SendState::Sent,
         UpstreamSendState::Ambiguous => SendState::Ambiguous,
-    };
+    }
+}
+
+fn provider(error: &ProviderError) -> PluginFault {
+    let mut fault = gateway(GatewayError::from_provider(error));
+    fault.send_state = send_state(error.send_state());
     fault.http_status = error.upstream_status();
     fault.response = error.client_visible_upstream_response().map(|value| {
         Box::new(FaultResponse {
