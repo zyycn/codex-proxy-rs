@@ -8,6 +8,7 @@ import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { dialogBusyProps } from '@/utils/dialog'
+import { hasPluginParameters } from '../utils/catalog'
 import { pluginRequestBindingEntries } from '../utils/model'
 import PluginBindingEditor from './PluginBindingEditor.vue'
 import PluginConfigurationFields from './PluginConfigurationFields.vue'
@@ -131,7 +132,12 @@ watch(open, async (value) => {
   configurationValid.value = true
   authenticationValid.value = true
   bindingsValid.value = true
-  section.value = 'general'
+  const hasParameters = (props.artifact && hasPluginParameters(props.artifact))
+    || existingSecretFields.value.length > 0
+    || Object.keys(configuration.value).length > 0
+  section.value = hasRequestBindings.value && !hasParameters
+    ? 'requests'
+    : 'general'
   if (props.instance?.configurationRequired)
     await focusConfigurationInvalid()
 }, { immediate: true })
