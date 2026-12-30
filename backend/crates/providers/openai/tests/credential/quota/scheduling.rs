@@ -256,7 +256,7 @@ async fn late_weekly_feedback_after_an_early_reset_keeps_the_new_window_and_dail
 }
 
 #[tokio::test]
-async fn weekly_reset_survives_partial_feedback_and_keeps_independent_named_limits() {
+async fn weekly_progress_restarts_without_a_saved_reset_and_survives_partial_feedback() {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_partial_week";
     let now: SystemTime = (DeploymentTimeZone::default()
@@ -265,7 +265,7 @@ async fn weekly_reset_survives_partial_feedback_and_keeps_independent_named_limi
         - chrono::Duration::hours(12))
     .into();
     let reset = timestamp(now) + 6 * 86_400;
-    // 旧版进度没有周期边界，首个局部响应前只能从上次周窗口恢复
+    // 没有周期字段的进度不能参与排班，账号本身的额度仍然有效
     let observed_at = now - Duration::from_secs(60);
     let account = persist_document(
         &store,
@@ -276,7 +276,7 @@ async fn weekly_reset_survives_partial_feedback_and_keeps_independent_named_limi
                 "used_percent": 1, "limit_window_seconds": 604800, "reset_at": reset
             }},
             "_cpr_weekly_progress":{"codex:604800s":{
-                "used_percent": 1.0, "daily_percent": 1.0,
+                "used_percent": 1.0, "daily_percent": 32.0,
                 "observed_at":chrono::DateTime::<chrono::Utc>::from(observed_at)
             }}
         }),
@@ -293,6 +293,42 @@ async fn weekly_reset_survives_partial_feedback_and_keeps_independent_named_limi
     };
     let current = reset.to_string();
     let old = (reset - 86_400).to_string();
+    let weekly = |age, used: &str, end: &str| {
+        headers(
+            age,
+            &[
+                ("x-codex-primary-window-minutes", "10080"),
+                ("x-codex-primary-used-percent", used),
+                ("x-codex-primary-reset-at", end),
+            ],
+        )
+    };
+    let service = quota_service(&store);
+    let saved = service.read_account(account.id()).await.unwrap().unwrap();
+    assert_eq!(saved.windows()[0].used_percent(), Some(1.0));
+    assert_eq!(
+        service.scheduling_signals(&account).unwrap().shift_usage(),
+        None
+    );
+    assert!(
+        !service
+            .synchronize_passive_rate_limits(&account, &weekly(40, "30", &old))
+            .await
+            .unwrap()
+    );
+    service
+        .synchronize_passive_rate_limits(&account, &weekly(30, "3", &current))
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .scheduling_signals(&account)
+            .unwrap()
+            .shift_usage()
+            .unwrap()
+            .used_percent,
+        0
+    );
     let partial = headers(
         20,
         &[
@@ -335,16 +371,8 @@ async fn weekly_reset_survives_partial_feedback_and_keeps_independent_named_limi
             ("codex_bengalfox:604800s", Some(12.0))
         ]
     );
-    let next = headers(
-        0,
-        &[
-            ("x-codex-primary-window-minutes", "10080"),
-            ("x-codex-primary-used-percent", "2"),
-            ("x-codex-primary-reset-at", &current),
-        ],
-    );
     restarted
-        .synchronize_passive_rate_limits(&account, &next)
+        .synchronize_passive_rate_limits(&account, &weekly(0, "5", &current))
         .await
         .unwrap();
     let usage = restarted

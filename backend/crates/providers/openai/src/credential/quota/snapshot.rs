@@ -138,7 +138,8 @@ impl<'de> Deserialize<'de> for BucketTimestamp {
 struct WeeklyReading {
     #[serde(flatten)]
     progress: WeeklyQuotaProgress,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // 上游未给出时间时写入 null，缺少字段的进度不参与排班
+    #[serde(deserialize_with = "Option::deserialize")]
     reset_at: Option<DateTime<Utc>>,
 }
 
@@ -189,20 +190,23 @@ impl CodexAccountQuotaSnapshot {
         &self,
         incoming: &Map<String, Value>,
     ) -> Result<bool, CodexCredentialQuotaError> {
-        if self.weekly_progress.is_empty() {
-            return Ok(false);
-        }
         let mut windows = Vec::new();
         parse_rate_limit_windows(DEFAULT_CODEX_LIMIT_ID, true, None, incoming, &mut windows)?;
-        Ok(windows.iter().any(|window| {
-            let previous = self
-                .weekly_progress
-                .get(window.key())
-                .and_then(|reading| reading.reset_at);
-            previous
-                .zip(window.reset_at())
-                .is_some_and(|(last, end)| last - end > WEEKLY_RESET_TOLERANCE)
-        }))
+        Ok(windows
+            .iter()
+            .filter(|window| window.kind() == CodexQuotaWindowKind::Weekly)
+            .any(|window| {
+                // 快照中的窗口独立于排班进度，局部响应缺少周窗口时再看已记录的周期
+                let previous = self
+                    .windows
+                    .iter()
+                    .find(|prior| prior.key() == window.key())
+                    .and_then(CodexQuotaWindow::reset_at)
+                    .or_else(|| self.weekly_progress.get(window.key())?.reset_at);
+                previous
+                    .zip(window.reset_at())
+                    .is_some_and(|(last, end)| last - end > WEEKLY_RESET_TOLERANCE)
+            }))
     }
 
     pub(super) fn retain_weekly_usage(&mut self, previous: &Self) {
@@ -462,10 +466,10 @@ pub(crate) fn quota_snapshot_from_observation(
     )
     .ok()?;
     if let Some(value) = quota.expose_to_provider().get(super::WEEKLY_PROGRESS_FIELD) {
-        snapshot.weekly_progress = serde_json::from_value(value.clone()).ok()?;
-    }
-    // 存量观测没有每日进度，仅用作下一次增量的起点
-    if snapshot.weekly_progress.is_empty() {
+        // 进度无效时仍保留额度与访问状态，等下一次有效观测重新计量
+        snapshot.weekly_progress = serde_json::from_value(value.clone()).unwrap_or_default();
+    } else {
+        // 首次仅有原始额度时，当前用量作为起点
         snapshot.weekly_progress = snapshot
             .weekly_readings()
             .map(|(window, used)| {
@@ -478,13 +482,6 @@ pub(crate) fn quota_snapshot_from_observation(
                 )
             })
             .collect();
-    } else {
-        // 旧进度只保存用量，沿用同一份快照中已知的周期
-        for window in &snapshot.windows {
-            if let Some(reading) = snapshot.weekly_progress.get_mut(window.key()) {
-                reading.reset_at = reading.reset_at.or(window.reset_at());
-            }
-        }
     }
     // 归一化列是持久化权威事实；raw JSON 只负责 Provider 展示结构
     snapshot.quota = observation.state;
