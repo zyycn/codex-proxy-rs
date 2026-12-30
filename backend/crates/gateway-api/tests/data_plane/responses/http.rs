@@ -1767,6 +1767,7 @@ async fn streaming_response_should_append_ordinary_headers_and_skip_unrepresenta
     let trace = Arc::new(Trace::default());
     let headers = vec![
         ProviderResponseHeader::new("x-models-etag", Bytes::from_static(b"models-v2")),
+        ProviderResponseHeader::new("X-Model-Etag", Bytes::from_static(b"model-row-v2")),
         ProviderResponseHeader::new(
             "x-codex-turn-state",
             Bytes::from_static(b"turn-state-from-upstream"),
@@ -1794,13 +1795,8 @@ async fn streaming_response_should_append_ordinary_headers_and_skip_unrepresenta
 
     let response = execute_session(Box::new(session), true).await;
 
-    assert_eq!(
-        response
-            .headers()
-            .get("x-models-etag")
-            .and_then(|value| value.to_str().ok()),
-        Some("models-v2")
-    );
+    assert!(response.headers().get("x-models-etag").is_none());
+    assert!(response.headers().get("x-model-etag").is_none());
     assert_eq!(
         response
             .headers()

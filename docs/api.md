@@ -950,7 +950,7 @@ Daybreak 档位取当前 Key 获准的同名模型来源的并集，仅公布路
 适配器声明同名模型时，其可见画像只替换 Provider 生成的通用画像，保留原位置和原生 Codex 对象。仅由插件提供的可见模型按声明顺序追加到所属 Provider 的条目之后
 
 服务启动时批量恢复账号目录；目录读取只检查本地账号资格和 Client Key 范围，不等待上游查询。
-成功的 Codex 目录响应带 `Cache-Control: private, no-store`，不借用上游 ETag 标识经过选择/别名/聚合后的正文
+成功的 Codex 目录响应带 `Cache-Control: private, no-store`，不借用上游 ETag 标识经过选择/别名/聚合后的正文；上游单账号的 `x-models-etag` 与 `x-model-etag` 仅供网关核对该账号目录，不随下游响应头或流内元数据事件下发
 
 `service_tiers` 中的 `name` 用于生成 `/fast` 等命令，`id` 用作请求的 `service_tier` 值。
 上游未声明档位或返回空数组时，网关不补充档位。档位更新后，客户端需重新加载模型目录
@@ -984,7 +984,7 @@ Responses 同协议路径保留客户端 wire 语义：除[正文兼容](#正文
 response ID 按 opaque 值处理而不假设 UUID 或固定长度；除客户端错误兼容与原生续写额度恢复外，
 OpenAI 上游错误 envelope 和允许下发的 opaque header 值也不由 canonical 观测结果重写。
 `reasoning.effort` 的数字和未知扩展值保留给上游判断，本地观测不限制参数形态。
-`response.metadata` 的业务内容继续交付，仅其中的响应头沿用凭据、账号身份和逐跳头隔离规则。
+`response.metadata` 与 `codex.response.metadata` 的业务内容继续交付，仅其中的响应头沿用凭据、账号身份、单账号目录版本和逐跳头隔离规则。
 未改写的 WebSocket 文本不依赖 JSON 旁路解析成功；插件改写后的响应仍复核必要关联，原始 SSE 心跳
 和无法提取事实的未改写内容不构成协议失败。
 Images 固定使用 OpenAI Provider，不重建正文或映射模型字段；Provider 从原始 JSON 旁路提取图片模型，
