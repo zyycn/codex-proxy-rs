@@ -152,10 +152,33 @@ local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local depths = {}
 for _, key in ipairs(KEYS) do
-  depths[#depths+1] = redis.call('ZCOUNT', key .. ':wait:live', '(' .. now, '+inf')
+  depths[#depths+1] = redis.call('ZCOUNT', key, '(' .. now, '+inf')
 end
 return depths
 "#;
+
+/// 按 Redis 时钟统计尚未到期的租约或队位，只读，不回收过期项
+pub(super) async fn live_counts<K>(
+    connection: &ConnectionManager,
+    keys: &[K],
+    key_name: impl Fn(&K) -> Result<String, QueueRejection>,
+) -> Result<Vec<usize>, QueueRejection> {
+    let mut connection = connection.clone();
+    let mut counts = Vec::with_capacity(keys.len());
+    for batch in keys.chunks(super::ACCOUNT_STATE_READ_CONCURRENCY) {
+        let mut command = DEPTHS.prepare_invoke();
+        for key in batch {
+            command.key(key_name(key)?);
+        }
+        counts.extend(
+            command
+                .invoke_async::<Vec<usize>>(&mut connection)
+                .await
+                .map_err(unavailable)?,
+        );
+    }
+    Ok(counts)
+}
 
 pub(super) fn script(body: &str) -> Script {
     Script::new(&[COORDINATION, QUEUE, body].concat())
@@ -267,21 +290,12 @@ impl<K> Queue<K> {
 impl<K: Clone + Send + Sync> SharedWaitQueue<K> for Queue<K> {
     fn depths<'a>(&'a self, keys: &'a [K]) -> BoxFuture<'a, Result<Vec<usize>, QueueRejection>> {
         Box::pin(async move {
-            let mut connection = self.connection.clone();
-            let mut depths = Vec::with_capacity(keys.len());
-            for batch in keys.chunks(super::ACCOUNT_STATE_READ_CONCURRENCY) {
-                let mut command = DEPTHS.prepare_invoke();
-                for key in batch {
-                    command.key(self.active(key)?);
-                }
-                depths.extend(
-                    command
-                        .invoke_async::<Vec<usize>>(&mut connection)
-                        .await
-                        .map_err(unavailable)?,
-                );
-            }
-            Ok(depths)
+            live_counts(&self.connection, keys, |key| {
+                let mut name = self.active(key)?;
+                name.push_str(":wait:live");
+                Ok(name)
+            })
+            .await
         })
     }
 

@@ -158,7 +158,33 @@ impl<K> Default for LocalCapacityNotifications<K> {
     }
 }
 
+fn add_local_depths<K: Eq + Hash>(queue: &LocalQueue<K>, keys: &[K], counts: &mut [usize]) {
+    let state = queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (key, count) in keys.iter().zip(counts) {
+        *count += state.queues.get(key).map_or(0, VecDeque::len);
+    }
+}
+
 impl<K: Eq + Hash> LocalCapacityNotifications<K> {
+    /// 单机各选择器持有独立队列，按有效订阅汇总，不参与唤醒或取得队位
+    #[must_use]
+    pub fn depths(&self, keys: &[K]) -> Vec<usize> {
+        let queues = self
+            .queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect::<Vec<_>>();
+        let mut counts = vec![0; keys.len()];
+        for queue in queues {
+            add_local_depths(&queue, keys, &mut counts);
+        }
+        counts
+    }
+
     #[must_use]
     pub fn subscribe(&self) -> ConcurrencyWaitQueue<K> {
         let queue = ConcurrencyWaitQueue::default();
@@ -208,6 +234,16 @@ impl<K> Default for ConcurrencyWaitQueue<K> {
 }
 
 impl<K: Clone + Eq + Hash> ConcurrencyWaitQueue<K> {
+    /// 按输入顺序读取仍占用队位的请求数
+    pub async fn depths(&self, keys: &[K]) -> Result<Vec<usize>, QueueRejection> {
+        if let Some(shared) = &self.shared {
+            return shared.depths(keys).await;
+        }
+        let mut counts = vec![0; keys.len()];
+        add_local_depths(&self.state, keys, &mut counts);
+        Ok(counts)
+    }
+
     #[must_use]
     pub fn shared(port: Arc<dyn SharedWaitQueue<K>>) -> Self {
         Self {

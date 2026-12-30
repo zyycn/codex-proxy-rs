@@ -2393,3 +2393,65 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
         }
     }
 }
+
+#[tokio::test]
+async fn live_queues_require_admin_and_reject_invalid_or_unbounded_queries() {
+    use crate::admin::AdminTestFixture;
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use tower::ServiceExt as _;
+
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let app = gateway_api::admin::router().with_state(fixture.state());
+    let query = async |body: serde_json::Value, authenticated: bool| {
+        let mut req = Request::post("/api/admin/queues")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-request-id", "queue-query");
+        if authenticated {
+            req = req.header(header::COOKIE, "cpr_session=valid-session");
+        }
+        app.clone()
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap()
+    };
+    let valid = json!({"accountIds":["acct_b","acct_a"],"clientKeyIds":["key-1"]});
+    assert_eq!(
+        query(valid.clone(), false).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut unknown = valid.clone();
+    unknown["extra"] = json!(1);
+    assert_eq!(
+        query(unknown, true).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let page = json!({"clientKeyIds": (0..200).map(|n| format!("key-{n}")).collect::<Vec<_>>()});
+    assert_eq!(query(page, true).await.status(), StatusCode::OK);
+    for body in [
+        json!({}),
+        json!({"accountIds":["invalid"]}),
+        json!({"clientKeyIds":[""]}),
+        json!({"accountIds":["acct_a"],"clientKeyIds":vec!["key";200]}),
+    ] {
+        assert_eq!(query(body, true).await.status(), StatusCode::BAD_REQUEST);
+    }
+    let response = query(valid, true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    let data = &body["data"];
+    assert_eq!(
+        data["accounts"][0],
+        json!({"accountId":"acct_b","ordinary":{"inFlight":null,"waiting":2},"reserved":{"inFlight":null,"waiting":0}})
+    );
+    assert_eq!(data["accounts"][1]["accountId"], "acct_a");
+    assert_eq!(
+        data["clientKeys"],
+        json!([{"clientKeyId":"key-1","waiting":null,"inFlight":null}])
+    );
+}

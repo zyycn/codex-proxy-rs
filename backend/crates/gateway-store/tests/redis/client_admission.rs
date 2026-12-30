@@ -52,6 +52,7 @@ async fn buffered_release_wakes_the_key_head_only_after_redis_removes_the_lease(
     use std::{sync::Arc, time::Instant};
 
     use futures::FutureExt;
+    use gateway_admin::{model::observability::QueueCounts, ports::store::QueueStore};
     use gateway_core::{
         engine::{ModelRequestId, admission::ClientAdmissionPort},
         lifecycle::CancellationToken,
@@ -85,6 +86,19 @@ async fn buffered_release_wakes_the_key_head_only_after_redis_removes_the_lease(
         )
         .unwrap();
     assert!(buffer.release(&key, &id).await.unwrap());
+    let queues = gateway_store::redis::RedisQueueStore::new(
+        gateway_store::redis::RedisCredentialLeaseRepository::new(connection.clone(), &namespace)
+            .unwrap(),
+        repository.clone(),
+    );
+    let ids = std::slice::from_ref(&key);
+    assert_eq!(
+        queues.keys(ids).await,
+        [QueueCounts {
+            waiting: Some(1),
+            in_flight: Some(1)
+        }]
+    );
     assert!(head.retry().now_or_never().is_none());
     request.model_request_id = "req_next".to_owned();
     assert_eq!(
@@ -96,6 +110,13 @@ async fn buffered_release_wakes_the_key_head_only_after_redis_removes_the_lease(
     stop.cancel();
     writer.run(WorkerDaemonContext::new(stop)).await.unwrap();
     assert_eq!(head.retry().now_or_never(), Some(Ok(())));
+    assert_eq!(
+        queues.keys(ids).await,
+        [QueueCounts {
+            waiting: Some(1),
+            in_flight: Some(0)
+        }]
+    );
     assert!(!repository.release(&key, &id).await.unwrap());
     assert!(head.retry().now_or_never().is_none());
     assert_eq!(
@@ -1055,6 +1076,14 @@ async fn shared_key_queue_cancellation_and_expired_tokens_cannot_take_a_slot() {
             drop(waiter);
         } else {
             tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(
+                second
+                    .admission_wait_queue()
+                    .depths(std::slice::from_ref(&key))
+                    .await
+                    .unwrap(),
+                [0]
+            );
         }
         let request = admission_request(
             if cancel { "other" } else { "another" },

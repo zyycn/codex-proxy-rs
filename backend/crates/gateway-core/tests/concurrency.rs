@@ -395,6 +395,25 @@ fn creating_a_waiter_does_not_start_the_budget_before_queueing() {
 }
 
 #[test]
+fn reading_local_depths_aggregates_live_selectors_without_advancing_waiters() {
+    let pool = gateway_core::concurrency::LocalCapacityNotifications::default();
+    let a = pool.subscribe();
+    let b = pool.subscribe();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let head = a.enqueue(&["a"], 2, deadline).unwrap();
+    let next = a.enqueue(&["a"], 2, deadline).unwrap();
+    let other = b.enqueue(&["a"], 1, deadline).unwrap();
+    assert_eq!(block_on(a.depths(&["a", "b"])).unwrap(), [2, 0]);
+    assert_eq!(pool.depths(&["b", "a"]), [0, 3]);
+    assert!(next.turn().now_or_never().is_none());
+    drop((other, b, head));
+    assert_eq!(pool.depths(&["a"]), [1]);
+    block_on(next.turn()).unwrap();
+    drop(next);
+    assert_eq!(pool.depths(&["a"]), [0]);
+}
+
+#[test]
 fn custom_priority_reads_live_counts_and_preserves_limits_and_fifo() {
     block_on(async {
         let queue = ConcurrencyWaitQueue::default();

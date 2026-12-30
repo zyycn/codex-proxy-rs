@@ -227,6 +227,14 @@ async fn connect(
         pool.clone(),
         observability_query_budget.clone(),
     ));
+    let admissions = Arc::new(
+        redis::RedisClientAdmissionRepository::new(redis_connection.clone(), redis_namespace)?
+            .with_cluster_instance(binding.as_ref(), &redis_client),
+    );
+    let queues = Arc::new(redis::RedisQueueStore::new(
+        credential_leases.clone(),
+        admissions.clone(),
+    ));
     let admin_ports = AdminStorePorts::new(
         AdminAccountStorePorts::new(
             Arc::new(postgres::PgAdminAccountStore::with_advisory_sessions(
@@ -253,6 +261,7 @@ async fn connect(
             state: redis::RedisAuthStateRepository::new(redis_connection.clone(), redis_namespace)?,
         }),
         Arc::new(postgres::PgAdminClientKeyStore::new(pool.clone())),
+        queues,
         Arc::new(
             postgres::PgAdminObservabilityStore::new(
                 pool.clone(),
@@ -289,10 +298,6 @@ async fn connect(
         pool.clone(),
         observability_query_budget.clone(),
     ));
-    let admissions: Arc<dyn gateway_core::engine::admission::ClientAdmissionPort> = Arc::new(
-        redis::RedisClientAdmissionRepository::new(redis_connection.clone(), redis_namespace)?
-            .with_cluster_instance(binding.as_ref(), &redis_client),
-    );
     // Continuation affinity 是下一轮请求的路由事实，Core 必须直接等待 Redis 确认
     let continuation: Arc<dyn gateway_core::engine::continuation::NativeContinuationPort> =
         Arc::new(redis::RedisNativeContinuationRepository::new(

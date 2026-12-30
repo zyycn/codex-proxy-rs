@@ -516,6 +516,40 @@ impl RedisCredentialLeaseRepository {
         }
     }
 
+    pub(super) async fn active_counts(
+        &self,
+        ids: &[ProviderAccountId],
+        pool: ProviderConcurrencyPool,
+    ) -> Option<Vec<usize>> {
+        let scope = CredentialLeaseScope::scheduling(pool);
+        super::wait_queue::live_counts(&self.connection, ids, |id| {
+            self.active_key(scope, id.as_str())
+                .map_err(|_| gateway_core::concurrency::QueueRejection::Unavailable)
+        })
+        .await
+        .ok()
+    }
+
+    pub(super) async fn waiting_counts(
+        &self,
+        ids: &[ProviderAccountId],
+        pool: ProviderConcurrencyPool,
+    ) -> Option<Vec<usize>> {
+        match self.queues.as_ref() {
+            AccountQueues::Local { ordinary, reserved } => Some(match pool {
+                ProviderConcurrencyPool::Shared => ordinary.depths(ids),
+                ProviderConcurrencyPool::Reserved => reserved.depths(ids),
+            }),
+            AccountQueues::Cluster { ordinary, reserved } => match pool {
+                ProviderConcurrencyPool::Shared => ordinary,
+                ProviderConcurrencyPool::Reserved => reserved,
+            }
+            .depths(ids)
+            .await
+            .ok(),
+        }
+    }
+
     pub async fn try_acquire_bounded_lease_with_metadata(
         &self,
         request: &CredentialBoundedLeaseRequest,

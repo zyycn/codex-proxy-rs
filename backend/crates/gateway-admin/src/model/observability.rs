@@ -1871,3 +1871,21 @@ pub struct DiagnosticsResult {
     pub dimension: DiagnosticDimension,
     pub items: Vec<DiagnosticsItem>,
 }
+
+/// 活跃租约与等待队位独立读取，无法观测时保留未知
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QueueCounts {
+    pub in_flight: Option<usize>,
+    pub waiting: Option<usize>,
+}
+
+pub struct AccountQueues {
+    pub account_id: gateway_core::account::ProviderAccountId,
+    pub ordinary: QueueCounts,
+    pub reserved: QueueCounts,
+}
+
+pub struct QueueSnapshot {
+    pub accounts: Vec<AccountQueues>,
+    pub client_keys: Vec<(gateway_core::policy::ClientApiKeyId, QueueCounts)>,
+}

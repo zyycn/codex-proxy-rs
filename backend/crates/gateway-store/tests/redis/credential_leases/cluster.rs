@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use gateway_admin::{model::observability::QueueCounts, ports::store::QueueStore};
 use gateway_core::{
     account::ProviderAccountId,
     concurrency::{
@@ -141,6 +142,15 @@ async fn shared_queue_orders_guardian_and_scores_global_depths_independently_of_
         .unwrap();
     assert_eq!(ranked.queued_key(), Some(&other));
     guardian.wait(keys).await.unwrap();
+    let queues = super::queue_store(&three, redis.clone(), &namespace);
+    let counts = queues
+        .accounts(
+            &[other.clone(), account.clone()],
+            ProviderConcurrencyPool::Shared,
+        )
+        .await;
+    assert_eq!(counts[0].waiting, Some(1));
+    assert_eq!(counts[1].waiting, Some(2));
     let mut normal = scheduling_request(account.as_str(), "one", 1);
     normal.queue_claim = ordinary.claim(&account);
     // 本地曾读到的队首已被高优先级请求替换
@@ -151,6 +161,15 @@ async fn shared_queue_orders_guardian_and_scores_global_depths_independently_of_
     let mut protected = scheduling_request(account.as_str(), "two", 1);
     protected.scope = CredentialLeaseScope::ProviderAccountReserved;
     let reserved = acquired(two.try_acquire_bounded_lease(&protected).await.unwrap());
+    assert_eq!(
+        queues
+            .accounts(keys, ProviderConcurrencyPool::Reserved)
+            .await,
+        [QueueCounts {
+            waiting: Some(0),
+            in_flight: Some(1)
+        }]
+    );
     let mut high = scheduling_request(account.as_str(), "two", 1);
     high.queue_claim = guardian.claim(&account);
     let held = acquired(two.try_acquire_bounded_lease(&high).await.unwrap());
