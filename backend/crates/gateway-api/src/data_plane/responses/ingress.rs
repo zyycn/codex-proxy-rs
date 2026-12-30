@@ -76,9 +76,12 @@ async fn read_upload(
     limit: usize,
     progress: &mut Progress,
 ) -> Result<Upload, RequestDecodeError> {
+    let upper = body
+        .size_hint()
+        .upper()
+        .and_then(|n| usize::try_from(n).ok());
     if matches!(encoding, RequestEncoding::Gzip | RequestEncoding::Deflate)
-        || (encoding == RequestEncoding::Identity
-            && body.size_hint().upper().is_some_and(|n| n < 128 * 1024))
+        || (encoding == RequestEncoding::Identity && upper.is_some_and(|n| n < 128 * 1024))
     {
         let bytes = axum::body::to_bytes(body, usize::MAX)
             .await
@@ -116,7 +119,11 @@ async fn read_upload(
             progress.processing += start.elapsed();
             result?;
         } else {
-            output.append(&data, usize::MAX);
+            // 只限制未压缩正文的扩容幅度，不按声明长度提前分配或拒绝实际收到的数据
+            let capacity = upper
+                .filter(|&n| n >= progress.encoded)
+                .unwrap_or(usize::MAX);
+            output.append(&data, capacity);
         }
     }
     if decoder.is_some_and(|decoder| !decoder.finished) {

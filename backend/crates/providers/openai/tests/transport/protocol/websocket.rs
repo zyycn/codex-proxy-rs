@@ -121,6 +121,26 @@ fn websocket_response_create_payload_text_should_match_merged_map_serialization(
 }
 
 #[test]
+fn websocket_history_with_escaped_text_should_not_double_the_frame_buffer() {
+    let history = vec![
+        json!({
+            "type": "function_call_output",
+            "output": "let path = \"src/main.rs\";\n".repeat(256),
+            "extra": {"future": true}
+        });
+        40
+    ];
+    let request = codex_request("gpt-test", "keep", history);
+    let frame = websocket_response_create_payload_text(&request).expect("encode history");
+    let expected =
+        provider_openai::transport::protocol::websocket::websocket_response_create_payload(
+            &request,
+        );
+    assert_eq!(frame, serde_json::to_string(&expected).unwrap());
+    assert!(frame.capacity() < frame.len() + frame.len() / 2);
+}
+
+#[test]
 fn required_websocket_audit_should_forbid_http_fallback() {
     let request = CodexResponsesRequest::from_body(
         json!({

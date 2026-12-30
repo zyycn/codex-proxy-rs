@@ -188,19 +188,26 @@ impl Serialize for CodexResponsesRequest {
     }
 }
 
-// 长字符串可能一次写满整个缓冲区，为后续引号和字段留出空间，避免立即翻倍扩容
+// 只按本轮最终发送的字段预留，增量续接不为已省略的历史分配空间
+// 估算偏差交给 Vec 正常扩容，实际字节仍只由 serde_json 生成
 pub(in crate::transport) fn encode_request_body(
     body: &impl Serialize,
+    fields: Option<&Map<String, Value>>,
 ) -> Result<Vec<u8>, serde_json::Error> {
-    struct Buffer(Vec<u8>);
+    struct Buffer {
+        bytes: Vec<u8>,
+        unescaped: usize,
+    }
 
     impl std::io::Write for Buffer {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            const TAIL_BYTES: usize = 4096;
-            if bytes.len() > self.0.capacity().max(TAIL_BYTES) {
-                self.0.reserve(bytes.len().saturating_add(TAIL_BYTES));
+            let capacity = self.bytes.capacity();
+            if bytes.len() > capacity - self.bytes.len() {
+                // 只对转义多出的部分做倍增，避免为少量换行和引号将整份历史翻倍
+                let extra = (capacity - self.unescaped).max(self.unescaped / 8);
+                self.bytes.reserve_exact(bytes.len().max(extra));
             }
-            self.0.write(bytes)
+            self.bytes.write(bytes)
         }
 
         fn flush(&mut self) -> std::io::Result<()> {
@@ -208,9 +215,38 @@ pub(in crate::transport) fn encode_request_body(
         }
     }
 
-    let mut encoded = Buffer(Vec::with_capacity(128));
+    let unescaped = fields.map_or(0, object_size_hint);
+    let mut encoded = Buffer {
+        bytes: Vec::with_capacity((unescaped + 32).max(128)),
+        unescaped,
+    };
     serde_json::to_writer(&mut encoded, body)?;
-    Ok(encoded.0)
+    Ok(encoded.bytes)
+}
+
+fn object_size_hint(fields: &Map<String, Value>) -> usize {
+    fields
+        .iter()
+        .map(|(key, value)| key.len() + 4 + value_size_hint(value))
+        .sum::<usize>()
+        + 2
+}
+
+fn value_size_hint(value: &Value) -> usize {
+    match value {
+        Value::Object(fields) => object_size_hint(fields),
+        Value::Array(items) => {
+            items
+                .iter()
+                .map(|item| value_size_hint(item) + 1)
+                .sum::<usize>()
+                + 2
+        }
+        Value::String(text) => text.len() + 2,
+        Value::Number(number) => number.as_str().len(),
+        Value::Bool(_) => 5,
+        Value::Null => 4,
+    }
 }
 
 /// Codex Responses 请求对上游传输的显式要求

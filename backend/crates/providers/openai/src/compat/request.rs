@@ -257,16 +257,15 @@ pub(crate) fn normalize_codex_request_body(
     // 公开 Responses API 允许 `input` 为字符串（等价于一条 user 文本消息），
     // 而 Codex 后端只接受条目数组，否则返回 400 "Input must be a list"
     // 这里按官方 ResponseItem::Message 的形状展开；其他非数组类型不猜测语义，交给上游判定
-    if let Some(Value::String(text)) = body.get_mut("input") {
-        let text = std::mem::take(text);
-        body.insert(
-            "input".to_owned(),
-            json!([{
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": text}],
-            }]),
-        );
+    if let Some(input @ Value::String(_)) = body.get_mut("input") {
+        // json! 会重新序列化插值，直接把原字符串移入新消息
+        let mut message = json!({
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text"}],
+        });
+        message["content"][0]["text"] = input.take();
+        *input = Value::Array(vec![message]);
     }
 
     // Codex 上游拒绝显式 message 的 system role；沿用官方客户端的 developer

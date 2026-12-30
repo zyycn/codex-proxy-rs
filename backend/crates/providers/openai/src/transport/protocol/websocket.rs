@@ -229,9 +229,12 @@ impl serde::Serialize for ResponseCreateFrame<'_> {
 pub fn websocket_response_create_payload_text(
     request: &CodexResponsesRequest,
 ) -> Result<String, serde_json::Error> {
-    let bytes = super::responses::encode_request_body(&ResponseCreateFrame {
-        body: request.body(),
-    })?;
+    let bytes = super::responses::encode_request_body(
+        &ResponseCreateFrame {
+            body: request.body(),
+        },
+        Some(request.body()),
+    )?;
     String::from_utf8(bytes).map_err(serde::ser::Error::custom)
 }
 
