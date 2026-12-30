@@ -149,37 +149,17 @@ pub struct ListenConfig {
 #[derive(Debug)]
 pub struct GatewayRelayConfig {
     pub(crate) cluster: String,
-    pub(crate) tls_dir: PathBuf,
+    pub(crate) tls_dir: Option<PathBuf>,
     pub bind: SocketAddr,
     pub advertise: SocketAddr,
 }
 
 impl GatewayRelayConfig {
-    /// 构造已解析的中继端点配置，并应用与环境加载相同的地址限制。
-    pub fn new(
-        cluster: String,
-        tls_dir: PathBuf,
-        bind: SocketAddr,
-        advertise: SocketAddr,
-    ) -> Result<Self, ConfigError> {
-        if !valid_relay_address(&bind) {
-            return Err(ConfigError::InvalidField("gateway_relay.bind"));
-        }
-        if !valid_relay_address(&advertise) || advertise.ip().to_canonical().is_unspecified() {
-            return Err(ConfigError::InvalidField("gateway_relay.advertise"));
-        }
-        Ok(Self {
-            cluster,
-            tls_dir,
-            bind,
-            advertise,
-        })
-    }
-
     pub async fn from_env(cluster: String) -> Result<Self, ConfigError> {
         const BIND: &str = "CPR_CLUSTER_BIND";
         const ADVERTISE: &str = "CPR_CLUSTER_ADVERTISE";
         const TLS_DIR: &str = "CPR_GATEWAY_TLS_DIR";
+        const MODE: &str = "CPR_GATEWAY_RELAY_MODE";
 
         let bind = optional_environment_value(BIND)?
             .and_then(|value| value.parse::<SocketAddr>().ok())
@@ -202,11 +182,18 @@ impl GatewayRelayConfig {
         if advertise.ip().to_canonical().is_unspecified() {
             return Err(ConfigError::InvalidEnvironment(ADVERTISE));
         }
-        let tls_dir =
-            optional_environment_value(TLS_DIR)?.ok_or(ConfigError::InvalidEnvironment(TLS_DIR))?;
+        let tls_dir = match optional_environment_value(MODE)?.as_deref() {
+            None | Some("native") => Some(
+                optional_environment_value(TLS_DIR)?
+                    .ok_or(ConfigError::InvalidEnvironment(TLS_DIR))?
+                    .into(),
+            ),
+            Some("mesh") => None,
+            _ => return Err(ConfigError::InvalidEnvironment(MODE)),
+        };
         Ok(Self {
             cluster,
-            tls_dir: tls_dir.into(),
+            tls_dir,
             bind,
             advertise,
         })

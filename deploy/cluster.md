@@ -19,7 +19,7 @@ flowchart LR
   Client[客户端和管理端] --> Entry[负载均衡]
   Entry --> A[Gateway A]
   Entry --> B[Gateway B]
-  A <-->|双向 TLS 直连| B
+  A <-->|CPR 或网格提供双向 TLS| B
   A & B --> Up[上游服务]
   A & B --> PG[(PostgreSQL)]
   A & B --> Redis[(Redis)]
@@ -35,6 +35,21 @@ flowchart LR
 - **部署方式**　同一版本的二进制或容器镜像可由进程管理器或编排平台启动。多个进程可以在同一台主机运行。要承受主机故障，需将同一角色的副本分散到不同主机，并保障入口和共享存储的可用性
 
 各角色的分工与故障边界见[系统架构](../docs/architecture.md#部署角色)
+
+### Gateway 中继加密模式
+
+在每个 Gateway 进程上设置环境变量 `CPR_GATEWAY_RELAY_MODE`，省略时由 CPR 提供双向 TLS 1.3。该选项不从 `config.yaml` 读取
+
+| 模式 | Gateway 间通道 | 中继证书 |
+| --- | --- | --- |
+| 默认或 `native` | CPR mTLS | 每个 Gateway 都要挂载 `ca.crt`、`tls.crt` 和 `tls.key` |
+| `mesh` | 服务网格提供 mTLS | 无需挂载，CPR 忽略 `CPR_GATEWAY_TLS_DIR` |
+
+选择 `mesh` 后，Gateway 与本机网格代理之间的中继数据不再由 CPR 加密。部署者必须保证双向流量都经过网格并强制 mTLS，只允许同一部署的 Gateway 身份互连，并阻止绕过代理直连中继端口。CPR 不检查网格策略。仅安装网格或允许明文入站时，请保留 `native`
+
+两种模式都保留客户端 HTTPS、上游 TLS、部署身份密钥和一次性委托校验。原生模式下证书缺失、无效或握手失败时，CPR 不会自动切换到网格模式
+
+**同一部署的所有 Gateway 必须使用相同模式。** 两种模式的中继握手不兼容，混用期间即使探针正常，跨模式的请求也无法复用原连接。切换或回退时先停流并排空所有 Gateway，统一修改环境变量并重启。回退到 `native` 前先备好中继证书。完成[跨节点续接验收](#验收后接入流量)后再恢复流量
 
 ## 单机迁入
 
@@ -81,11 +96,7 @@ flowchart LR
 1. 以 [config.example.yaml](config.example.yaml) 为模板准备 `deploy/config.yaml`。填写各实例可达的 `store.database.url`、`store.redis.url` 和各自的 `password`，按[密码要求](README.md#设置密码)设置管理员初始密码。统一 `host.timezone`，可移除 Compose 专用的 `services` 段
 2. 配置 `host.listen`，让负载均衡器和健康检查能访问对应端口。使用标准镜像时，把配置挂到 `/app/deploy/config.yaml`，设置 `api.asset_directory: '../web/dist'` 或 `CPR_WEB_DIST_DIR=/app/web/dist`。默认模板只监听本机，容器使用独立网络时通常设置 `CPR_SERVER_HOST=0.0.0.0`
 3. 新部署只生成一次 `identity_hmac_secret`，内容为 32 字节随机值编码成的 64 个十六进制字符，不加换行。两个常驻角色共用并长期保管这个文件。迁入时必须沿用原文件
-4. 给 Gateway 准备本部署专用的 CA 信任根 `ca.crt`、叶证书链 `tls.crt` 和私钥 `tls.key`。叶证书的 DNS SAN 包含 `cpr-gateway.internal`，允许 `serverAuth` 和 `clientAuth`，通道使用双向 TLS 1.3。CA 私钥只留在签发端。入口 HTTPS 使用独立证书
-
-Gateway 每 5 秒检查一次这组三个文件。证书管理器应先写好完整的新目录，再原子切换投射目录；不要逐个覆盖正在读取的文件。Gateway 只会在 CA、证书链、预期 DNS 名称、双向用途和匹配私钥都通过校验且当前可用后启用新快照。配置读取不一致或新快照无效时，记录拒绝原因并继续使用最后一套有效证书；尚未到生效时间的证书会在后续周期重新校验。新握手不会降级到明文或系统信任。已建立的连接继续使用握手时的 TLS 快照，新连接采用已加载的新快照。当前证书失效后 Gateway 会撤销就绪地址，直到有效证书可用。
-
-Gateway 日志记录当前本地叶证书的 SHA-256 指纹和有效期，并在各条内部 TLS 连接上记录握手实际使用的本地与对端证书标识。宿主提供 `SocketRelay::probe_peer`，通过同一 Gateway 内网地址和双向 TLS 1.3 执行无业务帧往返；它不打开管理端口，也不核销或创建业务委托。运维使用前须从受信任的 Gateway 进程内调用该方法。TLS 探活只证明该次证书链验证和通道往返成功，不证明业务共享存储、委托或上游请求可用。
+4. 原生模式下，给 Gateway 准备本部署专用的 CA 信任根 `ca.crt`、叶证书链 `tls.crt` 和私钥 `tls.key`。叶证书的 DNS SAN 包含 `cpr-gateway.internal`，允许 `serverAuth` 和 `clientAuth`。CA 私钥只留在签发端。选择[网格模式](#gateway-中继加密模式)时，按要求配置网格策略，无需准备中继证书。入口 HTTPS 使用独立证书
 
 下面的命令只用于新部署，在受保护且尚无同名文件的密钥目录中执行。通过密钥管理系统分发文件，避免在命令行或日志中显示内容
 
@@ -99,7 +110,8 @@ Gateway 日志记录当前本地叶证书的 SHA-256 指纹和有效期，并在
 | --- | --- |
 | `CPR_CLUSTER_ID` | Gateway 和 Worker 必填且相同。1 到 63 个小写字母、数字和连字符，首尾不能是连字符。不同部署使用不同 ID |
 | `CPR_IDENTITY_SECRET_FILE` | Gateway 和 Worker 必填，指向同一份身份密钥的本机路径 |
-| `CPR_GATEWAY_TLS_DIR` | 仅 Gateway 必填，包含三个 TLS 文件的目录 |
+| `CPR_GATEWAY_RELAY_MODE` | 仅 Gateway 使用，默认 `native`。只有明确设为 `mesh` 才由[服务网格提供中继加密](#gateway-中继加密模式) |
+| `CPR_GATEWAY_TLS_DIR` | 原生模式仅 Gateway 必填，包含三个 TLS 文件的目录。网格模式不读取此变量 |
 | `CPR_CLUSTER_BIND` | 仅 Gateway 必填，内部通道本地监听的 `IP:端口`，IPv6 使用 `[地址]:端口`。端口范围为 1 到 65535 |
 | `CPR_CLUSTER_ADVERTISE` | 其他 Gateway 连接本实例的 `IP:端口` 或 `主机名:端口`。省略时沿用具体监听地址。绑定 `0.0.0.0` 或 `[::]` 时必须填写 |
 | `CPR_SERVER_HOST`、`CPR_SERVER_PORT` | 可分别覆盖 `host.listen.host` 和 `host.listen.port`。Gateway 在此提供业务和探针，Worker 只提供探针 |
@@ -144,7 +156,7 @@ export CPR_SERVER_HOST=10.20.0.13
 codex-proxy-rs serve --role worker
 ```
 
-在两台 Gateway 主机上分别启动服务。以下为 Gateway A，启动 B 时把 `10.20.0.11` 换为 `10.20.0.12`。示例绑定了可直连的内网 IP，可以省略 `CPR_CLUSTER_ADVERTISE`
+在两台 Gateway 主机上分别启动服务。以下为原生模式的 Gateway A，启动 B 时把 `10.20.0.11` 换为 `10.20.0.12`。示例绑定了可直连的内网 IP，可以省略 `CPR_CLUSTER_ADVERTISE`
 
 ```sh
 export CPR_SERVER_HOST=10.20.0.11
@@ -152,6 +164,8 @@ export CPR_GATEWAY_TLS_DIR=/run/cpr/tls
 export CPR_CLUSTER_BIND="$CPR_SERVER_HOST:19443"
 codex-proxy-rs serve --role gateway
 ```
+
+满足[网格模式的前提](#gateway-中继加密模式)时，可在所有 Gateway 上将示例中的 `export CPR_GATEWAY_TLS_DIR=/run/cpr/tls` 替换为 `export CPR_GATEWAY_RELAY_MODE=mesh`
 
 ### 验收后接入流量
 
@@ -173,6 +187,7 @@ done
 | 共享状态 | 同一管理员通过两个 Gateway 都能查询到同一账号和导入任务。确认 Worker 能处理已启用的后台任务 |
 | 流式请求 | 使用测试 Key 分别访问两个 Gateway，核对响应终态、共享限额和费用 |
 | 跨节点续接 | 使用 OpenAI 上游 WebSocket 时，用同一 Key 和会话在 A 完成首轮，再向 B 提交带 `previous_response_id` 的增量。确认两轮使用同一条上游连接。探针成功不能证明内部地址可达或证书匹配 |
+| 网格模式隔离 | 在网格侧确认两个方向均使用 mTLS，并验证同一网格中的其他服务和绕过网格的直连均无法访问中继端口 |
 
 ## 不同环境如何指定地址
 
@@ -218,17 +233,30 @@ IPv6 网络分别使用 `[::]:19443` 和 `[$(POD_IP)]:19443`。Service 只承担
 
 - 用现有监控系统采集实例就绪、重启、CPU、内存、连接和排队情况。就绪检查持续失败时，核对配置版本、实例日志、PostgreSQL 和 Redis 协调标记。登录与管理操作可经过任一就绪 Gateway
 - 查看排队积压时，用 Redis `TIME` 换算当前毫秒时间戳，执行 `ZCOUNT codex-proxy-rs-<id>:wait:<scope>:live (<当前毫秒> +inf`。左侧括号表示开区间，排除已经失效的队位。`scope` 分别为 `client`、`account` 和 `account-reserved`
-- 仪表盘、账号并发、导入任务和备份记录沿用现有页面。若跨节点续接异常，先确认前一轮使用了上游 WebSocket，再检查地址注册、目标连通性和证书。请求详情中频繁出现 `http2_ws_budget_exhausted` 时，检查[快速建连等待预算](../docs/api.md#openai-websocket-连接池)。延长该预算也会推迟 HTTP 回退
+- 仪表盘、账号并发、导入任务和备份记录沿用现有页面。请求详情中频繁出现 `http2_ws_budget_exhausted` 时，检查[快速建连等待预算](../docs/api.md#openai-websocket-连接池)。延长该预算也会推迟 HTTP 回退
+- 若跨节点续接异常，先确认前一轮使用了上游 WebSocket、两端中继模式一致，再检查地址注册和目标连通性。原生模式核对中继证书，网格模式核对双方身份和访问策略
 
 ## 变更和扩缩容
 
 多节点由部署方统一更新、回滚和重启。按活跃请求、长连接和排队耗时调整 Gateway，按可领取任务和处理时间调整 Worker。新增 Gateway 不会提高 Key、账号或代理的总上限
 
+### 原生中继证书轮换
+
+原生模式下无需为换证重启 Gateway。将 `ca.crt`、`tls.crt` 和 `tls.key` 作为一组发布，例如先写好新目录，再原子切换 `CPR_GATEWAY_TLS_DIR` 指向的符号链接。确保运行中的进程能看到更新。更换 CA 时分三步，每步确认所有实例加载成功后再继续
+
+1. 在所有实例的 `ca.crt` 中同时保留新旧信任根
+2. 换用新 CA 签发的证书链和配套私钥，核对各实例加载日志中的叶证书指纹 `certificate_sha256`
+3. 确认跨节点续接正常后，移除旧信任根
+
+Gateway 每 5 秒检查一遍文件。文件变化时复读确认内容一致，并校验证书链、域名、双向用途和私钥。通过后新连接使用新配置，已有连接继续传输。更新失败时根据日志中的 `stage` 排查，上一套配置仍有效时继续使用。尚未生效的证书会自动重试。若当前证书链也失效，Gateway 拒绝新的原生中继连接，并在下次心跳撤下中继地址，恢复有效后重新登记
+
+换证成功后，Gateway 通过中继端口向最近参与委托的一个对端发起一次完整的双向 TLS 握手，核对返回的实例 ID。没有委托记录时跳过。探活超时为 2 秒，失败只告警。滚动升级期间，旧版本可能无法应答。可临时启用 `gateway_host::socket_relay::tls=debug` 核对握手类型和对端证书指纹。探活不会创建或核销委托，仍需按[验收步骤](#验收后接入流量)验证业务续接
+
 ### 替换实例
 
 - 先从入口摘除旧 Gateway，确认流量已切走。通过入口观察该实例的在途请求，尽量等排队请求进入执行或结束，再发送 `SIGTERM`。终止信号会停止准入，仍在排队的请求可能收到 `503`。排空时间只留给已开始的执行，其他实例无法接手原连接
 - 逐个终止旧实例并等待退出。终止宽限期应大于 `CPR_DRAIN_SECONDS` 与 `host.worker_shutdown_timeout_seconds` 之和，另留出流量摘除和进程退出的余量。默认配置下两项合计 90 秒。实际预算按长流耗时调整
-- 修改文件配置和证书后替换实例。更换 CA 时先让所有实例信任新旧根，再切换叶证书，最后撤下旧根。身份密钥和时区关系到会话与账期，不随版本替换
+- 修改文件配置后替换实例。[原生中继证书轮换](#原生中继证书轮换)可在线完成。身份密钥和时区关系到会话与账期，不随版本替换
 
 ### 升级与回滚
 
