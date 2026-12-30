@@ -8,10 +8,12 @@ import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { dialogBusyProps } from '@/utils/dialog'
+import { hasPluginParameters } from '../utils/catalog'
 import { pluginRequestBindingEntries } from '../utils/model'
 import PluginBindingEditor from './PluginBindingEditor.vue'
 import PluginConfigurationFields from './PluginConfigurationFields.vue'
 import PluginFrontendAuthenticationEditor from './PluginFrontendAuthenticationEditor.vue'
+import PluginHelpPopover from './PluginHelpPopover.vue'
 
 const props = defineProps<{
   instance: PluginInstance | null
@@ -34,6 +36,7 @@ const secretValues = ref<Record<string, string | null>>({})
 const configuration = ref<Record<string, unknown>>({})
 const bindings = ref<ConfigurePluginInstanceRequest['bindings']>([])
 const configurationFields = useTemplateRef<{ focusInvalid: () => Promise<unknown>, validationMessage: string }>('configurationFields')
+const bindingEditor = useTemplateRef<{ focusInvalid: () => string | undefined }>('bindingEditor')
 const authenticationEditor = useTemplateRef<{ validationError: string }>('authenticationEditor')
 const existingSecretFields = computed(() => props.draft?.secretFields ?? props.instance?.secretFields ?? [])
 const versionChanged = computed(() => Boolean(props.instance && props.artifact && props.instance.artifactSha256 !== props.artifact.metadata.sha256))
@@ -50,7 +53,38 @@ const authenticationBinding = computed({
       : others
   },
 })
-const hasRequestBindings = computed(() => props.artifact && pluginRequestBindingEntries(props.artifact.metadata).length > 0)
+const requestEntries = computed(() => props.artifact
+  ? pluginRequestBindingEntries(props.artifact.metadata)
+  : [])
+const hasRequestBindings = computed(() => requestEntries.value.length > 0)
+const helpItems = computed(() => {
+  const rows = requestEntries.value
+  const items: { label: string, detail: string }[] = []
+  if (rows.some(row => row.capability === 'observer')) {
+    items.push({
+      label: t('plugins.fields.eventObservation'),
+      detail: t('plugins.bindings.observationHelp'),
+    })
+  }
+  if (rows.some(row => row.scope !== 'none')) {
+    items.push({
+      label: t('plugins.configuration.customScope'),
+      detail: t('plugins.bindings.scopeHelp'),
+    })
+  }
+  if (rows.some(row => !['observation', 'upstream'].includes(row.stage))) {
+    items.push({
+      label: t('plugins.bindings.executionOrder'),
+      detail: t('plugins.bindings.priorityHelp'),
+    })
+  }
+  return items
+})
+const hasParameters = computed(() => Boolean(props.artifact && hasPluginParameters(props.artifact))
+  || existingSecretFields.value.length > 0
+  || Object.keys(configuration.value).length > 0)
+const onlyBindings = computed(() => hasRequestBindings.value && !authenticationContribution.value
+  && !props.instance?.configurationRequired && !hasParameters.value)
 const sections = computed(() => [
   {
     label: t('plugins.configuration.pluginParameters'),
@@ -100,9 +134,10 @@ async function submit() {
   }
   if (!bindingsValid.value) {
     section.value = 'requests'
-    ZNotification.warning({
-      message: t('plugins.configuration.setRequestScopeOrCheckApplyTo'),
-    })
+    await nextTick()
+    const message = bindingEditor.value?.focusInvalid()
+    if (message)
+      ZNotification.warning({ message })
     return
   }
   if (!authenticationValid.value) {
@@ -131,7 +166,9 @@ watch(open, async (value) => {
   configurationValid.value = true
   authenticationValid.value = true
   bindingsValid.value = true
-  section.value = 'general'
+  section.value = hasRequestBindings.value && !hasParameters.value
+    ? 'requests'
+    : 'general'
   if (props.instance?.configurationRequired)
     await focusConfigurationInvalid()
 }, { immediate: true })
@@ -142,13 +179,13 @@ function clearSecrets() {
 </script>
 
 <template>
-  <ZDialog v-model="open" destroy-on-close :title="versionChanged ? t('plugins.configuration.switchTo', { version: artifact?.metadata.version }) : t('plugins.configuration.pluginSettings')" :description="artifact ? `${artifact.metadata.displayName} · ${artifact.metadata.version}` : undefined" width="48rem" v-bind="dialogBusyProps(saving)" @closed="clearSecrets">
+  <ZDialog v-model="open" destroy-on-close :title="versionChanged ? t('plugins.configuration.switchTo', { version: artifact?.metadata.version }) : t('plugins.configuration.pluginSettings')" :description="artifact ? `${artifact.metadata.displayName} · ${artifact.metadata.version}` : undefined" :width="onlyBindings ? '42rem' : '48rem'" v-bind="dialogBusyProps(saving)" @closed="clearSecrets">
     <div v-if="artifact && instance" class="grid gap-5">
       <div v-if="error" role="alert" class="grid gap-1 text-z-sm text-z-warning-text">
         <span>{{ error }}</span>
         <span class="text-z-xs text-z-text-secondary">{{ t('plugins.configuration.unchangedVersion') }}</span>
       </div>
-      <ZSegmented v-if="sections.length > 1" v-model="section" :options="sections" :aria-label="t('plugins.configuration.pluginSettingsPartition')" :disabled="saving" class="w-fit max-w-full" />
+      <ZSegmented v-if="!onlyBindings && sections.length > 1" v-model="section" :options="sections" :aria-label="t('plugins.configuration.pluginSettingsPartition')" :disabled="saving" class="w-fit max-w-full" />
       <div v-show="section === 'general'" class="grid gap-5">
         <PluginConfigurationFields
           ref="configurationFields"
@@ -164,6 +201,7 @@ function clearSecrets() {
       <PluginBindingEditor
         v-if="hasRequestBindings"
         v-show="section === 'requests'"
+        ref="bindingEditor"
         :key="`${instance.id}:${artifact.metadata.sha256}`"
         v-model="bindings"
         :metadata="artifact.metadata"
@@ -183,6 +221,18 @@ function clearSecrets() {
       />
     </div>
     <template #footer>
+      <PluginHelpPopover v-if="section === 'requests' && helpItems.length" :label="t('plugins.bindings.settingsHelp')" show-label class="mr-auto">
+        <dl class="m-0 grid gap-3">
+          <div v-for="item in helpItems" :key="item.label" class="grid gap-0.5">
+            <dt class="font-emphasis text-z-text">
+              {{ item.label }}
+            </dt>
+            <dd class="m-0">
+              {{ item.detail }}
+            </dd>
+          </div>
+        </dl>
+      </PluginHelpPopover>
       <ZButton :disabled="saving" @click="open = false">
         {{ t('common.actions.cancel') }}
       </ZButton>

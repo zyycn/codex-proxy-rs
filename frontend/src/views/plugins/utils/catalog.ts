@@ -1,4 +1,5 @@
 import type { PluginArtifact, PluginInstance, PluginUpdateSourceBinding } from '@/api'
+import { pluginRequestBindingEntries } from './model'
 
 export interface InstalledPlugin {
   id: string
@@ -87,10 +88,15 @@ export function currentPluginInstance(plugin: InstalledPlugin): PluginInstance |
   return [...plugin.configurations].sort((left, right) => Number(right.enabled) - Number(left.enabled) || right.revision - left.revision)[0]
 }
 
-export function hasPluginSettings(artifact: PluginArtifact): boolean {
+export function hasPluginParameters(artifact: PluginArtifact): boolean {
   const schema = artifact.metadata.configurationSchema
   return Boolean(artifact.metadata.secretFields.length
     || Object.keys((schema.properties ?? {}) as Record<string, unknown>).length
-    || schema.additionalProperties !== false
-    || artifact.metadata.contributes.frontend_authentication)
+    || schema.additionalProperties !== false)
+}
+
+export function hasPluginSettings(artifact: PluginArtifact): boolean {
+  return hasPluginParameters(artifact)
+    || Boolean(artifact.metadata.contributes.frontend_authentication)
+    || pluginRequestBindingEntries(artifact.metadata).length > 0
 }

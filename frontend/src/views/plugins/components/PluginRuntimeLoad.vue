@@ -42,11 +42,11 @@ const summary = computed(() => values.value.every(item => item.value === 0)
 </script>
 
 <template>
-  <section class="flex items-start gap-2 text-z-xs" :aria-label="t('plugins.runtime.title')">
-    <ZCollapse class="flex-1">
+  <section class="grid min-w-0 grid-cols-1 items-start text-z-xs" :aria-label="t('plugins.runtime.title')">
+    <ZCollapse class="col-start-1 row-start-1">
       <ZCollapseItem :title="t('plugins.runtime.title')">
         <template #icon="{ isActive }">
-          <span class="inline-flex items-center gap-2">
+          <span class="inline-flex items-center gap-1">
             {{ summary }}
             <ChevronDown class="size-3.5 shrink-0 transition-transform duration-z-base motion-reduce:transition-none" :class="{ 'rotate-180': isActive }" aria-hidden="true" />
           </span>
@@ -63,13 +63,17 @@ const summary = computed(() => values.value.every(item => item.value === 0)
         </dl>
       </ZCollapseItem>
     </ZCollapse>
-    <PluginHelpPopover :label="t('plugins.runtime.helpTitle')" class="h-z-control!">
-      <p v-if="revision !== null" class="font-emphasis text-z-text">
-        {{ t('plugins.runtime.revision', { revision }) }}
-      </p>
-      <p>
-        {{ t('plugins.runtime.description') }}
-      </p>
-    </PluginHelpPopover>
+    <!-- 说明按钮独立于手风琴的按钮，按译文宽度跟在标题旁边。 -->
+    <div class="pointer-events-none relative col-start-1 row-start-1 flex h-z-control items-center gap-1.5 justify-self-start pl-3">
+      <span class="invisible font-emphasis" aria-hidden="true">{{ t('plugins.runtime.title') }}</span>
+      <PluginHelpPopover :label="t('plugins.runtime.helpTitle')" class="pointer-events-auto [&_svg]:size-3!">
+        <p v-if="revision !== null" class="font-emphasis text-z-text">
+          {{ t('plugins.runtime.revision', { revision }) }}
+        </p>
+        <p>
+          {{ t('plugins.runtime.description') }}
+        </p>
+      </PluginHelpPopover>
+    </div>
   </section>
 </template>
