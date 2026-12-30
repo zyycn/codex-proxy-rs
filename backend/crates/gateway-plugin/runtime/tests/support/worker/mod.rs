@@ -192,6 +192,29 @@ impl Peer {
             }
         }
         let key = self.resource_fixture(id, "host.keys.ensure", json!({"resource_key":"key", "name":"plugin fixture key", "group_resource_keys":["pool"], "daily_limit_usd":"1", "weekly_limit_usd":"5"})).await?;
+        if self.configuration["queue_fixture"] == true {
+            let accounts = self
+                .resource_fixture(id, "host.data.accounts.queues", json!({"limit":1}))
+                .await?;
+            let groups = self
+                .resource_fixture(
+                    id,
+                    "host.data.groups.list",
+                    json!({"page":1,"page_size":10}),
+                )
+                .await?;
+            let keys = self
+                .resource_fixture(
+                    id,
+                    "host.data.keys.queues",
+                    json!({"client_key_ids":[key["id"]]}),
+                )
+                .await?;
+            self.append_observation_marker(
+                "maintenance_marker",
+                &json!({"phase":"queues","accounts":accounts,"keys":keys,"groups":groups}),
+            );
+        }
         self.append_observation_marker(
             "maintenance_marker",
             &json!({"phase":"done", "group":group["id"], "key":key["id"]}),

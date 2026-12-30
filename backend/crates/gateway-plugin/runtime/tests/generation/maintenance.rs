@@ -161,8 +161,11 @@ async fn start(
     );
     drop(snapshot);
     let resources = gateway_admin::initialize_plugin_resources(
-        environment.store.admin_ports().plugin_resources(),
+        &environment.store.admin_ports(),
         core.snapshot_control(),
+        core.snapshots(),
+        environment.store.queues.clone(),
+        None,
     );
     runtime.bind_resource_ports(&resources).unwrap();
     let (stop, task) = run_maintenance(&runtime, core.snapshots());
@@ -408,6 +411,86 @@ async fn published_reconciliation_provisions_retries_imports_and_restores_withou
 }
 
 #[tokio::test]
+async fn maintenance_reads_live_leases_waiters_and_admin_group_capacity() {
+    use gateway_core::{
+        account::{AccountConcurrency, CredentialRevision},
+        provider_ports::{
+            ProviderConcurrencyPool, ProviderLeaseAcquisition, ProviderLeaseRequest,
+            ProviderSchedulingLeaseRequest,
+        },
+        routing::ProviderKind,
+    };
+    let Some(environment) = Environment::create().await else {
+        return;
+    };
+    let account = environment
+        .account_for_with_concurrency("openai", None, Some(3))
+        .await;
+    let group = environment.account_group_with_account(&account).await;
+    let marker = environment.directory.path().join("queues.jsonl");
+    environment
+        .install_plugin(
+            json!({"maintenance_fixture":true,"queue_fixture":true,"maintenance_marker":marker}),
+        )
+        .await;
+    let leases = environment.store.provider_ports().leases();
+    let request = ProviderSchedulingLeaseRequest::new(
+        ProviderKind::new("openai").unwrap(),
+        account.clone(),
+        CredentialRevision::new(1).unwrap(),
+        AccountConcurrency::new(3),
+        0,
+        std::time::SystemTime::now() + Duration::from_secs(60),
+    );
+    let lease = leases
+        .try_acquire(ProviderLeaseRequest::Scheduling(request))
+        .await
+        .unwrap();
+    assert!(matches!(lease, ProviderLeaseAcquisition::Acquired(_)));
+    let queue = leases.wait_queue(ProviderConcurrencyPool::Reserved);
+    let ticket = queue
+        .enqueue(
+            std::slice::from_ref(&account),
+            1,
+            std::time::Instant::now() + Duration::from_secs(60),
+        )
+        .unwrap();
+    let (runtime, core, resources, stop, task) = start(&environment, "queue startup").await;
+    let done = wait_done(&marker, 0, "queue read").await;
+    let read = records(&marker)
+        .into_iter()
+        .find(|r| r["phase"] == "queues")
+        .unwrap();
+    let row = &read["accounts"]["accounts"][0];
+    assert_eq!(row["account_id"], account.as_str());
+    assert_eq!(row["available"], true);
+    assert_eq!(row["maximum_concurrency"], 3);
+    assert_eq!(row["ordinary"], json!({"in_flight":1,"waiting":0}));
+    assert_eq!(row["reserved"], json!({"in_flight":0,"waiting":1}));
+    assert!(row.get("credential").is_none());
+    let admin = read["groups"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == group.as_str())
+        .unwrap();
+    assert_eq!(admin["capacity"], json!({"used_slots":1,"total_slots":3}));
+    assert_eq!(read["keys"]["keys"][0]["client_key_id"], done["key"]);
+    assert_eq!(
+        read["keys"]["keys"][0]["counts"],
+        json!({"in_flight":0,"waiting":0})
+    );
+    assert!(resources.key_queues(&[]).await.is_err());
+    drop((lease, ticket));
+    stop.cancel();
+    task.await.unwrap();
+    runtime.shutdown().await;
+    environment.release_plugin_accounts(&runtime);
+    drop((resources, core, runtime, leases, queue));
+    environment.close().await;
+}
+
+#[tokio::test]
 async fn resource_transactions_enforce_ownership_current_revision_and_idempotent_membership() {
     let Some(environment) = Environment::create().await else {
         return;
@@ -415,8 +498,11 @@ async fn resource_transactions_enforce_ownership_current_revision_and_idempotent
     environment.install_plugin(json!({})).await;
     let (runtime, core) = environment.runtime().await;
     let resources = gateway_admin::initialize_plugin_resources(
-        environment.store.admin_ports().plugin_resources(),
+        &environment.store.admin_ports(),
         core.snapshot_control(),
+        core.snapshots(),
+        environment.store.queues.clone(),
+        None,
     );
     let owner = owner(&environment).await;
     let account = environment.account(None).await;

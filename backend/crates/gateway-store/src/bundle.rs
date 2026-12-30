@@ -7,6 +7,7 @@ use super::*;
 
 /// 已完成连接、迁移与 hydration 的 Store 能力集合
 pub struct StoreBundle {
+    pub queues: Arc<dyn gateway_admin::ports::plugin_resources::QueueStore>,
     pub socket_directory: Option<Arc<dyn gateway_core::upstream::SocketDirectory>>,
     pool: sqlx::PgPool,
     diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
@@ -289,10 +290,14 @@ async fn connect(
         pool.clone(),
         observability_query_budget.clone(),
     ));
-    let admissions: Arc<dyn gateway_core::engine::admission::ClientAdmissionPort> = Arc::new(
+    let admissions = Arc::new(
         redis::RedisClientAdmissionRepository::new(redis_connection.clone(), redis_namespace)?
             .with_cluster_instance(binding.as_ref(), &redis_client),
     );
+    let queues = Arc::new(redis::RedisQueueStore {
+        leases: credential_leases.clone(),
+        admissions: admissions.clone(),
+    });
     // Continuation affinity 是下一轮请求的路由事实，Core 必须直接等待 Redis 确认
     let continuation: Arc<dyn gateway_core::engine::continuation::NativeContinuationPort> =
         Arc::new(redis::RedisNativeContinuationRepository::new(
@@ -417,6 +422,7 @@ async fn connect(
         postgres::PgRequestAnalyticsRepository::new(pool.clone(), observability_query_budget)
             .with_projection_work_mem_mb(config.pool.analytics_projection_work_mem_mb);
     Ok(StoreBundle {
+        queues,
         socket_directory,
         pool,
         analytics,

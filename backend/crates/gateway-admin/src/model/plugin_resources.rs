@@ -40,3 +40,30 @@ pub struct ManagedKeyConfig {
     pub limits: gateway_core::policy::RateLimits,
     pub budget: gateway_core::engine::budget::ClientBudgetLimits,
 }
+
+/// 排队与执行是独立的观测，缺失时不能推断为空闲
+#[derive(Debug, Default, Clone, Copy)]
+pub struct QueueCounts {
+    pub in_flight: Option<usize>,
+    pub waiting: Option<usize>,
+}
+
+pub struct AccountQueue {
+    pub account: super::accounts::AccountRecord,
+    pub maximum_concurrency: u32,
+    pub available: Option<bool>,
+    pub ordinary: QueueCounts,
+    pub reserved: QueueCounts,
+}
+
+pub struct AccountQueuePage {
+    pub accounts: Vec<AccountQueue>,
+    pub next_cursor: Option<gateway_core::account::ProviderAccountId>,
+    pub max_waiting: u32,
+    pub guardian_reserved_concurrency: u32,
+}
+
+pub struct KeyQueues {
+    pub max_waiting: u32,
+    pub counts: Vec<QueueCounts>,
+}

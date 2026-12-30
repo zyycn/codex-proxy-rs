@@ -1,4 +1,4 @@
-//! 将插件自有资源回调绑定到宿主管理端口与实例身份
+//! 将资源回调绑定到宿主管理端口，写入时使用宿主提供的实例身份
 
 use super::{
     admin::{encode, map_admin_error, mutation_context},
@@ -65,6 +65,9 @@ impl PluginResources {
             .ok_or_else(denied)?;
         let mutation = mutation_context(context);
         match method {
+            resources::ACCOUNT_QUEUES => account_queues(access.as_ref(), payload).await,
+            resources::KEY_QUEUES => key_queues(access.as_ref(), payload).await,
+            resources::GROUPS_LIST => groups(access.as_ref(), payload).await,
             resources::GROUP_ENSURE => {
                 let request: resources::GroupEnsureRequest =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
@@ -148,4 +151,116 @@ impl PluginResources {
             _ => Err(invalid()),
         }
     }
+}
+
+fn counts(value: gateway_admin::model::plugin_resources::QueueCounts) -> resources::QueueCounts {
+    resources::QueueCounts {
+        waiting: value.waiting.map(|v| v as u64),
+        in_flight: value.in_flight.map(|v| v as u64),
+    }
+}
+
+async fn account_queues(
+    access: &dyn PluginResourceAccess,
+    payload: &[u8],
+) -> Result<RpcReply, PluginFault> {
+    let page = access
+        .account_queues(super::data::account_query(payload)?)
+        .await
+        .map_err(map_admin_error)?;
+    encode(&resources::AccountQueuePage {
+        max_waiting: page.max_waiting,
+        guardian_reserved_concurrency: page.guardian_reserved_concurrency,
+        next_cursor: page.next_cursor.map(|id| id.as_str().to_owned()),
+        accounts: page
+            .accounts
+            .into_iter()
+            .map(|row| {
+                let a = row.account;
+                resources::AccountQueue {
+                    account_id: a.id,
+                    provider_id: a.provider_kind.as_str().to_owned(),
+                    scheduling: resources::AccountScheduling {
+                        name: a.name,
+                        enabled: a.enabled,
+                        concurrency_limit: a.concurrency_limit.map_or(0, |v| v.get()),
+                        weight: a.weight.get(),
+                        group_ids: a
+                            .groups
+                            .into_iter()
+                            .map(|g| g.id.as_str().to_owned())
+                            .collect(),
+                    },
+                    available: row.available,
+                    maximum_concurrency: row.maximum_concurrency,
+                    ordinary: counts(row.ordinary),
+                    reserved: counts(row.reserved),
+                }
+            })
+            .collect(),
+    })
+}
+
+async fn key_queues(
+    access: &dyn PluginResourceAccess,
+    payload: &[u8],
+) -> Result<RpcReply, PluginFault> {
+    let query: resources::KeyQueueQuery = serde_json::from_slice(payload).map_err(|_| invalid())?;
+    let ids = query
+        .client_key_ids
+        .into_iter()
+        .map(gateway_core::policy::ClientApiKeyId::new)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| invalid())?;
+    let result = access.key_queues(&ids).await.map_err(map_admin_error)?;
+    encode(&resources::KeyQueues {
+        max_waiting: result.max_waiting,
+        keys: ids
+            .into_iter()
+            .zip(result.counts)
+            .map(|(id, value)| resources::KeyQueue {
+                client_key_id: id.as_str().to_owned(),
+                counts: counts(value),
+            })
+            .collect(),
+    })
+}
+
+async fn groups(
+    access: &dyn PluginResourceAccess,
+    payload: &[u8],
+) -> Result<RpcReply, PluginFault> {
+    let query: resources::GroupListQuery =
+        serde_json::from_slice(payload).map_err(|_| invalid())?;
+    if query.page == 0 {
+        return Err(invalid());
+    }
+    let page = access
+        .groups(
+            gateway_admin::model::account_groups::AccountGroupListQuery {
+                page: query.page,
+                page_size: gateway_admin::model::PageSize::new(query.page_size)
+                    .map_err(|_| invalid())?,
+                search: None,
+                enabled: None,
+            },
+        )
+        .await
+        .map_err(map_admin_error)?;
+    encode(&resources::GroupPage {
+        total: page.total,
+        items: page
+            .items
+            .into_iter()
+            .map(|group| resources::Group {
+                id: group.id.as_str().to_owned(),
+                name: group.name,
+                enabled: group.enabled,
+                capacity: resources::GroupCapacity {
+                    used_slots: group.capacity.used_slots,
+                    total_slots: group.capacity.total_slots,
+                },
+            })
+            .collect(),
+    })
 }

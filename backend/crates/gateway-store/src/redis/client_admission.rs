@@ -284,6 +284,17 @@ impl RedisClientAdmissionRepository {
         self
     }
 
+    pub(super) async fn active_counts(&self, ids: &[ClientApiKeyId]) -> Option<Vec<usize>> {
+        wait_queue::live_counts(&self.connection, ids, |id| {
+            let [active, _] = self
+                .keys(id.as_str())
+                .map_err(|_| gateway_core::concurrency::QueueRejection::Unavailable)?;
+            Ok(active)
+        })
+        .await
+        .ok()
+    }
+
     fn lease_id<'a>(&self, request: &'a str) -> Cow<'a, str> {
         match self.leases.instance_id() {
             Some(instance) => Cow::Owned(format!("{instance}:{request}")),

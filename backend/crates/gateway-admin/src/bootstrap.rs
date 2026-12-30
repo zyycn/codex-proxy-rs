@@ -295,13 +295,32 @@ pub fn initialize_plugin_client_keys(
     Arc::new(use_case::plugin_client_keys::DefaultPluginClientKeyAccess::new(service))
 }
 
-/// 为 Runtime 组合实例自有资源写入；权限和归属在同一存储事务复核
+/// 为 Runtime 组合队列、分组查询和资源写入，在写事务中复核实例身份
 #[must_use]
 pub fn initialize_plugin_resources(
-    store: Arc<dyn ports::plugin_resources::PluginResourceStore>,
+    store: &AdminStorePorts,
     snapshot: Arc<dyn SnapshotControl>,
+    published: gateway_core::runtime::RuntimeSnapshotHandle,
+    queues: Arc<dyn ports::plugin_resources::QueueStore>,
+    upstream_info: Option<Arc<dyn ports::peer::PeerUpstreamService>>,
 ) -> Arc<dyn ports::plugin_resources::PluginResourceAccess> {
-    Arc::new(use_case::plugin_resources::DefaultPluginResourceAccess { store, snapshot })
+    let groups = DefaultAccountGroupService::new(
+        upstream_info.clone(),
+        store.account_groups(),
+        store.account_runtime(),
+        snapshot.clone(),
+        published.clone(),
+    );
+    Arc::new(use_case::plugin_resources::DefaultPluginResourceAccess {
+        store: store.plugin_resources(),
+        snapshot,
+        published,
+        groups,
+        queues,
+        accounts: store.accounts(),
+        runtime: store.account_runtime(),
+        upstream_info,
+    })
 }
 
 /// 服务端与 CLI 复用账号用例，不随命令启动后台调度

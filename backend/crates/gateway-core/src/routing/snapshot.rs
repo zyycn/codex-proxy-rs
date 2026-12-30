@@ -701,6 +701,12 @@ impl RuntimeSnapshot {
         self.settings.session_error_protection.as_ref()
     }
 
+    /// 当前已发布的账号调度默认值，不包含请求级改写
+    #[must_use]
+    pub fn account_selection_policy(&self) -> crate::account::AccountSelectionPolicy {
+        self.settings.account_selection_policy
+    }
+
     /// 已鉴权的长连接重连复用本次快照的会话保留时长
     #[must_use]
     pub fn session_affinity_ttl(&self) -> std::time::Duration {

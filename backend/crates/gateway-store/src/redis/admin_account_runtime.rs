@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use gateway_admin::{
-    model::accounts::AccountRuntimeSnapshot,
+    model::{accounts::AccountRuntimeSnapshot, plugin_resources::QueueCounts},
     ports::store::{AccountRuntimeStore, AdminStoreResult},
 };
 
@@ -100,5 +100,46 @@ impl AccountRuntimeStore for RedisAdminAccountRuntimeStore {
             .finish_freeze(account_id, expected, postpone_until)
             .await
             .map_err(|error| crate::admin_store_error("account runtime", error))
+    }
+}
+
+/// 与准入、选号共享同一组单机订阅和集群命名空间
+pub(crate) struct RedisQueueStore {
+    pub(crate) leases: RedisCredentialLeaseRepository,
+    pub(crate) admissions: std::sync::Arc<super::RedisClientAdmissionRepository>,
+}
+
+fn queue_counts(
+    len: usize,
+    waiting: Option<Vec<usize>>,
+    active: Option<Vec<usize>>,
+) -> Vec<QueueCounts> {
+    (0..len)
+        .map(|index| QueueCounts {
+            waiting: waiting.as_ref().and_then(|v| v.get(index)).copied(),
+            in_flight: active.as_ref().and_then(|v| v.get(index)).copied(),
+        })
+        .collect()
+}
+
+#[async_trait]
+impl gateway_admin::ports::plugin_resources::QueueStore for RedisQueueStore {
+    async fn accounts(
+        &self,
+        ids: &[gateway_core::account::ProviderAccountId],
+        pool: gateway_core::provider_ports::ProviderConcurrencyPool,
+    ) -> Vec<QueueCounts> {
+        let (waiting, active) = tokio::join!(
+            self.leases.waiting_counts(ids, pool),
+            self.leases.active_counts(ids, pool)
+        );
+        queue_counts(ids.len(), waiting, active)
+    }
+
+    async fn keys(&self, ids: &[gateway_core::policy::ClientApiKeyId]) -> Vec<QueueCounts> {
+        use gateway_core::engine::admission::ClientAdmissionPort;
+        let queue = self.admissions.admission_wait_queue();
+        let (waiting, active) = tokio::join!(queue.depths(ids), self.admissions.active_counts(ids));
+        queue_counts(ids.len(), waiting.ok(), active)
     }
 }

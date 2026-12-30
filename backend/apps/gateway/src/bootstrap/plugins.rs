@@ -42,6 +42,7 @@ impl ManagementPorts {
         store: &gateway_store::StoreBundle,
         providers: ProviderAdminRegistry,
         snapshot: Arc<dyn SnapshotControl>,
+        published: RuntimeSnapshotHandle,
         upstream_info: Arc<dyn gateway_admin::ports::peer::PeerUpstreamService>,
     ) -> Self {
         let ports = store.admin_ports();
@@ -55,7 +56,7 @@ impl ManagementPorts {
                 providers.clone(),
                 ports.accounts(),
                 snapshot.clone(),
-                Some(upstream_info),
+                Some(upstream_info.clone()),
             ),
             keys: gateway_admin::initialize_plugin_client_keys(
                 providers,
@@ -63,8 +64,11 @@ impl ManagementPorts {
                 snapshot.clone(),
             ),
             resources: gateway_admin::initialize_plugin_resources(
-                ports.plugin_resources(),
+                &ports,
                 snapshot,
+                published,
+                store.queues.clone(),
+                Some(upstream_info),
             ),
         }
     }

@@ -141,6 +141,17 @@ async fn shared_queue_orders_guardian_and_scores_global_depths_independently_of_
         .unwrap();
     assert_eq!(ranked.queued_key(), Some(&other));
     guardian.wait(keys).await.unwrap();
+    assert_eq!(
+        q3.depths(&[other.clone(), account.clone()]).await.unwrap(),
+        [1, 2]
+    );
+    assert_eq!(
+        one.wait_queue(ProviderConcurrencyPool::Reserved)
+            .depths(keys)
+            .await
+            .unwrap(),
+        [0]
+    );
     let mut normal = scheduling_request(account.as_str(), "one", 1);
     normal.queue_claim = ordinary.claim(&account);
     // 本地曾读到的队首已被高优先级请求替换

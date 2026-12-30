@@ -76,6 +76,20 @@ JSON 中每项形如 `{"name":"x-example","value":"AP8="}`。追加头部的 `Mi
 
 用量明细、统计、维护与费用试算的入口见[用量查询、维护与计价](usage-data.md)。
 
+### 队列与分组容量
+
+维护任务和管理页可以低频查询以下事实，无需管理 API Key。请求和响应使用二进制 JSON，控制参数为 `{}`。除 `call::data::AccountFactsQuery` 外，类型均在 `call::resources`。插件应通过 `engines.codex-proxy-rs` 限定支持这些回调的宿主版本
+
+| SDK 方法 | 回调 | 查询与结果 |
+| --- | --- | --- |
+| `call.host.account_queues(query)` | `host.data.accounts.queues` | 沿用 `account_facts` 的筛选、ID 游标和页大小，返回 `AccountQueuePage`，含停用账号 |
+| `call.host.key_queues(query)` | `host.data.keys.queues` | `KeyQueueQuery.client_key_ids` 传入 1～200 个 Key ID，按输入顺序返回 `KeyQueues`，不验证 Key 是否存在 |
+| `call.host.list_groups(query)` | `host.data.groups.list` | `GroupListQuery` 的 `page` 从 1 开始，`page_size` 为 1～200。返回 `items` 和 `total`，含管理员分组 |
+
+每个账号的 `ordinary`、`reserved` 分别统计普通池、Guardian 预留池。Key 的 `counts` 统计入口准入。各自的 `in_flight` 为有效租约数，`waiting` 包括仍持有队位的队首，读取失败的计数为 `null`。单机读取本进程队位，集群读取共享队位。按页汇总时应按层级分别统计，同一请求可以同时占用 Key 与账号名额。不同字段和分页之间不保证原子性
+
+`max_waiting` 是对应层级每个队列的配置上限。`scheduling.concurrency_limit` 为 0 时继承上限，`maximum_concurrency` 是普通池生效上限，0 表示不限。`guardian_reserved_concurrency` 是全局预留配置，0 表示未预留。`available` 沿用管理端整号可用性，未知时为 `null`，不判断模型权限和剩余名额。分组的 `capacity` 沿用管理页口径，`used_slots=null` 表示占用不可读，`total_slots=null` 表示存在可用且并发不限的成员
+
 ### 基础事实
 
 基础事实接口提供账号分页、Key 分组绑定及额度观测。查询不进入模型执行链，也不触发计费；账号凭据使用[账号接口](#账号与凭据)读取

@@ -118,7 +118,7 @@ pub struct AccountRuntimeSnapshot {
 pub struct AccountDisplayStatus {
     pub projection: AccountStatusProjection,
     pub model_cooldowns: Vec<ProviderScopedCooldown>,
-    pub(super) available: bool,
+    pub(crate) available: bool,
 }
 
 impl AccountRuntimeSnapshot {
