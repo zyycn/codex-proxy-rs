@@ -15,6 +15,7 @@ use super::history::{ChatItem, HistoryItem, fingerprint};
 #[derive(Default)]
 pub(super) struct WebSocketContinuationState {
     latest_response_id: Option<String>,
+    defer_failed_continuation: bool,
     history: Option<HttpHistory>,
 }
 
@@ -22,12 +23,19 @@ impl WebSocketContinuationState {
     pub(super) fn delegated(response_id: String) -> Self {
         Self {
             latest_response_id: Some(response_id),
-            history: None,
+            ..Self::default()
         }
     }
 
-    pub(super) fn clear_http_history(&mut self) {
+    pub(super) fn begin_websocket_request(&mut self, defer_failed_continuation: bool) {
+        // 迟到的控制回执仍需按上一轮 ID 识别，保留 ID 本身不授权失败后复用连接
         self.history = None;
+        self.defer_failed_continuation =
+            defer_failed_continuation && self.latest_response_id.is_some();
+    }
+
+    pub(super) fn defer_failed_continuation(&self) -> bool {
+        self.defer_failed_continuation
     }
 
     pub(super) fn latest_response_id(&self) -> Option<&str> {
@@ -67,13 +75,13 @@ impl WebSocketContinuationState {
             request.set_previous_response_id(Some(id));
         }
         Self {
-            latest_response_id: None,
             history: Some(HttpHistory {
                 input,
                 total: input,
                 added: 0,
                 protocol,
             }),
+            ..Self::default()
         }
     }
 

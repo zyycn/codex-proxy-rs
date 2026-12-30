@@ -815,6 +815,10 @@ HTTP/SSE 与 WS 入站共用此判断；新链在发送前重新建连，依赖�
 除 `response.create` 外的文本消息默认发送到当前执行绑定的上游 WebSocket，未知类型、模式和扩展字段由上游校验。
 控制消息不重新选号、不创建推理 attempt。响应结束后原连接仍可接收控制消息并返回上游事件，下一轮使用新绑定
 
+新一轮复用同一条上游连接时，若 `response.interrupt.accepted` 或 `response.interrupt.failed` 的
+`response_id` 与该连接上一轮终态的非空响应 ID 一致，网关会忽略这条迟到的回执，保留本轮原有的重放条件。
+本轮回执、无法确认归属的回执和未知事件仍按原顺序转发
+
 生成期间，`response.interrupt` 的 `discard_partial_items` 模式若指向当前逻辑请求已交付的响应 ID，
 网关根据本轮上游处理。重试交付新的 `response.created` 后，尚未明确拒绝的中断按新连接的策略处理，转发时使用新 ID
 
@@ -1149,8 +1153,9 @@ OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `
 仍有其他可用 Provider 或可安全恢复的续写时，网关先按现有路由规则尝试恢复
 
 带 `previous_response_id` 的 OpenAI 原生续写仍绑定原账号。若该账号明确拒绝请求且额度已耗尽，
-并且请求可安全重放、尚无语义输出且未提交下游，网关隔离该账号，对客户端返回 HTTP `400`
-（WebSocket 为 `status: 400`）及 `previous_response_not_found`。
+并且请求仍可安全重放、尚无语义输出，网关隔离该账号。HTTP 尚未提交时返回 `400` 和
+`previous_response_not_found`。WebSocket 错误帧返回 `status: 400` 和相同错误码，
+包括仅交付了[可重放前导事件](#流式交付与重试边界)的情况。
 支持该恢复协议的客户端应去掉 `previous_response_id`、携带完整历史重试，由正常调度选择可用账号；
 官方 Codex 的 WebSocket 客户端支持这一流程。其他客户端需要自行处理，网关不会跨账号发送原增量输入。
 普通限流、容量不足、发送结果不明以及已经交付输出的失败不触发此转换

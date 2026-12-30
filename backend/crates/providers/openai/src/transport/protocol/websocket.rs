@@ -137,9 +137,9 @@ fn json_value_as_string(value: &Value) -> Option<String> {
     }
 }
 
-/// 从正常完成或官方中断终态旁路提取 response ID，供连接池记录续接能力
+/// 从正常完成或官方中断终态提取响应 ID，供原连接续接和识别迟到的中断回执
 ///
-/// 该值不参与客户端 wire 的可交付性判断；无法读取时只是不记录连接内续接状态
+/// 缺少 ID 时仍交付终态，不沿用更早的响应 ID
 pub fn websocket_response_completed_id(value: &Value) -> Option<String> {
     if value.get("type").and_then(Value::as_str) != Some("response.completed")
         && !websocket_response_is_interrupted(value)

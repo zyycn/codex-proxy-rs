@@ -31,7 +31,7 @@ use super::{
         ConnectionEvent, FramePhase, ResponsesWebSocketConnection, WriteContext, WriteOutcome,
     },
     protocol::{
-        error_event, gateway_error_event, initial_engine_error_event, is_response_create,
+        engine_error_event, error_event, gateway_error_event, is_response_create,
         response_metadata_event,
     },
 };
@@ -124,10 +124,10 @@ pub(super) async fn execution_response(
                 status,
                 response_headers,
                 MiddlewareFrame::new(
-                    Bytes::from(initial_engine_error_event(
+                    Bytes::from(engine_error_event(
                         &error,
                         request_id.as_ref(),
-                        &headers,
+                        Some(&headers),
                     )),
                     MiddlewareFraming::JsonDocument,
                     true,
@@ -565,10 +565,12 @@ impl WebSocketExecutionBody {
                 Ok(Some(delivery)) => delivery,
                 Ok(None) => return Err(MiddlewareError::InvalidState),
                 Err(MiddlewareError::Engine(error)) if self.delivery.is_committed() => {
-                    self.push_gateway_error(
-                        gateway_error_from_engine(&error),
-                        crate::data_plane::error::upstream_retry_headers(&error),
-                    );
+                    self.pending.push_back(MiddlewareFrame::new(
+                        Bytes::from(engine_error_event(&error, &self.request_id, None)),
+                        MiddlewareFraming::JsonDocument,
+                        true,
+                    ));
+                    self.finished = true;
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -617,19 +619,6 @@ impl WebSocketExecutionBody {
             }
         }
         Ok(())
-    }
-
-    fn push_gateway_error(
-        &mut self,
-        error: GatewayError,
-        headers: serde_json::Map<String, serde_json::Value>,
-    ) {
-        self.pending.push_back(MiddlewareFrame::new(
-            Bytes::from(gateway_error_event(&error, None, &self.request_id, headers).to_string()),
-            MiddlewareFraming::JsonDocument,
-            true,
-        ));
-        self.finished = true;
     }
 }
 
