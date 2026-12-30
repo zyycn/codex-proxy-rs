@@ -1,5 +1,7 @@
 //! 验证 Gateway 中继的网格配置、失败关闭与一次性委托
 
+mod tls;
+
 use std::{
     collections::HashSet,
     io,
