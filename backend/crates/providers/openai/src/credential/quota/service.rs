@@ -588,7 +588,7 @@ impl CodexCredentialQuotaService {
                 account.id().clone(),
                 account.revision(),
                 observed_at,
-                &Value::Object(object.clone()),
+                &object,
             )?;
             // 请求使用证据与上游比例分开保留，0% 取整不能让主动刷新抹掉已发生的请求
             if let Some(previous) = &previous {
