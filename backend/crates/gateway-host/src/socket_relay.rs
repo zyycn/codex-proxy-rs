@@ -1,6 +1,6 @@
-//! Gateway 之间的单次委托，独立监听、双向 TLS 和一次性授权
+//! Gateway 间的单次委托，由 CPR 或服务网格提供双向 TLS，统一核销一次性授权
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -48,9 +48,13 @@ pub struct SocketRelay {
     advertise: SocketAddr,
     directory: Arc<dyn SocketDirectory>,
     listener: TcpListener,
+    tls: Option<RelayTls>,
+    lifecycle: Arc<dyn ConnectionLifecycle>,
+}
+
+struct RelayTls {
     acceptor: TlsAcceptor,
     connector: TlsConnector,
-    lifecycle: Arc<dyn ConnectionLifecycle>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,51 +71,20 @@ struct Authorization {
 }
 
 impl SocketRelay {
-    /// 证书链必须由本部署 Gateway 专属根签发，禁用系统信任与环境代理
     pub async fn bind(
         config: GatewayRelayConfig,
         instance: &str,
         lifecycle: Arc<dyn ConnectionLifecycle>,
         directory: Arc<dyn SocketDirectory>,
     ) -> io::Result<Arc<Self>> {
-        let dir = config.tls_dir;
-        let certificates = |file: &str| -> io::Result<Vec<_>> {
-            CertificateDer::pem_file_iter(dir.join(file))
-                .map_err(io::Error::other)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(io::Error::other)
-        };
-        let mut roots = RootCertStore::empty();
-        for certificate in certificates("ca.crt")? {
-            roots.add(certificate).map_err(io::Error::other)?;
-        }
-        let roots = Arc::new(roots);
-        let cert = certificates("tls.crt")?;
-        let key = PrivateKeyDer::from_pem_file(dir.join("tls.key")).map_err(io::Error::other)?;
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let verifier = WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
-            .build()
-            .map_err(io::Error::other)?;
-        let server = ServerConfig::builder_with_provider(provider.clone())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(io::Error::other)?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(cert.clone(), key.clone_key())
-            .map_err(io::Error::other)?;
-        let client = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(io::Error::other)?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(cert, key)
-            .map_err(io::Error::other)?;
+        let tls = config.tls_dir.as_deref().map(build_tls).transpose()?;
         Ok(Arc::new(Self {
             cluster: config.cluster,
             instance: instance.to_owned(),
             advertise: config.advertise,
             directory,
             listener: TcpListener::bind(config.bind).await?,
-            acceptor: TlsAcceptor::from(Arc::new(server)),
-            connector: TlsConnector::from(Arc::new(client)),
+            tls,
             lifecycle,
         }))
     }
@@ -183,7 +156,18 @@ impl SocketRelay {
 
     async fn accept(&self, socket: TcpStream) -> io::Result<(Authorization, SocketLink)> {
         socket.set_nodelay(true)?;
-        let mut stream = self.acceptor.accept(socket).await?;
+        if let Some(tls) = &self.tls {
+            self.accept_delegation(tls.acceptor.accept(socket).await?)
+                .await
+        } else {
+            self.accept_delegation(socket).await
+        }
+    }
+
+    async fn accept_delegation(
+        &self,
+        mut stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    ) -> io::Result<(Authorization, SocketLink)> {
         let header = read_frame(&mut stream, MAX_HELLO).await?;
         let auth: Authorization = serde_json::from_slice(&header)?;
         if auth.version != 1
@@ -202,8 +186,59 @@ impl SocketRelay {
                 &auth.generation,
             )
             .await?;
+        // 核销成功后再启动保活，避免被拒的委托留下后台任务
         Ok((auth, link(stream)))
     }
+
+    async fn send_delegation(
+        &self,
+        mut stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        attempt: &str,
+        header: &[u8],
+    ) -> io::Result<SocketLink> {
+        self.directory
+            .authorize(attempt, &hex::encode(Sha256::digest(header)))
+            .await?;
+        write_frame(&mut stream, header).await?;
+        Ok(link(stream))
+    }
+}
+
+// 原生模式只信任本部署 Gateway 专属根
+fn build_tls(dir: &Path) -> io::Result<RelayTls> {
+    let certificates = |file: &str| -> io::Result<Vec<_>> {
+        CertificateDer::pem_file_iter(dir.join(file))
+            .map_err(io::Error::other)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io::Error::other)
+    };
+    let mut roots = RootCertStore::empty();
+    for certificate in certificates("ca.crt")? {
+        roots.add(certificate).map_err(io::Error::other)?;
+    }
+    let roots = Arc::new(roots);
+    let cert = certificates("tls.crt")?;
+    let key = PrivateKeyDer::from_pem_file(dir.join("tls.key")).map_err(io::Error::other)?;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
+        .build()
+        .map_err(io::Error::other)?;
+    let server = ServerConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(io::Error::other)?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(cert.clone(), key.clone_key())
+        .map_err(io::Error::other)?;
+    let client = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(io::Error::other)?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(cert, key)
+        .map_err(io::Error::other)?;
+    Ok(RelayTls {
+        acceptor: TlsAcceptor::from(Arc::new(server)),
+        connector: TlsConnector::from(Arc::new(client)),
+    })
 }
 
 struct GatewayHeartbeat {
@@ -295,13 +330,13 @@ impl SocketRelayPort for SocketRelay {
             }
             let tcp = TcpStream::connect(address).await?;
             tcp.set_nodelay(true)?;
-            let name = GATEWAY_NAME.try_into().map_err(io::Error::other)?;
-            let mut stream = self.connector.connect(name, tcp).await?;
-            self.directory
-                .authorize(attempt, &hex::encode(Sha256::digest(&header)))
-                .await?;
-            write_frame(&mut stream, &header).await?;
-            Ok(link(stream))
+            if let Some(tls) = &self.tls {
+                let name = GATEWAY_NAME.try_into().map_err(io::Error::other)?;
+                let stream = tls.connector.connect(name, tcp).await?;
+                self.send_delegation(stream, attempt, &header).await
+            } else {
+                self.send_delegation(tcp, attempt, &header).await
+            }
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
