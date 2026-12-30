@@ -43,10 +43,18 @@ async fn ordinary_upstream_rejections_preserve_status_body_and_client_retry_advi
                         Some(b"application/problem+json".to_vec()),
                         body.clone(),
                     )
-                    .with_headers(vec![ProviderResponseHeader::new(
-                        "retry-after",
-                        Bytes::from_static(b"17"),
-                    )]),
+                    .with_headers(vec![
+                        ProviderResponseHeader::new("retry-after", Bytes::from_static(b"17")),
+                        ProviderResponseHeader::new(
+                            "X-Models-ETag",
+                            Bytes::from_static(b"catalog"),
+                        ),
+                        ProviderResponseHeader::new("x-model-etag", Bytes::from_static(b"row")),
+                        ProviderResponseHeader::new(
+                            "openai-project",
+                            Bytes::from_static(b"private"),
+                        ),
+                    ]),
                 ),
         );
         let response = engine_error_response(&error);
@@ -56,6 +64,9 @@ async fn ordinary_upstream_rejections_preserve_status_body_and_client_retry_advi
             "application/problem+json"
         );
         assert_eq!(response.headers()["retry-after"], "17");
+        assert_eq!(response.headers()["x-models-etag"], "catalog");
+        assert_eq!(response.headers()["x-model-etag"], "row");
+        assert!(!response.headers().contains_key("openai-project"));
         assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), body);
     }
 }

@@ -210,6 +210,8 @@ fn live_response_headers() -> Vec<ProviderResponseHeader> {
         ("location", b"https://api.openai.com/v1/live/call_headers"),
         ("x-test-response", b"first"),
         ("x-test-response", b"\x80second"),
+        ("x-models-etag", b"catalog"),
+        ("X-Model-ETag", b"row"),
         ("set-cookie", b"private=1"),
         ("openai-organization", b"private-org"),
         ("connection", b"x-test-hop"),
@@ -338,6 +340,8 @@ async fn live_response_should_preserve_business_headers_and_rewrite_realtime_loc
             "/v1/realtime/calls/call_headers"
         };
         assert_eq!(response.headers()["location"], location);
+        assert_eq!(response.headers()["x-models-etag"], "catalog");
+        assert_eq!(response.headers()["x-model-etag"], "row");
         assert_eq!(
             response
                 .headers()

@@ -331,6 +331,8 @@ async fn dropping_chat_body_cancels_and_finalizes_the_original_execution() {
 async fn gzip_and_headers_reuse_the_responses_ingress_contract() {
     let mut session = Session::new(vec![created(), completed("ok")]);
     session.response_headers = vec![
+        ProviderResponseHeader::new("X-Models-ETag", Bytes::from_static(b"catalog")),
+        ProviderResponseHeader::new("x-model-etag", Bytes::from_static(b"row")),
         ProviderResponseHeader::new("x-future-multi", Bytes::from_static(b"first")),
         ProviderResponseHeader::new("x-future-multi", Bytes::from_static(b"second")),
         ProviderResponseHeader::new("connection", Bytes::from_static(b"x-hop-only")),
@@ -362,6 +364,8 @@ async fn gzip_and_headers_reuse_the_responses_ingress_contract() {
             .collect::<Vec<_>>(),
         ["first", "second"]
     );
+    assert_eq!(response.headers()["x-models-etag"], "catalog");
+    assert_eq!(response.headers()["x-model-etag"], "row");
     assert!(!response.headers().contains_key("x-hop-only"));
     assert!(!response.headers().contains_key("content-encoding"));
     assert_eq!(

@@ -10,6 +10,7 @@ use gateway_core::engine::EngineError;
 use gateway_core::error::{GatewayError, ProviderError, ProviderErrorKind};
 use gateway_core::event::ProviderResponseHeader;
 use gateway_protocol::http::{RESPONSE_REQUEST_ID_HEADERS, preferred_response_request_id};
+use gateway_protocol::openai::is_model_refresh_header;
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 
@@ -144,6 +145,9 @@ pub(super) fn response_metadata_event(
 fn response_event_headers(response_headers: &[ProviderResponseHeader]) -> Map<String, Value> {
     let mut headers = Map::new();
     for (_, name, http_value) in forwardable_response_headers(response_headers) {
+        if is_model_refresh_header(name.as_str()) {
+            continue;
+        }
         let Ok(value) = std::str::from_utf8(http_value.as_bytes()) else {
             continue;
         };

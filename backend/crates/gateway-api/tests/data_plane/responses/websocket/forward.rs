@@ -456,6 +456,8 @@ async fn initial_error_headers_apply_the_response_security_boundary() {
         vec![
             header("X-Request-Id", b"req_safe"),
             header("x-gateway-request-id", b"upstream-cannot-claim-gateway-id"),
+            header("X-Models-ETag", b"catalog"),
+            header("x-model-etag", b"row"),
             header("x-future-header", b"first"),
             header("x-future-header", b"second"),
             header("cf-ray", b"synthetic-ray"),

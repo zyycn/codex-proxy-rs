@@ -466,7 +466,7 @@ xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error
 - `codex` 拥有客户端模型目录投影、Guardian、子代理与轮次身份解析，Responses 入口组合这些扩展；Responses 同时服务 OpenAI 与 xAI，不绑定某个 Provider
 - `antigravity` 识别桌面端和 CLI 的模型发现请求，按上游声明筛选聊天和生图模型并排序；Core 提供权限范围内的目录来源，GenAI 入口保留原生模型对象并分页
 - `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search、视频、Sound、听写与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
-- `headers` 控制数据面入站业务头和响应头的透传范围。`gateway-protocol/http` 定义跨协议 HTTP 规则和重试时间解析。`gateway-protocol/openai/headers` 识别 OpenAI/Codex 私有请求头与响应头。`gateway-protocol/request` 汇总各协议的客户端凭据，供 API 入站和各 Provider 出站共用。入站上下文保留安装 ID，出站时由所选账号接管
+- `headers` 控制数据面入站业务头和响应头的通用透传范围。`gateway-protocol/http` 定义跨协议 HTTP 规则和重试时间解析。`gateway-protocol/openai/headers` 识别 OpenAI/Codex 私有头与模型刷新提示。OpenAI Provider 用提示核对[账号模型目录](#账号模型目录)，API 仅在 [Responses 交付](api.md#openai-透传)时移除提示。`gateway-protocol/request` 汇总各协议的客户端凭据，供 API 入站和各 Provider 出站共用。入站上下文保留安装 ID，出站时由所选账号接管
 
 ### 数据面路径命名
 

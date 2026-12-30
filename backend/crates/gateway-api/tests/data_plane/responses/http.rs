@@ -1951,6 +1951,8 @@ async fn streaming_failure_before_first_frame_should_return_safe_observed_header
         )))],
     )
     .with_response_headers(vec![
+        ProviderResponseHeader::new("X-Models-ETag", Bytes::from_static(b"catalog")),
+        ProviderResponseHeader::new("x-model-etag", Bytes::from_static(b"row")),
         ProviderResponseHeader::new(
             "x-codex-turn-state",
             Bytes::from_static(b"turn-state-before-close"),
@@ -1964,6 +1966,8 @@ async fn streaming_failure_before_first_frame_should_return_safe_observed_header
     let response = execute_session(Box::new(session), true).await;
 
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(!response.headers().contains_key("x-models-etag"));
+    assert!(!response.headers().contains_key("x-model-etag"));
     assert_eq!(
         response
             .headers()
@@ -3150,15 +3154,23 @@ async fn buffered_response_middleware_rejects_missing_terminal_fields_or_duplica
 }
 
 #[tokio::test]
-async fn buffered_response_forwards_long_ordinary_provider_header_values() {
+async fn buffered_response_preserves_long_model_names_without_account_refresh_hints() {
     let trace = Arc::new(Trace::default());
     let model = format!("gpt-{}", "x".repeat(512));
     let header = ProviderResponseHeader::new("openai-model", Bytes::from(model.clone()));
     let session = FakeSession::buffered(Arc::clone(&trace), vec![started(), completed()])
-        .with_response_headers(vec![header]);
+        .with_response_headers(vec![
+            header,
+            ProviderResponseHeader::new("X-Models-ETag", Bytes::from_static(b"catalog")),
+            ProviderResponseHeader::new("x-model-etag", Bytes::from_static(b"row")),
+            ProviderResponseHeader::new("etag", Bytes::from_static(br#""body-v1""#)),
+        ]);
 
     let response = execute_session(Box::new(session), false).await;
 
+    assert!(!response.headers().contains_key("x-models-etag"));
+    assert!(!response.headers().contains_key("x-model-etag"));
+    assert_eq!(response.headers()["etag"], r#""body-v1""#);
     assert_eq!(
         response
             .headers()

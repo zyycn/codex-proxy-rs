@@ -184,6 +184,11 @@ async fn full_revision_backlog_rejects_excess_and_releases_cancelled_readers() {
     let Some(database) = TestDatabase::create("revision_backlog").await else {
         return;
     };
+    // 占满连接池，避免首个读取在队列填满前完成
+    let mut held = Vec::new();
+    for _ in 0..database.pool.options().get_max_connections() {
+        held.push(database.pool.acquire().await.unwrap());
+    }
     let repo = PgRuntimeSnapshotRepository::new(database.pool.clone());
     let read = || SnapshotStorePort::current_config_revision(&repo);
     let mut waiting = Vec::new();
@@ -200,6 +205,7 @@ async fn full_revision_backlog_rejects_excess_and_releases_cancelled_readers() {
     let mut replacement = read();
     assert!(futures::poll!(&mut replacement).is_pending());
     drop(waiting);
+    drop(held);
     assert_eq!(replacement.await.unwrap().get(), 1);
     database.close().await;
 }

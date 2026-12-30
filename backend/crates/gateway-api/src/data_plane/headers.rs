@@ -7,17 +7,10 @@ use gateway_protocol::http::is_transport_managed_request_header;
 use gateway_protocol::request::is_client_credential_header;
 use serde_json::{Map, Value};
 
-/// 出口统一剥离已知账号身份与单账号目录版本提示，过滤范围不随客户端选择的协议变化
+/// 出口统一剥离已知账号身份，过滤范围不随客户端选择的协议变化
 pub(crate) fn response_header_is_forwardable(name: &str, connection_options: &[String]) -> bool {
     gateway_protocol::http::response_header_is_forwardable(name, connection_options)
         && !gateway_protocol::openai::is_private_response_header(name)
-        && !is_upstream_catalog_etag_header(name)
-}
-
-// 网关模型目录经过多账号、别名与权限聚合且不携带 ETag，透传单账号版本提示会导致客户端每轮重拉目录
-fn is_upstream_catalog_etag_header(name: &str) -> bool {
-    let name = name.trim();
-    name.eq_ignore_ascii_case("x-models-etag") || name.eq_ignore_ascii_case("x-model-etag")
 }
 
 pub(crate) fn response_connection_options(headers: &[ProviderResponseHeader]) -> Vec<String> {

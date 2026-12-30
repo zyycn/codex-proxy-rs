@@ -32,7 +32,7 @@ use gateway_core::engine::{
 use gateway_core::error::{GatewayError, GatewayErrorKind};
 use gateway_core::event::{ProviderEvent, ProviderResponseHeader};
 use gateway_core::lifecycle::{CancellationToken, ConnectionGuard};
-use gateway_protocol::openai::sse::response_failed_sse_event_with_id;
+use gateway_protocol::openai::{is_model_refresh_header, sse::response_failed_sse_event_with_id};
 use tokio::time::Instant;
 
 use crate::data_plane::error::{
@@ -70,6 +70,14 @@ pub(crate) struct GenerationHttpRequest {
 }
 
 impl GenerationEndpoint {
+    // 单账号版本无法标识网关聚合的 Codex 目录，可能触发客户端重复刷新
+    fn project_response_headers(self, mut headers: Vec<MiddlewareHeader>) -> Vec<MiddlewareHeader> {
+        if self == Self::Responses {
+            headers.retain(|header| !is_model_refresh_header(header.name()));
+        }
+        headers
+    }
+
     fn expected_http_body(self, stream: bool) -> ExpectedBody {
         if stream {
             // 原生 GenAI 客户端会将网关插入的 SSE 注释解析为无效帧
@@ -435,7 +443,7 @@ async fn buffered_execution_middleware_response(
     Ok(pending_execution_response(
         protocol.wire().to_owned(),
         StatusCode::OK.as_u16(),
-        headers,
+        protocol.project_response_headers(headers),
         MiddlewareFrame::new(encoded, MiddlewareFraming::JsonDocument, true)
             .with_transformed(transformed),
         execution,
@@ -463,7 +471,7 @@ async fn streaming_execution_middleware_response(
     Ok(MiddlewareResponse::new(
         protocol.wire().to_owned(),
         StatusCode::OK.as_u16(),
-        headers,
+        protocol.project_response_headers(headers),
         Box::new(body),
     ))
 }
@@ -628,7 +636,7 @@ async fn guarded_http_response(
     Ok(pending_execution_response(
         protocol.wire().to_owned(),
         parts.status.as_u16(),
-        encode_headers(&parts.headers),
+        protocol.project_response_headers(encode_headers(&parts.headers)),
         MiddlewareFrame::new(bytes, MiddlewareFraming::RawBytes, true),
         execution,
     ))

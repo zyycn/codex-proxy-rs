@@ -5,6 +5,7 @@ use std::{sync::Arc, time::Duration};
 use crate::transport::response_stream::{ResponseChunk, ResponseStream};
 use gateway_core::diagnostics::{TraceContext, diagnostic_json};
 use gateway_core::engine::response_control::{InFlightInterruptPolicy, ResponseControl};
+use gateway_protocol::openai::MODELS_ETAG_HEADER;
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -86,7 +87,7 @@ pub(in crate::transport::websocket) async fn stream_websocket_response(
     omit_etag.models_etag = None;
     omit_etag
         .client_headers
-        .retain(|(name, _)| !name.eq_ignore_ascii_case("x-models-etag"));
+        .retain(|(name, _)| !name.eq_ignore_ascii_case(MODELS_ETAG_HEADER));
     let rate_limit_updates = Arc::new(Mutex::new(Vec::new()));
     let rate_limit_updates_for_task = Arc::clone(&rate_limit_updates);
     let response_metadata_updates = Arc::new(Mutex::new(CodexWebSocketResponseMetadataUpdate {
