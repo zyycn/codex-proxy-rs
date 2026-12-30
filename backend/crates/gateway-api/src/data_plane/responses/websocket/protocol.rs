@@ -158,14 +158,20 @@ fn response_event_headers(response_headers: &[ProviderResponseHeader]) -> Map<St
     headers
 }
 
-pub(super) fn initial_engine_error_event(
+pub(super) fn engine_error_event(
     error: &EngineError,
     request_id: &str,
-    response_headers: &[ProviderResponseHeader],
+    opening_headers: Option<&[ProviderResponseHeader]>,
 ) -> String {
     let gateway = gateway_error_from_engine(error);
     let provider = match error {
-        EngineError::Provider(provider) => Some(provider),
+        // 已交付前导后只采用明确的客户端响应，其他流内错误沿用网关错误合同
+        EngineError::Provider(provider)
+            if opening_headers.is_some()
+                || provider.client_visible_upstream_response().is_some() =>
+        {
+            Some(provider)
+        }
         _ => None,
     };
     let upstream = provider.and_then(|error| error.client_visible_upstream_response());
@@ -175,7 +181,7 @@ pub(super) fn initial_engine_error_event(
         provider.extend_client_retry_headers(&mut headers, &[]);
         response_event_headers(&headers)
     } else {
-        response_event_headers(response_headers)
+        response_event_headers(opening_headers.unwrap_or_default())
     };
     if upstream.is_none() {
         // 会话 opening 身份不证明当前失败属于该请求；仅保留其他允许的会话头
