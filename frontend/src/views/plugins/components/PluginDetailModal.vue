@@ -3,7 +3,7 @@ import type { InstalledPlugin } from '../utils/catalog'
 
 import type { PluginArtifact, PluginInstance, PluginManagementView } from '@/api'
 import { ZButton, ZDialog, ZEmpty, ZIconButton, ZSegmented, ZTag } from '@codex-proxy/ui'
-import { ArrowUpRight, Download, History, Layers, Play, Power, RefreshCw, Settings2 } from '@lucide/vue'
+import { Download, ExternalLink, History, Layers, Play, Power, RefreshCw, Settings2 } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
@@ -138,15 +138,23 @@ watch(() => props.initialSection, value => section.value = value)
             :show-command="configurationStatus(instance) === 'enabled' && Boolean(capabilities(instance).command_line)"
           />
           <PluginRuntimeLoad v-if="instance.runtime.load" :load="instance.runtime.load" :revision="instance.runtime.actualRevision" />
-          <div class="flex flex-wrap items-center gap-2">
-            <div v-if="configurationStatus(instance) === 'enabled'" class="mr-auto flex min-w-0 flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <template v-if="configurationStatus(instance) === 'enabled'">
               <RouterLink v-for="page in viewByInstance.get(instance.id)?.pages ?? []" :key="page.id" v-slot="{ href, navigate }" :to="pluginPageLocation(viewByInstance.get(instance.id)!, page)" custom>
-                <a :href="href" class="inline-flex h-z-control-sm min-w-0 items-center gap-1.5 rounded-z bg-z-primary-container px-2.5 text-z-sm leading-none text-z-primary-on-container no-underline outline-none transition-colors hover:bg-z-primary-container-hover focus-visible:ring-2 focus-visible:ring-z-control-outline motion-reduce:transition-none" @click.left.exact.prevent="openPluginPage(navigate)">
+                <a
+                  v-if="viewByInstance.get(instance.id)!.pages.length > 1"
+                  :href="href"
+                  class="inline-flex min-w-0 items-center gap-1 text-z-sm text-z-primary-text no-underline hover:underline"
+                  @click.left.exact.prevent="openPluginPage(navigate)"
+                >
                   <span class="truncate">{{ page.title }}</span>
-                  <ArrowUpRight class="size-3.5 shrink-0" />
+                  <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
                 </a>
+                <ZIconButton v-else tag="a" :href="href" :aria-label="page.title" size="small" @click.left.exact.prevent="openPluginPage(navigate)">
+                  <ExternalLink class="size-4" />
+                </ZIconButton>
               </RouterLink>
-            </div>
+            </template>
             <ZIconButton v-if="instance.configurationRequired || (currentArtifact && hasPluginSettings(currentArtifact))" size="small" :aria-label="t('plugins.details.settings')" :disabled="busy" @click="$emit('edit', instance)">
               <Settings2 class="size-4" />
             </ZIconButton>
