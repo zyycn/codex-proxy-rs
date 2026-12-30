@@ -24,6 +24,15 @@ async fn persist_snapshot(
     observed_at: SystemTime,
     rate_limit: Value,
 ) -> ProviderAccount {
+    persist_document(store, id, observed_at, json!({"rate_limit":rate_limit})).await
+}
+
+async fn persist_document(
+    store: &Arc<MemoryAccountStore>,
+    id: &str,
+    observed_at: SystemTime,
+    document: Value,
+) -> ProviderAccount {
     create_account(store, id).await;
     let account = store.account(id).expect("created account");
     store
@@ -34,12 +43,7 @@ async fn persist_snapshot(
             plan_type: None,
             account_id: account.id().clone(),
             expected_revision: account.revision(),
-            quota: OpaqueProviderData::new(
-                json!({"rate_limit": rate_limit})
-                    .as_object()
-                    .expect("quota object")
-                    .clone(),
-            ),
+            quota: OpaqueProviderData::new(document.as_object().expect("quota object").clone()),
             observed_at,
             state: QuotaState::allowed(observed_at),
         })
@@ -151,6 +155,232 @@ async fn weekly_share_survives_restart_and_streams_across_midnight() {
     let signals = service.scheduling_signals(&account).unwrap();
     assert_eq!(signals.shift_usage().unwrap().used_percent, 25);
     assert_eq!(signals.remaining_rank(), Some(5000));
+}
+
+#[tokio::test]
+async fn late_weekly_feedback_after_an_early_reset_keeps_the_new_window_and_daily_share() {
+    use gateway_core::account::duty::{AccountSchedules, DailyShift, ScheduleDuty, SchedulePolicy};
+    use gateway_core::routing::RuntimeAccount;
+    use provider_openai::transport::CodexRateLimitObservation;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_early_weekly_reset";
+    let start = DeploymentTimeZone::default()
+        .day_start(chrono::Utc::now())
+        .unwrap()
+        - chrono::Duration::hours(12);
+    let at = |seconds| SystemTime::from(start + chrono::Duration::seconds(seconds));
+    let new = start.timestamp() + 604_800;
+    let old = new - 25 * 3600;
+    let account = persist_snapshot(
+        &store,
+        id,
+        at(-180),
+        json!({"primary_window": {
+            "used_percent": 29, "limit_window_seconds": 604800, "reset_at": old
+        }}),
+    )
+    .await;
+    let reading = |seconds, used, reset| CodexRateLimitObservation {
+        observed_at: at(seconds),
+        rate_limits: super::parse_rate_limits_event(&json!({
+            "type": "codex.rate_limits",
+            "rate_limits": {"primary": {
+                "used_percent": used, "window_minutes": 10080, "reset_at": reset
+            }}
+        }))
+        .unwrap(),
+    };
+    let service = quota_service(&store);
+    // 旧连接取到旧快照后才遇到并发提交，重试时须重新核对周期
+    let late = [reading(35, 30, old)];
+    let (read, commit) = store.hold_next_quota_read();
+    let mut pending = std::pin::pin!(service.synchronize_passive_rate_limits(&account, &late));
+    tokio::select! {
+        result = &mut pending => panic!("feedback finished before reset: {result:?}"),
+        ready = read => ready.unwrap(),
+    }
+    service
+        .synchronize_passive_rate_limits(
+            &account,
+            &[
+                reading(-60, 30, old),
+                reading(0, 0, new),
+                reading(30, 30, old),
+            ],
+        )
+        .await
+        .unwrap();
+
+    commit.send(()).unwrap();
+    assert!(!pending.await.unwrap());
+    let restarted = quota_service(&store);
+    let saved = restarted.read_account(account.id()).await.unwrap().unwrap();
+    assert_eq!(saved.windows()[0].reset_at().unwrap().timestamp(), new);
+    assert_eq!(saved.windows()[0].used_percent(), Some(0.0));
+    restarted
+        .synchronize_passive_rate_limits(
+            &account,
+            &[reading(40, 0, new), reading(2100, 1, new - 6)],
+        )
+        .await
+        .unwrap();
+    let usage = restarted
+        .scheduling_signals(&account)
+        .unwrap()
+        .shift_usage()
+        .unwrap();
+    assert_eq!(usage.used_percent, 2);
+    let schedules = AccountSchedules {
+        accounts: [(
+            id.to_owned(),
+            vec![DailyShift {
+                id: "all".into(),
+                start: 0,
+                end: 0,
+            }],
+        )]
+        .into(),
+        policy: SchedulePolicy {
+            early_finish: true,
+            limit_percent: 30,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let runtime = RuntimeAccount::new(account.provider().clone(), BTreeSet::new());
+    assert_eq!(
+        schedules.duty(account.id(), &runtime, at(2100), Some(usage)),
+        Some(ScheduleDuty::OnDuty)
+    );
+}
+
+#[tokio::test]
+async fn weekly_progress_restarts_without_a_saved_reset_and_survives_partial_feedback() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_partial_week";
+    let now: SystemTime = (DeploymentTimeZone::default()
+        .day_start(chrono::Utc::now())
+        .unwrap()
+        - chrono::Duration::hours(12))
+    .into();
+    let reset = timestamp(now) + 6 * 86_400;
+    // 没有周期字段的进度不能参与排班，账号本身的额度仍然有效
+    let observed_at = now - Duration::from_secs(60);
+    let account = persist_document(
+        &store,
+        id,
+        observed_at,
+        json!({
+            "rate_limit":{"secondary_window": {
+                "used_percent": 1, "limit_window_seconds": 604800, "reset_at": reset
+            }},
+            "_cpr_weekly_progress":{"codex:604800s":{
+                "used_percent": 1.0, "daily_percent": 32.0,
+                "observed_at":chrono::DateTime::<chrono::Utc>::from(observed_at)
+            }}
+        }),
+    )
+    .await;
+    let headers = |age, pairs: &[(&str, &str)]| {
+        crate::support::quota_header_observations(
+            &pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>(),
+            now - Duration::from_secs(age),
+        )
+    };
+    let current = reset.to_string();
+    let old = (reset - 86_400).to_string();
+    let weekly = |age, used: &str, end: &str| {
+        headers(
+            age,
+            &[
+                ("x-codex-primary-window-minutes", "10080"),
+                ("x-codex-primary-used-percent", used),
+                ("x-codex-primary-reset-at", end),
+            ],
+        )
+    };
+    let service = quota_service(&store);
+    let saved = service.read_account(account.id()).await.unwrap().unwrap();
+    assert_eq!(saved.windows()[0].used_percent(), Some(1.0));
+    assert_eq!(
+        service.scheduling_signals(&account).unwrap().shift_usage(),
+        None
+    );
+    assert!(
+        !service
+            .synchronize_passive_rate_limits(&account, &weekly(40, "30", &old))
+            .await
+            .unwrap()
+    );
+    service
+        .synchronize_passive_rate_limits(&account, &weekly(30, "3", &current))
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .scheduling_signals(&account)
+            .unwrap()
+            .shift_usage()
+            .unwrap()
+            .used_percent,
+        0
+    );
+    let partial = headers(
+        20,
+        &[
+            ("x-codex-primary-window-minutes", "300"),
+            ("x-codex-primary-used-percent", "7"),
+        ],
+    );
+    quota_service(&store)
+        .synchronize_passive_rate_limits(&account, &partial)
+        .await
+        .unwrap();
+    let mixed = headers(
+        10,
+        &[
+            ("x-codex-primary-window-minutes", "10080"),
+            ("x-codex-primary-used-percent", "100"),
+            ("x-codex-primary-reset-at", &old),
+            ("x-codex-limit-reached", "true"),
+            ("x-codex-bengalfox-primary-window-minutes", "10080"),
+            ("x-codex-bengalfox-primary-used-percent", "12"),
+            ("x-codex-bengalfox-primary-reset-at", &old),
+        ],
+    );
+    let restarted = quota_service(&store);
+    restarted
+        .synchronize_passive_rate_limits(&account, &mixed)
+        .await
+        .unwrap();
+    let saved = restarted.read_account(account.id()).await.unwrap().unwrap();
+    assert!(!saved.quota().is_exhausted());
+    let windows: Vec<_> = saved
+        .windows()
+        .iter()
+        .map(|w| (w.key(), w.used_percent()))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            ("codex:18000s", Some(7.0)),
+            ("codex_bengalfox:604800s", Some(12.0))
+        ]
+    );
+    restarted
+        .synchronize_passive_rate_limits(&account, &weekly(0, "5", &current))
+        .await
+        .unwrap();
+    let usage = restarted
+        .scheduling_signals(&account)
+        .unwrap()
+        .shift_usage()
+        .unwrap();
+    assert_eq!(usage.used_percent, 2);
 }
 
 #[tokio::test]

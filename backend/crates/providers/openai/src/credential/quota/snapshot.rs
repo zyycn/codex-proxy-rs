@@ -133,6 +133,19 @@ impl<'de> Deserialize<'de> for BucketTimestamp {
     }
 }
 
+// 局部响应可能暂时没有周窗口，周期边界随同一份排班读数保留
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct WeeklyReading {
+    #[serde(flatten)]
+    progress: WeeklyQuotaProgress,
+    // 上游未给出时间时写入 null，缺少字段的进度不参与排班
+    #[serde(deserialize_with = "Option::deserialize")]
+    reset_at: Option<DateTime<Utc>>,
+}
+
+// 同一周期的重置时间可能有秒级偏差
+const WEEKLY_RESET_TOLERANCE: chrono::Duration = chrono::Duration::minutes(1);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodexAccountQuotaSnapshot {
     account_id: ProviderAccountId,
@@ -145,7 +158,7 @@ pub struct CodexAccountQuotaSnapshot {
     quota: QuotaState,
     windows: Vec<CodexQuotaWindow>,
     unconfirmed_limits: BTreeMap<String, f64>,
-    weekly_progress: BTreeMap<String, WeeklyQuotaProgress>,
+    weekly_progress: BTreeMap<String, WeeklyReading>,
     pub(super) last_used_at: BTreeMap<String, BucketTimestamp>,
     pub(super) recovery: Option<QuotaRecovery>,
 }
@@ -168,9 +181,36 @@ impl CodexAccountQuotaSnapshot {
             .filter(|(w, _)| {
                 w.reset_at().is_some() || quota_window_ttl(w, self.observed_at, now).is_some()
             })
-            .filter_map(|(window, _)| self.weekly_progress.get(window.key()).copied())
-            .map(WeeklyQuotaProgress::usage)
+            .filter_map(|(window, _)| self.weekly_progress.get(window.key()))
+            .map(|reading| reading.progress.usage())
             .max_by_key(|usage| usage.used_percent)
+    }
+
+    pub(super) fn regresses_weekly_window(
+        &self,
+        incoming: &Map<String, Value>,
+    ) -> Result<bool, CodexCredentialQuotaError> {
+        let mut windows = Vec::new();
+        parse_rate_limit_windows(DEFAULT_CODEX_LIMIT_ID, true, None, incoming, &mut windows)?;
+        Ok(windows
+            .iter()
+            .filter(|window| window.kind() == CodexQuotaWindowKind::Weekly)
+            .any(|window| {
+                // 快照中的窗口独立于排班进度，局部响应缺少周窗口时再看已记录的周期
+                let previous = self
+                    .windows
+                    .iter()
+                    .find(|prior| prior.key() == window.key())
+                    .and_then(CodexQuotaWindow::reset_at)
+                    .or_else(|| self.weekly_progress.get(window.key())?.reset_at);
+                previous
+                    .zip(window.reset_at())
+                    .is_some_and(|(last, end)| last - end > WEEKLY_RESET_TOLERANCE)
+            }))
+    }
+
+    pub(super) fn retain_weekly_usage(&mut self, previous: &Self) {
+        self.weekly_progress.clone_from(&previous.weekly_progress);
     }
 
     pub(super) fn record_weekly_usage(
@@ -180,41 +220,45 @@ impl CodexAccountQuotaSnapshot {
         document: &mut Map<String, Value>,
     ) {
         // 缺少周窗口的局部响应不能抹掉上次读数，否则下次会把这段消耗漏掉
-        let mut progress = std::mem::take(&mut self.weekly_progress);
-        if progress.is_empty()
-            && let Some(last) = previous
-        {
-            progress.clone_from(&last.weekly_progress);
-        }
         let mut current = BTreeMap::new();
         for (window, used) in self.weekly_readings() {
-            let start =
-                window
-                    .reset_at()
-                    .zip(window.window_seconds())
-                    .and_then(|(end, seconds)| {
-                        end.checked_sub_signed(chrono::Duration::seconds(seconds as i64))
-                    });
-            let reading = WeeklyQuotaProgress::observe(
-                progress.get(window.key()).copied(),
+            let last = previous.and_then(|snapshot| snapshot.weekly_progress.get(window.key()));
+            let prior_reset = last.and_then(|reading| reading.reset_at);
+            let start = window
+                .reset_at()
+                .filter(|end| prior_reset.is_none_or(|prior| *end - prior > WEEKLY_RESET_TOLERANCE))
+                .zip(window.window_seconds())
+                .and_then(|(end, seconds)| {
+                    end.checked_sub_signed(chrono::Duration::seconds(seconds as i64))
+                });
+            let progress = WeeklyQuotaProgress::observe(
+                last.map(|reading| reading.progress),
                 self.observed_at.into(),
                 used,
                 start,
                 timezone,
             );
-            current.insert(window.key().to_owned(), reading);
-        }
-        // 只有当前账号窗口需要留存，避免历史时长变化使文档持续增长
-        if !current.is_empty() {
-            progress = current;
-        }
-        if !progress.is_empty() {
-            document.insert(
-                super::WEEKLY_PROGRESS_FIELD.into(),
-                serde_json::json!(progress),
+            current.insert(
+                window.key().to_owned(),
+                WeeklyReading {
+                    progress,
+                    reset_at: window.reset_at().or(prior_reset),
+                },
             );
         }
-        self.weekly_progress = progress;
+        // 只有当前账号窗口需要留存，避免历史时长变化使文档持续增长
+        if current.is_empty()
+            && let Some(previous) = previous
+        {
+            current.clone_from(&previous.weekly_progress);
+        }
+        if !current.is_empty() {
+            document.insert(
+                super::WEEKLY_PROGRESS_FIELD.into(),
+                serde_json::json!(current),
+            );
+        }
+        self.weekly_progress = current;
     }
 
     pub(super) fn pause_decision(
@@ -409,15 +453,6 @@ fn parse_codex_quota_object(
     })
 }
 
-fn canonical_quota_object(usage: &Value) -> Result<Map<String, Value>, CodexCredentialQuotaError> {
-    Ok(canonicalize_rate_limit_document(
-        usage
-            .as_object()
-            .cloned()
-            .ok_or(CodexCredentialQuotaError::InvalidCredentialData)?,
-    ))
-}
-
 pub(crate) fn quota_snapshot_from_observation(
     observation: &QuotaObservation,
 ) -> Option<CodexAccountQuotaSnapshot> {
@@ -427,17 +462,23 @@ pub(crate) fn quota_snapshot_from_observation(
         observation.account_id.clone(),
         observation.expected_revision,
         observed_at,
-        &Value::Object(quota.expose_to_provider().clone()),
+        &canonicalize_rate_limit_document(quota.expose_to_provider().clone()),
     )
     .ok()?;
-    // 存量观测没有每日进度，仅用作下一次增量的起点
-    if snapshot.weekly_progress.is_empty() {
+    if let Some(value) = quota.expose_to_provider().get(super::WEEKLY_PROGRESS_FIELD) {
+        // 进度无效时仍保留额度与访问状态，等下一次有效观测重新计量
+        snapshot.weekly_progress = serde_json::from_value(value.clone()).unwrap_or_default();
+    } else {
+        // 首次仅有原始额度时，当前用量作为起点
         snapshot.weekly_progress = snapshot
             .weekly_readings()
             .map(|(window, used)| {
                 (
                     window.key().to_owned(),
-                    WeeklyQuotaProgress::baseline(observed_at.into(), used),
+                    WeeklyReading {
+                        progress: WeeklyQuotaProgress::baseline(observed_at.into(), used),
+                        reset_at: window.reset_at(),
+                    },
                 )
             })
             .collect();
@@ -535,18 +576,17 @@ pub(crate) fn parse_account_quota_snapshot(
     account_id: ProviderAccountId,
     credential_revision: CredentialRevision,
     observed_at: SystemTime,
-    usage: &Value,
+    object: &Map<String, Value>,
 ) -> Result<CodexAccountQuotaSnapshot, CodexCredentialQuotaError> {
-    let object = canonical_quota_object(usage)?;
-    let fact = parse_codex_quota_object(&object)?;
-    let mut windows = quota_windows(&object)?;
+    let fact = parse_codex_quota_object(object)?;
+    let mut windows = quota_windows(object)?;
     windows.sort_by(|left, right| {
         quota_source_order(left.source())
             .cmp(&quota_source_order(right.source()))
             .then_with(|| left.key.cmp(&right.key))
     });
-    let quota = authoritative_quota_state(&object, &windows, observed_at)?;
-    let credits_usable = has_usable_credits(&object);
+    let quota = authoritative_quota_state(object, &windows, observed_at)?;
+    let credits_usable = has_usable_credits(object);
     let recovery = object
         .get(RECOVERY_FIELD)
         .map(|value| serde_json::from_value(value.clone()))
@@ -577,12 +617,7 @@ pub(crate) fn parse_account_quota_snapshot(
         fact,
         quota,
         windows,
-        weekly_progress: object
-            .get(super::WEEKLY_PROGRESS_FIELD)
-            .map(|value| serde_json::from_value(value.clone()))
-            .transpose()
-            .map_err(|_| CodexCredentialQuotaError::InvalidCredentialData)?
-            .unwrap_or_default(),
+        weekly_progress: BTreeMap::new(),
         unconfirmed_limits: object
             .get(super::LIMIT_EVIDENCE_FIELD)
             .map(|v| serde_json::from_value(v.clone()))
@@ -741,7 +776,10 @@ pub(super) fn quota_windows(
             &limit.source,
             limit.account_wide,
             limit.limit_name.as_deref(),
-            limit.rate_limit,
+            limit
+                .rate_limit
+                .as_object()
+                .ok_or(CodexCredentialQuotaError::InvalidCredentialData)?,
             &mut windows,
         )?;
     }
@@ -752,12 +790,9 @@ fn parse_rate_limit_windows(
     source: &str,
     account_wide: bool,
     limit_name: Option<&str>,
-    value: &Value,
+    object: &Map<String, Value>,
     output: &mut Vec<CodexQuotaWindow>,
 ) -> Result<(), CodexCredentialQuotaError> {
-    let object = value
-        .as_object()
-        .ok_or(CodexCredentialQuotaError::InvalidCredentialData)?;
     let start = output.len();
     for (name, role) in [
         ("primary_window", CodexQuotaWindowRole::Primary),
