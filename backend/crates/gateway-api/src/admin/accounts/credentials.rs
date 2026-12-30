@@ -554,7 +554,7 @@ fn require_wire_id(value: &str, field: &'static str) -> Result<(), WireValidatio
 }
 
 fn validate_account_name(value: &str) -> Result<(), WireValidationError> {
-    if !gateway_admin::model::accounts::valid_account_name(value) {
+    if value.len() > MAX_NAME_BYTES || value.chars().any(char::is_control) {
         return Err(WireValidationError::new("name"));
     }
     Ok(())

@@ -1067,3 +1067,92 @@ async fn concurrency_details_require_admin_validate_paging_and_report_lease_time
         }
     }
 }
+
+#[tokio::test]
+async fn plugin_dispatch_reads_capacity_and_queues_and_updates_accounts_without_credentials() {
+    use gateway_core::engine::middleware::http as contract;
+    use http_body_util::BodyExt as _;
+    use serde_json::{Value, json};
+
+    let fixture = AdminTestFixture::new().await;
+    *fixture.account.lock().unwrap() = Some(quota_account(true, "api_key"));
+    let bundle = crate::data_plane::api_bundle(
+        fixture.services,
+        gateway_api::ApiConfig {
+            asset_directory: std::env::temp_dir(),
+            cors_allowed_origins: Vec::new(),
+            request_timeout_seconds: None,
+            request_id_header: "x-request-id".into(),
+        },
+    );
+    let dispatcher = bundle.dispatcher();
+    let dispatch = async |uri: &str, input: Option<Value>| {
+        let context = contract::Context {
+            plugin_instance_id: Some("installed-plugin".into()),
+            request_id: "maintenance".into(),
+            call_id: "admin-child".into(),
+            parent_call_id: Some("maintenance-call".into()),
+            extensions: Default::default(),
+            plan: None,
+            cancellation: Default::default(),
+        };
+        let request = match input {
+            None => Request::get(uri).body(contract::empty_body()),
+            Some(data) => Request::post(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(
+                    http_body_util::Full::new(bytes::Bytes::from(data.to_string()))
+                        .map_err(|never| match never {})
+                        .boxed_unsync(),
+                ),
+        }
+        .unwrap();
+        let response = dispatcher.dispatch(context, request).await.unwrap();
+        let status = response.status();
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["data"].clone()
+    };
+    let groups = dispatch("/api/admin/account-groups", None).await;
+    let group = groups["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == super::super::PRIMARY_GROUP_ID)
+        .unwrap();
+    assert!(group["capacity"]["totalSlots"].is_number());
+    let queues = dispatch(
+        "/api/admin/queues",
+        Some(json!({"accountIds":["acct_cooldown"]})),
+    )
+    .await;
+    assert_eq!(queues["accounts"][0]["ordinary"]["waiting"], 2);
+    dispatch(
+        "/api/admin/accounts/update",
+        Some(json!({
+            "accountId": "acct_cooldown",
+            "enabled": false,
+            "concurrencyLimit": 4,
+            "weight": 7,
+            "name": "renamed",
+            "groupIds": [group["id"]]
+        })),
+    )
+    .await;
+    let (command, context) = fixture.account_update.lock().unwrap().take().unwrap();
+    assert_eq!(
+        command.group_ids[0].as_str(),
+        super::super::PRIMARY_GROUP_ID
+    );
+    assert_eq!(command.weight.get(), 7);
+    assert_eq!(command.name.as_deref(), Some("renamed"));
+    assert_eq!(command.concurrency_limit.unwrap().get(), 4);
+    assert!(!command.enabled);
+    assert_eq!(context.actor, gateway_admin::model::MutationActor::System);
+    assert_eq!(
+        context.request_id,
+        "plugin:installed-plugin:call:admin-child:request:maintenance"
+    );
+}

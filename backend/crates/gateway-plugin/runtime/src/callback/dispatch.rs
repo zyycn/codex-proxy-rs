@@ -162,10 +162,6 @@ impl CallbackHandler for PluginCallbacks {
             if matches!(
                 method.as_str(),
                 gateway_plugin_sdk::call::resources::GROUP_ENSURE
-                    | gateway_plugin_sdk::call::resources::ACCOUNT_QUEUES
-                    | gateway_plugin_sdk::call::resources::ACCOUNT_SCHEDULING_UPDATE
-                    | gateway_plugin_sdk::call::resources::KEY_QUEUES
-                    | gateway_plugin_sdk::call::resources::GROUPS_LIST
                     | gateway_plugin_sdk::call::resources::GROUP_MEMBERS
                     | gateway_plugin_sdk::call::resources::KEY_ENSURE
             ) {

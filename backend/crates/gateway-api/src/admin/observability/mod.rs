@@ -19,6 +19,7 @@ use super::{
 mod export;
 mod presenter;
 mod query;
+mod queues;
 mod routes;
 mod wire;
 

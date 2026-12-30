@@ -101,7 +101,6 @@ async fn execute(
         &store,
         providers.admin.clone(),
         core.snapshot_control(),
-        core.snapshots(),
         providers.peer.service(),
     );
     or_shutdown!(plugin_runtime, management.bind(&plugin_runtime));

@@ -1,46 +1,23 @@
-//! 插件队列观测、分组容量与资源写入
+//! 插件自有分组、Key 与成员关系的写入及配置发布编排
 
-use super::account_groups::{AccountGroupService, DefaultAccountGroupService};
 use crate::{
     model::{
         AdminError, MutationContext,
-        account_groups::{
-            AccountGroupListQuery, AccountGroupPage, CreateAccountGroup, NewAccountGroup,
-        },
+        account_groups::{CreateAccountGroup, NewAccountGroup},
         client_keys::NewClientKey,
         plugin_resources::{
-            AccountQueue, AccountQueuePage, AccountSchedulingUpdate, GroupMembersChange,
-            GroupMembersChanged, KeyQueues, ManagedKeyConfig, ManagedResource, PluginResourceOwner,
-            ResourceMutation,
+            GroupMembersChange, GroupMembersChanged, ManagedKeyConfig, ManagedResource,
+            PluginResourceOwner, ResourceMutation,
         },
-        provider_credentials::PluginAccountListQuery,
     },
-    ports::{
-        peer::PeerUpstreamService,
-        plugin_resources::{PluginResourceAccess, PluginResourceStore, QueueStore},
-        provider::{AccountFactsChange, ProviderAdminRegistry},
-        store::{AccountRuntimeStore, AccountStore},
-    },
+    ports::plugin_resources::{PluginResourceAccess, PluginResourceStore},
 };
 use async_trait::async_trait;
-use gateway_core::{
-    account::{CredentialRevision, ProviderAccountId, QuotaObservationVersion},
-    policy::ClientApiKeyId,
-    provider_ports::ProviderConcurrencyPool,
-    routing::AccountGroupId,
-    runtime::{RuntimeSnapshotHandle, SnapshotControl},
-};
+use gateway_core::{policy::ClientApiKeyId, routing::AccountGroupId, runtime::SnapshotControl};
 use std::sync::Arc;
 use uuid::Uuid;
 
 pub(crate) struct DefaultPluginResourceAccess {
-    pub providers: ProviderAdminRegistry,
-    pub accounts: Arc<dyn AccountStore>,
-    pub runtime: Arc<dyn AccountRuntimeStore>,
-    pub queues: Arc<dyn QueueStore>,
-    pub published: RuntimeSnapshotHandle,
-    pub groups: DefaultAccountGroupService,
-    pub upstream_info: Option<Arc<dyn PeerUpstreamService>>,
     pub store: Arc<dyn PluginResourceStore>,
     pub snapshot: Arc<dyn SnapshotControl>,
 }
@@ -60,150 +37,6 @@ impl DefaultPluginResourceAccess {
 
 #[async_trait]
 impl PluginResourceAccess for DefaultPluginResourceAccess {
-    async fn update_account_scheduling(
-        &self,
-        owner: &PluginResourceOwner,
-        mut command: AccountSchedulingUpdate,
-        context: &MutationContext,
-    ) -> Result<bool, AdminError> {
-        if command.expected.name != command.replacement.name {
-            command.replacement.name = command.replacement.name.trim().to_owned();
-            if !crate::model::accounts::valid_account_name(&command.replacement.name) {
-                return Err(AdminError::invalid(
-                    "账号名称最多 512 字节，不能包含控制字符",
-                ));
-            }
-        }
-        let id = command.account_id.clone();
-        let ids = std::slice::from_ref(&id);
-        let scopes = self
-            .accounts
-            .credential_export_scopes(ids)
-            .await
-            .map_err(|e| super::map_store_error(e, "provider accounts"))?;
-        let scope = scopes
-            .get(id.as_str())
-            .ok_or_else(|| AdminError::not_found("服务商账号不存在"))?;
-        let provider = self
-            .providers
-            .require(&scope.provider_kind)
-            .map_err(|e| super::map_provider_error(e, "provider account"))?;
-        let disabling = command.expected.enabled && !command.replacement.enabled;
-        let result = self
-            .store
-            .update_account_scheduling(owner, command, context)
-            .await
-            .map_err(|e| super::map_store_error(e, "provider account"))?;
-        if let Some(revision) = result.revision {
-            if disabling {
-                super::notify_account_unavailable(
-                    self.upstream_info.as_deref(),
-                    provider.as_ref(),
-                    &id,
-                )
-                .await;
-            }
-            super::notify_account_facts_changed(
-                self.upstream_info.as_deref(),
-                provider.as_ref(),
-                AccountFactsChange::updated(ids),
-            )
-            .await;
-            super::publish_committed(self.snapshot.as_ref(), revision).await?;
-        }
-        Ok(result.value)
-    }
-
-    async fn account_queues(
-        &self,
-        query: PluginAccountListQuery,
-    ) -> Result<AccountQueuePage, AdminError> {
-        let policy = self
-            .published
-            .acquire()
-            .map_err(|_| AdminError::unavailable("调度快照尚未就绪"))?
-            .account_selection_policy();
-        let page = self
-            .accounts
-            .list_plugin_accounts(query)
-            .await
-            .map_err(|e| super::map_store_error(e, "account"))?;
-        let names: Vec<_> = page.accounts.iter().map(|a| a.id.clone()).collect();
-        let ids = names
-            .iter()
-            .cloned()
-            .map(ProviderAccountId::new)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| AdminError::internal("账号 ID 无效"))?;
-        let (ordinary, reserved, runtime) = tokio::join!(
-            self.queues.accounts(&ids, ProviderConcurrencyPool::Shared),
-            self.queues
-                .accounts(&ids, ProviderConcurrencyPool::Reserved),
-            self.runtime.account_rate_limits(&names),
-        );
-        let now = std::time::SystemTime::now();
-        let accounts = page
-            .accounts
-            .into_iter()
-            .zip(ids)
-            .enumerate()
-            .map(|(index, (account, id))| {
-                let maximum_concurrency = account
-                    .concurrency_limit
-                    .or_else(|| {
-                        self.upstream_info.as_ref()?.observed_concurrency_limit(
-                            &QuotaObservationVersion {
-                                account_id: id,
-                                credential_revision: CredentialRevision::new(
-                                    account.credential_revision.get(),
-                                )
-                                .ok()?,
-                                observed_at: account.quota.observed_at()?,
-                            },
-                            now,
-                        )
-                    })
-                    .map_or(policy.max_concurrent_per_account().get(), |v| v.get());
-                AccountQueue {
-                    available: runtime
-                        .as_ref()
-                        .ok()
-                        .map(|r| account.display_status(r, now).available),
-                    maximum_concurrency,
-                    account,
-                    ordinary: ordinary.get(index).copied().unwrap_or_default(),
-                    reserved: reserved.get(index).copied().unwrap_or_default(),
-                }
-            })
-            .collect();
-        Ok(AccountQueuePage {
-            accounts,
-            next_cursor: page.next_cursor,
-            max_waiting: policy.queue_policy().max_waiting,
-            guardian_reserved_concurrency: policy.openai_guardian_reserved_concurrency(),
-        })
-    }
-
-    async fn key_queues(&self, ids: &[ClientApiKeyId]) -> Result<KeyQueues, AdminError> {
-        if !(1..=usize::from(crate::model::PageSize::MAX)).contains(&ids.len()) {
-            return Err(AdminError::invalid("每次请查询 1 至 200 个 Key"));
-        }
-        let max_waiting = self
-            .published
-            .acquire()
-            .map_err(|_| AdminError::unavailable("调度快照尚未就绪"))?
-            .client_queue_policy()
-            .max_waiting;
-        Ok(KeyQueues {
-            max_waiting,
-            counts: self.queues.keys(ids).await,
-        })
-    }
-
-    async fn groups(&self, query: AccountGroupListQuery) -> Result<AccountGroupPage, AdminError> {
-        self.groups.list(query).await
-    }
-
     async fn ensure_group(
         &self,
         owner: &PluginResourceOwner,

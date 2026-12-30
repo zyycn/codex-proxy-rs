@@ -123,6 +123,7 @@ pub(super) struct AdminTestFixture {
     pub provider_quota_gate: Arc<Mutex<Option<Arc<ProviderQuotaGate>>>>,
     pub provider_models: Arc<Mutex<Option<ProviderModels>>>,
     pub account: Arc<Mutex<Option<AccountPageItem>>>,
+    pub account_update: Arc<Mutex<Option<(UpdateAccount, MutationContext)>>>,
     pub account_usage: Arc<Mutex<Vec<AccountUsage>>>,
 }
 
@@ -166,6 +167,7 @@ impl AdminTestFixture {
         let dashboard_summary_range = Arc::new(Mutex::new(None));
         let provider_error = Arc::new(Mutex::new(None));
         let account = Arc::new(Mutex::new(None));
+        let account_update = Arc::new(Mutex::new(None));
         let account_usage = Arc::new(Mutex::new(Vec::new()));
         let unused = Arc::new(UnusedStore {
             observations: observations.clone(),
@@ -176,6 +178,7 @@ impl AdminTestFixture {
             dashboard_observation: Arc::clone(&dashboard_observation),
             dashboard_summary_range: Arc::clone(&dashboard_summary_range),
             account: Arc::clone(&account),
+            account_update: account_update.clone(),
             account_usage: Arc::clone(&account_usage),
         });
         let plugin_ports = Arc::new(plugins::TestPluginPorts::default());
@@ -190,6 +193,7 @@ impl AdminTestFixture {
             ),
             auth.clone(),
             client_keys.clone(),
+            unused.clone(),
             unused,
             settings.clone(),
             gateway_admin::ports::backup::BackupStorePorts::disabled(),
@@ -278,6 +282,7 @@ impl AdminTestFixture {
             provider_quota_gate,
             provider_models,
             account,
+            account_update,
             account_usage,
         }
     }
@@ -1255,6 +1260,7 @@ struct UnusedStore {
     dashboard_observation: Arc<Mutex<Option<DashboardObservation>>>,
     dashboard_summary_range: Arc<Mutex<Option<TimeRange>>>,
     account: Arc<Mutex<Option<AccountPageItem>>>,
+    account_update: Arc<Mutex<Option<(UpdateAccount, MutationContext)>>>,
     account_usage: Arc<Mutex<Vec<AccountUsage>>>,
 }
 
@@ -1473,10 +1479,18 @@ impl AccountStore for UnusedStore {
 
     async fn update_account(
         &self,
-        _: UpdateAccount,
-        _: &MutationContext,
+        command: UpdateAccount,
+        context: &MutationContext,
     ) -> AdminStoreResult<AccountUpdateResult> {
-        Err(unavailable("account enabled"))
+        if !self.account_exists(&command.account_id).await? {
+            return Err(unavailable("account enabled"));
+        }
+        let account_id = ProviderAccountId::new(command.account_id.clone()).unwrap();
+        *self.account_update.lock().unwrap() = Some((command, context.clone()));
+        Ok(AccountUpdateResult {
+            account_id,
+            config_revision: Revision::new(2).unwrap(),
+        })
     }
 
     async fn recover_account(
@@ -2269,5 +2283,33 @@ impl gateway_admin::ports::import_tasks::ImportTaskStore for ImportProgress {
             });
             edit(&mut tasks, now)
         })
+    }
+}
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::store::QueueStore for UnusedStore {
+    async fn accounts(
+        &self,
+        ids: &[gateway_core::account::ProviderAccountId],
+        pool: gateway_core::provider_ports::ProviderConcurrencyPool,
+    ) -> Vec<gateway_admin::model::observability::QueueCounts> {
+        let waiting = match pool {
+            gateway_core::provider_ports::ProviderConcurrencyPool::Shared => Some(2),
+            gateway_core::provider_ports::ProviderConcurrencyPool::Reserved => Some(0),
+        };
+        vec![
+            gateway_admin::model::observability::QueueCounts {
+                waiting,
+                in_flight: None
+            };
+            ids.len()
+        ]
+    }
+
+    async fn keys(
+        &self,
+        ids: &[gateway_core::policy::ClientApiKeyId],
+    ) -> Vec<gateway_admin::model::observability::QueueCounts> {
+        vec![Default::default(); ids.len()]
     }
 }

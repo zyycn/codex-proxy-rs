@@ -15,8 +15,8 @@ use gateway_admin::{
         account_groups::NewAccountGroup,
         client_keys::NewClientKey,
         plugin_resources::{
-            AccountSchedulingUpdate, GroupMembersChange, GroupMembersChanged, ManagedResource,
-            PluginResourceOwner, ResourceMutation,
+            GroupMembersChange, GroupMembersChanged, ManagedResource, PluginResourceOwner,
+            ResourceMutation,
         },
     },
     ports::{
@@ -68,14 +68,14 @@ async fn finish<T>(
     context: &MutationContext,
     kind: MutationAuditOperation,
     id: &str,
-    changed_fields: Vec<String>,
+    changed: bool,
     value: T,
 ) -> AdminStoreResult<ResourceMutation<T>> {
-    let revision = if !changed_fields.is_empty() {
+    let revision = if changed {
         let revision = bump_config_revision_in_transaction(&mut tx)
             .await
             .map_err(|e| admin_store_error("plugin resource", e))?;
-        let audit = mutation_audit(context, kind, id, changed_fields);
+        let audit = mutation_audit(context, kind, id, vec!["plugin_owned_resource".to_owned()]);
         append_admin_audit_event_in_transaction(&mut tx, audit, revision)
             .await
             .map_err(|e| admin_store_error("plugin resource", e))?;
@@ -97,56 +97,6 @@ fn resource(row: &sqlx::postgres::PgRow) -> AdminStoreResult<ManagedResource> {
 
 #[async_trait]
 impl PluginResourceStore for PgPluginStore {
-    async fn update_account_scheduling(
-        &self,
-        owner: &PluginResourceOwner,
-        mut command: AccountSchedulingUpdate,
-        context: &MutationContext,
-    ) -> AdminStoreResult<ResourceMutation<bool>> {
-        let mut tx = super::begin_plugin_mutation(&self.pool, owner).await?;
-        // 保留其他实例的既有绑定，不能借账号全量替换越过自有分组边界
-        let before: BTreeSet<_> = command
-            .expected
-            .group_ids
-            .iter()
-            .map(|g| g.as_str())
-            .collect();
-        let after: BTreeSet<_> = command
-            .replacement
-            .group_ids
-            .iter()
-            .map(|g| g.as_str())
-            .collect();
-        let affected: Vec<_> = before.symmetric_difference(&after).copied().collect();
-        if !affected.is_empty()
-            && sqlx::query_scalar::<_, bool>(
-                "select exists(select 1 from plugin_account_group_resources
-             where group_id=any($1::text[]) and instance_id<>$2)",
-            )
-            .bind(affected)
-            .bind(uuid::Uuid::parse_str(&owner.instance_id).map_err(|_| denied())?)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|_| unavailable())?
-        {
-            return Err(denied());
-        }
-        let fields =
-            super::super::provider_accounts::update_plugin_scheduling(&mut tx, &mut command)
-                .await
-                .map_err(|e| admin_store_error("provider account", e))?;
-        let changed = !fields.is_empty();
-        finish(
-            tx,
-            context,
-            MutationAuditOperation::ProviderAccountUpdate,
-            command.account_id.as_str(),
-            fields,
-            changed,
-        )
-        .await
-    }
-
     async fn ensure_group(
         &self,
         owner: &PluginResourceOwner,
@@ -173,7 +123,7 @@ impl PluginResourceStore for PgPluginStore {
                 context,
                 MutationAuditOperation::AccountGroupPluginReconcile,
                 "",
-                Vec::new(),
+                false,
                 resource(&row)?,
             )
             .await;
@@ -197,7 +147,7 @@ impl PluginResourceStore for PgPluginStore {
             context,
             MutationAuditOperation::AccountGroupPluginReconcile,
             command.id.as_str(),
-            vec!["plugin_owned_resource".to_owned()],
+            true,
             value,
         )
         .await
@@ -239,7 +189,7 @@ impl PluginResourceStore for PgPluginStore {
                 context,
                 MutationAuditOperation::ClientApiKeyPluginReconcile,
                 "",
-                Vec::new(),
+                false,
                 resource(&row)?,
             )
             .await;
@@ -287,7 +237,7 @@ impl PluginResourceStore for PgPluginStore {
             context,
             MutationAuditOperation::ClientApiKeyPluginReconcile,
             &key.id,
-            vec!["plugin_owned_resource".to_owned()],
+            true,
             value,
         )
         .await
@@ -347,11 +297,7 @@ impl PluginResourceStore for PgPluginStore {
             context,
             MutationAuditOperation::AccountGroupPluginReconcile,
             &group,
-            if added + removed > 0 {
-                vec!["plugin_owned_resource".to_owned()]
-            } else {
-                Vec::new()
-            },
+            added + removed > 0,
             GroupMembersChanged { added, removed },
         )
         .await

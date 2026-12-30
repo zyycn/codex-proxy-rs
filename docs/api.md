@@ -95,12 +95,14 @@ Responses 和 Chat 入口的低版本响应使用 OpenAI 风格错误格式：
 
 ### 管理接口
 
-所有 `/api/admin/*` 请求都需要以下任一鉴权方式：
+外部客户端访问 `/api/admin/*` 时使用以下任一鉴权方式
 
 - 管理员登录后得到的 `cpr_session` Cookie（服务端会话身份必须为 `admin`）
 - `x-api-key: <admin-api-key>`
 
 同时发送两者时，优先校验非空的管理 API Key。若密钥无效，返回 `40103`，即使 Cookie 会话有效也不会放行
+
+[插件主动分派](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#调用宿主管理接口)由宿主在内部路由时传入实例身份，写入使用系统审计。外部请求不能通过 HTTP 头声明该身份
 
 同源管理端的登录和退出根据浏览器 `Origin` 自动设置会话 Cookie：HTTP 来源省略 `Secure`，
 HTTPS 来源以及缺失、`null` 或非法来源保留 `Secure`。`HttpOnly`、`SameSite=Lax` 始终保留。
@@ -1745,7 +1747,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 账号视图的 `capacity` 返回查询时的普通并发容量：`usedSlots` 不含独立审批池和排队请求，
 读取运行态失败时为 `null`。`totalSlots` 是按[并发与排队](#并发与排队)取值的部署上限，`null` 表示不限。上游独立执行其密钥限制
 
-并发明细返回 `accountId`、`entries`、`total`、`page`、`pageSize` 和 `observedAt`，只统计普通并发池。每条包含 `leaseId`、`requestId`、`clientKeyId`、`clientKeyName`、`model`（入口请求模型）、`clientIp`、`startedAt`、`startedAtDisplay` 和 `occupiedMs`。占用时长从取得账号租约开始，不包含排队；缺少入口事实时相应字段为 `null`，租约仍计入总数
+并发明细返回 `accountId`、`entries`、`total`、`page`、`pageSize` 和 `observedAt`，只统计普通并发池。等待数见[实时队列](#实时队列)。每条明细包含 `leaseId`、`requestId`、`clientKeyId`、`clientKeyName`、`model`（入口请求模型）、`clientIp`、`startedAt`、`startedAtDisplay` 和 `occupiedMs`。占用时长从取得账号租约开始，不包含排队；缺少入口事实时相应字段为 `null`，租约仍计入总数
 
 账号并发明细接受[管理鉴权](#管理接口)，账号不存在返回 404；`page` 从 1 开始，`pageSize` 为 1–100，偏移不能超过 `u32` 范围。结果是查询时的实时快照，按租约有效期排列，续期和请求完成可能改变跨页位置；接口禁止缓存，不提供历史记录
 
@@ -3855,13 +3857,14 @@ errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 
 ## 10. Dashboard、用量与错误
 
-[趋势](#dashboard-趋势指标) · [容量](#dashboard-容量与账号用量) · [请求筛选](#请求字段与筛选) · [错误来源](#请求错误与来源) · [统计口径](#记录范围与统计口径) · [耗时](#请求耗时与上游性能) · [诊断导出](#诊断与恢复关联) · [费用](#费用与服务档位)
+[实时队列](#实时队列) · [趋势](#dashboard-趋势指标) · [容量](#dashboard-容量与账号用量) · [请求筛选](#请求字段与筛选) · [错误来源](#请求错误与来源) · [统计口径](#记录范围与统计口径) · [耗时](#请求耗时与上游性能) · [诊断导出](#诊断与恢复关联) · [费用](#费用与服务档位)
 
 Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致，用于统一互联身份展示；
 `planType` / `planTypeDisplay` 表示账号的原生订阅。历史请求记录保持请求发生时的身份与订阅快照
 
 | 方法 | 路由 | 说明 |
 | --- | --- | --- |
+| `POST` | `/api/admin/queues` | 按账号或 Key ID 批量读取[实时队列](#实时队列)，只读 |
 | `GET` | `/api/admin/dashboard/summary` | Dashboard 汇总；支持 `kind` 与统一时间范围参数 |
 | `GET` | `/api/admin/dashboard/trend` | Dashboard 趋势；`kind=usage\|latency\|errors` |
 | `GET` | `/api/admin/usage/records` | 请求记录分页列表 |
@@ -3879,6 +3882,37 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 
 Dashboard、用量汇总与热点诊断的平均延迟只计入有延迟记录的样本，包含零毫秒。结果舍去不足一毫秒的部分，无样本时数值为 `null`。
 用量汇总的 `averageLatencyMsValue` 返回该数值，`averageLatencyMs` 提供格式化文本
+
+### 实时队列
+
+`POST /api/admin/queues` 接收 JSON 对象。可传 `accountIds`、`clientKeyIds` 中的一个或两个数组，合计 1 至 200 个 ID。使用 ID 查询，无需传入密钥原文。响应的两个数组各自保持输入顺序，未查询的一侧为空数组
+
+请求示例
+
+```json
+{"accountIds":["acct_example"],"clientKeyIds":["key_example"]}
+```
+
+响应的 `data` 示例
+
+```json
+{
+  "accounts": [
+    {
+      "accountId": "acct_example",
+      "ordinary": {"waiting": 2, "inFlight": 4},
+      "reserved": {"waiting": 0, "inFlight": 0}
+    }
+  ],
+  "clientKeys": [
+    {"clientKeyId": "key_example", "waiting": 0, "inFlight": 6}
+  ]
+}
+```
+
+`ordinary` 和 `reserved` 分别对应账号普通池和 Guardian 预留池。`waiting` 统计仍持有队位的请求，包括队首。`inFlight` 统计有效租约。单机读取当前进程的队位，集群读取各实例共享的有效队位。计数不可读时对应字段为 `null`。查询不校验资源是否存在，没有队位或租约时相应计数为 0
+
+各项独立读取，不能据此保证下一次请求能立即获得名额。一个请求可以持有 Key 租约并在账号队列等待，跨层相加会重复计数。账号上限见[并发容量与明细](#并发容量与明细)，等待上限见[并发与排队](#并发与排队)，分组容量见[账号分组](#6-账号分组)，历史等待耗时见[并发负载](#并发负载)
 
 ### Dashboard 趋势指标
 

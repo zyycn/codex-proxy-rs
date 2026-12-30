@@ -297,6 +297,7 @@ impl AdminHarness {
                 ),
                 self.auth,
                 self.client_keys,
+                Arc::new(UnavailableStore),
                 self.observability,
                 self.settings,
                 self.backup,
@@ -1477,5 +1478,23 @@ impl gateway_admin::ports::import_tasks::ImportTaskStore for ImportProgress {
             });
             edit(&mut tasks, now)
         })
+    }
+}
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::store::QueueStore for UnavailableStore {
+    async fn accounts(
+        &self,
+        ids: &[gateway_core::account::ProviderAccountId],
+        _: gateway_core::provider_ports::ProviderConcurrencyPool,
+    ) -> Vec<gateway_admin::model::observability::QueueCounts> {
+        vec![Default::default(); ids.len()]
+    }
+
+    async fn keys(
+        &self,
+        ids: &[gateway_core::policy::ClientApiKeyId],
+    ) -> Vec<gateway_admin::model::observability::QueueCounts> {
+        vec![Default::default(); ids.len()]
     }
 }

@@ -506,17 +506,6 @@ impl gateway_admin::ports::plugins::PluginDistribution for TestPluginPorts {
 
 #[async_trait::async_trait]
 impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginPorts {
-    async fn update_account_scheduling(
-        &self,
-        _: &gateway_admin::model::plugin_resources::PluginResourceOwner,
-        _: gateway_admin::model::plugin_resources::AccountSchedulingUpdate,
-        _: &gateway_admin::model::MutationContext,
-    ) -> gateway_admin::ports::store::AdminStoreResult<
-        gateway_admin::model::plugin_resources::ResourceMutation<bool>,
-    > {
-        unreachable!("resource port is not used by this fixture")
-    }
-
     async fn ensure_group(
         &self,
         _: &gateway_admin::model::plugin_resources::PluginResourceOwner,

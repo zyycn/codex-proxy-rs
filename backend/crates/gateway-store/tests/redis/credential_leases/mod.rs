@@ -14,6 +14,16 @@ use gateway_store::redis::{
 use redis::aio::ConnectionManager;
 use uuid::Uuid;
 
+fn queue_store(
+    leases: &RedisCredentialLeaseRepository,
+    connection: ConnectionManager,
+    namespace: &str,
+) -> gateway_store::redis::RedisQueueStore {
+    let admissions =
+        gateway_store::redis::RedisClientAdmissionRepository::new(connection, namespace).unwrap();
+    gateway_store::redis::RedisQueueStore::new(leases.clone(), std::sync::Arc::new(admissions))
+}
+
 #[test]
 fn credential_lease_rejects_zero_ttl() {
     let request = CredentialLeaseRequest {
@@ -41,9 +51,10 @@ fn only_account_scheduling_leases_allow_unlimited_concurrency() {
 #[tokio::test]
 async fn local_release_only_notifies_the_matching_account_and_pool_after_removal() {
     use futures::FutureExt;
+    use gateway_admin::{model::observability::QueueCounts, ports::store::QueueStore};
     use gateway_core::{account::ProviderAccountId, provider_ports::ProviderConcurrencyPool};
 
-    let Some((repository, _, _)) = repository().await else {
+    let Some((repository, connection, namespace)) = repository().await else {
         return;
     };
     let request = scheduling_request("acct_wait", "worker", 1);
@@ -77,6 +88,24 @@ async fn local_release_only_notifies_the_matching_account_and_pool_after_removal
     let second_head = second
         .enqueue(std::slice::from_ref(&account), 1, deadline)
         .unwrap();
+    let queues = queue_store(&repository, connection, &namespace);
+    let ids = std::slice::from_ref(&account);
+    assert_eq!(
+        queues.accounts(ids, ProviderConcurrencyPool::Shared).await,
+        [QueueCounts {
+            waiting: Some(2),
+            in_flight: Some(1)
+        }]
+    );
+    assert_eq!(
+        queues
+            .accounts(ids, ProviderConcurrencyPool::Reserved)
+            .await,
+        [QueueCounts {
+            waiting: Some(1),
+            in_flight: Some(0)
+        }]
+    );
     assert!(head.retry().now_or_never().is_none());
     assert!(second_head.retry().now_or_never().is_none());
     assert!(guard.release().await.unwrap());
@@ -922,7 +951,10 @@ async fn repository() -> Option<(RedisCredentialLeaseRepository, ConnectionManag
 
 #[tokio::test]
 async fn runtime_signals_preserve_order_and_counts_across_batches() {
-    let Some((repository, _, _)) = repository().await else {
+    use gateway_admin::ports::store::QueueStore;
+    use gateway_core::{account::ProviderAccountId, provider_ports::ProviderConcurrencyPool};
+
+    let Some((repository, connection, namespace)) = repository().await else {
         return;
     };
     let mut ids = (0..3000)
@@ -987,12 +1019,22 @@ async fn runtime_signals_preserve_order_and_counts_across_batches() {
     // 调用方的顺序与重复项不因批处理而被排序或去重
     ids.extend([ids[127].clone(), ids[257].clone()]);
     ids.reverse();
+    let queues = queue_store(&repository, connection, &namespace);
+    let account_ids = ids
+        .iter()
+        .map(|id| ProviderAccountId::new(id.clone()).unwrap())
+        .collect::<Vec<_>>();
+    let counts = queues
+        .accounts(&account_ids, ProviderConcurrencyPool::Shared)
+        .await;
+    assert_eq!(counts.len(), ids.len());
     let signals = repository.credential_runtime_signals(&ids).await.unwrap();
     assert_eq!(signals.len(), ids.len());
-    for (signal, id) in signals.iter().zip(&ids) {
+    for ((signal, id), queue) in signals.iter().zip(&ids).zip(counts) {
         assert_eq!(&signal.resource_id, id);
         let (count, started) = expected.get(id).copied().unwrap_or((0, None));
         assert_eq!(signal.in_flight, count, "{id}");
+        assert_eq!(queue.in_flight, Some(count as usize), "{id}");
         assert_eq!(signal.last_started_at, started, "{id}");
     }
     for guard in guards {

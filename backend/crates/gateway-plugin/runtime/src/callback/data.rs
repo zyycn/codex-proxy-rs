@@ -12,23 +12,6 @@ use super::{
 };
 use crate::RpcReply;
 
-pub(super) fn account_query(payload: &[u8]) -> Result<PluginAccountListQuery, PluginFault> {
-    let query: data::AccountFactsQuery = serde_json::from_slice(payload).map_err(|_| invalid())?;
-    Ok(PluginAccountListQuery {
-        provider_kind: query
-            .provider_id
-            .map(ProviderKind::new)
-            .transpose()
-            .map_err(|_| invalid())?,
-        cursor: query
-            .cursor
-            .map(ProviderAccountId::new)
-            .transpose()
-            .map_err(|_| invalid())?,
-        limit: PageSize::new(query.limit).map_err(|_| invalid())?,
-    })
-}
-
 pub(super) struct PluginData {
     accounts: Arc<PluginAccountPortSlot>,
     keys: Arc<PluginClientKeyPortSlot>,
@@ -75,8 +58,22 @@ impl PluginData {
             }
             data::ACCOUNTS_LIST => {
                 let accounts = self.accounts.upgrade().map_err(map_admin_error)?;
+                let query: data::AccountFactsQuery =
+                    serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let page = accounts
-                    .list(account_query(payload)?)
+                    .list(PluginAccountListQuery {
+                        provider_kind: query
+                            .provider_id
+                            .map(ProviderKind::new)
+                            .transpose()
+                            .map_err(|_| invalid())?,
+                        cursor: query
+                            .cursor
+                            .map(ProviderAccountId::new)
+                            .transpose()
+                            .map_err(|_| invalid())?,
+                        limit: PageSize::new(query.limit).map_err(|_| invalid())?,
+                    })
                     .await
                     .map_err(map_admin_error)?;
                 serde_json::to_vec(&data::AccountFactsPage {

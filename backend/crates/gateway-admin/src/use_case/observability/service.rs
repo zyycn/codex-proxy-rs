@@ -4,29 +4,38 @@ use super::billing::usd_cost;
 use super::dashboard::{dashboard_period_metrics, health_timeline_at, trend};
 use super::insights::{insights_from_observation, select_usage_metric};
 use super::metrics::{average, rate_or_zero};
-use crate::model::AdminError;
 use crate::model::observability::{
-    DashboardAccountUsage, DashboardCapacity, DashboardQuery, DashboardResult, DiagnosticDimension,
-    DiagnosticsItem, DiagnosticsResult, Granularity, OpsErrorPage, OpsErrorQuery,
-    ProviderBillingInput, RequestHealth, TimeRange, Trend, TrendKind, UsageBilling, UsageDetail,
-    UsageFilter, UsageInsight, UsageInsightMetric, UsageInsights, UsagePage, UsageQuery,
-    UsageSummary,
+    AccountQueues, DashboardAccountUsage, DashboardCapacity, DashboardQuery, DashboardResult,
+    DiagnosticDimension, DiagnosticsItem, DiagnosticsResult, Granularity, OpsErrorPage,
+    OpsErrorQuery, ProviderBillingInput, QueueSnapshot, RequestHealth, TimeRange, Trend, TrendKind,
+    UsageBilling, UsageDetail, UsageFilter, UsageInsight, UsageInsightMetric, UsageInsights,
+    UsagePage, UsageQuery, UsageSummary,
 };
 use crate::model::provider_credentials::ProviderQuotaRequest;
+use crate::model::{AdminError, PageSize};
 use crate::ports::provider::ProviderAdminRegistry;
-use crate::ports::store::{AccountStore, AdminStoreResult, ObservabilityStore, SettingsStore};
+use crate::ports::store::{
+    AccountStore, AdminStoreResult, ObservabilityStore, QueueStore, SettingsStore,
+};
 use crate::use_case::map_store_error;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use futures::StreamExt as _;
 use gateway_core::account::ProviderAccountId;
 use gateway_core::routing::ProviderKind;
+use gateway_core::{policy::ClientApiKeyId, provider_ports::ProviderConcurrencyPool};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// API 消费的观测控制面服务
 #[async_trait]
 pub trait ObservabilityService: Send + Sync {
+    async fn queue_snapshot(
+        &self,
+        accounts: Vec<ProviderAccountId>,
+        keys: Vec<ClientApiKeyId>,
+    ) -> Result<QueueSnapshot, AdminError>;
+
     async fn dashboard_summary(
         &self,
         range: TimeRange,
@@ -79,37 +88,17 @@ pub trait ObservabilityService: Send + Sync {
 }
 
 pub(crate) struct DefaultObservabilityService {
-    pub(super) timezone: gateway_core::time::DeploymentTimeZone,
-    pub(super) store: Arc<dyn ObservabilityStore>,
-    pub(super) accounts: Arc<dyn AccountStore>,
-    pub(super) settings: Arc<dyn SettingsStore>,
-    pub(super) providers: ProviderAdminRegistry,
-    pub(super) system: Arc<dyn crate::use_case::system::SystemService>,
-    pub(super) upstream_info: Option<Arc<dyn crate::ports::peer::PeerUpstreamService>>,
+    pub(crate) timezone: gateway_core::time::DeploymentTimeZone,
+    pub(crate) store: Arc<dyn ObservabilityStore>,
+    pub(crate) queues: Arc<dyn QueueStore>,
+    pub(crate) accounts: Arc<dyn AccountStore>,
+    pub(crate) settings: Arc<dyn SettingsStore>,
+    pub(crate) providers: ProviderAdminRegistry,
+    pub(crate) system: Arc<dyn crate::use_case::system::SystemService>,
+    pub(crate) upstream_info: Option<Arc<dyn crate::ports::peer::PeerUpstreamService>>,
 }
 
 impl DefaultObservabilityService {
-    #[must_use]
-    pub(crate) fn new(
-        store: Arc<dyn ObservabilityStore>,
-        accounts: Arc<dyn AccountStore>,
-        settings: Arc<dyn SettingsStore>,
-        providers: ProviderAdminRegistry,
-        timezone: gateway_core::time::DeploymentTimeZone,
-        system: Arc<dyn crate::use_case::system::SystemService>,
-        upstream_info: Option<Arc<dyn crate::ports::peer::PeerUpstreamService>>,
-    ) -> Self {
-        Self {
-            timezone,
-            store,
-            accounts,
-            settings,
-            providers,
-            system,
-            upstream_info,
-        }
-    }
-
     pub(super) async fn load_usage_detail(&self, id: &str) -> AdminStoreResult<UsageDetail> {
         let mut detail = self.store.usage_record_detail(id).await?;
         if let Some(replay) = &mut detail.replay {
@@ -121,6 +110,42 @@ impl DefaultObservabilityService {
 
 #[async_trait]
 impl ObservabilityService for DefaultObservabilityService {
+    async fn queue_snapshot(
+        &self,
+        accounts: Vec<ProviderAccountId>,
+        keys: Vec<ClientApiKeyId>,
+    ) -> Result<QueueSnapshot, AdminError> {
+        let limit = usize::from(PageSize::MAX);
+        if !(1..=limit).contains(&(accounts.len() + keys.len())) {
+            return Err(AdminError::invalid(format!(
+                "账号和 Key 的 ID 数量合计须为 1 到 {limit} 个"
+            )));
+        }
+        let (ordinary, reserved, counts) = tokio::join!(
+            self.queues
+                .accounts(&accounts, ProviderConcurrencyPool::Shared),
+            self.queues
+                .accounts(&accounts, ProviderConcurrencyPool::Reserved),
+            self.queues.keys(&keys),
+        );
+        Ok(QueueSnapshot {
+            accounts: accounts
+                .into_iter()
+                .enumerate()
+                .map(|(i, account_id)| AccountQueues {
+                    account_id,
+                    ordinary: ordinary.get(i).copied().unwrap_or_default(),
+                    reserved: reserved.get(i).copied().unwrap_or_default(),
+                })
+                .collect(),
+            client_keys: keys
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| (id, counts.get(i).copied().unwrap_or_default()))
+                .collect(),
+        })
+    }
+
     async fn export_diagnostics(
         &self,
         target: crate::model::diagnostics::DiagnosticTarget,

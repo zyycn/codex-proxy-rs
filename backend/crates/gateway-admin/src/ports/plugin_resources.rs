@@ -1,51 +1,19 @@
-//! 插件队列观测与资源管理端口
+//! 插件自有资源的管理入口与原子持久化端口
 
 use super::store::AdminStoreResult;
 use crate::model::{
     AdminError, MutationContext,
-    account_groups::{
-        AccountGroupListQuery, AccountGroupPage, CreateAccountGroup, NewAccountGroup,
-    },
+    account_groups::{CreateAccountGroup, NewAccountGroup},
     client_keys::NewClientKey,
     plugin_resources::{
-        AccountQueuePage, AccountSchedulingUpdate, GroupMembersChange, GroupMembersChanged,
-        KeyQueues, ManagedKeyConfig, ManagedResource, PluginResourceOwner, QueueCounts,
-        ResourceMutation,
+        GroupMembersChange, GroupMembersChanged, ManagedKeyConfig, ManagedResource,
+        PluginResourceOwner, ResourceMutation,
     },
-    provider_credentials::PluginAccountListQuery,
 };
 use async_trait::async_trait;
-use gateway_core::{
-    account::ProviderAccountId, policy::ClientApiKeyId, provider_ports::ProviderConcurrencyPool,
-};
-
-/// 只读已装配的队列与租约，按输入顺序返回
-#[async_trait]
-pub trait QueueStore: Send + Sync {
-    async fn accounts(
-        &self,
-        ids: &[ProviderAccountId],
-        pool: ProviderConcurrencyPool,
-    ) -> Vec<QueueCounts>;
-    async fn keys(&self, ids: &[ClientApiKeyId]) -> Vec<QueueCounts>;
-}
 
 #[async_trait]
 pub trait PluginResourceAccess: Send + Sync {
-    async fn update_account_scheduling(
-        &self,
-        owner: &PluginResourceOwner,
-        command: AccountSchedulingUpdate,
-        context: &MutationContext,
-    ) -> Result<bool, AdminError>;
-
-    async fn account_queues(
-        &self,
-        query: PluginAccountListQuery,
-    ) -> Result<AccountQueuePage, AdminError>;
-    async fn key_queues(&self, ids: &[ClientApiKeyId]) -> Result<KeyQueues, AdminError>;
-    async fn groups(&self, query: AccountGroupListQuery) -> Result<AccountGroupPage, AdminError>;
-
     async fn ensure_group(
         &self,
         owner: &PluginResourceOwner,
@@ -71,13 +39,6 @@ pub trait PluginResourceAccess: Send + Sync {
 
 #[async_trait]
 pub trait PluginResourceStore: Send + Sync {
-    async fn update_account_scheduling(
-        &self,
-        owner: &PluginResourceOwner,
-        command: AccountSchedulingUpdate,
-        context: &MutationContext,
-    ) -> AdminStoreResult<ResourceMutation<bool>>;
-
     async fn ensure_group(
         &self,
         owner: &PluginResourceOwner,

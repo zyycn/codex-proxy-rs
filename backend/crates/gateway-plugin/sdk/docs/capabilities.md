@@ -7,9 +7,9 @@
 | 开发任务 | 入口 |
 | --- | --- |
 | 组合处理器 | [作者入口](#类型化作者入口) · [请求上下文](#请求上下文) · [能力与方法](#能力与方法) |
-| 使用宿主资源 | [队列与分组容量](#队列与分组容量) · [账号调度写入](#账号调度写入) · [基础事实](#基础事实) · [额度刷新](#额度观测刷新) · [账号](#账号与凭据) · [自有资源](#自有资源与维护) · [业务归档](#业务归档) · [Key 预算](#client-key-预算) · [用量与计价](usage-data.md) · [模型](#key模型与模型调用) · [网络](#网络) |
+| 使用宿主资源 | [基础事实](#基础事实) · [额度刷新](#额度观测刷新) · [账号](#账号与凭据) · [自有资源](#自有资源与维护) · [业务归档](#业务归档) · [Key 预算](#client-key-预算) · [用量与计价](usage-data.md) · [模型](#key模型与模型调用) · [网络](#网络) |
 | 扩展请求链 | [中间件](#洋葱中间件) · [上游适配器](upstream-adapters.md) · [组合边界](#扩展的组合边界) · [模型目录](#模型目录) · [重试](#重试决策) · [路由、调度与观察](#路由调度与观察) · [入口认证](#数据面入口认证) |
-| 管理与交互 | [状态、日志与迁移](#状态日志与迁移) · [管理页面](#管理页面公开入口与-cli) · [页面宿主桥](#页面宿主桥-v2) · [命令行](#命令行) |
+| 管理与交互 | [调用宿主管理接口](#调用宿主管理接口) · [状态、日志与迁移](#状态日志与迁移) · [管理页面](#管理页面公开入口与-cli) · [页面宿主桥](#页面宿主桥-v2) · [命令行](#命令行) |
 
 ## 类型化作者入口
 
@@ -76,33 +76,23 @@ JSON 中每项形如 `{"name":"x-example","value":"AP8="}`。追加头部的 `Mi
 
 用量明细、统计、维护与费用试算的入口见[用量查询、维护与计价](usage-data.md)。
 
-### 队列与分组容量
+### 调用宿主管理接口
 
-维护任务和管理页可以低频查询以下事实，无需管理 API Key。请求和响应使用二进制 JSON，控制参数为 `{}`。除 `call::data::AccountFactsQuery` 外，类型均在 `call::resources`。插件应通过 `engines.codex-proxy-rs` 限定支持这些回调的宿主版本
+网关以服务模式运行时，插件的维护任务和管理处理器可用 `client::HttpRequest` 构造相对路径请求，调用 `call.host.dispatch_http(request).await?`。
+宿主在 [HTTP 入口](#http-入口)注入插件身份，管理写入使用系统审计并关联实例和调用。无需配置管理 API Key 或转发管理员 Cookie。
+出站请求 `host.http.do` 不携带这种身份。独立 CLI 没有装配网关 HTTP 路由
 
-| SDK 方法 | 回调 | 查询与结果 |
-| --- | --- | --- |
-| `call.host.account_queues(query)` | `host.data.accounts.queues` | 沿用 `account_facts` 的筛选、ID 游标和页大小，返回 `AccountQueuePage`，含停用账号 |
-| `call.host.key_queues(query)` | `host.data.keys.queues` | `KeyQueueQuery.client_key_ids` 传入 1～200 个 Key ID，按输入顺序返回 `KeyQueues`，不验证 Key 是否存在 |
-| `call.host.list_groups(query)` | `host.data.groups.list` | `GroupListQuery` 的 `page` 从 1 开始，`page_size` 为 1～200。返回 `items` 和 `total`，含管理员分组 |
-
-每个账号的 `ordinary`、`reserved` 分别统计普通池、Guardian 预留池。Key 的 `counts` 统计入口准入。各自的 `in_flight` 为有效租约数，`waiting` 包括仍持有队位的队首，读取失败的计数为 `null`。单机读取本进程队位，集群读取共享队位。按页汇总时应按层级分别统计，同一请求可以同时占用 Key 与账号名额。不同字段和分页之间不保证原子性
-
-`max_waiting` 是对应层级每个队列的配置上限。`scheduling.concurrency_limit` 为 0 时继承上限，`maximum_concurrency` 是普通池生效上限，0 表示不限。`guardian_reserved_concurrency` 是全局预留配置，0 表示未预留。`available` 沿用管理端整号可用性，未知时为 `null`，不判断模型权限和剩余名额。分组的 `capacity` 沿用管理页口径，`used_slots=null` 表示占用不可读，`total_slots=null` 表示存在可用且并发不限的成员
-
-### 账号调度写入
-
-`call.host.update_account_scheduling(AccountSchedulingUpdate)` 调用 `host.accounts.update_scheduling`，控制参数为 `{}`，请求和结果使用二进制 JSON。调用方提供 `account_id`，将 `account_queues` 返回的 `scheduling` 原样传入 `expected`，复制后修改需要调整的字段作为 `replacement`。两个对象均须包含以下全部字段，多余字段会被拒绝
-
-| 字段 | 写入语义 |
+| 操作 | 管理接口 |
 | --- | --- |
-| `name` | 修改时去除首尾空白，最多 512 字节，不含控制字符 |
-| `enabled` | 启用或停用账号，健康、限流和额度状态仍由宿主计算 |
-| `concurrency_limit` | 正整数覆盖账号并发，0 恢复继承 |
-| `weight` | 1～100 |
-| `group_ids` | 完整的显式成员关系列表，最多 1000 个不重复的分组 ID。可增删管理员分组与本实例分组的绑定，须保留其他实例的绑定 |
+| 低频读取账号与 Key 的等待数和占用数 | [`POST /api/admin/queues`](../../../../../docs/api.md#实时队列)，按 `accountIds` 和 `clientKeyIds` 分批查询 |
+| 查询管理员分组及可用成员容量 | [`GET /api/admin/account-groups`](../../../../../docs/api.md#6-账号分组)，分页读取 `data.items[].capacity.totalSlots`，`null` 表示不限 |
+| 调整启用状态、权重、并发上限或分组 | [`POST /api/admin/accounts/batch-update`](../../../../../docs/api.md#5-账号)，单个账号也可用，只提交需要修改的字段 |
+| 修改账号名称 | [`POST /api/admin/accounts/update`](../../../../../docs/api.md#5-账号)，先读取账号详情，保留其余必填设置 |
 
-宿主在同一事务中复核调用实例和账号设置。分组按集合比较。原值过期返回 `conflict`，插件可重新读取后自行决定是否继续。没有变化时返回 `changed=false`。实际更新会记录调用身份和变更字段，递增配置版本并触发发布。此调用不修改凭据、代理或分组属性。仅增删自有分组成员时可使用 [change_group_members](#自有资源与维护)
+只改一个账号的权重时，向 `/api/admin/accounts/batch-update` 提交 `{"accountIds":["acct_example"],"weight":7}`。
+使用 `POST` 和 `Content-Type: application/json`，检查响应状态后读完或关闭正文
+
+提交 `concurrencyLimit: null` 恢复继承运行参数，`groupIds` 会替换完整分组集合。[管理写入](../../../../../docs/api.md#管理写入一致性)对账号设置不做版本比较。只需增删自有分组成员时可用[自有资源回调](#自有资源与维护)
 
 ### 基础事实
 
@@ -482,7 +472,7 @@ request/response extensions 与连接升级状态。上传转换使用单帧有�
 
 `HostClient::dispatch_http(HttpRequest)` 主动调用宿主相对路径，复用相同的路由、HTTP 洋葱链与惰性正文资源，不通过网络回环。
 `HttpCall.call_id` 和 `parent_call_id` 表达父子关系，`context.request_id` 保持同一请求关联；子调用沿已冻结的计划运行并跳过所有发起祖先实例，最多嵌套 4 层。
-主动管理请求使用宿主签发的插件身份和系统审计，不依赖父请求的管理员 Cookie；模型请求仍需提供用于模型范围与结算的 Key。普通 HTTP 请求头不能声明插件身份。
+[主动管理请求](#调用宿主管理接口)使用宿主签发的插件身份和系统审计，不依赖父请求的管理员 Cookie；模型请求仍需提供用于模型范围与结算的 Key。普通 HTTP 请求头不能声明插件身份。
 子调用继承当前配置快照与显式改写，`HttpRequest.settings = null` 表示沿用；提供对象时按设置项比较并替换。
 切换 Key 后重新解析目标 Key 的默认画像和限额，父 Key 的默认值不会带入；运行设置改写继续生效，Fast、Key 限额和模型超时的改写只对原 Key 生效。同级调用的修改互不回写
 主动 HTTP 分派计入模型父请求的副作用水位，避免下游失败后透明重放子调用。父调用取消会终止等待中的子请求与响应读取；转交正文不因父 RPC End 提前取消。消费完成会释放原正文，提前结束时调用 `body.close().await` 释放正文句柄
