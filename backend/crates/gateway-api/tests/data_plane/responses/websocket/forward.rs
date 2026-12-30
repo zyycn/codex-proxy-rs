@@ -547,6 +547,8 @@ async fn opening_ids_stay_in_metadata_but_do_not_identify_initial_failures() {
                 header("x-openai-request-id", b"req_observed_openai"),
                 header("x-ms-request-id", b"req_observed_ms"),
                 header("x-codex-turn-state", b"observed-turn-state"),
+                header("x-models-etag", br#"W/"upstream-catalog""#),
+                header("X-Model-Etag", b"upstream-row"),
                 header("x-future-header", b"future-value"),
             ],
         )
