@@ -34,9 +34,6 @@ const choices = computed(() => {
   ].map(option => ({
     value: option.id,
     label: option.label,
-    description: option.disabled
-      ? t('common.status.unavailable')
-      : undefined,
     // 已失效的绑定仍可取消，不能重新选入。
     disabled: option.disabled && !selected.value.includes(option.id),
   }))
@@ -54,8 +51,8 @@ const choices = computed(() => {
     :filterable="choices.length > 6"
     :loading="loading"
     :disabled="disabled || Boolean(error)"
-    :aria-label="t('plugins.resources.multipleSelectionsAllowed', { label })"
-    :placeholder="t('plugins.resources.unlimitedPlaceholder')"
+    :aria-label="label"
+    :placeholder="t('common.values.unlimited')"
     class="w-full min-w-0"
   >
     <template #empty="{ search }">
