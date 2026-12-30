@@ -35,8 +35,10 @@ pnpm --dir frontend install --frozen-lockfile
 
 ```bash
 docker compose -f deploy/compose.yaml up -d --wait postgres redis
-cargo +1.99.1 run --manifest-path backend/Cargo.toml -p codex-proxy-rs --locked
+cargo +1.99.1 run --config backend/apps/gateway/jemalloc.toml --manifest-path backend/Cargo.toml -p codex-proxy-rs --locked
 ```
+
+在 Linux GNU 的 x86_64 和 aarch64 上，`cargo run` 和 `cargo build` 使用上面的 `--config` 加载[官方构建的 jemalloc 参数](../deploy/README.md#应用空闲内存回收)。在 `backend/` 目录执行时使用 `--config apps/gateway/jemalloc.toml`。省略该选项会使用 jemalloc 自身的默认值。
 
 网关在数据库迁移和初始化完成后监听，默认可用 `curl -fsS http://127.0.0.1:8080/readyz` 确认就绪。相对数据、日志和静态资源路径均以 `deploy/config.yaml` 所在目录解析
 

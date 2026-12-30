@@ -91,11 +91,9 @@ api:
 # Compose 启动桥接区；密码仍只维护在 store 中。
 services:
   app-runtime:
-    environment:
-      # 默认空值；小内存机器可改为下列值，更积极回收空闲内存，但可能增加 CPU 开销。
-      # 'glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072'
-      # 由 Compose 在进程启动前传入，修改后需重建应用容器，详见 deploy/README.md#小内存优化。
-      GLIBC_TUNABLES: ''
+    # 空映射沿用官方镜像的 jemalloc 设置。覆盖 _RJEM_MALLOC_CONF 后需重建应用容器。
+    # 参数与恢复方法见 deploy/README.md#应用空闲内存回收。
+    environment: {}
 
   postgres-credentials:
     environment:

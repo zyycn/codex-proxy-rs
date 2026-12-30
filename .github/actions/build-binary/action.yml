@@ -50,6 +50,7 @@ runs:
         RUST_IMAGE: ${{ inputs.rust-image }}
       run: |
         set -euo pipefail
+        build=(cargo build --config apps/gateway/jemalloc.toml --release --locked --timings --target "$BUILD_TARGET" --bin codex-proxy-rs)
         if [ -n "$RUST_IMAGE" ]; then
           mkdir -p "$HOME/.cargo"
           docker run --rm --user "$(id -u):$(id -g)" \
@@ -57,9 +58,9 @@ runs:
             -e CPR_VERSION -e CPR_GIT_SHA -e CPR_BUILD_TIME -e CPR_BUILD_TYPE \
             -v "$HOME/.cargo:/cargo" -v "$PWD/..:/workspace" \
             -w /workspace/backend "$RUST_IMAGE" \
-            cargo build --release --locked --timings --target "$BUILD_TARGET" --bin codex-proxy-rs
+            "${build[@]}"
         else
-          cargo build --release --locked --timings --target "$BUILD_TARGET" --bin codex-proxy-rs
+          "${build[@]}"
         fi
         "target/$BUILD_TARGET/release/$BUILD_BINARY" --help
         "target/$BUILD_TARGET/release/$BUILD_BINARY" --version

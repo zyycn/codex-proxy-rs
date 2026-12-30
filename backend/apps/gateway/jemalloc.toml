@@ -1,0 +1,4 @@
+[env]
+# 官方 Linux GNU 二进制和镜像共用堆回收策略，进程启动时仍可用 _RJEM_MALLOC_CONF 逐项覆盖。
+X86_64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:4,background_thread:true,dirty_decay_ms:50,muzzy_decay_ms:50,thp:never"
+AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:4,background_thread:true,dirty_decay_ms:50,muzzy_decay_ms:50,thp:never"

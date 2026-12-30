@@ -35,7 +35,7 @@ COPY release/version.yaml /app/release/version.yaml
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/app/backend/target \
-    cargo build --release --locked --bin codex-proxy-rs \
+    cargo build --config apps/gateway/jemalloc.toml --release --locked --bin codex-proxy-rs \
     && cp "${CARGO_TARGET_DIR}/release/codex-proxy-rs" /tmp/codex-proxy-rs
 
 # 备份客户端来源：与 compose 服务端同一固定镜像，版本一致。

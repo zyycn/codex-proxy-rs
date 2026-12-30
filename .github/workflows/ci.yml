@@ -81,6 +81,7 @@ jobs:
               - 'deploy/Dockerfile.dockerignore'
               - '.dockerignore'
               - 'backend/**/Cargo.toml'
+              - 'backend/apps/gateway/jemalloc.toml'
               - 'backend/Cargo.lock'
               - 'backend/rust-toolchain.toml'
               - 'backend/**/build.rs'
