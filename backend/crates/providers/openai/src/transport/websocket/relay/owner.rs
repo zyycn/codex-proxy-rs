@@ -123,7 +123,7 @@ impl CodexWebSocketPool {
             }
             Err(_) => return Err(io::ErrorKind::ConnectionAborted.into()),
         }
-        connection.continuation.clear_http_history();
+        connection.continuation.begin_websocket_request(false);
         let control = ResponseControl::default();
         connection
             .websocket

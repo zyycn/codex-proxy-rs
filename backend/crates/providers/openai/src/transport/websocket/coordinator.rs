@@ -101,18 +101,15 @@ impl PreparedWebSocket {
         &mut self,
         request: Option<&mut CodexResponsesRequest>,
         prefix: &mut Option<Vec<serde_json::Value>>,
-        preserve_response_id: bool,
+        defer_failed_continuation: bool,
     ) {
-        if preserve_response_id {
-            // acquire 已校验物理连接和上一轮 ID，失败重试不能复用 HTTP 历史前缀
-            self.connection.continuation.clear_http_history();
-            return;
-        }
-        let previous = std::mem::take(&mut self.connection.continuation);
+        let continuation = &mut self.connection.continuation;
         if let Some(request) = request
             && matches!(self.binding, PoolBinding::Pooled { .. })
         {
-            self.connection.continuation = previous.begin_http_request(request, prefix);
+            *continuation = std::mem::take(continuation).begin_http_request(request, prefix);
+        } else {
+            continuation.begin_websocket_request(defer_failed_continuation);
         }
     }
 

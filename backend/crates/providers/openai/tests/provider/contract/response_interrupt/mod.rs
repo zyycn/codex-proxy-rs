@@ -295,6 +295,17 @@ async fn response_controls_use_the_original_socket_through_terminal_and_revoke_o
     }
 }
 
+fn visible_control_replies() -> [Value; 6] {
+    [
+        json!({"type":"response.interrupt.accepted","response_id":"resp_interrupt_b","future":1}),
+        json!({"type":"response.interrupt.failed","response_id":"resp_interrupt_b"}),
+        json!({"type":"response.interrupt.failed","response_id":"resp_other"}),
+        json!({"type":"response.interrupt.failed"}),
+        json!({"type":"response.interrupt.accepted","response_id":123}),
+        json!({"type":"response.interrupt.future","response_id":"resp_interrupt_a"}),
+    ]
+}
+
 async fn assert_response_control_lifecycle(terminal: Option<Message>) {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
@@ -321,6 +332,16 @@ async fn assert_response_control_lifecycle(terminal: Option<Message>) {
                 ))
                 .await
                 .unwrap();
+            if id == "resp_interrupt_b" {
+                let late =
+                    json!({"type":"response.interrupt.accepted","response_id":"resp_interrupt_a"});
+                for reply in std::iter::once(late).chain(visible_control_replies()) {
+                    socket
+                        .send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            }
             socket.send(Message::Text(json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"partial"}).to_string().into())).await.unwrap();
             let unknown = next_json(&mut socket).await;
             assert_eq!(
@@ -399,6 +420,7 @@ async fn assert_response_control_lifecycle(terminal: Option<Message>) {
             .await
             .unwrap();
         let mut unknown_reply = false;
+        let mut replies = Vec::new();
         let mut sent = false;
         timeout(Duration::from_secs(5), async {
             while let Some(event) = stream.next().await {
@@ -415,12 +437,21 @@ async fn assert_response_control_lifecycle(terminal: Option<Message>) {
                     control.send(&json!({"type":"response.interrupt", "response_id":id,"mode":"discard_partial_items"}).to_string()).await.unwrap();
                     sent = true;
                 }
+                if let Some(wire) = event.wire_event()
+                    && wire.event_type().is_some_and(|kind| kind.starts_with("response.interrupt."))
+                {
+                    assert!(!event.is_replayable_prelude());
+                    replies.push(wire.data().clone());
+                }
                 unknown_reply |= event.wire_event().and_then(|wire| wire.event_type()) == Some("future.ack");
             }
         })
         .await
         .expect("controls complete the active response");
         assert!(unknown_reply, "unknown upstream events remain visible");
+        if previous.is_some() {
+            assert_eq!(replies, visible_control_replies());
+        }
         assert!(session_state.is_some());
         let late =
             json!({"type":"response.interrupt", "response_id":id,"mode":"future_mode", "extra":1});

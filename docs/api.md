@@ -815,6 +815,10 @@ HTTP/SSE 与 WS 入站共用此判断；新链在发送前重新建连，依赖�
 除 `response.create` 外的文本消息默认发送到当前执行绑定的上游 WebSocket，未知类型、模式和扩展字段由上游校验。
 控制消息不重新选号、不创建推理 attempt。响应结束后原连接仍可接收控制消息并返回上游事件，下一轮使用新绑定
 
+新一轮复用同一条上游连接时，若 `response.interrupt.accepted` 或 `response.interrupt.failed` 的
+`response_id` 与该连接上一轮终态的非空响应 ID 一致，网关会忽略这条迟到的回执，保留本轮原有的重放条件。
+本轮回执、无法确认归属的回执和未知事件仍按原顺序转发
+
 生成期间，`response.interrupt` 的 `discard_partial_items` 模式若指向当前逻辑请求已交付的响应 ID，
 网关根据本轮上游处理。重试交付新的 `response.created` 后，尚未明确拒绝的中断按新连接的策略处理，转发时使用新 ID
 

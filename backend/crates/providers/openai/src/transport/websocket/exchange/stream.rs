@@ -132,7 +132,7 @@ pub(in crate::transport::websocket) async fn stream_websocket_response(
         rx.recv().await.map(|item| (item, rx))
     });
 
-    // 在暴露传输类型前处理上游对当前请求的明确拒绝；首个文本（含内部元数据）即确定 WS
+    // 在暴露传输类型前处理上游对当前请求的明确拒绝；本轮首个文本（含内部元数据）即确定 WS
     if let Ok(error) = size_rejection.await {
         return Err(error);
     }
@@ -222,7 +222,6 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
     // 受托传输也要保留上一轮响应的重试裁决，物理连接租约只由持有方保存
     let reused_connection =
         websocket.remote.is_some() || pool_return.as_ref().is_some_and(|pool| pool.reused);
-    let defer_failed_continuation = continuation.latest_response_id().is_some();
     let mut last_event_type = None;
     // 官方 run_websocket_response_stream 按响应消费 metadata 事件；它们不属于握手头
     // 复用连接时恢复握手快照，避免上一轮模型信息及普通响应头随每次请求累积
@@ -275,10 +274,7 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
             break;
         };
         let raw = match message {
-            tungstenite::Message::Text(text) => {
-                first_reply.take();
-                text
-            }
+            tungstenite::Message::Text(text) => text,
             tungstenite::Message::Binary(bytes) => {
                 trace.capture("upstream.binary", &bytes);
                 let error = CodexWebSocketExchangeError::UnexpectedBinaryEvent;
@@ -335,26 +331,11 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
             }
             _ => continue,
         };
-        let reduced = match reduce_websocket_event(&raw, trace, &mut metadata, &mut continuation) {
-            Ok(reduced) => reduced,
-            Err(error) => {
-                let observation =
-                    (!matches!(error.classified(), CodexWebSocketExchangeError::Upstream(_)))
-                        .then(|| connection_observation(&websocket, &error));
-                discard_stream_websocket(
-                    websocket,
-                    pool_return,
-                    StreamWebSocketDiscardReason::UpstreamReceiveFailed,
-                )
-                .await;
-                let error = match observation {
-                    Some(observation) => error.with_connection_observation(observation),
-                    None => error,
-                };
-                let _ = delivery.send(Err(error)).await;
-                return;
-            }
+        let Some(reduced) = reduce_websocket_event(&raw, trace, &mut metadata, &mut continuation)
+        else {
+            continue;
         };
+        first_reply.take();
         if let Some(event_type) = reduced.diagnostic_event_type {
             last_event_type = Some(event_type);
         }
@@ -396,7 +377,7 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
                     )
                     .await;
                 }
-                WebSocketTerminalKind::Failed if defer_failed_continuation => {
+                WebSocketTerminalKind::Failed if continuation.defer_failed_continuation() => {
                     // 交给解码该帧的 Provider 一次性裁决，期间保持独占，不能让其他请求取走连接
                     metadata.response_metadata = opening_response_metadata;
                     response_metadata_updates.lock().await.failed_continuation =

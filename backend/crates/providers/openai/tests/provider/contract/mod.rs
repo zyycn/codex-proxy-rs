@@ -13829,7 +13829,7 @@ async fn client_replay_rotation_without_session_identity_does_not_select_or_send
 
 #[tokio::test]
 async fn continuation_full_client_replay_selects_another_account() {
-    for capacity in [false, true] {
+    for (capacity, late_interrupt) in [(false, false), (false, true), (true, false)] {
         let store = Arc::new(MemoryAccountStore::default());
         create_account(&store, "acct_provider_contract").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -13859,6 +13859,16 @@ async fn continuation_full_client_replay_selects_another_account() {
                 delta["input"],
                 json!([{"role":"user","content":"continue"}])
             );
+            if late_interrupt {
+                // 上一轮完成后才收到中断失败回执，不能算作本轮交付
+                let reply = json!({
+                    "type":"response.interrupt.failed", "response_id":"resp_previous",
+                    "error":{"type":"invalid_request_error", "code":"response_not_in_progress", "param":"response_id"}
+                });
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
             let failure = if capacity {
                 json!({"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later.","headers":{"retry-after":"309","retry-after-ms":"309000"}}})
             } else {
@@ -13920,6 +13930,7 @@ async fn continuation_full_client_replay_selects_another_account() {
             }
         };
         drop(stream);
+        assert!(error.replay_is_safe());
         assert_eq!(
             error.continuation_recovery_disposition(),
             Some(ContinuationRecoveryDisposition::ClientReplayRequired)
