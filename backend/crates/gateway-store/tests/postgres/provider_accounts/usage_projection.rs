@@ -340,3 +340,102 @@ async fn model_success_rates_preserve_usage_across_source_summary_and_pending_re
     );
     database.close().await;
 }
+
+#[tokio::test]
+async fn quota_windows_isolate_overlapping_ranges_and_shared_model_names_across_accounts() {
+    let Some(database) = TestDatabase::create("account_window_ranges").await else {
+        return;
+    };
+    let start = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    for (id, factor) in [("acct_first", 1), ("acct_second", 10)] {
+        repository
+            .insert_provider_account(account(id, id))
+            .await
+            .unwrap();
+        // 同时开始的两条请求只有一条跨过短窗口右边界
+        for (seconds, tokens) in [(899, 1), (3599, 2), (3900, 4), (3599, 8)] {
+            seed_model_request(
+                &database.pool,
+                ModelRequestSeed {
+                    request_id: &format!("req_{id}_{tokens}"),
+                    account_id: id,
+                    provider_kind: "openai",
+                    model: "shared",
+                    total_tokens: tokens * factor,
+                    cost_amount: "0.5",
+                    started_at: start + TimeDelta::seconds(seconds),
+                },
+            )
+            .await
+            .unwrap();
+        }
+    }
+    sqlx::query(
+        "update model_requests set completed_at=started_at+interval '500 milliseconds',
+          downstream_committed_at=started_at+interval '500 milliseconds'
+         where id in ('req_acct_first_8','req_acct_second_8')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let window = |id: &str, key: &str, from, to| AccountUsageWindowQuery {
+        account_id: id.to_owned(),
+        key: key.to_owned(),
+        models: None,
+        range: TimeRange {
+            start: start + TimeDelta::seconds(from),
+            end: start + TimeDelta::seconds(to),
+        },
+    };
+    let windows = [
+        window("acct_second", "long", 901, 7200),
+        window("acct_first", "short", 900, 3600),
+        window("acct_second", "short", 900, 3600),
+        window("acct_first", "long", 900, 7200),
+    ];
+    let store = admin_account_store(&database.pool);
+    let source = store.load_account_usage_by_windows(&windows).await.unwrap();
+    assert_eq!(
+        source
+            .iter()
+            .map(|row| (
+                row.account_id.as_str(),
+                row.key.as_str(),
+                row.usage.total_tokens
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("acct_first", "long", Some(15)),
+            ("acct_first", "short", Some(9)),
+            ("acct_second", "long", Some(140)),
+            ("acct_second", "short", Some(90)),
+        ]
+    );
+    drain_analytics(&database.pool).await;
+    assert_eq!(
+        store.load_account_usage_by_windows(&windows).await.unwrap(),
+        source
+    );
+    // 共享的待重建桶只影响覆盖它的长窗口，导入贡献按来源时间单独归属
+    sqlx::query("insert into request_analytics_pending_buckets(bucket_start,oldest_pending_at) values($1,now())")
+        .bind(start + TimeDelta::hours(1))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"insert into request_analytics_1h
+         (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
+         values ($1,'usage_contribution',array['openai','shared','acct_second','','','','import'],
+                 '',0,0,'{"total_tokens":3}','{}','{}')"#,
+    )
+    .bind(start + TimeDelta::hours(1))
+    .execute(&database.pool).await.unwrap();
+    let adjusted = store.load_account_usage_by_windows(&windows).await.unwrap();
+    assert_eq!(adjusted[2].usage.total_tokens, Some(143));
+    assert_eq!(adjusted[2].usage.models[0].total_tokens, Some(143));
+    for index in [0, 1, 3] {
+        assert_eq!(adjusted[index], source[index]);
+    }
+    database.close().await;
+}

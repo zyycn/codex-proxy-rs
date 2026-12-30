@@ -1,5 +1,6 @@
 //! 请求观测的持久化投影、可重建汇总与受预算约束的读取
 
+mod account_windows;
 pub(crate) mod accounts;
 mod aggregate;
 mod buckets;

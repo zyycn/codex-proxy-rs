@@ -905,73 +905,24 @@ impl<'a> AnalyticsSnapshot<'a> {
         range: ObservabilityRange,
         use_hourly: bool,
     ) -> StoreResult<BucketPlan> {
-        // 只查询待重建桶，汇总区间取事实区间的补集，避免数据库时间精度截断使两者重叠
-        let spans = self.uncovered_spans(range).await?;
-        let mut clean = Vec::new();
-        let mut cursor = range.start;
-        for (start, end) in spans.iter().copied().chain([(range.end, range.end)]) {
-            if cursor < start {
-                clean.push(ObservabilityRange {
-                    start: cursor,
-                    end: start,
-                });
-            }
-            cursor = end;
-        }
-        let (hours, quarters) = if use_hourly {
-            split_complete_buckets(clean, 3600)?
-        } else {
-            (Vec::new(), clean)
-        };
-        Ok(BucketPlan {
-            hours,
-            quarters,
-            spans,
-        })
+        let dirty = self.dirty_buckets(range).await?;
+        BucketPlan::for_range(range, use_hourly, &dirty)
     }
 
-    async fn uncovered_spans(
+    pub(super) async fn dirty_buckets(
         &mut self,
         range: ObservabilityRange,
-    ) -> StoreResult<Vec<(DateTime<Utc>, DateTime<Utc>)>> {
-        let first = bucket_for(range.start, 900)?;
-        let complete_start = if first == range.start {
-            first
-        } else {
-            first
-                .checked_add_signed(TimeDelta::minutes(15))
-                .unwrap_or(range.end)
-        };
-        let complete_end = bucket_for(range.end, 900)?;
-        let mut spans = Vec::new();
-        if range.start < complete_start {
-            spans.push((range.start, complete_start.min(range.end)));
+    ) -> StoreResult<Vec<DateTime<Utc>>> {
+        let (start, end) = complete_quarters(range)?;
+        if start >= end {
+            return Ok(Vec::new());
         }
-        let right_start = complete_end.max(complete_start).max(range.start);
-        if right_start < range.end {
-            spans.push((right_start, range.end));
-        }
-        if complete_start < complete_end {
-            let dirty:Vec<DateTime<Utc>>=sqlx::query_scalar("select bucket_start from request_analytics_pending_buckets where bucket_start >= $1 and bucket_start < $2 order by bucket_start")
-                .bind(complete_start).bind(complete_end).fetch_all(&mut *self.tx).await.map_err(|error|postgres_unavailable("plan bounded analytics fact spans",error))?;
-            spans.extend(
-                dirty
-                    .into_iter()
-                    .map(|start| (start, start + TimeDelta::minutes(15))),
-            );
-        }
-        spans.sort_unstable();
-        let mut merged: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
-        for (start, end) in spans {
-            if let Some(previous) = merged.last_mut()
-                && previous.1 == start
-            {
-                previous.1 = end;
-            } else {
-                merged.push((start, end));
-            }
-        }
-        Ok(merged)
+        sqlx::query_scalar("select bucket_start from request_analytics_pending_buckets where bucket_start >= $1 and bucket_start < $2 order by bucket_start")
+            .bind(start)
+            .bind(end)
+            .fetch_all(&mut *self.tx)
+            .await
+            .map_err(|error| postgres_unavailable("plan bounded analytics fact spans", error))
     }
 
     async fn load_selected(
@@ -1233,6 +1184,74 @@ impl<'a> AnalyticsSnapshot<'a> {
             }
         }
         Ok(result)
+    }
+}
+
+fn complete_quarters(range: ObservabilityRange) -> StoreResult<(DateTime<Utc>, DateTime<Utc>)> {
+    let first = bucket_for(range.start, 900)?;
+    let complete_start = if first == range.start {
+        first
+    } else {
+        first
+            .checked_add_signed(TimeDelta::minutes(15))
+            .unwrap_or(range.end)
+    };
+    let complete_end = bucket_for(range.end, 900)?;
+    Ok((complete_start, complete_end))
+}
+
+impl BucketPlan {
+    pub(super) fn for_range(
+        range: ObservabilityRange,
+        use_hourly: bool,
+        dirty: &[DateTime<Utc>],
+    ) -> StoreResult<Self> {
+        // 汇总区间取事实区间的补集，避免数据库时间精度截断使两者重叠
+        let (complete_start, complete_end) = complete_quarters(range)?;
+        // 同一快照下的多个窗口共享有序待重建桶，只取本窗口内的完整桶
+        let left = dirty.partition_point(|start| *start < complete_start);
+        let right = dirty.partition_point(|start| *start < complete_end);
+        let mut spans: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+        let mut add_span = |start, end| {
+            if start >= end {
+                return;
+            }
+            if let Some(previous) = spans.last_mut()
+                && previous.1 == start
+            {
+                previous.1 = end;
+            } else {
+                spans.push((start, end));
+            }
+        };
+        add_span(range.start, complete_start.min(range.end));
+        if left < right {
+            for &start in &dirty[left..right] {
+                add_span(start, start + TimeDelta::minutes(15));
+            }
+        }
+        add_span(complete_end.max(complete_start), range.end);
+        let mut clean = Vec::new();
+        let mut cursor = range.start;
+        for (start, end) in spans.iter().copied().chain([(range.end, range.end)]) {
+            if cursor < start {
+                clean.push(ObservabilityRange {
+                    start: cursor,
+                    end: start,
+                });
+            }
+            cursor = end;
+        }
+        let (hours, quarters) = if use_hourly {
+            split_complete_buckets(clean, 3600)?
+        } else {
+            (Vec::new(), clean)
+        };
+        Ok(BucketPlan {
+            hours,
+            quarters,
+            spans,
+        })
     }
 }
 
