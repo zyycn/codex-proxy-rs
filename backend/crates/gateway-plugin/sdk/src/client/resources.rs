@@ -5,6 +5,17 @@ use crate::{PluginFault, call::resources};
 use super::{HostClient, payload_call};
 
 impl HostClient {
+    /// 比对读取到的调度设置后替换，未发生变化时返回 changed=false
+    ///
+    /// # Errors
+    /// 设置冲突、实例已失效、参数不合法或宿主写入失败时返回错误
+    pub async fn update_account_scheduling(
+        &self,
+        request: resources::AccountSchedulingUpdate,
+    ) -> Result<resources::AccountSchedulingUpdated, PluginFault> {
+        payload_call(self, resources::ACCOUNT_SCHEDULING_UPDATE, request).await
+    }
+
     /// 按账号 ID 游标读取普通和预留池的即时占用，适合低频查询
     ///
     /// # Errors

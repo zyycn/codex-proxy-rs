@@ -59,12 +59,13 @@ impl ManagementPorts {
                 Some(upstream_info.clone()),
             ),
             keys: gateway_admin::initialize_plugin_client_keys(
-                providers,
+                providers.clone(),
                 ports.client_keys(),
                 snapshot.clone(),
             ),
             resources: gateway_admin::initialize_plugin_resources(
                 &ports,
+                providers,
                 snapshot,
                 published,
                 store.queues.clone(),

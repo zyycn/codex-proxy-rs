@@ -162,6 +162,7 @@ async fn start(
     drop(snapshot);
     let resources = gateway_admin::initialize_plugin_resources(
         &environment.store.admin_ports(),
+        crate::support::native::admin_registry(),
         core.snapshot_control(),
         core.snapshots(),
         environment.store.queues.clone(),
@@ -491,6 +492,166 @@ async fn maintenance_reads_live_leases_waiters_and_admin_group_capacity() {
 }
 
 #[tokio::test]
+async fn scheduling_replacement_checks_current_settings_and_audits_only_committed_changes() {
+    let Some(environment) = Environment::create().await else {
+        return;
+    };
+    let account = environment.account(None).await;
+    let group = environment.account_group_with_account(&account).await;
+    let marker = environment.directory.path().join("scheduling.jsonl");
+    environment.install_plugin(json!({"maintenance_fixture":true,"scheduling_fixture":true,"maintenance_marker":marker})).await;
+    let initial = revision(&environment).await;
+    let instance = owner(&environment).await;
+    let (runtime, core, resources, stop, task) = start(&environment, "scheduling startup").await;
+    let done = wait_done(&marker, 0, "scheduling update").await;
+    assert_eq!(done["invalid"], "invalid_input");
+    assert_eq!(done["rejected"], "rejected");
+    assert_eq!(done["conflict"], "conflict");
+    assert_eq!(done["changed"], true);
+    assert_eq!(done["same"], false);
+    assert_eq!(done["account"]["available"], false);
+    assert_eq!(
+        done["account"]["scheduling"],
+        json!({
+            "name":"updated","enabled":false,"weight":7,"concurrency_limit":4,"group_ids":[]
+        })
+    );
+    assert_eq!(revision(&environment).await.get(), initial.get() + 1);
+    assert!(
+        environment
+            .store
+            .admin_ports()
+            .account_groups()
+            .load_account_group_members(std::slice::from_ref(&group))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let mut audits = environment.account_update_audits(account.as_str()).await;
+    assert_eq!(audits.len(), 1);
+    let (request, mut fields) = audits.pop().unwrap();
+    assert!(request.starts_with(&format!("plugin:{}:scope:", instance.instance_id)));
+    fields.sort();
+    assert_eq!(
+        fields,
+        ["concurrency_limit", "enabled", "groups", "name", "weight"]
+    );
+    stop.cancel();
+    task.await.unwrap();
+    runtime.shutdown().await;
+    environment.release_plugin_accounts(&runtime);
+    drop((resources, core, runtime));
+    environment.close().await;
+}
+
+#[tokio::test]
+async fn scheduling_rechecks_membership_and_rejects_other_instances_groups() {
+    use gateway_admin::model::{
+        AdminErrorKind,
+        plugin_resources::{AccountScheduling, AccountSchedulingUpdate},
+    };
+    use gateway_core::account::AccountWeight;
+    let Some(environment) = Environment::create().await else {
+        return;
+    };
+    environment.install_plugin(json!({})).await;
+    let caller = owner(&environment).await;
+    let store = environment.store.admin_ports().plugins();
+    let snapshot = store.load_instances().await.unwrap();
+    let mut instance = snapshot.instances[0].clone();
+    instance.id = uuid::Uuid::new_v4().to_string();
+    instance.name = "another instance".into();
+    let saved = store
+        .save_instance(instance, snapshot.config_revision, &mutation())
+        .await
+        .unwrap();
+    let other = PluginResourceOwner {
+        instance_id: saved.instance.id,
+        artifact_sha256: saved.instance.artifact_sha256,
+        revision: saved.instance.revision,
+    };
+    let account = environment.account(None).await;
+    let admin = environment.account_group_with_account(&account).await;
+    let (runtime, core) = environment.runtime().await;
+    let resources = gateway_admin::initialize_plugin_resources(
+        &environment.store.admin_ports(),
+        crate::support::native::admin_registry(),
+        core.snapshot_control(),
+        core.snapshots(),
+        environment.store.queues.clone(),
+        None,
+    );
+    let context = mutation();
+    let private = resources
+        .ensure_group(&other, "private".into(), group("owned"), &context)
+        .await
+        .unwrap();
+    let expected = AccountScheduling {
+        name: "native account".to_owned(),
+        enabled: true,
+        concurrency_limit: None,
+        weight: AccountWeight::DEFAULT,
+        group_ids: vec![admin],
+    };
+    let mut command = AccountSchedulingUpdate {
+        account_id: account.clone(),
+        expected: expected.clone(),
+        replacement: expected,
+    };
+    command
+        .replacement
+        .group_ids
+        .push(gateway_core::routing::AccountGroupId::new(private.id).unwrap());
+    let conflict = resources
+        .update_account_scheduling(&caller, command.clone(), &context)
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.kind(), AdminErrorKind::Conflict);
+    assert!(
+        resources
+            .update_account_scheduling(&other, command.clone(), &context)
+            .await
+            .unwrap()
+    );
+    std::mem::swap(&mut command.expected, &mut command.replacement);
+    command.expected.group_ids.reverse();
+    assert!(
+        resources
+            .update_account_scheduling(&caller, command.clone(), &context)
+            .await
+            .is_err()
+    );
+    // 同一组原值并发提交，只允许第一个请求移除管理员分组
+    command.replacement.group_ids = vec![command.expected.group_ids[0].clone()];
+    let (left, right) = tokio::join!(
+        resources.update_account_scheduling(&caller, command.clone(), &context),
+        resources.update_account_scheduling(&caller, command, &context),
+    );
+    let results = [left, right];
+    assert_eq!(results.iter().filter(|r| matches!(r, Ok(true))).count(), 1);
+    assert_eq!(
+        results
+            .into_iter()
+            .filter_map(Result::err)
+            .next()
+            .unwrap()
+            .kind(),
+        AdminErrorKind::Conflict
+    );
+    assert_eq!(
+        environment
+            .account_update_audits(account.as_str())
+            .await
+            .len(),
+        2
+    );
+    runtime.shutdown().await;
+    environment.release_plugin_accounts(&runtime);
+    drop((resources, core, runtime, store));
+    environment.close().await;
+}
+
+#[tokio::test]
 async fn resource_transactions_enforce_ownership_current_revision_and_idempotent_membership() {
     let Some(environment) = Environment::create().await else {
         return;
@@ -499,6 +660,7 @@ async fn resource_transactions_enforce_ownership_current_revision_and_idempotent
     let (runtime, core) = environment.runtime().await;
     let resources = gateway_admin::initialize_plugin_resources(
         &environment.store.admin_ports(),
+        crate::support::native::admin_registry(),
         core.snapshot_control(),
         core.snapshots(),
         environment.store.queues.clone(),

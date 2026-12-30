@@ -150,8 +150,58 @@ impl Peer {
         Ok(serde_json::from_slice(&payload).unwrap())
     }
 
+    async fn update_scheduling_fixture(&self, id: u64) -> Result<(), PluginFault> {
+        let method = "host.accounts.update_scheduling";
+        let page = self
+            .resource_fixture(id, "host.data.accounts.queues", json!({"limit":1}))
+            .await?;
+        let account = &page["accounts"][0];
+        let expected = &account["scheduling"];
+        let replacement = json!({"name":" updated ","enabled":false,"weight":7,"concurrency_limit":4,"group_ids":[]});
+        let update = json!({"account_id":account["account_id"],"expected":expected,"replacement":replacement});
+
+        let mut extra = update.clone();
+        extra["replacement"]["credential"] = json!("ignored");
+        let invalid = self
+            .resource_fixture(id, method, extra)
+            .await
+            .unwrap_err()
+            .code;
+        let mut missing = update.clone();
+        missing["replacement"]["group_ids"] = json!(["grp_00000000000000000000000000000000"]);
+        let rejected = self
+            .resource_fixture(id, method, missing)
+            .await
+            .unwrap_err()
+            .code;
+        let changed = self.resource_fixture(id, method, update.clone()).await?;
+        let conflict = self
+            .resource_fixture(id, method, update)
+            .await
+            .unwrap_err()
+            .code;
+        let current = self
+            .resource_fixture(id, "host.data.accounts.queues", json!({"limit":1}))
+            .await?;
+        let row = &current["accounts"][0];
+        let same = self.resource_fixture(id,method,json!({
+            "account_id":row["account_id"],"expected":row["scheduling"],"replacement":row["scheduling"]
+        })).await?;
+        self.append_observation_marker(
+            "maintenance_marker",
+            &json!({
+                "phase":"done","invalid":invalid,"rejected":rejected,"changed":changed["changed"],
+                "conflict":conflict,"same":same["changed"],"account":row,
+            }),
+        );
+        Ok(())
+    }
+
     async fn reconcile_fixture(&self, id: u64) -> Result<(), PluginFault> {
         self.append_observation_marker("maintenance_marker", &json!({"phase":"start"}));
+        if self.configuration["scheduling_fixture"] == true {
+            return self.update_scheduling_fixture(id).await;
+        }
         let group = self
             .resource_fixture(
                 id,

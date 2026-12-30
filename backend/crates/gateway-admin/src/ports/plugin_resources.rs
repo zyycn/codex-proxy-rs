@@ -8,8 +8,9 @@ use crate::model::{
     },
     client_keys::NewClientKey,
     plugin_resources::{
-        AccountQueuePage, GroupMembersChange, GroupMembersChanged, KeyQueues, ManagedKeyConfig,
-        ManagedResource, PluginResourceOwner, QueueCounts, ResourceMutation,
+        AccountQueuePage, AccountSchedulingUpdate, GroupMembersChange, GroupMembersChanged,
+        KeyQueues, ManagedKeyConfig, ManagedResource, PluginResourceOwner, QueueCounts,
+        ResourceMutation,
     },
     provider_credentials::PluginAccountListQuery,
 };
@@ -31,6 +32,13 @@ pub trait QueueStore: Send + Sync {
 
 #[async_trait]
 pub trait PluginResourceAccess: Send + Sync {
+    async fn update_account_scheduling(
+        &self,
+        owner: &PluginResourceOwner,
+        command: AccountSchedulingUpdate,
+        context: &MutationContext,
+    ) -> Result<bool, AdminError>;
+
     async fn account_queues(
         &self,
         query: PluginAccountListQuery,
@@ -63,6 +71,13 @@ pub trait PluginResourceAccess: Send + Sync {
 
 #[async_trait]
 pub trait PluginResourceStore: Send + Sync {
+    async fn update_account_scheduling(
+        &self,
+        owner: &PluginResourceOwner,
+        command: AccountSchedulingUpdate,
+        context: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<bool>>;
+
     async fn ensure_group(
         &self,
         owner: &PluginResourceOwner,

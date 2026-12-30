@@ -9,14 +9,16 @@ use crate::{
         },
         client_keys::NewClientKey,
         plugin_resources::{
-            AccountQueue, AccountQueuePage, GroupMembersChange, GroupMembersChanged, KeyQueues,
-            ManagedKeyConfig, ManagedResource, PluginResourceOwner, ResourceMutation,
+            AccountQueue, AccountQueuePage, AccountSchedulingUpdate, GroupMembersChange,
+            GroupMembersChanged, KeyQueues, ManagedKeyConfig, ManagedResource, PluginResourceOwner,
+            ResourceMutation,
         },
         provider_credentials::PluginAccountListQuery,
     },
     ports::{
         peer::PeerUpstreamService,
         plugin_resources::{PluginResourceAccess, PluginResourceStore, QueueStore},
+        provider::{AccountFactsChange, ProviderAdminRegistry},
         store::{AccountRuntimeStore, AccountStore},
     },
 };
@@ -32,6 +34,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub(crate) struct DefaultPluginResourceAccess {
+    pub providers: ProviderAdminRegistry,
     pub accounts: Arc<dyn AccountStore>,
     pub runtime: Arc<dyn AccountRuntimeStore>,
     pub queues: Arc<dyn QueueStore>,
@@ -57,6 +60,60 @@ impl DefaultPluginResourceAccess {
 
 #[async_trait]
 impl PluginResourceAccess for DefaultPluginResourceAccess {
+    async fn update_account_scheduling(
+        &self,
+        owner: &PluginResourceOwner,
+        mut command: AccountSchedulingUpdate,
+        context: &MutationContext,
+    ) -> Result<bool, AdminError> {
+        if command.expected.name != command.replacement.name {
+            command.replacement.name = command.replacement.name.trim().to_owned();
+            if !crate::model::accounts::valid_account_name(&command.replacement.name) {
+                return Err(AdminError::invalid(
+                    "账号名称最多 512 字节，不能包含控制字符",
+                ));
+            }
+        }
+        let id = command.account_id.clone();
+        let ids = std::slice::from_ref(&id);
+        let scopes = self
+            .accounts
+            .credential_export_scopes(ids)
+            .await
+            .map_err(|e| super::map_store_error(e, "provider accounts"))?;
+        let scope = scopes
+            .get(id.as_str())
+            .ok_or_else(|| AdminError::not_found("服务商账号不存在"))?;
+        let provider = self
+            .providers
+            .require(&scope.provider_kind)
+            .map_err(|e| super::map_provider_error(e, "provider account"))?;
+        let disabling = command.expected.enabled && !command.replacement.enabled;
+        let result = self
+            .store
+            .update_account_scheduling(owner, command, context)
+            .await
+            .map_err(|e| super::map_store_error(e, "provider account"))?;
+        if let Some(revision) = result.revision {
+            if disabling {
+                super::notify_account_unavailable(
+                    self.upstream_info.as_deref(),
+                    provider.as_ref(),
+                    &id,
+                )
+                .await;
+            }
+            super::notify_account_facts_changed(
+                self.upstream_info.as_deref(),
+                provider.as_ref(),
+                AccountFactsChange::updated(ids),
+            )
+            .await;
+            super::publish_committed(self.snapshot.as_ref(), revision).await?;
+        }
+        Ok(result.value)
+    }
+
     async fn account_queues(
         &self,
         query: PluginAccountListQuery,

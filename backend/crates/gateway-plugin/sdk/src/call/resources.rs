@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const ACCOUNT_SCHEDULING_UPDATE: &str = "host.accounts.update_scheduling";
 pub const ACCOUNT_QUEUES: &str = "host.data.accounts.queues";
 pub const KEY_QUEUES: &str = "host.data.keys.queues";
 pub const GROUPS_LIST: &str = "host.data.groups.list";
@@ -16,6 +17,20 @@ pub struct AccountScheduling {
     pub concurrency_limit: u32,
     pub weight: u16,
     pub group_ids: Vec<String>,
+}
+
+/// 按账号比较并替换完整调度设置，分组按集合比较
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountSchedulingUpdate {
+    pub account_id: String,
+    pub expected: AccountScheduling,
+    pub replacement: AccountScheduling,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSchedulingUpdated {
+    pub changed: bool,
 }
 
 /// 数值缺失表示本次无法观测，等待数包含仍持有队位的队首

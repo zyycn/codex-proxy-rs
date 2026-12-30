@@ -855,6 +855,18 @@ impl Environment {
         .unwrap()
     }
 
+    pub async fn account_update_audits(&self, account: &str) -> Vec<(String, Vec<String>)> {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select admin_request_id, changed_fields from {}.admin_audit_events
+             where action='update' and entity_kind='provider_account' and entity_ref=$1",
+            self.schema
+        )))
+        .bind(account)
+        .fetch_all(&self.admin)
+        .await
+        .unwrap()
+    }
+
     pub async fn audit_requests(&self, action: &str) -> Vec<String> {
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select admin_request_id from {}.admin_audit_events where action = $1 order by created_at",

@@ -67,3 +67,20 @@ pub struct KeyQueues {
     pub max_waiting: u32,
     pub counts: Vec<QueueCounts>,
 }
+
+/// 仅允许替换这些设置，凭据、额度和健康状态不参与比较
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountScheduling {
+    pub name: String,
+    pub enabled: bool,
+    pub concurrency_limit: Option<gateway_core::account::AccountConcurrencyLimit>,
+    pub weight: gateway_core::account::AccountWeight,
+    pub group_ids: Vec<gateway_core::routing::AccountGroupId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AccountSchedulingUpdate {
+    pub account_id: gateway_core::account::ProviderAccountId,
+    pub expected: AccountScheduling,
+    pub replacement: AccountScheduling,
+}

@@ -299,6 +299,7 @@ pub fn initialize_plugin_client_keys(
 #[must_use]
 pub fn initialize_plugin_resources(
     store: &AdminStorePorts,
+    providers: ProviderAdminRegistry,
     snapshot: Arc<dyn SnapshotControl>,
     published: gateway_core::runtime::RuntimeSnapshotHandle,
     queues: Arc<dyn ports::plugin_resources::QueueStore>,
@@ -312,6 +313,7 @@ pub fn initialize_plugin_resources(
         published.clone(),
     );
     Arc::new(use_case::plugin_resources::DefaultPluginResourceAccess {
+        providers,
         store: store.plugin_resources(),
         snapshot,
         published,

@@ -730,6 +730,85 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
     }
 }
 
+/// 调用方已锁定配置行，分组和账号设置在同一事务内比较，避免覆盖并发管理写入
+pub(in crate::postgres) async fn update_plugin_scheduling(
+    tx: &mut Transaction<'_, Postgres>,
+    command: &mut gateway_admin::model::plugin_resources::AccountSchedulingUpdate,
+) -> StoreResult<Vec<String>> {
+    let id = command.account_id.as_str();
+    let expected = &mut command.expected;
+    let new = &mut command.replacement;
+    for groups in [&mut expected.group_ids, &mut new.group_ids] {
+        validate_batch_update_group_ids(groups)?;
+        groups.sort_unstable();
+    }
+    let group_ids: Vec<_> = expected
+        .group_ids
+        .iter()
+        .map(AccountGroupId::as_str)
+        .collect();
+    let matches = sqlx::query_scalar::<_, bool>(
+        r#"select name=$2 and enabled=$3 and concurrency_limit is not distinct from $4
+             and weight=$5 and array(select account_group_id from account_group_accounts
+                where provider_account_id=$1 order by account_group_id collate "C")=$6::text[]
+           from provider_accounts where id=$1 for update"#,
+    )
+    .bind(id)
+    .bind(&expected.name)
+    .bind(expected.enabled)
+    .bind(
+        expected
+            .concurrency_limit
+            .map(|limit| i64::from(limit.get())),
+    )
+    .bind(i32::from(expected.weight.get()))
+    .bind(group_ids)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| postgres_unavailable("compare account scheduling", e))?
+    .ok_or_else(|| StoreError::NotFound {
+        source: None,
+        entity: ENTITY,
+        id: id.to_owned(),
+    })?;
+    if !matches {
+        return Err(StoreError::Conflict {
+            source: None,
+            entity: ENTITY,
+            id: id.to_owned(),
+            kind: ConflictKind::StaleRevision,
+        });
+    }
+    if expected == new {
+        return Ok(Vec::new());
+    }
+    let ids = [id.to_owned()];
+    let mut changed = update_provider_accounts_scheduling_in_transaction(
+        tx,
+        &ids,
+        SchedulingUpdate {
+            enabled: Some(new.enabled),
+            concurrency_limit: Some(new.concurrency_limit),
+            weight: Some(new.weight),
+            rpm_limit: None,
+            model_access: None,
+            outbound_proxy: None,
+        },
+    )
+    .await?;
+    if expected.group_ids != new.group_ids
+        && replace_account_group_assignments_in_transaction(tx, &ids, &new.group_ids).await?
+    {
+        changed.push("groups".to_owned());
+    }
+    if expected.name != new.name
+        && update_provider_account_name_in_transaction(tx, &ids, &new.name).await?
+    {
+        changed.push("name".to_owned());
+    }
+    Ok(changed)
+}
+
 async fn update_provider_account_name_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     account_ids: &[String],
