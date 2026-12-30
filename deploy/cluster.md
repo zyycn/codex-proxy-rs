@@ -213,21 +213,42 @@ done
 
 ### Kubernetes
 
-可以使用 [Downward API](https://kubernetes.io/docs/concepts/workloads/pods/downward-api/) 注入当前 Pod 的 IP。下面是 IPv4 网络的 Gateway 容器环境变量片段。[变量引用按声明顺序展开](https://kubernetes.io/docs/tasks/inject-data-application/define-interdependent-environment-variables/)，所以先定义 `POD_IP`
+可直接参考[原生 Kubernetes 示例](examples/kubernetes/cluster.yaml)。它用 Gateway 与 Worker 两个 `OrderedReady` StatefulSet、有序逐 Pod 更新和每 Pod 独立 `emptyDir`，没有 PVC 依赖。Gateway 用 Downward API 通告每个 Pod 唯一 IP，支持 IPv4；IPv6 集群需将绑定与通告地址改为 `[::]:19443` 与 `[<Pod IPv6>]:19443`，不能直接套用 `status.podIP` 的 IPv4 示例。`topologySpreadConstraints` 尽量分散同角色副本，但不保证跨主机。Gateway Service 只转发业务端口；清单不限制 19443 的网络可达性，部署者需按网络环境配置 NetworkPolicy 或等效隔离，只允许 Gateway 互连。Worker 只运行后台角色，不接客户端入口。示例使用公开 GHCR 镜像 `ghcr.io/zyycn/codex-proxy-rs:3.70.1-rc.4`，标签按 registry 实际发布形式不带 `v`
 
-```yaml
-env:
-  - name: POD_IP
-    valueFrom:
-      fieldRef:
-        fieldPath: status.podIP
-  - name: CPR_CLUSTER_BIND
-    value: "0.0.0.0:19443"
-  - name: CPR_CLUSTER_ADVERTISE
-    value: "$(POD_IP):19443"
+先创建或复用 `codex-proxy-rs` 命名空间，再在该命名空间创建三个 Secret：`cpr-runtime-config` 的 `config.yaml` 键放受管运行配置，`cpr-identity` 的 `identity_hmac_secret` 键放同一部署长期复用的身份密钥，Gateway 专用 `cpr-gateway-relay-tls` 的 `ca.crt`、`tls.crt`、`tls.key` 键供原生 mTLS 使用。只在受管秘密来源准备和引用这些文件，不把值写入命令、清单或 Git。首次部署可从受保护的本地文件创建 Secret：
+
+```sh
+kubectl create namespace codex-proxy-rs
+kubectl -n codex-proxy-rs create secret generic cpr-runtime-config --from-file=config.yaml=deploy/config.yaml
+kubectl -n codex-proxy-rs create secret generic cpr-identity --from-file=identity_hmac_secret=/protected/identity_hmac_secret
+kubectl -n codex-proxy-rs create secret generic cpr-gateway-relay-tls --from-file=ca.crt=/protected/ca.crt --from-file=tls.crt=/protected/tls.crt --from-file=tls.key=/protected/tls.key
 ```
 
-IPv6 网络分别使用 `[::]:19443` 和 `[$(POD_IP)]:19443`。Service 只承担业务入口。按实际网络策略允许 Gateway 之间直接访问内部端口，按主机分散同一角色的副本
+所有角色必须共享同一部署 ID、时区、PostgreSQL、持久且同代 Redis 与只读身份密钥；数据库和 Redis 中的业务及协调状态不能放进 Pod 临时卷。每个 Pod 的运行目录仅承载可丢弃的本机临时状态、解包缓存和暂存文件，不在新旧 Pod 间共享写入
+
+最短初次部署顺序是准备上述命名空间与 Secret、运行一次迁移、再创建常驻角色。迁移读取同一 `config.yaml` 中的 PostgreSQL 配置：
+
+```sh
+kubectl apply -f deploy/examples/kubernetes/migrate-job.yaml && \
+kubectl -n codex-proxy-rs wait --for=condition=complete job/cpr-migrate --timeout=10m && \
+kubectl delete -f deploy/examples/kubernetes/migrate-job.yaml && \
+kubectl apply -f deploy/examples/kubernetes/cluster.yaml
+```
+
+应用有序；Job 失败时停止，不创建常驻角色，按[迁移冲突排查](../backend/migrations/README.md#排查迁移冲突)处理。未来需执行新的迁移时，按目标发行版更新 Job 镜像并重新创建一次性 Job。示例以 `/readyz` 控制接流量、`/livez` 检查进程；`/healthz` 不代替 Kubernetes 探针。Pod 终止时 Kubernetes 开始摘除端点，5 秒 `preStop` 为传播留出时间，随后 SIGTERM 触发应用排空；`CPR_DRAIN_SECONDS=60` 与 120 秒终止宽限为默认后台收尾预算留出时间
+
+本示例只覆盖共享状态兼容的原地逐角色升级。把 `NEW_TAG` 设为目标 GHCR 标签；每次只更新一个角色，等 Gateway rollout 完成并确认其跨实例业务正常后再开始 Worker：
+
+```sh
+NEW_TAG=3.70.1-rc.4
+IMAGE="ghcr.io/zyycn/codex-proxy-rs:${NEW_TAG}"
+kubectl -n codex-proxy-rs set image statefulset/cpr-gateway gateway="$IMAGE"
+kubectl -n codex-proxy-rs rollout status statefulset/cpr-gateway
+kubectl -n codex-proxy-rs set image statefulset/cpr-worker worker="$IMAGE"
+kubectl -n codex-proxy-rs rollout status statefulset/cpr-worker
+```
+
+不要同时修改两个 StatefulSet。OrderedReady 会先终止待替换 ordinal 再创建同名 Pod，因此保留另一副本可用，但不提供“先增加新容量、再摘除旧容量”的跨迁移保证。需要跨迁移或旧新代并行承载时，沿用本页“升级与回滚”中先启动新实例、验收后再摘除旧实例的路径，不用本示例代替。失败时先查看 `rollout history`，再对故障角色执行 `kubectl -n codex-proxy-rs rollout undo statefulset/cpr-gateway` 或 `kubectl -n codex-proxy-rs rollout undo statefulset/cpr-worker` 并等 rollout；若没有可回退 revision，则把该角色镜像设回已知可用标签。若控制器因坏 Pod 卡住，先确认模板已回到可用 revision，再删除该角色已确认的坏 ordinal Pod 以触发重建。回滚程序前仍需按[升级与回滚](#升级与回滚)确认数据库迁移兼容；不要删除数据库、Redis、Secret 或手工清理协调状态
 
 ## 日常监控
 

@@ -1,0 +1,333 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: codex-proxy-rs
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cpr-gateway
+  namespace: codex-proxy-rs
+spec:
+  selector:
+    app.kubernetes.io/name: codex-proxy-rs
+    app.kubernetes.io/role: gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cpr-gateway-peers
+  namespace: codex-proxy-rs
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: codex-proxy-rs
+    app.kubernetes.io/role: gateway
+  ports:
+    - name: relay
+      port: 19443
+      targetPort: relay
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cpr-gateway
+  namespace: codex-proxy-rs
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: codex-proxy-rs
+      app.kubernetes.io/role: gateway
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: cpr-gateway
+  namespace: codex-proxy-rs
+spec:
+  serviceName: cpr-gateway-peers
+  replicas: 2
+  minReadySeconds: 30
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      partition: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: codex-proxy-rs
+      app.kubernetes.io/role: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: codex-proxy-rs
+        app.kubernetes.io/role: gateway
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: codex-proxy-rs
+              app.kubernetes.io/role: gateway
+      containers:
+        - name: gateway
+          image: ghcr.io/zyycn/codex-proxy-rs:3.70.1-rc.4
+          imagePullPolicy: IfNotPresent
+          command: ["/app/bin/codex-proxy-rs"]
+          args: ["serve", "--role", "gateway"]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: relay
+              containerPort: 19443
+          env:
+            - name: CPR_CLUSTER_ID
+              value: example-east-1
+            - name: CPR_IDENTITY_SECRET_FILE
+              value: /run/cpr/identity/identity_hmac_secret
+            - name: CPR_GATEWAY_TLS_DIR
+              value: /run/cpr/gateway-tls
+            - name: CPR_SERVER_HOST
+              value: 0.0.0.0
+            - name: CPR_SERVER_PORT
+              value: "8080"
+            - name: CPR_CLUSTER_BIND
+              value: 0.0.0.0:19443
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: CPR_CLUSTER_ADVERTISE
+              value: "$(POD_IP):19443"
+            - name: CPR_DRAIN_SECONDS
+              value: "60"
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /app/deploy/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: runtime-data
+              mountPath: /app/.runtime/data
+            - name: runtime-logs
+              mountPath: /app/.runtime/logs
+            - name: identity
+              mountPath: /run/cpr/identity
+              readOnly: true
+            - name: gateway-tls
+              mountPath: /run/cpr/gateway-tls
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: cpr-runtime-config
+            items:
+              - key: config.yaml
+                path: config.yaml
+        - name: runtime-data
+          emptyDir: {}
+        - name: runtime-logs
+          emptyDir: {}
+        - name: identity
+          secret:
+            secretName: cpr-identity
+            items:
+              - key: identity_hmac_secret
+                path: identity_hmac_secret
+        - name: gateway-tls
+          secret:
+            secretName: cpr-gateway-relay-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cpr-worker-peers
+  namespace: codex-proxy-rs
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: codex-proxy-rs
+    app.kubernetes.io/role: worker
+  ports:
+    - name: probe
+      port: 8080
+      targetPort: probe
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cpr-worker
+  namespace: codex-proxy-rs
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: codex-proxy-rs
+      app.kubernetes.io/role: worker
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: cpr-worker
+  namespace: codex-proxy-rs
+spec:
+  serviceName: cpr-worker-peers
+  replicas: 2
+  minReadySeconds: 30
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      partition: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: codex-proxy-rs
+      app.kubernetes.io/role: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: codex-proxy-rs
+        app.kubernetes.io/role: worker
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: codex-proxy-rs
+              app.kubernetes.io/role: worker
+      containers:
+        - name: worker
+          image: ghcr.io/zyycn/codex-proxy-rs:3.70.1-rc.4
+          imagePullPolicy: IfNotPresent
+          command: ["/app/bin/codex-proxy-rs"]
+          args: ["serve", "--role", "worker"]
+          ports:
+            - name: probe
+              containerPort: 8080
+          env:
+            - name: CPR_CLUSTER_ID
+              value: example-east-1
+            - name: CPR_IDENTITY_SECRET_FILE
+              value: /run/cpr/identity/identity_hmac_secret
+            - name: CPR_SERVER_HOST
+              value: 0.0.0.0
+            - name: CPR_SERVER_PORT
+              value: "8080"
+            - name: CPR_DRAIN_SECONDS
+              value: "60"
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: probe
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: probe
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probe
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /app/deploy/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: runtime-data
+              mountPath: /app/.runtime/data
+            - name: runtime-logs
+              mountPath: /app/.runtime/logs
+            - name: identity
+              mountPath: /run/cpr/identity
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: cpr-runtime-config
+            items:
+              - key: config.yaml
+                path: config.yaml
+        - name: runtime-data
+          emptyDir: {}
+        - name: runtime-logs
+          emptyDir: {}
+        - name: identity
+          secret:
+            secretName: cpr-identity
+            items:
+              - key: identity_hmac_secret
+                path: identity_hmac_secret
