@@ -143,7 +143,7 @@ pub(crate) async fn execute_prepared_generation(
     // 原生 Responses 流只在可能改写或撤权时需要跟踪校验事实和已交付的响应 ID
     let validation = (!stream
         || protocol != GenerationEndpoint::Responses
-        || invocation.has_middleware()
+        || invocation.has_request_or_attempt()
         || authorization.is_some())
     .then(|| GenerationValidationFacts::new(protocol));
     let terminal_validation = validation.clone();

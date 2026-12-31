@@ -29,6 +29,7 @@ async fn reading_websocket_facts_preserves_original_text_and_opaque_messages() {
         .execution_registry()
         .middleware(&generation)
         .unwrap();
+    assert!(plan.has_request_or_attempt());
     let messages = [
         "{ \"type\" : \"future.event\", \"number\" : 1e3, \"text\" : \"\\u0061\" }".to_owned(),
         format!(

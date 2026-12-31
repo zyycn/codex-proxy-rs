@@ -102,6 +102,7 @@ async fn http_plugin_with_configuration(
         .middleware(&generation)
         .unwrap();
     assert!(plan.has_http());
+    assert!(!plan.has_request_or_attempt());
     (cache, runtime, generation, plan)
 }
 

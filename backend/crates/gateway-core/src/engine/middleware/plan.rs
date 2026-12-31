@@ -24,6 +24,11 @@ pub trait MiddlewarePlan: Send + Sync + fmt::Debug {
         false
     }
 
+    /// 只有能排除两个挂载点时，才可省去原生流的中间件交付校验
+    fn has_request_or_attempt(&self) -> bool {
+        true
+    }
+
     /// request 和 attempt 只在当前挂载与作用域命中时构造中间件视图
     fn matches_request(&self, _context: &MiddlewareContext) -> bool {
         true
@@ -121,6 +126,11 @@ impl FrozenMiddlewarePlan {
     #[must_use]
     pub(in crate::engine) fn allows_replayable_prelude(&self) -> bool {
         self.plan.allows_replayable_prelude()
+    }
+
+    #[must_use]
+    pub fn has_request_or_attempt(&self) -> bool {
+        self.plan.has_request_or_attempt()
     }
 
     #[must_use]

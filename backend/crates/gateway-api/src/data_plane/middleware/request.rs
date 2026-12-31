@@ -131,8 +131,11 @@ impl RequestInvocation {
     }
 
     /// 即使没有匹配 Request 挂载，冻结计划仍可能改写 Attempt 事件
-    pub(in crate::data_plane) fn has_middleware(&self) -> bool {
-        self.lifetime.plan.is_some()
+    pub(in crate::data_plane) fn has_request_or_attempt(&self) -> bool {
+        self.lifetime
+            .plan
+            .as_ref()
+            .is_some_and(FrozenMiddlewarePlan::has_request_or_attempt)
     }
 
     pub(in crate::data_plane) async fn invoke(

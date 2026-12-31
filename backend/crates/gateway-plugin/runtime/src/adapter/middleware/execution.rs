@@ -90,6 +90,11 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
         self.middleware.len() == 1 && self.middleware.contains_key(&MiddlewareMount::Request)
     }
 
+    fn has_request_or_attempt(&self) -> bool {
+        self.middleware.contains_key(&MiddlewareMount::Request)
+            || self.middleware.contains_key(&MiddlewareMount::Attempt)
+    }
+
     fn matches_request(&self, context: &MiddlewareContext) -> bool {
         self.has_matching_entry(context.mount(), context)
     }
