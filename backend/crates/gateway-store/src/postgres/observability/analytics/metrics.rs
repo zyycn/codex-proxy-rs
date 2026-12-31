@@ -30,6 +30,13 @@ pub(crate) struct MetricState {
 }
 
 impl MetricState {
+    pub(super) fn same_persisted_metrics(&self, other: &Self) -> bool {
+        self.last_used_at == other.last_used_at
+            && self.counts == other.counts
+            && self.costs == other.costs
+            && self.distributions == other.distributions
+    }
+
     pub fn decode(row: &PgRow) -> StoreResult<Self> {
         Ok(Self {
             // 直接解码为指标类型，避免每个汇总行先构造通用 JSON 树再遍历转换

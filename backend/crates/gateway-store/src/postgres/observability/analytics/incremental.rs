@@ -159,8 +159,9 @@ async fn apply_changes(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     hourly: bool,
     progress: &BTreeMap<DateTime<Utc>, Progress>,
-    changes: BTreeMap<GroupKey, Change>,
+    mut changes: BTreeMap<GroupKey, Change>,
 ) -> StoreResult<()> {
+    changes.retain(|_, change| !change.previous.same_persisted_metrics(&change.current));
     if changes.is_empty() {
         return Ok(());
     }
@@ -195,11 +196,6 @@ async fn apply_changes(
     let mut empty_groups = Vec::new();
     let mut rebuild = Vec::new();
     for (key, change) in changes {
-        if change.previous.encode()? == change.current.encode()?
-            && change.previous.last_used_at() == change.current.last_used_at()
-        {
-            continue;
-        }
         let mut state = stored.remove(&key).unwrap_or_default();
         let needs_rebuild = subtract(&mut state, &change.previous, &change.current)?;
         state.merge(&change.current)?;

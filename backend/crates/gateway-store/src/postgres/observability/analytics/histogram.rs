@@ -8,7 +8,7 @@ use super::super::{StoreResult, invalid};
 
 pub(super) const HISTOGRAM_VERSION: i32 = 1;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Histogram {
     pub count: u64,
     pub minimum: Option<f64>,
