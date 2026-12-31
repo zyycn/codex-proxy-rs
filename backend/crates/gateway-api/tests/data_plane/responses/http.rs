@@ -22,8 +22,8 @@ use bytes::Bytes;
 use futures::StreamExt;
 use futures::future::{BoxFuture, pending};
 use gateway_core::engine::execution::{
-    AuthenticatedClient, ClientAuthenticationError, ExecutionService, ExecutionSession,
-    ResponseCommit, StartExecution, StartProviderExecution, StartedExecution,
+    AuthenticatedClient, ClientAuthenticationError, ClientTransport, ExecutionService,
+    ExecutionSession, ResponseCommit, StartExecution, StartProviderExecution, StartedExecution,
 };
 use gateway_core::engine::middleware::{FrozenMiddlewarePlan, MiddlewareHeader};
 use gateway_core::engine::{CommitRequirement, CoordinatedEvent, EngineError, ModelRequestId};
@@ -1219,13 +1219,16 @@ async fn streaming_modified_sse_cannot_change_terminal_classification() {
     assert!(!trace.is_cancelled());
 }
 
-#[tokio::test]
-async fn streaming_attempt_only_middleware_cannot_change_terminal_classification() {
+async fn run_attempt_middleware(
+    middleware: RequestMiddleware,
+    transport: ClientTransport,
+    upstream_transport: &str,
+    events: Vec<ProviderEvent>,
+) -> (FrozenMiddlewarePlan, Vec<ProviderEvent>) {
     use futures::TryStreamExt as _;
     use gateway_core::{
         account::ProviderAccountId,
         engine::{
-            execution::ClientTransport,
             middleware::{
                 MiddlewareAuthority, MiddlewareContext, MiddlewareMount, MiddlewareTarget,
             },
@@ -1239,14 +1242,14 @@ async fn streaming_attempt_only_middleware_cannot_change_terminal_classification
 
     let plan = Arc::new(RequestMiddleware {
         mount: Some(MiddlewareMount::Attempt),
-        ..terminal_rewriting_middleware()
+        ..middleware
     })
     .frozen();
     let metadata = ProviderCallMetadata::new(
         ProviderKind::new("openai").unwrap(),
         UpstreamModelId::new("public-model").unwrap(),
         ProviderAccountId::new("acct_attempt").unwrap(),
-        UpstreamTransport::new("http_sse").unwrap(),
+        UpstreamTransport::new(upstream_transport).unwrap(),
     );
     let context = MiddlewareContext::new(
         MiddlewareTarget {
@@ -1255,7 +1258,7 @@ async fn streaming_attempt_only_middleware_cannot_change_terminal_classification
             attempt_index: std::num::NonZeroU32::new(1),
             operation: Some(OperationKind::Generate),
             endpoint: "/v1/responses".to_owned(),
-            transport: ClientTransport::HttpSse,
+            transport,
             provider: Some(metadata.provider().clone()),
             model: Some("public-model".to_owned()),
             account_id: Some(metadata.provider_account_id().clone()),
@@ -1269,18 +1272,20 @@ async fn streaming_attempt_only_middleware_cannot_change_terminal_classification
             execution_effects: None,
         },
     );
-    // 经由 Core 改写以保留原始终态和宿主标记，HTTP 入口使用同一份冻结计划
-    let request =
-        super::generate_request(json!({"model":"model-a", "input":"synthetic", "stream":true}));
-    let upstream = [started(), completed()]
-        .map(provider_event_for_fact)
-        .map(Ok);
-    let stream = ProviderStream::new(metadata, futures::stream::iter(upstream), ());
+    // 让 Core 生成真实的事件信封与改写标记，HTTP 入口使用同一份冻结计划
+    let request = super::generate_request(json!({
+        "model": "model-a", "input": "synthetic", "stream": transport == ClientTransport::HttpSse
+    }));
+    let stream = ProviderStream::new(
+        metadata,
+        futures::stream::iter(events.into_iter().map(Ok)),
+        (),
+    );
     let events = execute_attempt_middleware(
         Some(&plan),
         context,
         request.into_parts().0,
-        ClientTransport::HttpSse,
+        transport,
         Box::new(move |_, _| Box::pin(async move { Ok(stream) })),
     )
     .await
@@ -1288,6 +1293,55 @@ async fn streaming_attempt_only_middleware_cannot_change_terminal_classification
     .try_collect::<Vec<_>>()
     .await
     .unwrap();
+    (plan, events)
+}
+
+#[tokio::test]
+async fn buffered_attempt_passthrough_preserves_websocket_terminal_and_output_items() {
+    let created =
+        r#"{"type": "response.created", "response": {"id": "resp_test", "status": "in_progress"}}"#;
+    let done = r#"{"type": "response.output_item.done", "output_index": 0, "item": {"id": "msg_1", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "\u4e2d"}]}}"#;
+    let terminal = r#"{"type": "response.completed", "response": {"id": "resp_test", "status": "completed", "output": [], "extra": true}}"#;
+    let websocket = |raw: &'static str, facts| {
+        let data: Value = serde_json::from_str(raw).unwrap();
+        let kind = data["type"].as_str().unwrap().to_owned();
+        let wire = ProtocolWireEvent::json("openai", Some(kind), data)
+            .unwrap()
+            .with_raw_websocket_message(raw);
+        ProviderEvent::canonical_with_wire(facts, wire)
+    };
+    let (plan, events) = run_attempt_middleware(
+        responses_middleware(),
+        ClientTransport::HttpJson,
+        "websocket",
+        vec![
+            websocket(created, vec![started()]),
+            websocket(done, vec![]),
+            websocket(terminal, vec![completed()]),
+        ],
+    )
+    .await;
+    let session = crate::support::generation::Session::new(events);
+    let response = execute_session_with_plan(Box::new(session), false, Some(plan)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let mut expected = serde_json::from_str::<Value>(terminal).unwrap()["response"].take();
+    expected["output"] = json!([serde_json::from_str::<Value>(done).unwrap()["item"]]);
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+}
+
+#[tokio::test]
+async fn streaming_attempt_only_middleware_cannot_change_terminal_classification() {
+    let (plan, events) = run_attempt_middleware(
+        terminal_rewriting_middleware(),
+        ClientTransport::HttpSse,
+        "http_sse",
+        vec![
+            provider_event_for_fact(started()),
+            provider_event_for_fact(completed()),
+        ],
+    )
+    .await;
     assert_eq!(events.len(), 2);
     assert!(events[1].middleware_transformed());
     let session = crate::support::generation::Session::new(events);

@@ -562,7 +562,8 @@ fn attempt_passthrough_preserves_parsed_wire_for_every_client_transport() {
 }
 
 #[test]
-fn attempt_sse_preserves_raw_json_and_keeps_opaque_metadata_from_creating_extra_frames() {
+fn attempt_preserves_original_bytes_and_frames_sse_metadata_safely() {
+    use ClientTransport::{HttpJson, HttpSse};
     use gateway_core::engine::middleware::MiddlewareFraming;
 
     #[derive(Debug)]
@@ -615,16 +616,22 @@ fn attempt_sse_preserves_raw_json_and_keeps_opaque_metadata_from_creating_extra_
                 Some(10),
             )
             .unwrap();
-            (wire, expected, MiddlewareFraming::SseEvent)
+            (HttpSse, wire, expected, MiddlewareFraming::SseEvent)
         });
-        let json = r#"{ "data":[] }"#;
+        let json = r#"{ "data": ["\u4e2d"] }"#;
         let fallback =
             ProtocolWireEvent::raw_json("openai", Bytes::from_static(json.as_bytes())).unwrap();
-        for (wire, expected, framing) in
-            events
-                .into_iter()
-                .chain([(fallback, json, MiddlewareFraming::JsonDocument)])
-        {
+        let websocket =
+            ProtocolWireEvent::json("openai", None, serde_json::from_str(json).unwrap())
+                .unwrap()
+                .with_raw_websocket_message(json);
+        let text = "opaque WebSocket text";
+        let opaque = ProtocolWireEvent::raw_websocket("openai", text).unwrap();
+        for (transport, wire, expected, framing) in events.into_iter().chain([
+            (HttpSse, fallback, json, MiddlewareFraming::JsonDocument),
+            (HttpJson, websocket, json, MiddlewareFraming::JsonDocument),
+            (HttpJson, opaque, text, MiddlewareFraming::RawBytes),
+        ]) {
             let plan = FrozenMiddlewarePlan::new(
                 Arc::new(InspectingPlan { expected, framing }),
                 ExtensionSetReference::new(
@@ -642,15 +649,17 @@ fn attempt_sse_preserves_raw_json_and_keeps_opaque_metadata_from_creating_extra_
                 })
             });
 
-            execute_attempt_middleware(
+            let mut stream = execute_attempt_middleware(
                 Some(&plan),
                 context(),
                 operation(),
-                ClientTransport::HttpSse,
+                transport,
                 terminal,
             )
             .await
             .unwrap();
+            // 首次轮询才会放行 next，检查器已消费唯一一帧
+            assert!(stream.next().await.is_none());
         }
     });
 }
