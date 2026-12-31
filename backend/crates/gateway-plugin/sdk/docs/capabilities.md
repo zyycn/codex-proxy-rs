@@ -740,7 +740,7 @@ middleware 的 `next` 最多调用一次，重试与额外模型执行通过独�
 ### 路由、调度与观察
 
 `policy.route_model` 和 `policy.schedule_account` 只提出决定，宿主随后复核 Key 规则、模型能力、账号资格和租约。
-`scheduler` 必须声明 `version: 4`。`candidates` 已按 Key 范围、模型权限、账号状态和原生续写绑定收窄，
+`scheduler` 必须声明 `version: 5`。`candidates` 已按 Key 范围、模型权限、账号状态和原生续写绑定收窄，
 同时包含暂时繁忙但可以等待的账号；`available` 表示本次可以立即尝试租约，不保证租约一定成功
 
 每个候选的 `session_bound` 表示它是否为 Provider 已查到的本次会话绑定账号。仅匹配缓存偏好不算会话绑定。`role` 表示本轮选号如何使用它：
@@ -757,6 +757,7 @@ middleware 的 `next` 最多调用一次，重试与额外模型执行通过独�
 - `Pick { account_id }` 显式选号，只能指定 `available: true` 的候选
 - `Delegate` 将完整候选交给宿主现有调度
 - `DelegateFiltered { exclude_account_ids }` 排除列出的候选，再委托内置权重、Smart 评分和亲和选择；仅接受本次候选 ID，重复 ID 合并，空列表等同于 `Delegate`
+- `DelegateDelayed { delay_ms_by_account }` 推迟指定候选的最早准入时间，其余候选仍由宿主选择
 - `Reject` 明确拒绝请求
 
 过滤结果约束本次评估后的亲和重选、容量判断和等待队列。全部候选被排除，或严格跟随的会话账号被排除时，
@@ -768,6 +769,18 @@ middleware 的 `next` 最多调用一次，重试与额外模型执行通过独�
 ```json
 {"decision":"delegate_filtered","exclude_account_ids":["acct_example"]}
 ```
+
+**按账号延迟**　下例让宿主先尝试其他可用账号。`acct_a` 最早在 250 毫秒后参与选号，`acct_b` 最早在 1 秒后参与选号
+
+```json
+{"decision":"delegate_delayed","delay_ms_by_account":{"acct_a":250,"acct_b":1000}}
+```
+
+- 键只能是本轮候选 ID，值为 1 到 4294967295 的整数毫秒数。空表不新增延迟。时长格式错误时，按绑定的失败策略处理
+- 每次收到决定，宿主用单调时钟从当前时刻重新计算所列账号的到期时间。未列出的账号保留本次尝试中尚未到期的延迟。到期后插件可再次要求等待，或返回 `Delegate` 交给宿主选号
+- 延迟中的账号保留等待资格，再次投影时为 `available: false`，不能被 `Pick`。当全部候选都在延迟中，宿主继续复查资格，等有延迟到期或出现未延迟的候选时再调用插件
+- 没有可立即选择的账号时按原有亲和、固定归属和排队设置等待。重复延迟不会重置排队时限。队满、超时、取消和关闭排队沿用原规则。到期后仍须复核资格并取得租约
+- 延迟只对该请求生效，等待期间不占账号租约、不计账号 RPM。多节点仍由共享队列与租约控制准入，插件需要的跨请求节奏由插件自己维护
 
 `observer` v2 通过 `methods::OBSERVE` 接收 `call::observation::Event`，固定绑定 `observation/observe`。
 每条绑定以 `event` 选择 `request_completed` 或 `websocket_response`，可分别配置请求范围；同一实例每种事件至多一条绑定，两类绑定使用相同 `order`。

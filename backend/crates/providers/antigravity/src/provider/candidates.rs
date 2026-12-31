@@ -185,6 +185,7 @@ impl AntigravityProvider {
             now,
             excluded_accounts: excluded,
             busy_accounts: Default::default(),
+            deferred_until: Default::default(),
             preferred_account: required.cloned(),
             bound_session_account: bound_account.cloned(),
             preferred_account_overrides_weight: false,

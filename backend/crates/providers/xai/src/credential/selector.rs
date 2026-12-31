@@ -293,6 +293,7 @@ impl GrokAccountSessionSelector {
                 now: SystemTime::now(),
                 excluded_accounts: request.excluded_accounts().clone(),
                 busy_accounts: Default::default(),
+                deferred_until: Default::default(),
                 preferred_account: request.required_account().cloned(),
                 bound_session_account: request
                     .continuation_owner
@@ -566,7 +567,11 @@ impl GrokAccountSessionSelector {
                     })?;
                 continue;
             }
-            if capacity_denied {
+            if capacity_denied
+                || wait_candidates
+                    .iter()
+                    .any(|id| context.deferred_until.contains_key(id))
+            {
                 return Err(GrokSessionSelectorError::CapacityUnavailable { retry_after });
             }
             // 钉死账号时只看该账号，否则取最早退出 cooldown 的候选

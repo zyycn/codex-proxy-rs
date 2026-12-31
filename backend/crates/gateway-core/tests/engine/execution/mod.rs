@@ -2677,6 +2677,7 @@ impl Provider for PolicySelectingProvider {
             now: SystemTime::now(),
             excluded_accounts: attempt.excluded_accounts().clone(),
             busy_accounts: Default::default(),
+            deferred_until: Default::default(),
             preferred_account: attempt.required_account().cloned(),
             bound_session_account: None,
             preferred_account_overrides_weight: true,

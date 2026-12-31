@@ -87,14 +87,21 @@ async fn retired_contracts_remain_loadable_with_compatibility_warnings() {
             vec![],
             vec![],
         );
+        let mut scheduler = crate::support::contribution(
+            Capability::Scheduler,
+            vec![Stage::Scheduling],
+            vec![],
+            vec![],
+        );
         if legacy {
             middleware.1.version = 3;
             upstream.1.version = 1;
             catalog.1.version = 1;
+            scheduler.1.version = 4;
         }
         let archive = crate::support::package_with_contributions(
             b"not-an-executable",
-            Contributions::from([middleware, upstream, catalog]),
+            Contributions::from([middleware, upstream, catalog, scheduler]),
         );
         let inspector =
             PackageInspector::new(PackageLimits::default(), semver::Version::new(1, 0, 0));
@@ -110,6 +117,7 @@ async fn retired_contracts_remain_loadable_with_compatibility_warnings() {
             assert!(warning.contains("middleware v3"));
             assert!(warning.contains("upstream_adapter v1"));
             assert!(warning.contains("model_catalog v1"));
+            assert!(warning.contains("scheduler v4"));
         } else {
             assert!(warning.is_none());
         }

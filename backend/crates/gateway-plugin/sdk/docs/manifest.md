@@ -55,8 +55,7 @@
 | 能力 | 当前版本 |
 | --- | --- |
 | `middleware` | `7` |
-| `scheduler` | `4` |
-| `upstream_adapter` | `5` |
+| `scheduler`、`upstream_adapter` | `5` |
 | `frontend_authentication`、`model_router`、`model_catalog`、`retry_policy`、`observer`、`management` | `2` |
 | `command_line`、`maintenance` | `1` |
 

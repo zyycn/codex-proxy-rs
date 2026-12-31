@@ -110,6 +110,45 @@ async fn undecodable_schedule_response_fails_only_the_current_call() {
 }
 
 #[tokio::test]
+async fn scheduler_delay_keeps_candidates_visible_but_unavailable_on_recheck() {
+    let marker = tempfile::NamedTempFile::new().unwrap();
+    let (cache, runtime) = setup(vec![InstanceFixture {
+        id: "scheduler",
+        configuration: serde_json::json!({
+            "schedule_marker": marker.path(),
+            "schedule_decision": {"decision":"delegate_delayed","delay_ms_by_account":{"acct_high":5000}},
+        }),
+        bindings: vec![binding(SCHEDULER_CONTRIBUTION, "scheduling", 0, PluginFailurePolicy::Reject)],
+    }]).await;
+    let generation = prepare(&runtime).await;
+    let policy = policy_context(&runtime, generation.clone(), "req_delay");
+    let candidates = [candidate("acct_high", 100), candidate("acct_low", 10)];
+    let provider = ProviderKind::new("example").unwrap();
+    for _ in 0..2 {
+        let selected = policy
+            .select_account(
+                NonZeroU32::MIN,
+                &provider,
+                None,
+                &candidates,
+                &mut selection_context(),
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.candidate().account.id().as_str(), "acct_low");
+    }
+    let calls = marker_lines(marker.path(), 2).await;
+    assert_eq!(calls[0]["request"]["candidates"][0]["available"], true);
+    assert_eq!(calls[1]["request"]["candidates"][0]["available"], false);
+    assert_eq!(calls[1]["request"]["candidates"][1]["available"], true);
+    drop(policy);
+    drop(generation);
+    super::super::wait_until_empty(cache.path()).await;
+}
+
+#[tokio::test]
 async fn scheduler_filter_contract_covers_busy_candidates_and_rejects_out_of_scope_ids() {
     for (decision, expected) in [
         (

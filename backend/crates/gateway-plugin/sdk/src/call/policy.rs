@@ -1,5 +1,7 @@
 //! 路由、调度与重试调用的跨进程数据合同
 
+use std::{collections::BTreeMap, num::NonZeroU32};
+
 use serde::{Deserialize, Serialize};
 
 use crate::SendState;
@@ -129,6 +131,10 @@ pub enum AccountScheduleDecision {
     /// 只收窄本轮候选；参数与排除策略由插件拥有，宿主继续执行原生调度
     DelegateFiltered {
         exclude_account_ids: Vec<String>,
+    },
+    /// scheduler v5，每次返回都从本次决定起更新指定账号的延迟，单位为毫秒
+    DelegateDelayed {
+        delay_ms_by_account: BTreeMap<String, NonZeroU32>,
     },
     Reject,
 }

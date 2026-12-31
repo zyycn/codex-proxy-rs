@@ -4,8 +4,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     num::NonZeroU32,
-    sync::{Arc, RwLock, Weak},
-    time::SystemTime,
+    sync::{Arc, Mutex, RwLock, Weak},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures::future::BoxFuture;
@@ -272,7 +272,67 @@ pub enum AccountScheduleDecision {
     Pick(ProviderAccountId),
     Delegate,
     DelegateFiltered(BTreeSet<ProviderAccountId>),
+    /// 按本轮决定更新指定账号的延迟，单位为毫秒
+    DelegateDelayed(BTreeMap<ProviderAccountId, NonZeroU32>),
     Reject,
+}
+
+/// 同一请求的多轮选号共享截止时刻，包括队满或超时后的立即重选
+#[derive(Default)]
+struct ScheduleDelays {
+    by_attempt: Mutex<BTreeMap<NonZeroU32, BTreeMap<ProviderAccountId, Instant>>>,
+}
+
+impl ScheduleDelays {
+    fn project(
+        &self,
+        attempt: NonZeroU32,
+        eligible: &[&AccountCandidate],
+        context: &mut AccountSelectionContext,
+    ) {
+        context.deferred_until.clear();
+        let mut attempts = self
+            .by_attempt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(deadlines) = attempts.get_mut(&attempt) else {
+            return;
+        };
+        let now = Instant::now();
+        deadlines.retain(|_, until| *until > now);
+        if deadlines.is_empty() {
+            attempts.remove(&attempt);
+            return;
+        }
+        for candidate in eligible {
+            let id = candidate.account.id();
+            if let Some(&until) = deadlines.get(id) {
+                context.deferred_until.insert(id.clone(), until);
+            }
+        }
+    }
+
+    fn record(
+        &self,
+        attempt: NonZeroU32,
+        delays: BTreeMap<ProviderAccountId, NonZeroU32>,
+        context: &mut AccountSelectionContext,
+    ) {
+        if delays.is_empty() {
+            return;
+        }
+        let mut attempts = self
+            .by_attempt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let deadlines = attempts.entry(attempt).or_default();
+        let now = Instant::now();
+        for (id, ms) in delays {
+            let until = now + Duration::from_millis(ms.get().into());
+            deadlines.insert(id.clone(), until);
+            context.deferred_until.insert(id, until);
+        }
+    }
 }
 
 /// 重试策略只能收窄宿主决定；不能自行创造恢复路径
@@ -395,6 +455,7 @@ pub trait RequestPolicyPlan: Send + Sync + fmt::Debug {
 #[derive(Clone)]
 pub struct RequestPolicyContext {
     plan: Arc<dyn RequestPolicyPlan>,
+    schedule_delays: Arc<ScheduleDelays>,
     _generation: ExtensionSetReference,
     request_id: super::ModelRequestId,
     client_key_id: ClientApiKeyId,
@@ -485,6 +546,7 @@ impl RequestPolicyContext {
         account_group_ids.dedup();
         Self {
             plan,
+            schedule_delays: Arc::default(),
             _generation: generation,
             request_id,
             client_key_id,
@@ -551,6 +613,12 @@ impl RequestPolicyContext {
         if eligible.is_empty() {
             return Ok(None);
         }
+        self.schedule_delays
+            .project(attempt_index, &eligible, context);
+        // 原生队列仍按周期重查资格，所有候选都在延迟中时无需重复调用插件
+        if context.deferred_until.len() == eligible.len() {
+            return Ok(None);
+        }
         let projected = eligible
             .iter()
             .map(|candidate| {
@@ -604,13 +672,7 @@ impl RequestPolicyContext {
             AccountScheduleDecision::Delegate => {}
             AccountScheduleDecision::Reject => return Err(AccountPolicyError::Rejected),
             AccountScheduleDecision::DelegateFiltered(excluded) => {
-                let candidate_ids = eligible
-                    .iter()
-                    .map(|candidate| candidate.account.id())
-                    .collect::<std::collections::HashSet<_>>();
-                if excluded.iter().any(|id| !candidate_ids.contains(id)) {
-                    return Err(AccountPolicyError::Fault);
-                }
+                validate_candidates(&eligible, excluded.iter())?;
                 let all_filtered = eligible
                     .iter()
                     .all(|candidate| excluded.contains(candidate.account.id()));
@@ -618,6 +680,10 @@ impl RequestPolicyContext {
                 if all_filtered {
                     return Err(AccountPolicyError::Filtered);
                 }
+            }
+            AccountScheduleDecision::DelegateDelayed(delays) => {
+                validate_candidates(&eligible, delays.keys())?;
+                self.schedule_delays.record(attempt_index, delays, context);
             }
             AccountScheduleDecision::Pick(account_id) => {
                 if AccountSelector
@@ -634,6 +700,11 @@ impl RequestPolicyContext {
             }
         }
         context.now = SystemTime::now();
+        // 调用插件期间可能已有延迟到期，显式 Pick 仍须符合调用时的可用标记
+        if !context.deferred_until.is_empty() {
+            let now = Instant::now();
+            context.deferred_until.retain(|_, until| *until > now);
+        }
         if AccountSelector
             .policy_candidates(candidates, context)
             .is_empty()
@@ -641,6 +712,21 @@ impl RequestPolicyContext {
             return Err(AccountPolicyError::StaleCandidate);
         }
         Ok(AccountSelector.select(candidates, context))
+    }
+}
+
+fn validate_candidates<'a>(
+    eligible: &[&AccountCandidate],
+    mut ids: impl Iterator<Item = &'a ProviderAccountId>,
+) -> Result<(), AccountPolicyError> {
+    let candidates = eligible
+        .iter()
+        .map(|candidate| candidate.account.id())
+        .collect::<std::collections::HashSet<_>>();
+    if ids.all(|id| candidates.contains(id)) {
+        Ok(())
+    } else {
+        Err(AccountPolicyError::Fault)
     }
 }
 

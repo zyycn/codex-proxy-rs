@@ -231,7 +231,8 @@ impl<'a> AffinitySelection<'a> {
     fn observe_preferred_selection(&mut self, selection: PreferredAccountSelection) {
         match selection {
             PreferredAccountSelection::Hit => {}
-            PreferredAccountSelection::OverriddenByPolicy => {
+            PreferredAccountSelection::OverriddenByPolicy
+            | PreferredAccountSelection::Blocked(AccountSchedulingBlocker::PolicyDelay) => {
                 self.escape(AffinityEscapeReason::SchedulingPolicy);
             }
             PreferredAccountSelection::Blocked(AccountSchedulingBlocker::ConcurrencyLimit) => {
@@ -1470,6 +1471,7 @@ impl CodexCredentialSelector {
                     now: SystemTime::now(),
                     excluded_accounts: excluded.clone(),
                     busy_accounts: busy_accounts.clone(),
+                    deferred_until: Default::default(),
                     preferred_account: preferred.cloned(),
                     bound_session_account: constraints
                         .continuation_account
@@ -1574,7 +1576,7 @@ impl CodexCredentialSelector {
                     &excluded,
                     follow_account,
                 )?;
-                // 软亲和只等待本地容量，策略排除不能被当作繁忙账号恢复
+                // 严格亲和可以等待容量和调度延迟，策略排除不能被当作繁忙账号恢复
                 let selection = selection.filter(|selection| {
                     preferred_wait.is_none()
                         || selection.is_policy_choice()
@@ -1582,6 +1584,7 @@ impl CodexCredentialSelector {
                             selection.preferred(),
                             PreferredAccountSelection::Blocked(
                                 AccountSchedulingBlocker::ConcurrencyLimit
+                                    | AccountSchedulingBlocker::PolicyDelay
                             )
                         )
                 });
@@ -1620,6 +1623,7 @@ impl CodexCredentialSelector {
                             return Err(CredentialSelectionError::NoEligibleCredential);
                         }
                         // 冷却、排除、停用或当前账号不在本次范围时也只等待根线程恢复或迁移
+                        waiting.recheck_by(context.deferred_until.get(account).copied());
                         waiting
                             .wait(std::slice::from_ref(account))
                             .await

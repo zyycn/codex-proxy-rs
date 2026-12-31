@@ -77,6 +77,32 @@ fn route_and_scheduler_decisions_ignore_unused_fields() {
 }
 
 #[test]
+fn delayed_delegation_requires_positive_milliseconds_by_account() {
+    let wire =
+        json!({"decision":"delegate_delayed","delay_ms_by_account":{"acct_a":12,"acct_b":5000}});
+    let decision: AccountScheduleDecision = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decision).unwrap(), wire);
+    for delay in [
+        json!(0),
+        json!(-1),
+        json!(0.5),
+        json!(4294967296_u64),
+        json!("10"),
+    ] {
+        assert!(
+            serde_json::from_value::<AccountScheduleDecision>(
+                json!({"decision":"delegate_delayed","delay_ms_by_account":{"acct_a":delay}})
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        serde_json::from_value::<AccountScheduleDecision>(json!({"decision":"delegate_delayed"}))
+            .is_err()
+    );
+}
+
+#[test]
 fn filtered_delegation_has_an_explicit_exclusion_list() {
     let decision = AccountScheduleDecision::DelegateFiltered {
         exclude_account_ids: vec!["acct_candidate".into()],

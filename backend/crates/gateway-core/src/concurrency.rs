@@ -18,6 +18,12 @@ pub const MAX_TOTAL_WAITING: usize = 1_024;
 const CAPACITY_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
 const NON_HEAD_RECHECK_INTERVAL: Duration = Duration::from_millis(500);
 
+fn recheck_interval(interval: Duration, by: Option<Instant>) -> Duration {
+    by.map_or(interval, |at| {
+        interval.min(at.saturating_duration_since(Instant::now()))
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ConcurrencyQueuePolicy {
     pub max_waiting: u32,
@@ -427,7 +433,7 @@ impl<K: Eq + Hash> WaitTicket<K> {
         }
     }
 
-    async fn wait_for_capacity_change(&self) {
+    async fn wait_for_capacity_change(&self, by: Option<Instant>) {
         // 先注册再消费信号，保留重查期间的释放通知，合并同一轮的多次释放
         let changed = poll_fn(|cx| {
             self.waiter.waker.register(cx.waker());
@@ -440,7 +446,8 @@ impl<K: Eq + Hash> WaitTicket<K> {
         .fuse();
         // 未收到通知或租约自然到期时仍按原周期重查
         let recheck = Delay::new(
-            CAPACITY_RECHECK_INTERVAL.min(self.deadline.saturating_duration_since(Instant::now())),
+            recheck_interval(CAPACITY_RECHECK_INTERVAL, by)
+                .min(self.deadline.saturating_duration_since(Instant::now())),
         )
         .fuse();
         pin_mut!(changed, recheck);
@@ -451,25 +458,31 @@ impl<K: Eq + Hash> WaitTicket<K> {
     }
 
     pub async fn retry(&self) -> Result<(), QueueRejection> {
-        if !self.is_head() {
-            return self.turn().await;
-        }
-        self.wait_for_capacity_change().await;
-        self.turn().await
+        self.retry_or_recheck(false, None).await
     }
 
-    async fn retry_or_recheck(&self) -> Result<(), QueueRejection> {
+    async fn retry_or_recheck(
+        &self,
+        periodic: bool,
+        by: Option<Instant>,
+    ) -> Result<(), QueueRejection> {
         if !self.is_head() {
+            if !periodic {
+                return self.turn().await;
+            }
             // 非队首由位置释放唤醒，低频重查覆盖外部调度状态变化
             let turn = self.turn().fuse();
-            let recheck = Delay::new(NON_HEAD_RECHECK_INTERVAL).fuse();
+            let recheck = Delay::new(recheck_interval(NON_HEAD_RECHECK_INTERVAL, by)).fuse();
             pin_mut!(turn, recheck);
             return select_biased! {
                 result = turn => result,
                 () = recheck => if Instant::now() < self.deadline { Ok(()) } else { Err(QueueRejection::Timeout) },
             };
         }
-        self.wait_for_capacity_change().await;
+        self.wait_for_capacity_change(by).await;
+        if !periodic {
+            return self.turn().await;
+        }
         if Instant::now() < self.deadline {
             Ok(())
         } else {
@@ -530,6 +543,7 @@ pub struct CapacityWait<'a, K: Eq + Hash> {
     budget: &'a ConcurrencyWaitBudget,
     priority: WaitPriority,
     periodic_recheck: bool,
+    recheck_at: Option<Instant>,
     started_at: Option<Instant>,
     observed_releases: Option<u64>,
     ticket: Option<WaitTicket<K>>,
@@ -551,6 +565,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
             budget,
             priority: WaitPriority::Normal,
             periodic_recheck: false,
+            recheck_at: None,
             started_at: None,
             observed_releases: (!queue.is_shared() && policy.max_waiting > 0)
                 .then(|| queue.releases()),
@@ -570,6 +585,11 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
     pub const fn with_periodic_recheck(mut self, enabled: bool) -> Self {
         self.periodic_recheck = enabled;
         self
+    }
+
+    /// 只提前下一轮容量复查，不改变等待预算、队位和租约准入
+    pub fn recheck_by(&mut self, at: Option<Instant>) {
+        self.recheck_at = at;
     }
 
     /// 当前等待位置，供调用方按请求归属限定重查范围
@@ -671,12 +691,13 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
         priority: impl FnMut(&K, usize) -> f64,
     ) -> Result<(), QueueRejection> {
         self.started_at.get_or_insert_with(Instant::now);
+        let recheck_at = self.recheck_at.take();
         let deadline = self
             .budget
             .deadline(self.policy.timeout, self.request_deadline);
         if let Some(queue) = &self.queue.shared {
             let remote = self
-                .wait_shared(queue.as_ref(), keys, deadline, priority)
+                .wait_shared(queue.as_ref(), keys, deadline, priority, recheck_at)
                 .fuse();
             let timeout = Delay::new(deadline.saturating_duration_since(Instant::now())).fuse();
             pin_mut!(remote, timeout);
@@ -702,11 +723,9 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
             )?);
         }
         if let Some(ticket) = &self.ticket {
-            if self.periodic_recheck {
-                ticket.retry_or_recheck().await?;
-            } else {
-                ticket.retry().await?;
-            }
+            ticket
+                .retry_or_recheck(self.periodic_recheck, recheck_at)
+                .await?;
             self.observed_releases = Some(self.queue.releases());
         }
         Ok(())
@@ -718,6 +737,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
         keys: &[K],
         deadline: Instant,
         mut score: impl FnMut(&K, usize) -> f64,
+        recheck_at: Option<Instant>,
     ) -> Result<(), QueueRejection> {
         let remaining = || {
             deadline
@@ -775,7 +795,9 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
         let position = self.position.as_mut().ok_or(QueueRejection::Full)?;
         loop {
             let interval = if position.eligible {
-                CAPACITY_RECHECK_INTERVAL
+                recheck_interval(CAPACITY_RECHECK_INTERVAL, recheck_at)
+            } else if self.periodic_recheck {
+                recheck_interval(NON_HEAD_RECHECK_INTERVAL, recheck_at)
             } else {
                 NON_HEAD_RECHECK_INTERVAL
             };

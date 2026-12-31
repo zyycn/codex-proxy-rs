@@ -128,15 +128,18 @@ async fn repeated_selection_uses_the_original_account_wait_deadline() {
 }
 
 #[derive(Debug)]
-struct FilterAll;
+enum ScheduleAll {
+    Filter,
+    Delay,
+}
 
-impl ExtensionSetLease for FilterAll {
+impl ExtensionSetLease for ScheduleAll {
     fn is_ready(&self) -> bool {
         true
     }
 }
 
-impl RequestPolicyPlan for FilterAll {
+impl RequestPolicyPlan for ScheduleAll {
     fn route_model(
         &self,
         _: ModelRouteInput,
@@ -148,15 +151,54 @@ impl RequestPolicyPlan for FilterAll {
         &self,
         input: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
-        Box::pin(async move {
-            let excluded = input
-                .candidates()
-                .iter()
-                .map(|candidate| candidate.account_id().clone())
-                .collect();
-            Ok(AccountScheduleDecision::DelegateFiltered(excluded))
-        })
+        let ids = input
+            .candidates()
+            .iter()
+            .map(|candidate| candidate.account_id().clone());
+        let decision = match self {
+            Self::Filter => AccountScheduleDecision::DelegateFiltered(ids.collect()),
+            Self::Delay => AccountScheduleDecision::DelegateDelayed(
+                ids.map(|id| (id, NonZeroU32::new(30).unwrap())).collect(),
+            ),
+        };
+        Box::pin(async move { Ok(decision) })
     }
+}
+
+fn scheduled_attempt(schedule: ScheduleAll) -> RequestAttemptContext {
+    let scheduler = Arc::new(schedule);
+    let id = ModelRequestId::new("req_fixture").unwrap();
+    let key = ClientApiKeyId::new("key_fixture").unwrap();
+    let policy = RequestPolicyContext::new(
+        scheduler.clone(),
+        ExtensionSetReference::new(ExtensionSetId::new("fixture".into()).unwrap(), scheduler),
+        id.clone(),
+        key.clone(),
+        vec![],
+    );
+    RequestAttemptContext::new(id, key).with_request_policy(Some(policy))
+}
+
+#[tokio::test]
+async fn delayed_account_rechecks_model_access_before_acquiring_a_lease() {
+    let fixture = Fixture::new("http://127.0.0.1:1");
+    let policy = AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN).with_queue(
+        ConcurrencyQueuePolicy {
+            max_waiting: 1,
+            timeout: Duration::from_secs(2),
+        },
+    );
+    let attempt = scheduled_attempt(ScheduleAll::Delay);
+    let waiter = fixture.provider.clone().execute(
+        request(false),
+        context_with_policy(attempt, policy, CancellationToken::new()),
+    );
+    tokio::pin!(waiter);
+    assert!(futures::poll!(&mut waiter).is_pending());
+    fixture.store.primary().catalog.lock().unwrap().take();
+    let error = waiter.await.err().unwrap();
+    assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
 }
 
 #[tokio::test]
@@ -171,17 +213,7 @@ async fn policy_filtering_a_busy_account_returns_the_policy_diagnostic() {
     )
     .await
     .unwrap();
-    let filter = Arc::new(FilterAll);
-    let id = ModelRequestId::new("req_fixture").unwrap();
-    let key = ClientApiKeyId::new("key_fixture").unwrap();
-    let policy = RequestPolicyContext::new(
-        filter.clone(),
-        ExtensionSetReference::new(ExtensionSetId::new("fixture".into()).unwrap(), filter),
-        id.clone(),
-        key.clone(),
-        vec![],
-    );
-    let attempt = RequestAttemptContext::new(id, key).with_request_policy(Some(policy));
+    let attempt = scheduled_attempt(ScheduleAll::Filter);
     let error = fixture
         .provider
         .clone()

@@ -196,6 +196,43 @@ async fn shared_queue_orders_guardian_and_scores_global_depths_independently_of_
 }
 
 #[tokio::test]
+async fn delay_expiry_rechecks_other_accounts_without_bypassing_the_shared_queue() {
+    let Some(([one, two, _], mut redis, namespace)) = cluster().await else {
+        return;
+    };
+    let accounts =
+        ["acct_queued", "acct_alternative"].map(|id| ProviderAccountId::new(id).unwrap());
+    let policy = ConcurrencyQueuePolicy {
+        max_waiting: 2,
+        timeout: Duration::from_secs(5),
+    };
+    let q1 = one.wait_queue(ProviderConcurrencyPool::Shared);
+    let q2 = two.wait_queue(ProviderConcurrencyPool::Shared);
+    let b1 = ConcurrencyWaitBudget::default();
+    let b2 = ConcurrencyWaitBudget::default();
+    let mut head = CapacityWait::new(&q1, policy, None, &b1);
+    let mut next = CapacityWait::new(&q2, policy, None, &b2).with_periodic_recheck(true);
+    head.wait(&accounts[..1]).await.unwrap();
+    // 第二个请求可以在常规 500 ms 非队首复查前发现另一账号已到期
+    next.recheck_by(Some(std::time::Instant::now() + Duration::from_millis(20)));
+    tokio::time::timeout(Duration::from_millis(400), next.wait(&accounts[..1]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.queued_key(), Some(&accounts[0]));
+    assert!(!next.can_try(&accounts[0]));
+    assert!(next.can_try(&accounts[1]));
+    let mut request = scheduling_request(accounts[0].as_str(), "two", 1);
+    request.queue_claim = next.claim(&accounts[0]);
+    assert!(matches!(
+        two.try_acquire_bounded_lease(&request).await.unwrap(),
+        CredentialBoundedLeaseAcquisition::Busy { .. }
+    ));
+    drop((next, head));
+    cleanup(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
 async fn full_account_queue_falls_back_to_the_next_ranked_candidate() {
     let Some(([one, two, _], mut redis, namespace)) = cluster().await else {
         return;

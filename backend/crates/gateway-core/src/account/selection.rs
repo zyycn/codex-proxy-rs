@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -793,6 +793,8 @@ pub struct AccountSelectionContext {
     pub excluded_accounts: BTreeSet<ProviderAccountId>,
     /// 租约争用或队列让位只阻止立即选号，不排除等待资格
     pub busy_accounts: BTreeSet<ProviderAccountId>,
+    /// 本轮选号尚未到期的插件延迟，保留等待资格，不改变实际并发用量
+    pub deferred_until: BTreeMap<ProviderAccountId, Instant>,
     pub preferred_account: Option<ProviderAccountId>,
     /// 经会话绑定或原生续接验证的账号，缓存偏好不能作为旧会话凭据
     pub bound_session_account: Option<ProviderAccountId>,
@@ -922,6 +924,7 @@ pub enum AccountSchedulingBlocker {
     LocalAvailability,
     Excluded,
     ConcurrencyLimit,
+    PolicyDelay,
     LowerWeight,
 }
 
@@ -966,7 +969,7 @@ impl<'a> AccountSelection<'a> {
 pub struct AccountSelector;
 
 impl AccountSelector {
-    /// 策略同时约束立即选号与等待，候选保留仅因本地容量受阻的账号
+    /// 策略同时约束立即选号与等待，候选保留仅因本地容量或调度延迟受阻的账号
     #[must_use]
     pub(crate) fn policy_candidates<'a>(
         &self,
@@ -1116,7 +1119,7 @@ impl AccountSelector {
         }
     }
 
-    /// 只有本地并发可等待；账号权限、失效、额度与上游冷却仍立即排除
+    /// 本地并发和策略延迟可等待，账号权限、失效、额度与上游冷却仍立即排除
     #[must_use]
     pub fn can_wait_for(
         &self,
@@ -1125,7 +1128,9 @@ impl AccountSelector {
     ) -> bool {
         matches!(
             self.scheduling_blocker(candidate, context),
-            None | Some(AccountSchedulingBlocker::ConcurrencyLimit)
+            None | Some(
+                AccountSchedulingBlocker::ConcurrencyLimit | AccountSchedulingBlocker::PolicyDelay
+            )
         )
     }
 
@@ -1184,6 +1189,8 @@ impl AccountSelector {
         candidates: &[AccountCandidate],
         context: &AccountSelectionContext,
     ) -> Result<(), QueueRejection> {
+        // 已排队的账号可能比其他可分流的候选更晚恢复，按整个候选池的最早到期时间复查
+        waiting.recheck_by(context.deferred_until.values().min().copied());
         let config = context.policy.smart_scheduling();
         let queue_weight = config.weights()[5];
         if keys.len() <= 1
@@ -1227,6 +1234,9 @@ impl AccountSelector {
         }
         if context.excluded_accounts.contains(candidate.account.id()) {
             return Some(AccountSchedulingBlocker::Excluded);
+        }
+        if context.deferred_until.contains_key(candidate.account.id()) {
+            return Some(AccountSchedulingBlocker::PolicyDelay);
         }
         if context.busy_accounts.contains(candidate.account.id()) {
             return Some(AccountSchedulingBlocker::ConcurrencyLimit);

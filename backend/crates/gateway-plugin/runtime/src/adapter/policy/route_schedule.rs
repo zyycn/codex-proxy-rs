@@ -304,6 +304,16 @@ async fn schedule_with_entry(
                 .map_err(|_| ())?;
             Ok(AccountScheduleDecision::DelegateFiltered(excluded))
         }
+        WireAccountScheduleDecision::DelegateDelayed {
+            delay_ms_by_account,
+        } => {
+            let delays = delay_ms_by_account
+                .into_iter()
+                .map(|(id, delay)| ProviderAccountId::new(id).map(|id| (id, delay)))
+                .collect::<Result<_, _>>()
+                .map_err(|_| ())?;
+            Ok(AccountScheduleDecision::DelegateDelayed(delays))
+        }
         WireAccountScheduleDecision::Pick { account_id } => {
             let account_id = ProviderAccountId::new(account_id).map_err(|_| ())?;
             Ok(AccountScheduleDecision::Pick(account_id))

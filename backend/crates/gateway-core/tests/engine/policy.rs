@@ -23,9 +23,9 @@ use gateway_core::{
 };
 
 #[derive(Debug)]
-struct FixedScheduler(AccountScheduleDecision);
+struct Scheduler(std::sync::Mutex<AccountScheduleDecision>);
 
-impl RequestPolicyPlan for FixedScheduler {
+impl RequestPolicyPlan for Scheduler {
     fn route_model(
         &self,
         _: ModelRouteInput,
@@ -37,7 +37,7 @@ impl RequestPolicyPlan for FixedScheduler {
         &self,
         _: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
-        let decision = self.0.clone();
+        let decision = self.0.lock().unwrap().clone();
         Box::pin(async move { Ok(decision) })
     }
 }
@@ -96,8 +96,12 @@ fn policy(choice: Option<&'static str>) -> RequestPolicyContext {
 }
 
 fn policy_decision(decision: AccountScheduleDecision) -> RequestPolicyContext {
+    policy_with_scheduler(Arc::new(Scheduler(decision.into())))
+}
+
+fn policy_with_scheduler(scheduler: Arc<Scheduler>) -> RequestPolicyContext {
     RequestPolicyContext::new(
-        Arc::new(FixedScheduler(decision)),
+        scheduler,
         ExtensionSetReference::new(
             ExtensionSetId::new("scheduler-test".into()).unwrap(),
             Arc::new(Lease),
@@ -114,6 +118,7 @@ fn context() -> AccountSelectionContext {
         now: SystemTime::now(),
         excluded_accounts: BTreeSet::new(),
         busy_accounts: Default::default(),
+        deferred_until: Default::default(),
         preferred_account: Some(account_id("acct_a")),
         bound_session_account: None,
         preferred_account_overrides_weight: true,
@@ -237,6 +242,107 @@ fn scheduler_cannot_select_outside_the_hard_bound_candidate_pool() {
             )
             .await;
         assert!(matches!(result, Err(AccountPolicyError::Fault)));
+    });
+}
+
+#[test]
+fn repeated_delays_update_only_the_current_attempt_and_preserve_wait_eligibility() {
+    block_on(async {
+        let provider = ProviderKind::new("openai").unwrap();
+        let candidates = [candidate("acct_a"), candidate("acct_b")];
+        let id = account_id("acct_a");
+        let scheduler = Arc::new(Scheduler(
+            AccountScheduleDecision::DelegateDelayed(
+                [(id.clone(), NonZeroU32::new(5000).unwrap())].into(),
+            )
+            .into(),
+        ));
+        let policy = policy_with_scheduler(scheduler.clone());
+        let mut selection = context();
+        let select = async |attempt, selection: &mut AccountSelectionContext| {
+            policy
+                .clone()
+                .select_account(
+                    NonZeroU32::new(attempt).unwrap(),
+                    &provider,
+                    None,
+                    &candidates,
+                    selection,
+                    Default::default(),
+                )
+                .await
+        };
+        let result = select(1, &mut selection).await.unwrap().unwrap();
+        assert_eq!(result.candidate().account.id(), &account_id("acct_b"));
+        assert!(!result.is_policy_choice());
+        assert!(gateway_core::account::AccountSelector.can_wait_for(&candidates[0], &selection));
+        assert!(selection.busy_accounts.is_empty());
+        let first_deadline = selection.deferred_until[&id];
+        *scheduler.0.lock().unwrap() = AccountScheduleDecision::DelegateDelayed(
+            [(id.clone(), NonZeroU32::new(10000).unwrap())].into(),
+        );
+        let selected = select(1, &mut selection).await.unwrap().unwrap();
+        assert_eq!(selected.candidate().account.id(), &account_id("acct_b"));
+        let updated = selection.deferred_until[&id];
+        assert!(updated >= first_deadline + std::time::Duration::from_secs(5));
+        *scheduler.0.lock().unwrap() = AccountScheduleDecision::Delegate;
+        assert_eq!(
+            select(1, &mut selection)
+                .await
+                .unwrap()
+                .unwrap()
+                .candidate()
+                .account
+                .id(),
+            &account_id("acct_b")
+        );
+        assert_eq!(selection.deferred_until[&id], updated);
+        *scheduler.0.lock().unwrap() = AccountScheduleDecision::Pick(id.clone());
+        assert!(matches!(
+            select(1, &mut selection).await,
+            Err(AccountPolicyError::Fault)
+        ));
+        assert_eq!(
+            select(2, &mut selection)
+                .await
+                .unwrap()
+                .unwrap()
+                .candidate()
+                .account
+                .id(),
+            &id
+        );
+        assert!(selection.deferred_until.is_empty());
+        assert!(matches!(
+            select(1, &mut selection).await,
+            Err(AccountPolicyError::Fault)
+        ));
+    });
+}
+
+#[test]
+fn delay_decisions_must_only_name_current_candidates() {
+    block_on(async {
+        let candidates = [candidate("acct_a"), candidate("acct_b")];
+        let policy = policy_decision(AccountScheduleDecision::DelegateDelayed(
+            ["acct_a", "acct_b"]
+                .map(|id| (account_id(id), NonZeroU32::MIN))
+                .into(),
+        ));
+        let mut selection = context();
+        selection.excluded_accounts.insert(account_id("acct_b"));
+        let result = policy
+            .select_account(
+                NonZeroU32::MIN,
+                &ProviderKind::new("openai").unwrap(),
+                None,
+                &candidates,
+                &mut selection,
+                Default::default(),
+            )
+            .await;
+        assert!(matches!(result, Err(AccountPolicyError::Fault)));
+        assert!(selection.deferred_until.is_empty());
     });
 }
 

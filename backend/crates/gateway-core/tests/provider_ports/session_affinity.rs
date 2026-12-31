@@ -59,6 +59,7 @@ fn context(mode: AccountAffinity) -> AccountSelectionContext {
         now: SystemTime::now(),
         excluded_accounts: Default::default(),
         busy_accounts: Default::default(),
+        deferred_until: Default::default(),
         preferred_account: None,
         bound_session_account: None,
         preferred_account_overrides_weight: false,

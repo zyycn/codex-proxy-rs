@@ -60,6 +60,33 @@ impl RequestPolicyPlan for Filter {
 }
 
 #[derive(Debug)]
+struct DelayTwice(AtomicUsize);
+
+impl RequestPolicyPlan for DelayTwice {
+    fn route_model(
+        &self,
+        _: ModelRouteInput,
+    ) -> BoxFuture<'static, Result<ModelRouteDecision, RequestPolicyFault>> {
+        unreachable!("unused routing hook")
+    }
+
+    fn schedule_account(
+        &self,
+        input: AccountScheduleInput,
+    ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
+        if self.0.fetch_add(1, Ordering::SeqCst) >= 2 {
+            return Box::pin(async { Ok(AccountScheduleDecision::Delegate) });
+        }
+        let delays = input
+            .candidates()
+            .iter()
+            .map(|candidate| (candidate.account_id().clone(), NonZeroU32::new(30).unwrap()))
+            .collect();
+        Box::pin(async move { Ok(AccountScheduleDecision::DelegateDelayed(delays)) })
+    }
+}
+
+#[derive(Debug)]
 struct PreferAdapterAccount(ProviderAccountId);
 
 impl RequestPolicyPlan for PreferAdapterAccount {
@@ -311,6 +338,66 @@ impl SchedulingFixture {
             )
             .unwrap();
         ProviderRequest::new(operation, plan.candidates()[0].clone())
+    }
+}
+
+#[tokio::test]
+async fn delayed_accounts_must_wait_again_when_the_scheduler_repeats_the_delay() {
+    for max_waiting in [0, 1] {
+        let leases = Arc::new(Leases::default());
+        let transport = StubInferenceTransport::success();
+        let fixture = SchedulingFixture::new(&["delay-a"], leases.clone(), transport.clone()).await;
+        let id = ModelRequestId::new("req_xai_delay").unwrap();
+        let key = ClientApiKeyId::new("key_xai_contract").unwrap();
+        let policy = RequestPolicyContext::new(
+            Arc::new(DelayTwice(AtomicUsize::new(0))),
+            ExtensionSetReference::new(
+                ExtensionSetId::new("delay-test".into()).unwrap(),
+                Arc::new(TestExtensionLease),
+            ),
+            id.clone(),
+            key.clone(),
+            vec![],
+        );
+        let attempt = AttemptContext::new(
+            gateway_core::engine::RequestAttemptContext::new(id, key)
+                .with_request_policy(Some(policy)),
+            NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(5),
+            selection_policy().with_queue(ConcurrencyQueuePolicy {
+                max_waiting,
+                timeout: Duration::from_secs(2),
+            }),
+            AccountAttemptContext::new(BTreeSet::new(), None, None)
+                .with_account_scope(fixture.scope.clone()),
+            None,
+            CancellationToken::new(),
+        );
+        let started = std::time::Instant::now();
+        let mut pending = Box::pin(
+            fixture
+                .provider
+                .clone()
+                .execute(fixture.request(operation()), attempt),
+        );
+        if max_waiting == 0 {
+            let error = pending.await.err().unwrap();
+            assert_eq!(error.kind(), ProviderErrorKind::AccountCapacityUnavailable);
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+            assert!(leases.acquired.lock().unwrap().is_empty());
+            assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+        } else {
+            assert!(pending.as_mut().now_or_never().is_none());
+            assert!(leases.acquired.lock().unwrap().is_empty());
+            assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+            let stream = pending.await.unwrap();
+            assert!(started.elapsed() >= Duration::from_millis(60));
+            assert_eq!(
+                stream.metadata().provider_account_id(),
+                &account_id("delay-a")
+            );
+            assert_eq!(leases.acquired.lock().unwrap().len(), 1);
+        }
     }
 }
 
