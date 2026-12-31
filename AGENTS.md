@@ -1,24 +1,33 @@
 # 项目协作约定
 
-每轮结合上文补全“优化下”“修复”“回复”“继续”等短指令的对象，按本轮要求逐项匹配并执行下表技能。一个请求可以同时命中多项，无需用户点名
+结合上文确定对象，按动作逐项匹配，**执行全部命中技能**。定案前通读各 `SKILL.md`、适用流程及必读引用，指定章节只读该节。任务变化时补读
+
+规范与其他操作分开读取。核对返回正文，失败或截断时单独补读缺项。仍有缺口时说明影响，仅暂缓相关判断或操作
 
 | 任务 | 技能 |
 | --- | --- |
-| 评估、排障、开发、优化、修复、重构、审查、常规文档或验收，含“看下这个 Issue”“改弹窗文案” | [cpr-dev-guide](.agents/skills/cpr-dev-guide/SKILL.md) |
-| 准备、创建、更新、审查 PR，回复 PR 评论或处理审查意见 | [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md)，创建 PR、向 PR 推送、审查或修改实现与文档时叠加开发指南 |
-| 草拟、提交、补充 Issue，回复原帖或 Issue 评论 | [cpr-github-issue](.agents/skills/cpr-github-issue/SKILL.md) |
-| 独立网关插件开发、接入排查、审查、验收、构建、打包或分发 | [cpr-plugin-dev](.agents/skills/cpr-plugin-dev/SKILL.md)，仅构建、打包或分发已有插件时无需开发指南。仅改宿主走开发指南的插件分支 |
-| 版本规划、发布说明编写或审阅、Telegram 版本公告、发行 tag、正式或预发行发布、失败恢复与产物验收 | [cpr-release](.agents/skills/cpr-release/SKILL.md) |
+| 评估、分析、排障、开发、优化、修复、重构、审查、验收，含只读判断、Issue 排查、文档与技能维护 | 先读 [cpr-dev-guide](.agents/skills/cpr-dev-guide/SKILL.md) |
+| 审查 PR（含“看下这个 PR”“能合吗”）、创建 PR、向 PR 推送 | [cpr-dev-guide](.agents/skills/cpr-dev-guide/SKILL.md) + [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md) |
+| 草拟、更新 PR 或处理评论 | [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md)，涉及技术判断或修改叠加开发指南 |
+| 草拟、提交、补充或回复 Issue | [cpr-github-issue](.agents/skills/cpr-github-issue/SKILL.md) |
+| 独立插件开发、排障、审查、验收，含宿主与插件归因 | [cpr-dev-guide](.agents/skills/cpr-dev-guide/SKILL.md) + [cpr-plugin-dev](.agents/skills/cpr-plugin-dev/SKILL.md)。仅改宿主用开发指南 |
+| 仅构建、打包或分发独立插件 | [cpr-plugin-dev](.agents/skills/cpr-plugin-dev/SKILL.md) |
+| 版本规划、发布说明、Telegram 公告、发行 tag、发布、失败恢复与产物验收 | [cpr-release](.agents/skills/cpr-release/SKILL.md) |
 
-“回复”“回他”按提问所在的讨论选择技能。排查 Issue 后说“优化下，提 PR，回复”，依次执行开发、PR 和 Issue 技能，回原 Issue。答复 PR 审查人走 PR 技能。两种回复起草前都读 [GitHub 回复口吻](CONTRIBUTING.md#github-回复口吻)。回复目标不清时先做明确的部分，发送前确认目标
+审查默认只读。修复、提交、推送、发布、合并分别按授权执行。普通提交不建 PR，排障不发帖，发版准备不写远端。勿读无关凭据，提交、截图及报告禁含密钥、代理认证、令牌或请求转储
 
-首次完整读取命中的 `SKILL.md`。从排查转入修改、提交或回复时，补读新增技能和适用规范。按行为和文件叠加领域，确定方案或给出审查结论前读完适用规范及其必读引用。流程读全文，指定章节只读该节，其他资料按需查阅
+## GitHub 协作
 
-审查默认只读。修复、提交、推送、发布和合并按当前授权执行。普通提交不创建 PR，排障不发布 Issue，发版准备不写远端。不得读取无关凭据或在提交、截图和报告中泄露密钥、代理认证、令牌或请求转储
+- **回复**　按原讨论选技能。修复 Issue、提 PR 并回复时，依次执行开发、PR、Issue 技能。先读原帖、相关评论与[回复口吻](CONTRIBUTING.md#github-回复口吻)。目标不明时先做明确部分，发送前确认
+- **写入**　核准仓库、目标与授权。优先用连接器，`gh` 指定 `--repo`，多行正文用结构化字段或 UTF-8 文件配合 `--body-file`。结果不明先查远端，确认未生效再重试。成功后回读并附链接
 
 ## 任务延续与收尾
 
-续接或压缩时保留目标、授权、阶段、已读规范路径与关键约束、命令和结果、对应代码状态与待办。复用有效证据，规范变化、进入新领域或缺少上下文时补读。远端更新或解决冲突后按差异和依赖补验，按[验证停止条件](CONTRIBUTING.md#验证)收尾并确认交付
+续接时保留目标、授权、阶段、已读规范与约束、代码状态、命令、结果及待办。复用有效证据，远端更新或冲突解决后按差异及依赖补验
+
+交付前对照原诉求和各技能逐项复核产出与[验证结果](CONTRIBUTING.md#验证)，补齐遗漏，注明未验项
+
+**分析、排障与审查**　结论逐项分列「场景诉求」（场景与预期）和「根因」（首次偏差及依据）。根因未明时区分事实、推测和验证缺口
 
 <!-- CODEGRAPH_START -->
 ## CodeGraph
@@ -30,7 +39,7 @@
 
 ## Code Review Rules
 
-- 按[审查标准](CONTRIBUTING.md#审查标准)核对目标分支、实际提交或工作区差异、调用链与测试。追查特殊分支的原始场景，不为通过检查放宽规则
-- 用中文先判断问题是否成立、方案是否合理，再区分必须修复、可选建议和验证缺口。聚焦本次引入或加重的问题，指出位置、触发条件、影响与最小修复方向。建议复用时给出现有实现
-- 页面 PR 按[界面验证](CONTRIBUTING.md#界面验证)核对实际截图、交互证据和本轮验收分工。缺少必需截图时指出待补材料
-- 按实际影响定级，不为绕过工具过滤抬高优先级。说明审查范围，未发现问题不代表维护者批准
+- 先读[开发指南](.agents/skills/cpr-dev-guide/SKILL.md)，审查 PR 加读 [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md)。按[审查标准](CONTRIBUTING.md#审查标准)核对目标分支、实际差异、调用链与测试，追溯特殊分支原始场景
+- 用中文说明[场景诉求与根因](#任务延续与收尾)，判断问题是否成立、方案是否合理及修复效果。聚焦本次引入或加重的问题。建议复用时指出已有实现
+- 页面按[界面验证](CONTRIBUTING.md#界面验证)核对分工、截图和交互证据，列出缺项
+- 说明范围，按实际影响定级，不因工具过滤抬级。未发现问题不代表维护者批准

@@ -9,7 +9,7 @@ description: Codex Proxy RS 独立网关插件的开发、排障、审查、验�
 
 核准用途、工程、宿主版本与平台。沿用独立工程，源码置于宿主 workspace 外
 
-- 仅构建、打包、分发已有插件，直查下表。涉及实现、排障、审查或验收，先按[开发指南](../cpr-dev-guide/SKILL.md)划定[插件职责](../cpr-dev-guide/references/plugin-boundaries.md)。仅改宿主走开发指南
+- 实现、排障、审查或验收先按[开发指南](../cpr-dev-guide/SKILL.md)划定[插件职责](../cpr-dev-guide/references/plugin-boundaries.md)
 - 比对运行宿主、[SDK 版本](../../../backend/crates/gateway-plugin/sdk/Cargo.toml)、[宿主支持清单](../../../backend/crates/gateway-plugin/runtime/plugin-host-compatibility.json)与 CLI。分别核对清单、进程协议、能力版本，按[完整信任](../../../backend/crates/gateway-plugin/sdk/docs/manifest.md#完整信任)评估进程边界
 - 核对 `contributes` 处理器及 `bindings` 挂载范围。业务改写限于用户授权
 

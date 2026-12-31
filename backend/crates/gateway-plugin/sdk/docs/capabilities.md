@@ -2,7 +2,7 @@
 
 [返回 SDK](../README.md) · [清单与图标](manifest.md)
 
-`contributes` 声明插件提供的处理器。安装者完整信任插件，宿主回调不需要权限声明或阶段授权，参见[完整信任](manifest.md#完整信任)
+`contributes` 声明处理器。[完整信任](manifest.md#完整信任)下，宿主回调无需权限声明或阶段授权
 
 | 开发任务 | 入口 |
 | --- | --- |
@@ -13,7 +13,7 @@
 
 ## 类型化作者入口
 
-启用 `io` feature 后，组合插件优先使用 `client::PluginBuilder`：
+启用 `io` 后，优先用 `client::PluginBuilder` 组合处理器
 
 ```rust,ignore
 use gateway_plugin_sdk::client::{PluginBuilder, methods};
@@ -27,30 +27,26 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 session.run(plugin).await?;
 ```
 
-`PluginBuilder::from_json` 与打包 CLI 共用[作者清单入口](manifest.md)，按清单响应 `plugin.register`，并在 `build()` 时核对必需处理器。
-模型目录、上游适配器、管理和命令行各自的注册结果 JSON 最多 64 KiB，按原始载荷字节数校验。
-构建器在分派前检查阶段、解码控制参数与载荷。`TypedCall` 携带上下文、宿主客户端及取消信号，结果编码为 `TypedReply`，流式结果使用有界 `ResponseStream`
+`PluginBuilder::from_json` 与打包 CLI 共用[作者清单](manifest.md)，按清单响应 `plugin.register`。`build()` 核对必需处理器。模型目录、上游适配器、管理和命令行注册结果各限 64 KiB，按原始 JSON 字节计
 
-`management`、`command_line` 和 `middleware` 是常用组合入口；其余能力使用
-`on(methods::..., handler)`。方法常量固定请求、响应、阶段与载荷位置，作者不手写 RPC 方法名。
-状态迁移不是 capability：清单任一 `state[]` 声明了 `migratesFrom` 时，注册
-`methods::STATE_MIGRATE`，构建器也会要求该处理器存在
-
-控制参数只放普通元数据。CLI 参数、账号凭据和状态迁移批次使用二进制 JSON，管理 HTTP 正文使用原始字节。敏感载荷放进控制参数会在分派前被拒绝
+- 常用 `management`、`command_line`、`middleware`，其余用 `on(methods::..., handler)`。方法常量固定请求、响应、阶段与载荷位置
+- 状态迁移独立于能力声明。任一 `state[]` 含 `migratesFrom` 即须注册 `methods::STATE_MIGRATE`
+- 分派前校验阶段并解码。`TypedCall` 含上下文、宿主客户端与取消信号。结果用 `TypedReply`，流用有界 `ResponseStream`
+- 控制参数仅放普通元数据，敏感载荷会被拒绝。CLI 参数、凭据及迁移批次用二进制 JSON，管理 HTTP 正文用原始字节
 
 ## 请求上下文
 
-关联入口请求的调用通过 `call.context().request` 读取同一个入口快照，覆盖认证、所有中间件挂载、路由、调度、重试、上游适配、观察事件和管理 HTTP／公开回调。注册、维护、命令行等没有入口请求的调用为 `None`
+`call.context().request` 是中间件改写前的入口快照。认证、中间件、路由、调度、重试、适配、观察、管理 HTTP、公开回调及内部派生调用共用。WebSocket 沿用握手快照。注册、维护、命令行等无入口时为 `None`
 
-`RequestContext` 包含 `method`、`uri`（路径与查询串）、`http_version`、`headers`、`peer_addr` 和 `client_ip`。`headers` 保留重复项和原始字节；`peer_addr` 是直接连接对端的 IP 与端口，`client_ip` 是宿主按入口规则解析的来源 IP。插件可使用解析结果，也可结合地址和原始 headers 自行判断代理来源
+| `RequestContext` 字段 | 含义 |
+| --- | --- |
+| `method`、`uri`、`http_version` | 方法、路径及查询串、HTTP 版本 |
+| `peer_addr`、`client_ip` | 直连对端 IP 与端口、宿主解析的来源 IP。可结合原始头判断代理来源 |
+| `headers` | 有序，保留重复项与原始字节，可能含认证信息，勿直接记录 |
 
-快照在中间件修改请求前捕获，内部派生调用沿用原入口。WebSocket 回调沿用握手时的入口快照。
-当前阶段的头部可能已经改写，请从该阶段的能力参数读取。正文和消息仍由对应的参数或资源提供。
-上下文可能包含认证头等敏感信息，应避免直接记录或输出
+阶段改写后的头、正文与消息从对应参数或资源读取
 
-入口快照、中间件、管理接口和模型观测使用有序的 `MiddlewareHeader` 列表。Rust 的 `value` 为 `Vec<u8>`，
-JSON 中每项形如 `{"name":"x-example","value":"AP8="}`。追加头部的 `MiddlewareHeaderMutation::Append.value`
-沿用相同的标准带填充 Base64 编码。单个值为空时传 `""`，同名多值按原顺序分别传递
+快照、中间件、管理接口和模型观测共用 `MiddlewareHeader` 列表。Rust `value` 为 `Vec<u8>`，JSON 如 `{"name":"x-example","value":"AP8="}`。与 `MiddlewareHeaderMutation::Append.value` 同用带填充的标准 Base64，空值传 `""`，同名多值依序分传
 
 ## 能力与方法
 
@@ -72,15 +68,13 @@ JSON 中每项形如 `{"name":"x-example","value":"AP8="}`。追加头部的 `Mi
 
 ## 宿主资源回调
 
-所有回调都通过当前 `TypedCall.host` 发起，关联父调用及其取消信号。普通调用使用父调用剩余期限；已经建立的资源流按[会话生命周期](../README.md#帧与会话)回收，网络操作单独计时
-
-用量明细、统计、维护与费用试算的入口见[用量查询、维护与计价](usage-data.md)。
+从 `TypedCall.host` 发起，继承父调用取消信号及剩余期限。已建资源流按[会话生命周期](../README.md#帧与会话)回收，网络操作单独计时。另见[用量与计价](usage-data.md)
 
 ### 调用宿主管理接口
 
-网关以服务模式运行时，插件的维护任务和管理处理器可用 `client::HttpRequest` 构造相对路径请求，调用 `call.host.dispatch_http(request).await?`。
-宿主在 [HTTP 入口](#http-入口)注入插件身份，管理写入使用系统审计并关联实例和调用。无需配置管理 API Key 或转发管理员 Cookie。
-出站请求 `host.http.do` 不携带这种身份。独立 CLI 没有装配网关 HTTP 路由
+服务模式下，维护任务和管理处理器用 `client::HttpRequest` 构造相对路径，调用 `call.host.dispatch_http(request).await?`。[HTTP 入口](#http-入口)注入实例身份，写入按实例及调用作系统审计，无需管理 API Key 或 Cookie
+
+出站 `host.http.do` 不带此身份，独立 CLI 无网关 HTTP 路由
 
 | 操作 | 管理接口 |
 | --- | --- |
@@ -89,10 +83,9 @@ JSON 中每项形如 `{"name":"x-example","value":"AP8="}`。追加头部的 `Mi
 | 调整启用状态、权重、并发上限或分组 | [`POST /api/admin/accounts/batch-update`](../../../../../docs/api.md#5-账号)，单个账号也可用，只提交需要修改的字段 |
 | 修改账号名称 | [`POST /api/admin/accounts/update`](../../../../../docs/api.md#5-账号)，先读取账号详情，保留其余必填设置 |
 
-只改一个账号的权重时，向 `/api/admin/accounts/batch-update` 提交 `{"accountIds":["acct_example"],"weight":7}`。
-使用 `POST` 和 `Content-Type: application/json`，检查响应状态后读完或关闭正文
+单改权重用 `POST` 向 `/api/admin/accounts/batch-update` 发送 `{"accountIds":["acct_example"],"weight":7}`，带 `Content-Type: application/json`。查状态后读完或关闭正文
 
-提交 `concurrencyLimit: null` 恢复继承运行参数，`groupIds` 会替换完整分组集合。[管理写入](../../../../../docs/api.md#管理写入一致性)对账号设置不做版本比较。只需增删自有分组成员时可用[自有资源回调](#自有资源与维护)
+`concurrencyLimit: null` 恢复继承，`groupIds` 整组替换。[账号写入](../../../../../docs/api.md#管理写入一致性)不比较版本，仅增删自有组成员用[自有资源回调](#自有资源与维护)
 
 ### 基础事实
 
@@ -159,16 +152,16 @@ for account in page.accounts {
 
 ### 额度观测刷新
 
-- `call.host.quota_facts(query)` / `host.data.quota.get`：读取已有快照，不访问上游
-- `call.host.refresh_account_quota(query)` / `host.quota_observations.refresh`：请求 Provider 刷新观测
+| SDK | 回调 | 行为 |
+| --- | --- | --- |
+| `call.host.quota_facts(query)` | `host.data.quota.get` | 仅读快照，不访问上游 |
+| `call.host.refresh_account_quota(query)` | `host.quota_observations.refresh` | 按 Provider 凭据、代理、超时及存储规则刷新，可能更新账号可用性 |
 
-两个方法均使用 `call::data::QuotaFactsQuery` 和 `QuotaFacts`，控制参数为 `{}`，输入输出在二进制 JSON 中。刷新复用原生 Provider 的凭据、代理、超时及观测落库规则
-刷新观测不会消费额度重置券，也不会自动重置任何 Key；Provider 仍可能依据真实上游响应更新账号可用性观测
+两者用 `call::data::QuotaFactsQuery` 和 `QuotaFacts`。控制参数 `{}`，输入输出用二进制 JSON
 
-接口不承诺每次得到不同的周期或样本，也不保证结果对应一个账号重置事件。不存在账号返回 `rejected`；
-Provider 不支持刷新（如 OpenAI URL + Key 账号）返回 `invalid_input`，其他失败沿用原生管理错误映射。
-刷新受父调用期限和取消约束；结果未知不表示观测未落库。SDK 不自动重复调用，插件应控制刷新频率并处理失败，
-不能把失败、空值或旧快照当作额度恢复
+- 刷新不消费重置券、不重置 Key，亦不保证新周期、新样本或发生重置
+- 账号不存在返回 `rejected`。不支持刷新（如 OpenAI URL + Key）返回 `invalid_input`。其他失败沿用管理错误映射
+- 遵守父调用期限和取消。结果未知仍可能已落库。SDK 不自动重试，插件负责限频。失败、空值或旧快照均不能证明恢复
 
 ### 账号与凭据
 
@@ -178,8 +171,7 @@ Provider 不支持刷新（如 OpenAI URL + Key 账号）返回 `invalid_input`�
 - `get` 的原始凭据只放在二进制载荷中
 - `save` 新建时显式提供 Provider，由宿主生成账号 ID；替换时必须提交精确 credential revision
 
-插件可以自行选择其业务需要的账号和 Provider，不需要安装器预先配置允许列表。宿主仍校验账号归属、资格、
-凭据版本和并发事务；原始凭据不得进入日志、审计正文或控制元数据
+插件自选账号与 Provider，无需安装允许列表。宿主校验归属、资格、凭据版本及并发事务。日志、审计正文和控制元数据禁含原始凭据
 
 ### 自有资源与维护
 
@@ -210,7 +202,7 @@ Key 明文仍通过宿主管理面查看，插件模型调用使用返回的 Key
 
 ### 业务归档
 
-启用 `io` 后，调用 `call.host.create_backup().await?` 生成一份可恢复的 `.sql.gz`。宿主使用与内置备份相同的[业务快照与过滤规则](../../../../../deploy/README.md#备份内容与限制)，无需配置 S3/R2。归档含凭据和插件私有状态，插件应限制访问并保护传输与存储
+启用 `io`，用 `call.host.create_backup().await?` 生成可恢复的 `.sql.gz`，沿用[内置备份规则](../../../../../deploy/README.md#备份内容与限制)，无需 S3/R2。归档含凭据与私有状态，须限制访问并保护传输和存储
 
 ```rust,ignore
 let mut archive = call.host.create_backup().await?;
@@ -221,7 +213,7 @@ while let Some(chunk) = archive.read().await? {
 upload.finish(metadata.size_bytes, &metadata.sha256).await?;
 ```
 
-示例中的 `upload` 由插件实现。插件自行安排定时任务、目标存储、校验、重试和保留策略。每次创建都生成新快照，多个目标需要相同内容时，插件应在一次读取中分发或自行暂存
+`upload`、调度、存储、校验、重试与保留归插件。每次创建均为新快照，多目标须同源时一次分发或暂存
 
 | 操作 | RPC 合同 |
 | --- | --- |
@@ -229,9 +221,9 @@ upload.finish(metadata.size_bytes, &metadata.sha256).await?;
 | `archive.read()` | `host.backup.stream_read` 接收 `StreamRead { stream: backup_id, maximum_bytes }`。单次最多读取 256 KiB，`maximum_bytes` 必须为正数。结果为空对象，分块放在二进制载荷中。累计读满 `size_bytes` 后 SDK 返回 `None`，提前截断返回错误 |
 | `archive.close()` | `host.backup.stream_close` 接收 `StreamClose { stream: backup_id }`，返回空对象。提前停止读取时主动关闭，SDK 在读完或关闭后再次关闭无操作 |
 
-- 每个 Runtime 同时允许一个插件归档处于生成或读取中，名额占用返回 `capacity`。统计重建期间无法生成归档，待统计就绪后再试
-- 归档仅在当前父调用内有效。取消单次 `read()` 等待后可以继续同一次读取。读完、主动关闭、父调用结束或取消时宿主释放归档，不能跨调用续读
-- 生成和读取消耗[父调用预算](../README.md#声明调用预算)。默认维护预算为 120 秒，插件应按归档和上传耗时声明预算。宿主记录 `backup.archive_exported`，内置备份列表不跟踪插件上传结果
+- 每个 Runtime 仅允许一份插件归档在生成或读取，占用返回 `capacity`。统计重建中须等就绪
+- 取消 `read()` 等待后可续读。读完、关闭、父调用结束或取消即释放，不能跨调用
+- 生成与读取消耗[父调用预算](../README.md#声明调用预算)。维护默认 120 秒，按归档与上传耗时调整。宿主记 `backup.archive_exported`，内置列表不跟踪插件上传
 
 ### Client Key 预算
 
@@ -344,16 +336,18 @@ JSON 中每项形如 `["x-example","AP8="]`，第二项是标准带填充的 Bas
 读取至 EOF 后通过 `body.trailers()` 取得完整尾部头，读取中只包含已收到的部分。
 `collect` 只返回正文，需要尾部头时使用 `read`；底层非流式回复携带 `trailers`，流式回复在 `stream_read` 中交付尾部头
 
-`host.http.do/do_stream` 和流读取／关闭方法提供受管 HTTP。正文使用独立二进制载荷，Host 统一执行代理、超时和背压，不按插件身份限制目标地址段。DNS 由宿主解析，连接保留目标 Host 与 TLS 域名校验；重定向不会自动跟随。
-受管 HTTP 等待响应头、上游 WebSocket 握手及单次收发各自最多 120 秒，调用剩余时间更短时取更短的期限。
-受管 HTTP（包括 `host.http.account`、`host.http.proxy` 和 `host.upstream.http.do[_stream]`）的请求正文按有效设置
-`responses_max_decompressed_body_bytes` 检查。HTTP/request 中间件使用有效请求设置；
-attempt、outbound、路由、调度、重试和上游适配器使用执行冻结预算，其余调用读取当前发布配置。
-超限返回带 HTTP 413 的 `invalid_input` 和 `not_sent`，不向目标发送请求。
-注册阶段沿用正在编译的配置预算，首次发布前也可发送非空正文。
-非空正文无法取得有效配置时拒绝调用；无正文查询不消耗正文预算。
-这里检查实际出站正文，内部模型请求的转义余量不增加出站预算。响应缓冲及流窗口不随请求配置扩大
-普通调用使用父调用剩余期限；已建立的受管 HTTP 流或 WebSocket 会话按每次网络操作计时，仍受父资源取消约束
+`host.http.do/do_stream` 及流读取、关闭方法共用受管 HTTP。正文走独立二进制载荷。Host 管代理、超时、背压与 DNS，保留目标 Host 和 TLS 域名校验，不按插件身份限地址段，不自动跟随重定向
+
+- **期限**　等响应头、上游 WebSocket 握手、单次收发各限 120 秒，剩余调用期限更短则从短。已建流及连接逐次计时，仍受父资源取消约束
+- **大小**　含 `host.http.account`、`host.http.proxy` 及 `host.upstream.http.do[_stream]`。实际出站正文受 `responses_max_decompressed_body_bytes` 限制，不加模型请求转义余量，不扩大响应缓冲及流窗口
+- **拒绝**　超限返回 HTTP 413、`invalid_input` 及 `not_sent`，不发送。无有效配置时拒绝非空正文，空正文不占预算
+
+| 阶段 | 预算来源 |
+| --- | --- |
+| HTTP / request | 有效请求设置 |
+| attempt、outbound、路由、调度、重试、适配器 | 执行冻结值 |
+| 注册 | 编译中配置，首次发布前允许非空正文 |
+| 其他 | 当前发布配置 |
 
 期限耗尽返回 `timeout`，解析、连接或响应读取失败返回 `upstream`。错误 `details.kind` 和 `details.reason` 保留 Host 的故障分类与原因标记，响应正文仍由插件读取；协议故障不应直接展示内部消息
 
@@ -361,9 +355,7 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 
 ### 洋葱中间件
 
-`middleware.version: 7` 的所有挂载使用同一个 `ctx + next` 组合器。清单显式选择处理边界，绑定决定顺序；
-不按 URL、消息类型或每个内部步骤增加处理器。仅处理一个边界可直接声明其调用类型；跨边界插件使用 `MiddlewareCall`
-在一个处理器内匹配类型化视图，不感兴趣的调用交给 `call.forward().await`
+`middleware.version: 7` 统一用 `ctx + next`。清单选边界，绑定定顺序，不按路径、消息或步骤增设处理器。单边界直接声明调用类型，跨边界用 `MiddlewareCall` 匹配类型化视图，其余交给 `call.forward().await`
 
 | 挂载 | SDK 视图 | 默认终端 |
 | --- | --- | --- |
@@ -374,15 +366,12 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 | [`attempt`](#模型请求与-attempt) | `RequestCall` | 本次已选 Provider 和账号的执行 |
 | [`outbound`](#上游出站准备) | `OutboundCall` | 原样返回准备结果，不发送网络 |
 
-`PluginBuilder::middleware` 与 `MiddlewarePlugin::new` 共用 `MiddlewareInput` / `MiddlewareOutput`。
-`next.run(input)` 消费自身，最多执行一次；结果按相反顺序经过外层。重试或独立子请求通过宿主执行服务发起
+`PluginBuilder::middleware` 与 `MiddlewarePlugin::new` 共用 `MiddlewareInput` / `MiddlewareOutput`
 
-调用上下文的 `timeout_ms` 限制插件自身处理时间，入站与返回处理合计使用同一预算。
-父处理任务挂起时释放执行名额，取得恢复授权后继续同一次调用。仅等待 `next` 时暂停处理预算，并行等待普通回调时继续计时。排队、容量与过载规则见[并发与期限](../README.md#并发与期限)。
-请求总期限、下游操作超时和取消信号独立生效，客户端取消或插件退出会结束等待并回收资源
-
-[HTTP 入口](#http-入口)统一包裹原生路由，`dispatch_http` 复用同一路由与组合能力；无需为每个 HTTP 接口登记新的挂载点。
-`service` 用于不经过 HTTP 的类型化主动调用，具体公开范围见[公开服务](#公开服务)
+- **调用**　`next.run(input)` 消费自身，至多一次，结果逆序返回。重试与独立子请求走宿主执行服务
+- **预算**　往返处理共用 `timeout_ms`。挂起释放执行名额，获准后继续。仅等待 `next` 时暂停计时，同时等待普通回调则继续计时。见[并发与期限](../README.md#并发与期限)
+- **回收**　请求期限、下游超时与取消独立。客户端取消或插件退出即结束等待并回收
+- **分派**　`dispatch_http` 复用 [HTTP 入口](#http-入口)及原生路由。非 HTTP 类型化主动调用走 [`service`](#公开服务)
 
 #### 公开服务
 
@@ -402,7 +391,13 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 
 写入时，用 `ReplaceRuntimeSettings::from(settings)` 从读取结果构造完整命令，再调用 `Replace`，参数为 `(MutationContext, ReplaceRuntimeSettings)`。构造器将 `config_revision` 带入 `expected_revision`，写入时版本过期返回 `conflict`。`provider_settings` 只替换提交的 Provider 对象，由所属 Provider 校验。画像更新在 `request_profile_updates` 中按 Provider 指定，省略保留，显式 `null` 删除已保存值。
 
-命令中的必填设置须完整保留，包括[默认账号 RPM](../../../../../docs/api.md#并发与排队) `max_rpm_per_account`、[过载等待超限处理](../../../../../docs/api.md#容量拒绝与重试) `overload_wait_action`（`return_error`、`switch_account` 或 `retry_same_account`）、`overload_retry_delays_seconds`、`openai_request_settings`、`openai_websocket_pool`、`require_codex_client`、`reset_credit_on_low_weekly_quota`、`reset_credit_also_on_expiry`、`prompt_rewrite_rules`、[账号保护](../../../../../docs/api.md#账号错误保护) `account_error_protection` 和[会话保护](../../../../../docs/api.md#会话错误保护) `session_error_protection`。要清空提示词改写规则，提交空数组。`Replace` 提交设置及审计后发布配置。中间件改写服务返回值只影响调用方看到的结果，不会持久化该改写或回滚已提交的事务。规则范围与顺序见[提示词改写](../../../../../docs/api.md#提示词改写)。
+命令须保留全部必填设置
+
+- [默认账号 RPM](../../../../../docs/api.md#并发与排队) `max_rpm_per_account`、[过载处理](../../../../../docs/api.md#容量拒绝与重试) `overload_wait_action`（`return_error`、`switch_account`、`retry_same_account`）、`overload_retry_delays_seconds`
+- `openai_request_settings`、`openai_websocket_pool`、`require_codex_client`、`reset_credit_on_low_weekly_quota`、`reset_credit_also_on_expiry`
+- [提示词改写](../../../../../docs/api.md#提示词改写) `prompt_rewrite_rules`（空数组清空）、[账号保护](../../../../../docs/api.md#账号错误保护) `account_error_protection`、[会话保护](../../../../../docs/api.md#会话错误保护) `session_error_protection`
+
+`Replace` 先提交设置与审计，再发布。中间件改写返回值仅影响调用结果，不持久化、不回滚
 
 `openai_request_settings.correlation_scope` 控制[关联标识与缓存键的隔离范围](../../../../../docs/api.md#关联标识隔离范围)。默认值 `OpenAiCorrelationScope::ClientAccount` 按账号隔离，`OpenAiCorrelationScope::ClientKey` 允许同一 Client Key 跨账号沿用。
 
@@ -413,11 +408,10 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 - `upstream` 是同一次查询返回的完整 JSON 对象，类型为 `serde_json::Map<String, serde_json::Value>`。保留上游字段名、值和嵌套结构，不保证原始字节或键顺序。即使无法识别套餐和周期，插件也可从中读取新字段。对象可能包含账号和订阅标识，避免直接记录或展示全文
 - 上游查询失败、响应不是有效对象、账号标识不符或发出请求后身份或凭据版本变化时返回 `None`，不能据此推断付款状态
 
-`accounts::GetResetCreditAutomation` 接收账号 ID，返回 `ResetCreditAutomationStatus`：开关、全局提前分钟数、是否同时按临期触发（`also_on_expiry`）、
-生效的周额度触发值（临期模式为 `None`）、下次发现与使用时间、最近结果；时间为 RFC 3339 字符串，无计划时为 `None`。
-`accounts::SetResetCreditAutomation` 接收 `(account_id, enabled)`，返回保存后的同一状态；审计主体与调用标识由宿主提供。
-两者复用原生账号校验和自动重置用例，不立即查询或消费上游卡片。使用时机、提前时间与剩余周额度上限通过 `settings::Load` / `Replace` 的
-`reset_credit_on_low_weekly_quota`、`reset_credit_also_on_expiry`、`reset_credit_lead_minutes` 和可选的 `reset_credit_max_weekly_remaining_percent` 读取和设置，范围见[主动额度重置卡](../../../../../docs/api.md#主动额度重置卡)
+`accounts::GetResetCreditAutomation` 按账号 ID 查 `ResetCreditAutomationStatus`。`accounts::SetResetCreditAutomation` 接收 `(account_id, enabled)`，返回保存后状态。宿主提供审计主体与调用标识。两者沿用原生校验及自动重置逻辑，不即时查卡或消费
+
+- 状态含开关、全局提前分钟数、临期并行触发 `also_on_expiry`、生效周额度阈值（临期模式 `None`）、下次发现及使用时间、最近结果。时间为 RFC 3339，无计划为 `None`
+- [重置条件](../../../../../docs/api.md#主动额度重置卡)用 `settings::Load` / `Replace` 读写 `reset_credit_on_low_weekly_quota`、`reset_credit_also_on_expiry`、`reset_credit_lead_minutes` 和可选 `reset_credit_max_weekly_remaining_percent`
 
 ```rust,ignore
 use gateway_plugin_sdk::call::services::accounts::{GetResetCreditAutomation, SetResetCreditAutomation};
@@ -470,12 +464,12 @@ request/response extensions 与连接升级状态。上传转换使用单帧有�
 `body.close().await` 只关闭正文，仍可替换正文并返回原响应；响应部件保留到返回响应或调用资源池释放。
 插件进程已经启动本次 HTTP 调用后，故障不会自动重放下游；无法启动且绑定为 `delegate` 时才直接委托
 
-`HostClient::dispatch_http(HttpRequest)` 主动调用宿主相对路径，复用相同的路由、HTTP 洋葱链与惰性正文资源，不通过网络回环。
-`HttpCall.call_id` 和 `parent_call_id` 表达父子关系，`context.request_id` 保持同一请求关联；子调用沿已冻结的计划运行并跳过所有发起祖先实例，最多嵌套 4 层。
-[主动管理请求](#调用宿主管理接口)使用宿主签发的插件身份和系统审计，不依赖父请求的管理员 Cookie；模型请求仍需提供用于模型范围与结算的 Key。普通 HTTP 请求头不能声明插件身份。
-子调用继承当前配置快照与显式改写，`HttpRequest.settings = null` 表示沿用；提供对象时按设置项比较并替换。
-切换 Key 后重新解析目标 Key 的默认画像和限额，父 Key 的默认值不会带入；运行设置改写继续生效，Fast、Key 限额和模型超时的改写只对原 Key 生效。同级调用的修改互不回写
-主动 HTTP 分派计入模型父请求的副作用水位，避免下游失败后透明重放子调用。父调用取消会终止等待中的子请求与响应读取；转交正文不因父 RPC End 提前取消。消费完成会释放原正文，提前结束时调用 `body.close().await` 释放正文句柄
+`HostClient::dispatch_http(HttpRequest)` 在进程内分派相对路径，复用路由、HTTP 中间件及惰性正文
+
+- **关联**　`HttpCall.call_id`、`parent_call_id` 标识父子关系，`context.request_id` 串联请求。子调用沿用冻结计划，跳过所有发起祖先实例，最多 4 层
+- **身份**　[管理请求](#调用宿主管理接口)用宿主签发的身份与系统审计，外部头无效。模型请求仍须 Key 限定范围与结算
+- **设置**　`HttpRequest.settings = null` 继承快照及显式改写，传对象逐项比较替换。同级互不回写。换 Key 后重算画像及限额，运行设置改写仍有效，Fast、Key 限额和模型超时改写只属原 Key
+- **回收**　主动分派计入父模型请求副作用，避免透明重放。父调用取消终止等待及读取，已转交正文不因父 RPC End 中断。消费完自动释放，提前结束用 `body.close().await`
 
 #### 自定义 WebSocket 会话
 
@@ -524,14 +518,11 @@ Ping 的自动 Pong 与关闭握手属于底层 WebSocket 协议事实；插件�
 内置转发在出站准备前，仅为已识别的互联上游组装 `X-CPR-Route`，向普通模型上游剥离。
 插件改写目标或自行实现转发时，负责在互联节点间保留并维护路径，在最终模型上游前移除该头；宿主不在插件返回后重新判断或修复互联链路
 
-`OutboundCall.metadata` 提供真实请求、Client Key、分组、Provider、模型、账号与 attempt 序号。
-`metadata.account_relation` 沿用[本次 attempt 的账号关系](#模型请求与-attempt)，同一次尝试内多次准备出站请求时保持不变。
-这些归属由宿主冻结，返回值只有请求；修改 URL、认证头或正文不改变账号租约、凭据版本与计费归属。
-宿主不从最终字节重建模型、选号或续接事实；需要改变这些业务含义时，插件应在相应的 request / attempt 阶段保持一致。
-头部保留重复项与原始字节，正文不经 JSON 编码。
-这些头部是交给 transport 的字段集合；原生 HTTP 客户端 reqwest 会在缺少 `Accept` 时发送 `Accept: */*`，本能力不支持禁用该默认行为。
-最终结果仍须符合原生 transport 的可编码格式与目标约束；xAI 的内置 transport 只接受固定官方推理端点，
-当前原生 WebSocket 客户端不接受非 ASCII 握手头值，不可表示的值在发送前报错
+`OutboundCall.metadata` 含真实请求、Client Key、分组、Provider、模型、账号及 attempt 序号。`metadata.account_relation` 在[同一 attempt](#模型请求与-attempt) 的多次准备中不变
+
+- 仅返回请求。修改 URL、认证头或正文不改租约、凭据版本及计费归属。宿主不从最终字节重建模型、选号或续接事实，相关业务改写须在 request / attempt 保持一致
+- 头部保留重复项及原始字节，正文不经 JSON 编码。reqwest 缺 `Accept` 时自动发 `Accept: */*`，不可禁用
+- 遵守原生 transport 的编码与目标约束。xAI 仅限固定官方推理端点。原生 WebSocket 在发送前拒绝非 ASCII 握手头值
 
 `next.run(request)` 只进入下层准备链并返回完整请求，不打开连接、不发送消息；外层仍可修改返回值。
 所有外层处理结束后，Provider 才把结果交给 transport 发送。插件错误、非法传输值或正文超限在原生发送前结束，
@@ -576,37 +567,37 @@ let plugin = PluginBuilder::from_json(manifest_json)?
 没有明确状态归属时才比较选号前的会话绑定。例如首次绑定 A、因额度耗尽迁移到 B、继续使用 B，依次得到 `unknown`、`different`、`same`。
 临时分流若保留 A 的主绑定，回到 A 时得到 `same`。这个字段不记录上次成功发送的账号，也不授予复用上游状态的权限
 
-`RequestCall.request.head` 包含完整 Client Key 与分组归属。request 中间件改写正文后，OpenAI 按选中账号和上游模型解析宿主 Fast 策略，在进入 attempt 前应用；
-attempt 中间件在此基线上继续改写，终端不再应用 Fast 策略。
-request 与 attempt 阶段通过 `append_header` 添加的请求头会进入上游请求，不适合存放插件内部标记或仅供下游读取的信息。
-OpenAI 与 xAI 的上游 headers 先由账号和画像生成，插件同名字段覆盖基线，同名多值按插件顺序保留；不存在按认证、Cookie 或会话名称划分的保护列表。
-xAI 明确换号时会在合并后清理 `traceparent`、`tracestate`、`sentry-trace`、`baggage`，避免将上一账号的追踪上下文带入新账号。
-CPR 中间件添加的 HTTP 扩展头在发往 Antigravity 时经过该 Provider 的过滤：账号身份、客户端画像和 HTTP 传输字段由网关生成，明确换号时清理已识别的追踪头，其余头保留多值字节，具体范围见 [AGY 请求合同](../../../../../docs/api.md#antigravity-客户端原生生成)。
-实际账号租约、凭据版本与计费归属仍记录真实选中事实，不随插件修改 header 名称而伪造
+`RequestCall.request.head` 含完整 Client Key 与分组归属。OpenAI 在 request 改写正文后，按所选账号与上游模型应用 Fast 策略。attempt 可再改写，终端不重复应用
 
-request 阶段 `request.head.settings` 是本次调用的有效设置对象，包含 `runtime`、`fast_mode`、`client_limits` 和 `timeout_ms`。
-`fast_mode` 为 `null` 时按选中账号的有效分组解析；显式 `default` 表示跟随客户端，`enabled`、`ultrafast`、`disabled` 覆盖分组策略，具体档位语义见[账号分组](../../../../../docs/api.md#6-账号分组)。
-保留该字段不建立新覆盖，改写为 `null` 恢复按分组解析；其他改写形成当前 Key 的显式覆盖，优先于分组策略。attempt 中间件仍可直接改写正文档位
-`runtime` 使用宿主快照的设置字段，画像已合并 Client Key 设置；可以修改映射、画像、调度、位置及计价等执行参数。
-SDK 仅在对象改变时提交完整替换，`false`、`0`、空映射和合同允许的 `null` 不表示跳过；不做隐式深合并。
-线协议省略 `next.settings` 才表示保留；显式 `null` 仍按完整替换校验，因不符合设置对象合同而拒绝。
-多个插件按入站顺序读取前层改写后的值，终端在执行前从同一配置代次重算，改写不发布全局配置。
-`timeout_ms` 默认为 `null`，表示不限制模型请求总时长；数值从本次模型请求开始计时，`0` 表示立即到期，
-改写不会清零已用时间。HTTP 处理期限与 RPC 操作期限仍各自生效
+`append_header` 在两阶段添加的头均可出站，勿放内部或下游专用标记。改头不改变真实账号租约、凭据版本或计费归属
 
-此视图在客户端认证及初始协议解码之后出现：不会追回已经完成的版本准入或入口解压校验。
-Responses 终端重新解码插件正文时读取改写后的正文上限；attempt 阶段的 `settings` 为 `null`，已经完成的准入不能经该入口重做。
-更早的改写使用上述 HTTP 请求的 `settings`。`request.head.settings_sources` 使用相同的来源结构，`execution.input` 表示进入当前 Key 作用域时的有效值。
-原生 Responses WebSocket 每轮请求读取当前宿主快照，重新认证并解析 Key 策略，同时保留握手阶段的显式改写；已开始的执行保持自己的冻结值
+| 平台 | 头部合并 |
+| --- | --- |
+| OpenAI、xAI | 插件同名头覆盖账号及画像默认值，多值按插件顺序保留。认证、Cookie、会话头无特殊保护 |
+| xAI 明确换号 | 合并后清理 `traceparent`、`tracestate`、`sentry-trace`、`baggage` |
+| [Antigravity](../../../../../docs/api.md#antigravity-客户端原生生成) | 网关生成账号、画像和传输头。换号清理已识别追踪头，其余保留多值与字节 |
 
-Chat Completions 在 request 与 attempt 挂载中保留 Chat 正文，`request.head.endpoint` 为 `/v1/chat/completions`，
-`protocol` 为 `chat_completions`。request 改写按 Chat 合同重新解码，`messages` 不会在进入选路前变成 Responses `input`。
-Provider 选定账号后直接转换到实际目标，`outbound` 看到目标协议请求；回程直接产生 Chat JSON 或 chunks，再经过对应响应挂载与 API 交付校验。
-下游流模式由 API 入口固定，request 阶段不能切换已经确定的 HTTP 响应模式。
-同一挂载边界仍遵守原始字节保留规则；字段范围见 [Chat 合同](../../../../../docs/api.md#chat-completions-请求)
+request 阶段 `request.head.settings` 为当前有效设置，含 `client_limits` 及以下字段
 
-Messages 入站的 `protocol` 为 `anthropic`，端点为 `/v1/messages`；计数使用 `/v1/messages/count_tokens` 与 `count_tokens` 操作。
-原生请求只选择同协议账号。插件若需转换协议，自行处理请求转换与响应回译。宿主不修复插件输出或补偿插件状态。
+- `fast_mode`　`null` 按[有效分组](../../../../../docs/api.md#6-账号分组)解析，`default` 跟随客户端。`enabled`、`ultrafast`、`disabled` 优先于分组。不改则不新增覆盖，改回 `null` 恢复分组，其他改写仅覆盖当前 Key
+- `runtime`　宿主设置快照，画像已合并 Key 设置。可改映射、画像、调度、位置与计价
+- `timeout_ms`　默认 `null` 不限总时长。自请求起点计时，改写不重置，`0` 即到期。HTTP 与 RPC 期限独立
+
+SDK 仅在对象变化时完整替换，不深合并。`false`、`0`、空映射与允许的 `null` 均有效。线协议仅省略 `next.settings` 表示保留，显式 `null` 被拒。插件按入站顺序读取前层结果，终端执行前按同代配置重算，不发布全局配置
+
+该视图在认证和首次协议解码后生效，不重做版本准入与解压校验。更早的改写使用 HTTP 请求的 `settings`
+
+- **来源**　`request.head.settings_sources` 沿用相同结构。`execution.input` 为进入当前 Key 作用域时的有效值
+- **Responses**　终端按改后上限重新解码正文。attempt 的 `settings` 为 `null`，不能重做准入
+- **原生 WebSocket**　Responses 每轮读取最新快照，重新认证并解析 Key 策略，保留握手时的显式改写。已开始执行的请求沿用冻结值
+
+**[Chat Completions](../../../../../docs/api.md#chat-completions-请求)**　`request.head.endpoint` 为 `/v1/chat/completions`，`protocol` 为 `chat_completions`
+
+1. request 与 attempt 保留 Chat 正文。改写后按 Chat 合同解码，选路前不把 `messages` 转成 Responses `input`。API 固定下游流模式，request 不得切换
+2. 选号后 Provider 直接转换为目标协议，`outbound` 读取转换结果
+3. 回程直接生成 Chat JSON 或 chunks，再经响应挂载与 API 交付校验。同一挂载边界保留原始字节
+
+**Messages**　`protocol` 为 `anthropic`。生成用 `/v1/messages`，计数用 `/v1/messages/count_tokens` 和 `count_tokens` 操作。原生只选同协议账号。转换及回译由插件负责，宿主不修复输出或补偿状态
 
 中间件可读取和改写完整请求、响应 headers、正文与响应帧，也不按字段名称过滤认证、Cookie、会话或连接头。
 该能力遵循[完整信任](manifest.md#完整信任)边界；类型、HTTP 格式、大小及资源生命周期仍需符合合同
@@ -641,14 +632,11 @@ Header 修改采用增量 remove/append，保留合法多值。`MiddlewareBody::
 只观察响应可使用 `response.body.inspect_frames(|frame| { /* 读取，不修改 */ })?`，保留来源信封、背压和取消语义。
 这一保证比较插件前后的同一边界，Provider 自身的协议适配、两次调用的随机值和网络分段不在比较范围内
 
-`request.declare_capabilities(CapabilityDeclaration { handled, required })` 随单次 `next` 发出，必须同时显式替换正文。
-当前仅允许 Responses 或 Messages 生成请求的 request 阶段，HTTP 与 WebSocket 共用规则；不扩展端点允许的协议或流模式。
-Responses 与 Messages 的功能声明均按各自协议正文重新提取事实，声明不能改变请求协议
-`handled` 只允许列举改写前确实存在、改写后已从实际请求移除的 `tools`、`vision`、`reasoning`、`json_schema`，
-插件须负责对应的提示词转换及普通响应、错误、流式响应还原。`required` 为额外上游需求，不能覆盖正文推导出的要求。
-重复项、同一项同时出现在两组、空声明、attempt 阶段使用声明均会拒绝。
-原始语义中未由插件承担的功能继续约束路由；实际正文重新加入某功能时，该需求仍生效。
-原生续接不能由声明豁免，attempt 已取得的账号租约与真实发送事实仍由原 owner 持有
+`request.declare_capabilities(CapabilityDeclaration { handled, required })` 须随单次 `next` 显式替换正文。仅限 Responses 或 Messages 生成请求的 request 阶段。HTTP 与 WebSocket 同规，按各自协议从正文重新提取事实，不扩展协议或流模式
+
+- `handled` 仅列改写前存在且已移除的 `tools`、`vision`、`reasoning`、`json_schema`。插件负责转换提示词并还原普通、流式及错误响应
+- `required` 只增补上游需求。未承接或重新加入正文的功能仍约束路由
+- 拒绝空声明、重复、两组交叉及 attempt 声明。不可豁免原生续接，也不改变租约及真实发送归属
 
 ```rust,ignore
 use gateway_plugin_sdk::call::middleware::{CapabilityDeclaration, RequestFeature};
@@ -666,8 +654,7 @@ restore_and_validate_response(response).await
 
 ### 扩展的组合边界
 
-请求处理沿 `request middleware → 原生选路与选号 → attempt middleware → 原生上游或 upstream_adapter` 推进，
-响应按相反顺序返回；适配器是现有洋葱链的终端，不能再次调用 `next` 或组织换号重试
+`request middleware → 原生选路与选号 → attempt middleware → 原生上游或 upstream_adapter`。响应逆序返回。适配器位于终端，不得再调 `next` 或换号重试
 
 | 工作 | 组合方式 |
 | --- | --- |
@@ -789,10 +776,11 @@ middleware 的 `next` 最多调用一次，重试与额外模型执行通过独�
 - `Event::RequestCompleted` 包含一次最终请求事实，`terminal` 与 `usage` 始终存在；用量、费用与耗时的缺失值表示宿主没有该事实，不等于零
 - `Event::WebSocketResponse` 观察实际上游 WS 事件，原始帧放在 `TypedCall.payload`，元数据放在 `request`；序号在请求内单调递增，有界队列丢弃可能产生间隔
 
-两类事件共用 `observer.observe` 方法及同一处理器。观察计划在请求开始时冻结；完成事件最多派发一次，WebSocket 事件按请求保序；完成通知不等待 WebSocket 观察队列排空。
-同一代次的 WebSocket 观察队列共享独立字节预算 `RpcLimits.maximum_observer_queue_bytes`，默认 1 MiB，范围为 1 字节至 16 MiB。
-队列按原始消息字节数占用额度，同批订阅交付完毕后释放额度。容量不足时丢弃并累计次数，宿主按 1、2、4、8 等累计次数记录原因与限额。
-观察超时、过载或插件失败不改变业务响应，返回值不用于修改帧或重新计价。需要改写响应时使用洋葱中间件
+两类事件共用 `observer.observe` 及处理器，计划在请求开始时冻结。观察超时、过载或失败不影响响应，返回值不改帧或计价。改写响应使用洋葱中间件
+
+- **顺序**　WebSocket 事件按请求保序。完成事件最多派发一次，无需等待队列排空
+- **预算**　同代 WebSocket 观察队列共享 `RpcLimits.maximum_observer_queue_bytes`，范围 1 字节至 16 MiB，默认 1 MiB。按原始消息字节占用，同批订阅交付完毕后释放
+- **溢出**　容量不足时丢弃并计数。累计 1、2、4、8 等次时记录原因与限额
 
 ```rust,ignore
 use gateway_plugin_sdk::call::observation::Event;
@@ -811,15 +799,14 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 
 ## 状态、日志与迁移
 
-清单 `state[]` 声明命名空间、`schemaVersion`、JSON schema、记录与字节配额。运行时用
-`host.state.get/put/delete` 访问；创建要求键不存在，更新和删除必须提供精确版本。状态始终绑定当前
-插件实例、制品和 schema；该接口操作插件状态，不代替宿主业务事务
+| 入口 | 规则 |
+| --- | --- |
+| `state[]` | 声明命名空间、`schemaVersion`、JSON schema、记录及字节配额 |
+| `host.state.get/put/delete` | 绑定当前实例、制品和 schema。新建要求键不存在，更新和删除须精确版本。仅限插件状态，不能替代宿主事务 |
+| `plugin.state.migrate` | 不兼容时宿主停用并排空旧会话。分批暂存，插件逐项返回 keep、replace 或 delete。全部完成才原子提交配置与状态，失败丢弃暂存 |
+| `host.log` | 固定事件名、级别及有界字段。宿主脱敏限速，`recorded: true` 仅表示交给有界日志任务 |
 
-不兼容升级由宿主停用并排空旧会话，再调用 `plugin.state.migrate` 分批迁移到暂存状态。插件逐项返回
-keep、replace 或 delete；全部完成后宿主才原子提交新配置与状态，失败时丢弃暂存结果
-
-`host.log` 接收固定事件名、级别和有界字段。宿主脱敏并限制速率；`recorded: true` 只表示已交给有界日志任务。
-日志、状态与其他宿主回调都属于当前父调用，父调用结束后不能继续使用其资源
+日志、状态及其他回调资源随父调用结束失效
 
 ## 管理页面、公开入口与 CLI
 
@@ -886,24 +873,21 @@ for await (const chunk of response.body!) {
 }
 ```
 
-`clientKeyId` 是管理端 Key 标识，不是 Key 原文；页面可通过自己的已注册管理路由调用 `host.keys.list` 和
-`host.models.list` 获取 Key 候选及其可见模型；该便捷桥用 ID 选择推理身份，不需要页面提供 Key 原文。该请求进入普通 Responses 数据面，
-因此当前实例自己的 middleware、router、scheduler 和
-observer 也按常规计划执行；它不是插件执行期间的嵌套 `host.model` 回调。正文最多 8 MiB，每页最多 4 个并发模型
-请求，总时限 10 分钟；响应以不超过 64 KiB 的单块 pull/ack 传输。页面 30 秒不继续消费响应、调用
-`AbortController.abort()` / `ReadableStream.cancel()`，或页面被切换、停用、换版时，宿主都会取消请求。桥不接受
-任意 URL、header 或 Key 原文。模型响应按原状态、浏览器 `Headers` 可读取的响应头和正文字节交付，不限制内容类型。
-插件按 `response.ok` 判断成功与否，包括自行处理模型返回的 409。宿主发现页面版本过期时会关闭旧会话，请求不会自动重放。
-这些页面辅助方法不限制插件进程在统一 HTTP 中间件中读取、改写请求，或通过 `dispatch_http` 调用其他宿主接口
+页面通过已注册管理路由调用 `host.keys.list` 和 `host.models.list`，用 `clientKeyId` 选推理身份。桥不接受 Key 原文、任意 URL 或 header
+
+- **执行**　走普通 Responses 数据面，含本实例 middleware、router、scheduler 和 observer，不嵌套 `host.model`。插件进程仍可经 HTTP 中间件改写请求或用 `dispatch_http` 调用宿主
+- **限额**　正文 ≤ 8 MiB，每页最多 4 个并发请求，总期限 10 分钟。响应按单块 pull/ack 传输，每块 ≤ 64 KiB
+- **取消**　30 秒未续读、`AbortController.abort()`、`ReadableStream.cancel()`、页面切换、停用或换版均取消。页面过期关闭旧会话，不重放
+- **响应**　保留状态、浏览器 `Headers` 可读头及正文字节，不限内容类型。插件按 `response.ok` 判断结果，自行处理模型返回的 409
 
 ### 命令行
 
-`PluginBuilder::command_line` 冻结命令帮助并绑定执行函数。注册和执行的 JSON 都位于二进制载荷，控制信封为 `{}`。
-命令返回待保存账号时，只有退出码为零时宿主才按顺序执行各自独立的 CAS 提交。
-模型命令通过 `host.keys.list` 展示非秘密 Key，再显式选择 Key 查询模型和执行，不依赖安装时预绑定
+`PluginBuilder::command_line` 冻结帮助并绑定执行函数。注册及执行用二进制 JSON，控制信封 `{}`。仅退出码为零时，宿主依次独立 CAS 提交待保存账号
+
+模型命令用 `host.keys.list` 展示非秘密 Key，显式选择后查询和执行，无需预绑定
 
 ## 数据面入口认证
 
-`frontend_auth.identifier` 返回稳定认证器标识；`frontend_auth.authenticate` 接收敏感的 Authorization 载荷并返回
-外部 principal。宿主忽略结果中的额外字段，包括附带的 `client_key_id`，只根据当前入口配置完成映射，并继续检查 Key 的启用状态、模型规则、
-账号组、并发和预算。该能力只处理数据面身份，不接管管理端登录
+`frontend_auth.identifier` 返回稳定认证器标识。`frontend_auth.authenticate` 接收敏感 Authorization 载荷，返回外部 principal
+
+宿主忽略 `client_key_id` 等附加字段，仅按入口配置映射，再验 Key 启用状态、模型、账号组、并发与预算。不接管管理员登录

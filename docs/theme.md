@@ -5,40 +5,32 @@
 
 # 管理端主题系统
 
-浅色、深色、预置配色与自定义主题的配置和实现说明
-
 [界面约定](#界面文案与信息层级) · [语言与字体](#语言与字体) · [Token 模型](#token-模型) · [运行时架构](#运行时架构) · [主题编辑器](#主题编辑器) · [样式与命名](#样式与命名约定) · [扩展指南](#扩展指南) · [验证](#验证)
 
 </div>
 
-在管理端「主题设置」选择预置配色，或调整颜色、字号、圆角和组件样式。设置仅保存在当前浏览器。
-Vue 组件通过 CSS Variables 和 Tailwind CSS 4 使用主题，无需 Ant Design 组件库或 CSS-in-JS
+「主题设置」可选预设或调整颜色、字号、圆角与组件样式，仅存当前浏览器。Vue 通过 CSS Variables 与 Tailwind CSS 4 消费主题，无需 Ant Design 组件库或 CSS-in-JS
 
 ## 设计原则
 
-- **Seed 与 Map 可追踪**：主色和功能色均按 Ant Design 从 Seed 派生 P1-P10；浅色 P6 等于 Seed，深色 P6
-  经过暗色色板适配。全局 `colorPrimary` 保留原始 Seed；功能色 Base 保留 P6。文字和按钮组件可在派生层做对比度校正，Seed 不随之改写
-- **主色与表面**：品牌色负责交互和强调，柔光可从主色提取环境色。手动背景和组件覆盖优先，文字由文本 Seed 派生
-- **语义独立**：成功、警告、错误、信息和链接色各自派生，不随品牌色改变
-- **无边设计**：依靠表面色差、间距和光影表达层级，不使用装饰边框、竖向分隔线或竖条选中标记。保留键盘焦点与错误提示
-- **运行时可定制**：浏览器按用户设置实时生成 CSS Variables
-- **单一事实源**：Store 只保存最小配置，所有 Map、Alias 与未覆盖的 Component Token 均由纯函数生成
-- **行为透明**：任意自定义 Seed 都进入统一算法，页面只选择角色。功能色 `text` 与 `on-container` 分别依据中性
-  Surface 和自身 Container 三态做对比度保护，不使用固定色相的文字锚点覆盖自定义 Seed；交互仍尊重
-  `prefers-reduced-motion`
+- **派生**　Store 只存配置，纯函数生成 Map、Alias 和未覆盖的 Component Token。浏览器实时提交 CSS Variables
+- **色阶**　品牌与功能色按 Ant Design 从 Seed 派生 P1-P10。浅色 P6 等于 Seed，深色 P6 经暗色适配。`colorPrimary` 保留 Seed，功能色 Base 取 P6。文字和按钮校正对比度不改 Seed
+- **语义**　品牌色用于交互、强调及柔光环境色。手动背景与组件覆盖优先，文字取文本 Seed。成功、警告、错误、信息和链接色独立派生
+- **对比度**　自定义 Seed 沿用统一算法。功能色 `text` 对照中性 Surface，`on-container` 对照自身 Container 三态，不固定色相
+- **层级**　用表面色差、间距和光影区分。禁用装饰边框、竖隔线及竖条选中标记。保留焦点、错误反馈并遵循 `prefers-reduced-motion`
 
 ## 界面文案与信息层级
 
-- **沿用已有设计**：参考原页面和同类实现，复用布局、控件、操作位置与状态展示。只有现有结构无法承载需求时才调整，并说明具体问题
-- **按作用范围摆放操作**，例如单行操作沿用表格已有的行操作区，整表操作沿用列表工具栏。同层内容沿用相邻区域的对齐边线，同组控件保持一致的间距，换行后仍能看出标签、控件与操作的对应关系
-- **页面文案言简意赅**，控件含义清楚就省去说明。必要的限制、失败原因和操作后果就近简述，用法和示例放在文档中
-- **界面文案结尾不加句号**。标题、标签、按钮、帮助、空状态、提示和错误文案使用短语或短句，省去分号。必要时可在文案中间用句号分隔完整句子，多个要点可拆成字段、短行或列表。URL、版本号、小数、代码、原始日志和用户输入保留原样
-- **按内容选择提示方式**：Tooltip 用于短名称或单句补充，Popover 用于需要阅读、多段说明或含链接的内容，复用项目现有组件
-  帮助入口需可识别、可通过键盘和触屏打开，图标提供可访问名称，不依赖悬停才能读到必要内容
-- **避免大字报**：不堆叠超大标题、口号、整屏介绍、重复副标题或大段说明卡片，页面尽快进入数据、筛选和操作
-  页面标题与关键指标沿用已有组件的强调方式，辅助说明使用正文或次级文字层级，不通过放大字号、加粗整段或增加大块留白来突出普通说明
-- **按任务组织空间**：优先使用紧凑的工具栏、表格、表单和必要的指标卡，卡片承担独立的信息或操作职责，不为每段说明单独套卡
-  密度以可读、可点击为边界，保留窄屏换行和必要的控件间距
+沿用原页和同类布局。结构无法满足操作时，说明局限再调整
+
+| 要素 | 取舍 |
+| --- | --- |
+| 操作 | 单行操作随行，整表操作进工具栏。同层对齐、同组等距，窄屏换行仍能辨认对应关系 |
+| 文案 | 控件含义明确时省略说明。限制、失败原因和操作后果就近写，用法和示例归文档 |
+| 标点 | 标题、标签、按钮、帮助、空状态、提示及错误用短句。句末无句号，省分号。句间可用句号。URL、版本、小数、代码、日志与输入保留原样 |
+| 帮助 | 短名称或单句用 Tooltip，多段或含链接用 Popover。复用现有组件，图标有可访问名称，键盘与触屏均可打开 |
+| 层级 | 优先展示数据、筛选和操作。标题及指标沿用组件层级，辅助说明用正文或次级文字。省去口号、重复标题和大段介绍 |
+| 密度 | 工具栏、表格和表单紧凑且可读可点，保留间距及窄屏换行。卡片须有独立任务 |
 
 | 场景 | 参考入口 | 关注点 |
 | --- | --- | --- |
@@ -52,24 +44,21 @@ Vue 组件通过 CSS Variables 和 Tailwind CSS 4 使用主题，无需 Ant Desi
 
 ## 语言与字体
 
-应用使用 Vue I18n Composition API，语言标识为 `en`、`ja`、`zh-Hans`、`zh-Hant`。资源按领域存放在 `frontend/src/i18n/locales/`，使用 `领域.功能.用途` 的语义 key，例如 `accounts.connectionTest.description`，各语言保持相同 key 和具名参数
+Vue I18n Composition API 按领域加载 `frontend/src/i18n/locales/`。语义键用 `领域.功能.用途`（如 `accounts.connectionTest.description`），各语言键与具名参数一致
 
-优先使用浏览器本地保存的有效语言，其他情况使用简体中文
+侧栏就地切换语言并收起，品牌区固定 `Codex Proxy`、`Rust build` 和版本。优先用本机有效设置，默认简体中文。业务与 UI 只加载当前语言并缓存。切换失败保留原语言，缺词显示为空
 
-业务语言包及对应 UI 文案按语言加载，首次只加载当前语言，加载成功后缓存资源。缺失消息显示为空，不回退到其他语言或显示 key；切换时语言包加载失败则保留当前语言
+| 语言 | 文案与验收 |
+| --- | --- |
+| `zh-Hans` | 简体原文 |
+| `zh-Hant` | 仅转字形，保留语序与用词，如 `数据 → 數據`、`设置 → 設置` |
+| `en` | 美式拼写、句首大写。统一 Account、Proxy、Usage、Rate limit、API key、TTFT。省略已知对象，保留口径、单位及后果。查窄屏与展开侧栏 |
+| `ja` | 按钮用「保存」「キャンセル」等短语，提示用敬体。查窄屏按钮、开关及列宽 |
 
-- 标签、帮助、ARIA、通知和图表显式取消息；列定义、选项和展示投影使用响应式计算，不把翻译结果存进业务数据
-- 完整句子使用具名参数，含组件的消息使用 `I18nT`；数量使用 Vue I18n 复数规则，不拆词拼接
-- 专业缩写在各语言中保留原样及规范大小写，例如 `TTFT`、`RPM`、`TPM`、`API`、`HTTP`、`WS`、`RC`，直接显示时不翻译或展开，必要的全称和解释放入帮助提示
-- 英文使用句首大写和美式拼写，统一 Account、Proxy、Usage、Rate limit、API key、TTFT 等术语，协议标识和用户值保留原样
-- 英文按钮和标签用短语，省去上下文已说明的对象，保留统计口径、单位和操作后果。切到英文检查窄屏与侧栏展开时的布局，确保关键数值和操作名称完整可读
-- 日语使用简短自然的界面用语，按钮使用「保存」「キャンセル」等短语，提示使用敬体。检查窄屏下的按钮、开关和表格列宽
-- 繁体中文只转换简体原文的字形，保持措辞与语序，不替换地区用词，例如 `数据 → 數據`、`设置 → 設置`
-- 只翻译应用拥有的文本，具体后端错误、上游诊断、日志和独立插件内容保留原文；固定错误码在请求层映射，业务分类码优先保留后端公开的具体原因，无原因时使用本地兜底文案
-- 侧边栏语言图标展开就地选项，选择后切换并收起；品牌区固定显示 `Codex Proxy`、`Rust build` 和版本号
-- UI 库默认文案由 `ZConfigProvider` 提供，命令式通知通过 `plugins/notification.ts` 绑定同一个语言来源，组件约定见 [UI 国际化](https://github.com/zyycn/codex-proxy-ui/blob/main/playground/guide/i18n.md)
-
-正文默认使用 Inter Variable，中文及缺失字形按系统无衬线字体栈回退。代码使用 JetBrains Mono Variable，中文由系统字体补齐，不随语言切换额外修改字重。默认值由 UI 库持有，应用负责加载字体包，图表读取同一字体 Token
+- 标签、帮助、ARIA、通知及图表显式取词。列、选项和投影响应式计算，译文不入业务数据。整句用具名参数，组件用 `I18nT`，数量用复数规则
+- 保留 `TTFT`、`RPM`、`TPM`、`API`、`HTTP`、`WS`、`RC`，解释放帮助。协议、用户值、后端具体错误、上游诊断、日志及独立插件内容保持原文。请求层映射固定错误码，业务分类优先采用后端公开原因，无原因才用本地提示
+- `ZConfigProvider` 和 `plugins/notification.ts` 共用[语言来源](https://github.com/zyycn/codex-proxy-ui/blob/main/playground/guide/i18n.md)
+- 正文用 Inter Variable，代码用 JetBrains Mono Variable，中文及缺字回退系统字体，切换语言不改字重。UI 库定默认值，应用加载字体，图表共用字体 Token
 
 ## 架构概览
 
@@ -98,13 +87,9 @@ flowchart LR
 | 主题编辑器 | `@codex-proxy/ui/theme-editor` | 编辑面板、修改计数、草稿恢复、预览画板与缩放 |
 | 宿主接入 | [`AppearanceSettingsSection.vue`](../frontend/src/views/theme/components/AppearanceSettingsSection.vue) | 读取已保存配置、挂载管理端预览、保存并应用 |
 
-`codex-proxy-ui` 的组件与主题不依赖宿主 Store、路由或 API。应用通过上述公开入口消费；插件页面把 UI、Vue 和 Tailwind CSS 4 样式编译进包内静态资源，不借用宿主运行时模块。
-插件页面的标题与副标题由宿主呈现，内容区只渲染业务；主题变化通过宿主桥同步，接入方式见
-[SDK 页面与宿主桥](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#页面宿主桥-v2)。
-`theme/` 根目录只保留公开入口 `index.ts` 和唯一类型文件 `types.ts`；内部实现按 `core/`、`derive/`、`runtime/` 分层，不增加嵌套 barrel。
-纯派生模块不访问 DOM，`theme/runtime/browser.ts` 不包含派生规则，Theme Store 不复制算法。
-普通 Map 字段按 camelCase → kebab-case 统一生成 `--z-*`；Semantic 与 Preset Color 仅维护各自的短角色表。
-`ThemeTokenName` 在 `types.ts` 中由 Map 契约推导，无需手写重复的联合类型和对象映射
+- `codex-proxy-ui` 不依赖宿主 Store、路由或 API。应用只用公开入口。插件自带 UI、Vue 与 Tailwind CSS 4，宿主呈现标题与副标题，通过[页面桥](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#页面宿主桥-v2)同步主题
+- `theme/` 根目录只留 `index.ts`、`types.ts`，内部按 `core/`、`derive/`、`runtime/` 分层，不加嵌套 barrel。派生不读 DOM，`theme/runtime/browser.ts` 和 Store 不写算法
+- Map 从 camelCase 转 kebab-case 生成 `--z-*`，`ThemeTokenName` 在 `types.ts` 从 Map 推导。Semantic 与 Preset Color 只维护各自短角色表
 
 下文未带宿主路径的 `theme/`、`styles/` 均指 `codex-proxy-ui/src/` 下的目录，联调入口见[开发文档](development.md#源码联调)
 
@@ -176,12 +161,12 @@ Container 保证 3:1。功能色 Hover/Active 相对中性 Container 保证 3:1�
 
 #### 分类与图表色
 
-分类、图表与数据强调使用 Ant Design Preset Color 的角色结构。Blue、Green、Orange、Red 分别复用
-`colorInfo`、`colorSuccess`、`colorWarning`、`colorError`，保证通用彩色与可编辑语义 Seed 同源；没有语义对应的
-Cyan、Purple 从 `@ant-design/colors` 的 `presetPrimaryColors` 取得 Seed。
-Preset 的实心色使用 P6，普通 Container、Strong Container 与边界按 recipe 权重混合；浅色文字取 P7，深色取 P8
-并保留 HSL 最低明度 0.7。`text` 相对中性 Container 校正，`on-container` 同时相对普通和 Strong Container
-校正到 4.5:1；彩色容器里的文字与图标应使用 `on-container`，普通数值与标签不直接使用 `solid`
+| Preset Color | Seed |
+| --- | --- |
+| Blue、Green、Orange、Red | 依次复用 `colorInfo`、`colorSuccess`、`colorWarning`、`colorError` |
+| Cyan、Purple | `@ant-design/colors` 的 `presetPrimaryColors` |
+
+实心取 P6。普通及 Strong Container、边界按 recipe 权重混合。浅色文字取 P7，深色取 P8，HSL 明度至少 0.7。`text` 对照中性 Container，`on-container` 对照两种彩色 Container，校正至 4.5:1。彩色容器文字和图标用 `on-container`，普通数值与标签不用 `solid`
 
 #### 中性表面与文字
 
@@ -272,11 +257,7 @@ Token 直接覆盖时不会自动重算同组件的其他状态；需要保持�
 
 ### 通用颜色消费
 
-主题层禁止声明账号套餐、推理类型或具体页面名称。业务组件只能选择通用 Preset Color 角色，例如 Cyan Container、
-Purple Strong Container 或 Purple Solid；同一组颜色仍由运行时色板统一派生。`styles/tokens.css` 只保留白色、透明色与
-作用域 `color-scheme`，不保存可换肤值或业务标识色。账户活动热力图以 Success Container 为起点、Success Solid
-为终点生成中间密度；浅色与暗色使用同一规则。
-图表数据系列也只引用通用 Preset Color Token
+业务和图表只选通用 Preset Color 角色，明暗同规。账号热力图从 Success Container 过渡到 Success Solid。主题层不含套餐、推理类型或页面名。`styles/tokens.css` 仅保留白色、透明色及作用域 `color-scheme`
 
 ## 预置主题
 
@@ -438,18 +419,11 @@ Store 在其他入口发生变化时更新保存基线；没有未保存修改�
 </section>
 ```
 
-仅当值需要在 CSS 函数、SVG 或局部派生中参与计算时，CSS 中直接读取 `var(--z-*)`，JavaScript 中通过 `getThemeVarName()` 生成变量名。不在页面组件中重新实现色阶、
-对比度或明暗算法
+仅 CSS 函数、SVG 或局部派生计算直读 `var(--z-*)`，JS 用 `getThemeVarName()`。页面不重算色阶、对比度或明暗
 
-共享包的 `styles/tailwind.css` 是唯一 `@theme inline` 注册表，只注册 Tailwind 名称，不保存主题值。注册表按基础、排版、颜色、圆角、阴影、间距与尺寸排序；
-颜色再按基元、表面、主色与链接、语义、预设、数据、组件分组。
-Preset 家族按字母排序，每个家族固定使用 `container → container-strong → border → solid → text → on-container`。主题值由
-`initializeTheme()` 在 Vue 挂载前动态生成并提交，不维护构建期快照
-
-全局元素基线统一放进共享包 `styles/base.css` 的 `@layer base`，确保组件 utility 可以按 Tailwind 层级正常覆盖；可复用的
-原生滚动条声明使用 Tailwind CSS 4 `@utility`。组件内能等价表达的简单 SVG、渐变、原生外观与伪元素优先使用
-utility / arbitrary variant；Vue Transition、跨浏览器 Range、动态富文本 `:deep()`、复杂纹理与关键帧继续保留局部
-`<style scoped>`，不为追求原子化牺牲可读性
+- `styles/tailwind.css` 是唯一 `@theme inline` 注册表，只存名称。按基础、排版、颜色、圆角、阴影、间距、尺寸排列。`initializeTheme()` 在 Vue 挂载前提交实际值
+- 颜色按基元、表面、主色与链接、语义、预设、数据、组件分组。Preset 家族按字母排序，内部按 `container → container-strong → border → solid → text → on-container` 排列
+- 全局基线归 `styles/base.css` 的 `@layer base`，滚动条复用 `@utility`。简单 SVG、渐变、原生外观及伪元素用 utility / arbitrary variant。Vue Transition、跨浏览器 Range、动态富文本 `:deep()`、复杂纹理和关键帧保留 `<style scoped>`
 
 ### 视觉状态
 
@@ -496,9 +470,8 @@ utility / arbitrary variant；Vue Transition、跨浏览器 Range、动态富文
 
 ## 验证
 
-基础检查与受影响页面的验收按 [贡献与审查](../CONTRIBUTING.md#界面验证) 执行。
-对照前后截图复核是否改变了无关区域、增加重复说明或不必要的空白，帮助内容收进浮层后检查入口可发现性与展开状态。
-修改主题派生、主题编辑器或共用组件的视觉行为时，按影响范围补充以下检查：
+按[界面验证](../CONTRIBUTING.md#界面验证)对照截图，排除无关变化、重复说明与多余留白。帮助移入浮层须验入口和展开状态。派生、编辑器或共用组件视觉改动按需加验
+@509
 
 - 四个预置、自定义 HEX、浅色、深色和跟随系统模式
 - 页面、容器、浮层、输入框、表格、分页、主按钮、选中态、焦点和品牌图标

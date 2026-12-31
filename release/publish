@@ -22,6 +22,7 @@ them with release/version.yaml and any plugin API deprecation updates.
 Commit other tracked changes first. Repeat --co-author for each actual
 co-author. No co-author is added by default.
 Use --check to validate without changing files, Git refs, or remote state.
+Long release notes produce line-numbered warnings only during --check.
 USAGE
 }
 
@@ -46,6 +47,37 @@ read_version_key() {
     end
     puts value.strip
   ' "$VERSION_FILE" "$key"
+}
+
+warn_long_notes() {
+  ruby - "$NOTES_FILE" <<'RUBY'
+path = ARGV.fetch(0)
+limit = 32
+fence = nil
+start = nil
+length = 0
+File.foreach(path, encoding: 'UTF-8').with_index(1) do |line, number|
+  text = line.strip
+  if fence
+    fence = nil if text.start_with?(fence) && text.delete(fence[0]).empty?
+    next
+  end
+  fence = text[/\A(?:`{3,}|~{3,})/]
+  if fence || text.empty? || text.start_with?('#')
+    start = nil
+    next
+  end
+
+  # 同一条目的折行合并计数，接口名、数字与行内代码各计一
+  if text.sub!(/\A(?:[-+*]|\d+[.)])\s+/, '') || !start
+    start = number
+    length = 0
+  end
+  next if length > limit
+  length += text.scan(%r{`[^`]+`|https?://[^\s)\p{Han}]+|[A-Za-z0-9_]+(?:[./-][A-Za-z0-9_]+)*|\p{Han}}).size
+  warn "warning: #{path}:#{start}: 条目偏长，请精简措辞，保留必要条件与风险" if length > limit
+end
+RUBY
 }
 
 update_version_file() {
@@ -163,6 +195,7 @@ if [[ "$local_head" != "$upstream_head" && "$merge_base" != "$upstream_head" ]];
 fi
 
 if [[ "$check_only" == true ]]; then
+  warn_long_notes
   # 预检调用与正式更新相同的纯函数，不写回兼容窗口
   ruby -r './backend/crates/gateway-plugin/runtime/plugin-api-lifecycle' -e '
     deprecations, compatibility, version = ARGV

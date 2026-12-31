@@ -2,7 +2,7 @@
 
 [返回 SDK](../README.md) · [能力与回调](capabilities.md)
 
-`Manifest` 对应包内的 `plugin.json`。本地构建器与打包 CLI 都通过 `Manifest::from_author_slice` 校验并规范化作者清单
+`plugin.json` 对应 `Manifest`。构建器与打包 CLI 用 `Manifest::from_author_slice` 校验并规范化清单
 
 | 字段 | 规则 |
 | --- | --- |
@@ -15,21 +15,20 @@
 | `state` | [私有状态](capabilities.md#状态日志与迁移)的命名空间、schema 与配额 |
 | `package` | 作者清单须省略。[打包 CLI](../../../../apps/plugin-cli/README.md#打包) 填入协议版本、目标平台与文件摘要 |
 
-直接反序列化 `Manifest` 只应用可选字段默认值。需要推导 ID 和固定阶段时使用作者清单入口。
+直接反序列化 `Manifest` 只填可选默认值，不推导 ID 或固定阶段
 
 ## 包内路径
 
-`main` 的值和 `resources` 的键均为相对于包根目录的路径。打包后，`package.files` 须包含可执行文件及所有声明资源的摘要。
+`main` 及 `resources` 的键相对包根目录。`package.files` 须含可执行文件与全部声明资源的摘要
 
-- 路径至多 240 个 ASCII 字节，以 `/` 分段。每段只可含字母、数字、`-`、`_`、`.`。空段、`.`、`..`、末尾带点的段和 Windows 保留设备名（如 `CON.txt`、`LPT1`）均无效
-- 根目录的 `plugin.json` 为清单保留。所有包内文件按 ASCII 大小写无关判重，文件与父目录也不得冲突。例如，`Web/logo.png` 与 `web/LOGO.PNG` 不能同时使用，`plugin.json/icon.svg` 也不能作为资源
+- 最多 240 个 ASCII 字节，`/` 分段。段内仅限字母、数字、`-`、`_`、`.`。禁用空段、`.`、`..`、末尾带点及 Windows 设备名（如 `CON.txt`、`LPT1`）
+- 根目录保留 `plugin.json`。ASCII 忽略大小写判重，文件不得兼作目录。`Web/logo.png` 与 `web/LOGO.PNG` 冲突，`plugin.json/icon.svg` 非法
 
-本地构建目录与包内资源路径的映射见[打包命令](../../../../apps/plugin-cli/README.md#打包)。
+[构建目录与包内路径映射](../../../../apps/plugin-cli/README.md#打包)
 
 ## 版本与兼容
 
-宿主实际开放的合同由 [plugin-host-compatibility.json](../../runtime/plugin-host-compatibility.json)
-声明，SDK 的 `Capability::contract_versions()` 只表示 SDK 能描述的行为版本，不能代替宿主支持检查
+宿主支持范围以 [plugin-host-compatibility.json](../../runtime/plugin-host-compatibility.json) 为准。`Capability::contract_versions()` 仅列 SDK 可描述版本
 
 | 版本字段 | 当前值 | 对应合同 |
 | --- | --- | --- |
@@ -38,22 +37,20 @@
 | `contributes.<capability>.version` / `capabilities[].versions` | 见[扩展项简写](#扩展项简写) | 指定扩展能力的行为合同 |
 | 宿主声明的 `schema_version` | `2` | 宿主兼容声明自身的格式 |
 
-`capabilities` 使用扩展能力标识；Provider、模型和账号 ID 不属于这个集合
+`capabilities` 只填扩展能力标识，勿填 Provider、模型或账号 ID。CLI 按 SDK 合同校验。安装清单拒绝未知字段，检查必填项、类型及版本
 
-CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验必需字段、类型与版本。进程通信见 [RPC 合同](../README.md#通信边界)，已安装元数据的读取见[制品与发布](../../../../../docs/architecture.md#制品配置与发布)
-
-宿主版本超出 `engines.codex-proxy-rs` 范围或能力版本不匹配时，管理员可确认风险并尝试启动，确认仅对本次启动有效。包结构、文件完整性、清单格式、平台或 RPC 校验失败时无法加载
+- 宿主超出 `engines.codex-proxy-rs` 或能力版本不符，可由管理员确认风险，仅本次尝试启动
+- 结构、完整性、清单格式、平台或 [RPC](../README.md#通信边界) 校验失败则无法加载。见[制品与发布](../../../../../docs/architecture.md#制品配置与发布)
 
 ## 接口弃用
 
-[弃用清单](../../runtime/plugin-api-deprecations.json)列出接口的弃用状态、剩余兼容窗口和作者说明。管理端和加载日志展示同一提示
+[弃用清单](../../runtime/plugin-api-deprecations.json)记录状态、剩余兼容窗口与作者说明。管理端和加载日志提示一致
 
-兼容窗口自替代合同首次正式发布起至少覆盖 7 个后续正式版本；主版本、次版本和补丁版本各计一次，预发行与同标签重试不计。
-窗口内提供适配，窗口外不保证兼容；是否使用过特定字段不改变判断，版本号差值也不能代替清单中的计数
+自替代合同首次正式发布起，至少适配后续 7 个正式版。主、次、补丁版本各计一次，预发行及同标签重试不计。以清单计数为准，与版本号差值及字段使用情况无关，期满不保证兼容
 
 ## 扩展项简写
 
-作者声明可以省略 `id` 和固定阶段。版本字段省略时为 `1`，其余版本必须显式声明：
+可省略 `id` 和固定阶段。版本默认 `1`，其他版本须显式声明
 
 | 能力 | 当前版本 |
 | --- | --- |
@@ -80,8 +77,7 @@ CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验�
 }
 ```
 
-默认扩展项 ID 为 `<publisher>.<name>.<capability-kebab>`。除 `middleware` 外，阶段由
-capability 固定并由工具生成：
+ID 默认 `<publisher>.<name>.<capability-kebab>`。除 `middleware` 外，工具按能力生成固定阶段
 
 | 阶段 | 能力 |
 | --- | --- |
@@ -92,12 +88,11 @@ capability 固定并由工具生成：
 | `management` / `command_line` | `management` / `command_line` |
 | `maintenance` | `maintenance` |
 
-`observer` 使用一个处理器接收完成与上游 WebSocket 事件，实例绑定按 `event` 选择订阅类型；具体合同见[观察事件](capabilities.md#路由调度与观察)
+`observer` 共用一个处理器，按实例绑定的 `event` 订阅[完成及上游 WebSocket 事件](capabilities.md#路由调度与观察)
 
-`middleware` 必须从 `http`、`websocket`、`service`、`request`、`attempt`、`outbound` 中显式选择挂载；同一处理器可覆盖多个边界，协议格式等真实业务选择也不能省略。
-安装清单若携带不同的固定阶段会被拒绝，而不是在加载时静默改写
+`middleware` 须指定 `http`、`websocket`、`service`、`request`、`attempt` 或 `outbound`，可多选。协议格式等业务选项须明示。安装时拒绝与固定阶段不符的声明
 
-`contributes.middleware` 可分别限定 HTTP 路径、模型请求正文和 WebSocket 错误。下面的插件只处理 `/v1/compress` 及其子路径上的 HTTP 请求，在 `request` 读取正文，在 `attempt` 只接收请求元数据，在 WebSocket 上只接收排队超时错误
+以下 `contributes.middleware` 仅匹配 `/v1/compress` 及子路径。`request` 读正文，`attempt` 仅读元数据，WebSocket 只收排队超时错误
 
 ```json
 {
@@ -114,19 +109,19 @@ capability 固定并由工具生成：
 - `httpPaths` 仅用于 `http` 挂载。省略时接收全部 HTTP 请求，填写时数组不能为空。每项为完整路径或通配符表达式，最长 4096 字节，见 [HTTP 入口](capabilities.md#http-入口)
 - `omitBodyAt` 和 `websocketErrorCodes` 省略或填写空数组均沿用完整投递，见[模型请求与 attempt](capabilities.md#模型请求与-attempt)和[下游 WebSocket 消息](capabilities.md#下游-websocket-消息)
 
-插件进程注册的声明须与清单一致。使用这些字段时，SDK、打包工具和 `engines.codex-proxy-rs` 指定的宿主均须支持对应清单字段
+注册须与清单一致。SDK、打包工具及 `engines.codex-proxy-rs` 指定宿主均须支持所用字段
 
-已安装且未声明路径的插件无需重新打包。升级 Rust SDK 后，若手动构造 `ContributionDeclaration`，可用 `http_paths: Default::default()` 保持原有行为，序列化时会省略该字段
+未声明路径的已安装插件无需重打包。升级 Rust SDK 后，手写 `ContributionDeclaration` 可用 `http_paths: Default::default()` 保持原行为，序列化时省略此字段
 
 ## 完整信任
 
-安装并启用插件意味着信任其全部代码和行为。插件与宿主使用相同的系统身份，可以访问数据、凭据和网络；安全由安装者承担，宿主不提供插件安全沙箱
+`trustedProcess` 与宿主同系统身份，可访问数据、凭据和网络。**无安全沙箱，安装者须信任全部代码与行为**
 
-运行模式为 `trustedProcess`。清单不接受 `permissions`，宿主回调无需声明权限。类型、期限、取消、实例 revision、事务与流资源约束均生效
+清单不接受 `permissions`，宿主回调免权限声明。类型、期限、取消、实例 revision、事务及流资源约束仍有效
 
 ## 插件图标
 
-`icon` 可填包内路径（两种主题共用），或同时含 `light`、`dark` 路径的对象。每个文件均须在 `resources` 登记。省略 `icon` 时显示通用图标
+`icon` 可填共用路径或含 `light`、`dark` 两条路径的对象。文件均须登记在 `resources`，缺省显示通用图标
 
 ```json
 {
@@ -137,7 +132,7 @@ capability 固定并由工具生成：
 }
 ```
 
-浅色和深色主题可以使用不同格式的图片：
+明暗主题可用不同格式
 
 ```json
 {
@@ -152,7 +147,7 @@ capability 固定并由工具生成：
 }
 ```
 
-文件扩展名不区分大小写，文件内容、扩展名与声明的 MIME 类型必须一致：
+扩展名忽略大小写，须与内容及 MIME 类型一致
 
 | 格式 | 扩展名 | `resources` 中的 MIME 类型 |
 | --- | --- | --- |
@@ -164,7 +159,7 @@ capability 固定并由工具生成：
 | ICO | `.ico` | `image/vnd.microsoft.icon` 或 `image/x-icon` |
 | BMP | `.bmp` | `image/bmp` 或 `image/x-ms-bmp` |
 
-资源要求：
+资源限制
 
 - 每个图标文件不超过 512 KiB；位图宽、高各为 1–4096 像素
 - GIF、APNG 和 WebP 可以包含动画，每个文件最多 256 帧，累计解码数据不超过 128 MiB
