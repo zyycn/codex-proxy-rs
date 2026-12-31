@@ -51,7 +51,7 @@ impl PgProviderAccountRepository {
              where id = $1 and credential_revision = $2 and quota_warmup_revision = $3
                and quota_settings = $5 and enabled
                and quota_observed_at is not distinct from $6
-               and quota_access_observed_at is not distinct from $11
+               and quota_access_observed_at is not distinct from $11 and auto_use_quota_credits = $12
                and credential_state = $7 and quota_access_state = $8 and quota_paused = $9 and model_access_json = $10",
         )
         .bind(update.account.id().as_str())
@@ -68,6 +68,7 @@ impl PgProviderAccountRepository {
         .bind(update.account.quota_paused())
         .bind(serde_json::to_value(update.account.model_access()).map_err(|_| invalid("invalid model access"))?)
         .bind(update.account.quota().observed_at().map(DateTime::<Utc>::from))
+        .bind(update.account.auto_use_quota_credits())
         .execute(&self.pool)
         .await
         .map_err(|error| postgres_unavailable("write quota warmup state", error))?;

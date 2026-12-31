@@ -153,7 +153,7 @@ pub struct CodexAccountQuotaSnapshot {
     observed_at: SystemTime,
     plan_type: Option<String>,
     credits: Option<CreditsSnapshot>,
-    credits_usable: bool,
+    credit_restricted: bool,
     fact: CodexQuotaFact,
     quota: QuotaState,
     windows: Vec<CodexQuotaWindow>,
@@ -357,15 +357,30 @@ impl CodexAccountQuotaSnapshot {
         subscription: QuotaState,
         enabled: bool,
     ) -> QuotaState {
-        if enabled && subscription.is_exhausted() && self.credits_usable {
+        if enabled && subscription.is_exhausted() && self.credits_usable() {
             QuotaState::credits_only(self.observed_at, subscription.reset_at())
         } else {
             subscription
         }
     }
 
-    pub(super) const fn credits_usable(&self) -> bool {
-        self.credits_usable
+    pub(super) fn credits_usable(&self) -> bool {
+        !self.credit_restricted && self.credits.as_ref().is_some_and(credits_available)
+    }
+
+    // 只接受通用套餐窗口触顶，不能将真实推理拒绝或单独的 allowed=false 当作探测机会
+    // 合并快照可能保留先前的正余额，是否直接放行仍由本次观测决定
+    pub(super) fn can_probe_credits(&self) -> bool {
+        self.quota.evidence() == Some(QuotaEvidence::AccountLimitReached)
+            && !self.credit_restricted
+            && !self.credits.as_ref().is_some_and(|credits| {
+                credits.has_credits == Some(false) && credits.unlimited != Some(true)
+            })
+            && self.windows.iter().any(|window| {
+                window.is_account_wide()
+                    && window.limit_reached()
+                    && quota_window_ttl(window, self.observed_at, SystemTime::now()).is_some()
+            })
     }
 
     #[must_use]
@@ -586,7 +601,6 @@ pub(crate) fn parse_account_quota_snapshot(
             .then_with(|| left.key.cmp(&right.key))
     });
     let quota = authoritative_quota_state(object, &windows, observed_at)?;
-    let credits_usable = has_usable_credits(object);
     let recovery = object
         .get(RECOVERY_FIELD)
         .map(|value| serde_json::from_value(value.clone()))
@@ -613,7 +627,7 @@ pub(crate) fn parse_account_quota_snapshot(
             .and_then(Value::as_str)
             .map(str::to_owned),
         credits: object.get("credits").and_then(parse_credits_from_object),
-        credits_usable,
+        credit_restricted: credit_restricted(object),
         fact,
         quota,
         windows,
@@ -636,12 +650,12 @@ fn quota_source_order(source: &str) -> u8 {
     }
 }
 
-fn has_usable_credits(usage: &Map<String, Value>) -> bool {
-    let Some(credits) = usage.get("credits") else {
-        return false;
-    };
-    let available = credits.get("has_credits").and_then(Value::as_bool) == Some(true)
-        || credits.get("unlimited").and_then(Value::as_bool) == Some(true);
+pub(super) fn credits_available(credits: &CreditsSnapshot) -> bool {
+    credits.has_credits == Some(true) || credits.unlimited == Some(true)
+}
+
+fn credit_restricted(usage: &Map<String, Value>) -> bool {
+    let credits = usage.get("credits");
     // 套餐耗尽不阻止点数支出，但不能绕过显式支出上限或工作区限制
     let spend_reached = usage
         .get("spend_control")
@@ -653,10 +667,10 @@ fn has_usable_credits(usage: &Map<String, Value>) -> bool {
         .and_then(|reason| reason.as_str().or_else(|| reason.get("type")?.as_str()))
         .is_some_and(|reason| reason != "rate_limit_reached");
     let overage_reached = credits
-        .get("overage_limit_reached")
+        .and_then(|credits| credits.get("overage_limit_reached"))
         .and_then(Value::as_bool)
         == Some(true);
-    available && !spend_reached && !other_limit_reached && !overage_reached
+    spend_reached || other_limit_reached || overage_reached
 }
 
 /// 只有默认 `codex` 桶能提供账号级套餐访问结论，具名桶只保留展示事实
@@ -702,7 +716,8 @@ fn authoritative_quota_state(
         })
         .map(SystemTime::from);
 
-    if allowed == Some(false) {
+    // 明确触顶的套餐窗口与只有拒绝信号的账号分开，后者不能用作点数探测依据
+    if allowed == Some(false) && !window_reached {
         return Ok(QuotaState::exhausted(
             QuotaEvidence::ProviderDenied,
             observed_at,

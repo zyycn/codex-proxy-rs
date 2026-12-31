@@ -411,6 +411,7 @@ impl ProviderAccountStore for MemoryAccountStore {
         if stored.account.revision() != update.account.revision()
             || !stored.account.enabled()
             || stored.account.quota_settings() != update.account.quota_settings()
+            || stored.account.auto_use_quota_credits() != update.account.auto_use_quota_credits()
             || stored.account.credential_state() != update.account.credential_state()
             || stored.account.quota().access() != update.account.quota().access()
             || stored.account.quota().observed_at() != update.account.quota().observed_at()

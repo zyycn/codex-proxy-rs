@@ -342,8 +342,9 @@ pub struct RateLimitDetails {
 /// 上游账户的 credits 快照
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreditsSnapshot {
-    pub has_credits: bool,
-    pub unlimited: bool,
+    // 缺少点数标记时保留未知，不能误判上游明确拒绝
+    pub has_credits: Option<bool>,
+    pub unlimited: Option<bool>,
     pub balance: Option<String>,
 }
 
@@ -355,6 +356,8 @@ pub struct ParsedRateLimits {
     /// 当前响应对应的计量项 ID
     pub active_limit: Option<String>,
     pub credits: Option<CreditsSnapshot>,
+    pub spend_control_reached: Option<bool>,
+    pub overage_limit_reached: Option<bool>,
     pub plan_type: Option<String>,
     pub promo_message: Option<String>,
     pub rate_limit_reached_type: Option<String>,
@@ -404,6 +407,8 @@ pub fn parse_rate_limit_headers(headers: &[(String, String)]) -> Option<ParsedRa
         limits,
         active_limit,
         credits,
+        spend_control_reached: None,
+        overage_limit_reached: None,
         plan_type,
         promo_message,
         rate_limit_reached_type,
@@ -505,6 +510,18 @@ pub fn parse_rate_limits_event(value: &Value) -> Option<ParsedRateLimits> {
         limits.insert(default_limit_id.clone(), details);
     }
     let credits = value.get("credits").and_then(parse_credits_from_object);
+    let spend_control_reached = value
+        .pointer("/spend_control/reached")
+        .and_then(Value::as_bool);
+    let overage_limit_reached = value
+        .pointer("/credits/overage_limit_reached")
+        .and_then(Value::as_bool);
+    let rate_limit_reached_type = value
+        .get("rate_limit_reached_type")
+        .and_then(|reason| reason.as_str().or_else(|| reason.get("type")?.as_str()))
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+        .map(ToString::to_string);
     let plan_type = value
         .get("plan_type")
         .and_then(Value::as_str)
@@ -512,7 +529,13 @@ pub fn parse_rate_limits_event(value: &Value) -> Option<ParsedRateLimits> {
         .filter(|plan| !plan.is_empty())
         .map(ToString::to_string);
 
-    if limits.is_empty() && credits.is_none() && plan_type.is_none() {
+    if limits.is_empty()
+        && credits.is_none()
+        && plan_type.is_none()
+        && spend_control_reached.is_none()
+        && overage_limit_reached.is_none()
+        && rate_limit_reached_type.is_none()
+    {
         return None;
     }
 
@@ -525,6 +548,8 @@ pub fn parse_rate_limits_event(value: &Value) -> Option<ParsedRateLimits> {
         limits,
         active_limit,
         credits,
+        spend_control_reached,
+        overage_limit_reached,
         plan_type,
         promo_message: value
             .get("promo_message")
@@ -532,12 +557,7 @@ pub fn parse_rate_limits_event(value: &Value) -> Option<ParsedRateLimits> {
             .map(str::trim)
             .filter(|message| !message.is_empty())
             .map(ToString::to_string),
-        rate_limit_reached_type: value
-            .get("rate_limit_reached_type")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|kind| !kind.is_empty())
-            .map(ToString::to_string),
+        rate_limit_reached_type,
     })
 }
 
@@ -577,14 +597,18 @@ pub fn rate_limits_to_header_pairs(rate_limits: &ParsedRateLimits) -> Vec<(Strin
         }
     }
     if let Some(credits) = &rate_limits.credits {
-        headers.push((
-            "x-codex-credits-has-credits".to_string(),
-            credits.has_credits.to_string(),
-        ));
-        headers.push((
-            "x-codex-credits-unlimited".to_string(),
-            credits.unlimited.to_string(),
-        ));
+        if let Some(has_credits) = credits.has_credits {
+            headers.push((
+                "x-codex-credits-has-credits".to_string(),
+                has_credits.to_string(),
+            ));
+        }
+        if let Some(unlimited) = credits.unlimited {
+            headers.push((
+                "x-codex-credits-unlimited".to_string(),
+                unlimited.to_string(),
+            ));
+        }
         if let Some(balance) = &credits.balance {
             headers.push(("x-codex-credits-balance".to_string(), balance.clone()));
         }
@@ -780,18 +804,24 @@ fn rate_limit_id_from_header_name(name: &str) -> Option<String> {
 }
 
 fn parse_credits_from_lookup(headers: &BTreeMap<String, &str>) -> Option<CreditsSnapshot> {
+    let has_credits = lookup_bool(headers, "x-codex-credits-has-credits");
+    let unlimited = lookup_bool(headers, "x-codex-credits-unlimited");
+    has_credits.or(unlimited)?;
     Some(CreditsSnapshot {
-        has_credits: lookup_bool(headers, "x-codex-credits-has-credits")?,
-        unlimited: lookup_bool(headers, "x-codex-credits-unlimited")?,
+        has_credits,
+        unlimited,
         balance: lookup_non_empty(headers, "x-codex-credits-balance"),
     })
 }
 
 /// 从额度查询或流式事件中提取同一份点数事实，缺失字段不推断为零余额
 pub fn parse_credits_from_object(value: &Value) -> Option<CreditsSnapshot> {
+    let has_credits = value.get("has_credits").and_then(Value::as_bool);
+    let unlimited = value.get("unlimited").and_then(Value::as_bool);
+    has_credits.or(unlimited)?;
     Some(CreditsSnapshot {
-        has_credits: value.get("has_credits")?.as_bool()?,
-        unlimited: value.get("unlimited")?.as_bool()?,
+        has_credits,
+        unlimited,
         balance: value.get("balance").and_then(|balance| match balance {
             Value::String(balance) => Some(balance.clone()),
             Value::Number(balance) => Some(balance.to_string()),

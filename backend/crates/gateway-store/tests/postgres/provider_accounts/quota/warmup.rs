@@ -41,6 +41,7 @@ async fn quota_warmup_claim_is_persistent_and_fenced_by_configuration_usage_and_
     assert_eq!(state.version, 1);
     assert_eq!(state.data["claimed"], true);
     for mutation in [
+        "update provider_accounts set auto_use_quota_credits = true where id = 'acct_warmup'",
         "update provider_accounts set quota_settings = '{\"codex:604800s\":{\"warmup\":{\"model\":\"test-model\"}}}' where id = 'acct_warmup'",
         "update provider_accounts set quota_observed_at = now(), updated_at = now(), provider_quota_json = '{}' where id = 'acct_warmup'",
         "update provider_accounts set enabled = false where id = 'acct_warmup'",
@@ -60,7 +61,7 @@ async fn quota_warmup_claim_is_persistent_and_fenced_by_configuration_usage_and_
                 .await
                 .unwrap()
         );
-        sqlx::query("update provider_accounts set quota_settings = '{}', quota_observed_at = null, provider_quota_json = null, enabled = true, credential_state = $1, credential_revision = $2 where id = 'acct_warmup'")
+        sqlx::query("update provider_accounts set auto_use_quota_credits = false, quota_settings = '{}', quota_observed_at = null, provider_quota_json = null, enabled = true, credential_state = $1, credential_revision = $2 where id = 'acct_warmup'")
             .bind(current.credential_state().as_str()).bind(i64::try_from(current.revision().get()).unwrap())
             .execute(&database.pool).await.unwrap();
     }

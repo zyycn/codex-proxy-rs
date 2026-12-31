@@ -606,8 +606,8 @@ fn parse_rate_limit_headers_should_preserve_dynamic_limit_and_account_metadata()
         (
             Some("codex_other"),
             Some("Codex Other"),
-            true,
-            false,
+            Some(true),
+            Some(false),
             Some("12.50"),
             Some("pro"),
         )

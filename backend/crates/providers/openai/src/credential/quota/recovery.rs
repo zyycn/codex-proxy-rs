@@ -230,7 +230,7 @@ impl QuotaRecovery {
     }
 }
 
-fn exhaustion_time(state: QuotaState) -> i64 {
+pub(super) fn exhaustion_time(state: QuotaState) -> i64 {
     DateTime::<Utc>::from(state.observed_at().unwrap_or(SystemTime::UNIX_EPOCH)).timestamp_micros()
 }
 
@@ -271,6 +271,7 @@ impl CodexAccountQuotaSnapshot {
 pub(super) struct QuotaResetHint {
     exhausted_at_micros: i64,
     reset_at: Option<SystemTime>,
+    pub(super) credit_probe_snapshot: Option<SystemTime>,
 }
 
 impl QuotaResetHint {
@@ -282,6 +283,9 @@ impl QuotaResetHint {
         Some(Self {
             exhausted_at_micros: exhaustion_time(state),
             reset_at: Self::latest_reset(snapshot, state),
+            credit_probe_snapshot: snapshot
+                .can_probe_credits()
+                .then_some(snapshot.observed_at()),
         })
     }
 
@@ -319,6 +323,13 @@ impl QuotaResetHint {
         } else {
             state.reset_at()
         }
+    }
+
+    pub(super) fn probe_snapshot(&self, state: QuotaState) -> Option<SystemTime> {
+        self.credit_probe_snapshot.filter(|_| {
+            self.exhausted_at_micros == exhaustion_time(state)
+                && state.evidence() == Some(QuotaEvidence::AccountLimitReached)
+        })
     }
 }
 
