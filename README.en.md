@@ -22,11 +22,14 @@ Connect Codex CLI, Claude Code, Grok Build, and Antigravity to one gateway. Rout
 
 ## Features
 
-- **[Upstream accounts](docs/api.md#账号能力导入与-oauth)** — Manage OpenAI (Codex), xAI (Grok), and Google Antigravity accounts. For [API key connections](docs/api.md#api-key-账号), available protocols depend on the provider.
-- **[Model APIs](docs/api.md#3-模型数据面与模型目录)** — OpenAI Responses, Anthropic Messages, and Google GenAI (Gemini) each require a matching upstream protocol. If your client uses [Chat Completions](docs/api.md#chat-completions-请求) from the OpenAI API, the gateway translates requests and responses for all three.
-- **[Multi-account routing](docs/api.md#智能调度)** — Let the gateway select an account based on load, remaining quota, and account health, or distribute requests in round-robin order.
-- **[Access control](docs/api.md#限额与调度)** — Use [account groups](docs/api.md#6-账号分组) to restrict model access. Set concurrency, requests per minute, and spending limits for each Client Key.
-- **[Usage tracking](docs/api.md#key-用量与客户端配置)** — Sign in with a Client Key to check usage trends, remaining budget, and request history for that key.
+- **[Privacy-focused proxy](docs/architecture.md#连接与上游身份)** — Emulate official clients, isolate session IDs, redact sensitive data, and assign a proxy to each account.
+- **[Low latency](docs/architecture.md#4-数据面请求生命周期)** — Asynchronous streaming in Rust and connection reuse reduce time to first token (TTFT).
+- **[Access control](docs/api.md#限额与调度)** — Grant model access by group and set concurrency, rate, and spending limits per Client Key.
+- **[Upstream accounts](docs/api.md#账号能力导入与-oauth)** — Manage account pools and API keys for OpenAI (Codex), xAI (Grok), and Google Antigravity.
+- **[Model APIs](docs/api.md#3-模型数据面与模型目录)** — Forward Responses, Messages, and GenAI requests in their native formats, or use Chat Completions with all three.
+- **[Account routing](docs/api.md#智能调度)** — Route requests by load, remaining quota, and account health, with support for automatic failover and round-robin routing.
+- **[Usage dashboard](docs/api.md#key-用量与客户端配置)** — Sign in with a Client Key to track usage trends, remaining budget, and individual requests in real time.
+- **[Custom themes](docs/theme.md)** — Switch between light and dark modes and apply theme changes instantly.
 
 ## Live demo
 
