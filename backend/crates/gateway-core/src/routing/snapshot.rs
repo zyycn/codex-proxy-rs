@@ -25,7 +25,8 @@ use super::{
 
 const MAXIMUM_SNAPSHOT_STABILITY_ATTEMPTS: usize = 4;
 
-type ModelCatalogAccounts = BTreeMap<ProviderKind, BTreeMap<String, BTreeSet<ProviderAccountId>>>;
+type ModelCatalogAccounts =
+    BTreeMap<ProviderKind, Arc<BTreeMap<String, BTreeSet<ProviderAccountId>>>>;
 
 /// Store 读取到的一个启用 Client API Key 策略事实
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -469,7 +470,7 @@ async fn compile_runtime_snapshot(
         };
         if let Some(previous) = previous.filter(|_| models.is_none()) {
             if let Some(accounts) = previous.model_catalog_accounts.get(provider) {
-                catalog_accounts.insert(provider.clone(), accounts.clone());
+                catalog_accounts.insert(provider.clone(), Arc::clone(accounts));
             }
             if previous.exhaustive_provider_catalogs.contains(provider) {
                 exhaustive_provider_catalogs.insert(provider.clone());
@@ -496,12 +497,10 @@ async fn compile_runtime_snapshot(
         if catalogs.model_catalog_is_exhaustive(provider) {
             exhaustive_provider_catalogs.insert(provider.clone());
         }
+        let mut sources = BTreeMap::new();
         provider_models.extend(models.into_iter().map(|model| {
             if let Some(accounts) = model.catalog_accounts() {
-                catalog_accounts
-                    .entry(provider.clone())
-                    .or_default()
-                    .insert(model.upstream_model().as_str().to_owned(), accounts.clone());
+                sources.insert(model.upstream_model().as_str().to_owned(), accounts.clone());
             }
             let compiled = ProviderModel::new(
                 provider.clone(),
@@ -513,6 +512,9 @@ async fn compile_runtime_snapshot(
                 None => compiled,
             }
         }));
+        if !sources.is_empty() {
+            catalog_accounts.insert(provider.clone(), Arc::new(sources));
+        }
     }
 
     let mut groups = BTreeMap::new();
@@ -652,13 +654,14 @@ async fn compile_runtime_snapshot(
         );
     }
 
-    RuntimeSnapshot::new_with_privacy_compiler(
+    RuntimeSnapshot::build(
         facts.config_revision,
         facts.settings,
         provider_kinds,
         provider_models,
         client_policies,
         privacy_compiler,
+        previous,
     )
     .map_err(|_| RuntimeSnapshotCompileError::InvalidData)
     .map(|snapshot| {
@@ -724,8 +727,14 @@ impl RuntimeSnapshot {
         &self,
         values: &SettingsValues,
     ) -> Result<Self, RuntimeSnapshotCompileError> {
+        // 请求覆盖不能改变冻结的保护版本，持久快照则必须采用本次读取的版本
+        let mut values = values.clone();
+        values.session_error_protection_revision =
+            self.settings().session_error_protection_revision;
+        values.account_error_protection_revision =
+            self.settings().account_error_protection_revision;
         let settings = CompiledSettings::new(
-            values.clone(),
+            values,
             self.privacy_compiler.as_deref(),
             Some(&self.settings),
         )
@@ -860,6 +869,26 @@ impl RuntimeSnapshot {
         client_policies: Vec<ClientPolicy>,
         privacy_compiler: Option<Arc<dyn crate::settings::privacy::PrivacyPolicyCompiler>>,
     ) -> Result<Self, RoutingError> {
+        Self::build(
+            revision,
+            values,
+            providers,
+            provider_models,
+            client_policies,
+            privacy_compiler,
+            None,
+        )
+    }
+
+    fn build(
+        revision: ConfigRevision,
+        values: SettingsValues,
+        providers: Vec<ProviderKind>,
+        provider_models: Vec<ProviderModel>,
+        client_policies: Vec<ClientPolicy>,
+        privacy_compiler: Option<Arc<dyn crate::settings::privacy::PrivacyPolicyCompiler>>,
+        previous: Option<&Self>,
+    ) -> Result<Self, RoutingError> {
         let mut provider_set = BTreeSet::new();
         for provider in providers {
             if !provider_set.insert(provider.clone()) {
@@ -919,8 +948,18 @@ impl RuntimeSnapshot {
         }
         client_policy_map.retain(|_, policy| policy.enabled());
 
-        let settings = CompiledSettings::new(values, privacy_compiler.as_deref(), None)
-            .map_err(|_| RoutingError::InvalidSettings)?;
+        let previous =
+            previous.filter(|prior| match (&prior.privacy_compiler, &privacy_compiler) {
+                (Some(prior), Some(current)) => Arc::ptr_eq(prior, current),
+                (None, None) => true,
+                _ => false,
+            });
+        let settings = CompiledSettings::new(
+            values,
+            privacy_compiler.as_deref(),
+            previous.map(|prior| prior.settings.as_ref()),
+        )
+        .map_err(|_| RoutingError::InvalidSettings)?;
         Ok(Self {
             settings: Arc::new(settings),
             privacy_compiler,

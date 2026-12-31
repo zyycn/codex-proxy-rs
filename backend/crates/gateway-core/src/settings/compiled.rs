@@ -28,16 +28,10 @@ pub(crate) struct CompiledSettings {
 
 impl CompiledSettings {
     pub(crate) fn new(
-        mut settings: SettingsValues,
+        settings: SettingsValues,
         compiler: Option<&dyn super::privacy::PrivacyPolicyCompiler>,
         previous: Option<&Self>,
     ) -> Result<Self, InvalidSettings> {
-        if let Some(previous) = previous {
-            settings.session_error_protection_revision =
-                previous.values.session_error_protection_revision;
-            settings.account_error_protection_revision =
-                previous.values.account_error_protection_revision;
-        }
         if settings.account_error_protection_revision == 0
             || settings.session_error_protection_revision == 0
         {

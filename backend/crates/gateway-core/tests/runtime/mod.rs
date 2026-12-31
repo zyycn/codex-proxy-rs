@@ -167,6 +167,76 @@ fn publisher_should_refresh_locally_and_notify_committed_revision() {
 }
 
 #[test]
+fn publication_reuses_unchanged_prompt_rules_and_applies_new_protection_versions() {
+    use gateway_core::operation::{GenerateRequest, Operation, ProtocolPayload};
+
+    let configured = |version, replacement: &str| {
+        let rules = serde_json::from_value(serde_json::json!([{
+            "name": "改写", "matchMode": "regex", "pattern": "a+", "replacement": replacement
+        }]))
+        .unwrap();
+        SnapshotFacts::new(
+            revision(version),
+            revision(version),
+            SettingsValues::new(1, "smart", BTreeMap::new(), None, None)
+                .with_prompt_rewrite_rules(rules)
+                .with_account_error_protection_revision(version)
+                .with_session_error_protection(Default::default(), version),
+            vec![],
+            vec![],
+            vec![SnapshotProviderAccountFacts::new(
+                ProviderAccountId::new("acct_audit_keep").unwrap(),
+                "audit",
+            )],
+            vec![],
+        )
+    };
+    let provider = ProviderKind::new("audit").unwrap();
+    let rules = |snapshot: &RuntimeSnapshot| {
+        snapshot
+            .plan_provider_endpoint(
+                &provider,
+                None,
+                &Operation::Generate(GenerateRequest::from_protocol_payload(
+                    ProtocolPayload::json_object("audit", Default::default()).unwrap(),
+                )),
+                snapshot.all_account_scope(),
+                &Default::default(),
+            )
+            .unwrap()
+            .prompt_rewrite_rules(&provider)
+            .unwrap()
+    };
+    block_on(async {
+        let store = Arc::new(TestSnapshotStore::new(Ok(configured(1, "first"))));
+        let handle = RuntimeSnapshotHandle::default();
+        let publisher = RuntimeSnapshotPublisher::new(
+            Arc::new(compiler(store.clone())),
+            handle.clone(),
+            Arc::new(TestSnapshotSubscriptions::default()),
+        );
+        publisher.refresh().await.unwrap();
+        let first = handle.acquire().unwrap();
+        *store.facts.lock().unwrap() = Ok(configured(2, "first"));
+        publisher.publish_committed(revision(2)).await;
+        let second = handle.acquire().unwrap();
+        assert!(Arc::ptr_eq(&rules(&first), &rules(&second)));
+        assert_eq!(second.settings().account_error_protection_revision(), 2);
+        let overridden = second.with_settings(first.settings()).unwrap();
+        assert_eq!(overridden.settings(), second.settings());
+
+        *store.facts.lock().unwrap() = Ok(configured(3, "next"));
+        publisher.refresh().await.unwrap();
+        let third = handle.acquire().unwrap();
+        assert_eq!(rules(&third).replace_prefix("aaa").as_deref(), Some("next"));
+        assert_eq!(
+            rules(&first).replace_prefix("aaa").as_deref(),
+            Some("first")
+        );
+    });
+}
+
+#[test]
 fn committed_account_change_should_publish_without_waiting_for_provider_catalog() {
     block_on(async {
         let store = Arc::new(TestSnapshotStore::new(Ok(scoped_facts(9, true))));
