@@ -39,7 +39,7 @@ impl AnalyticsSnapshot<'_> {
         // 汇总和明细各自保留可用的索引条件，合并返回，空的恢复索引无需单独往返
         let mut query = QueryBuilder::<Postgres>::new("");
         if !buckets.is_empty() {
-            push_summary_counts(&mut query, collection, &buckets, filter);
+            push_summary_counts(&mut query, collection, &buckets, filter)?;
             query.push(" union all ");
         }
         if !spans.is_empty() {
@@ -119,7 +119,7 @@ fn push_summary_counts(
     collection: &str,
     buckets: &[ObservabilityRange],
     filter: &UsageRecordFilter,
-) {
+) -> StoreResult<()> {
     // 先提取计数和命中模型，避免高基数分组排序携带整份 JSON 和维度数组
     // 超长模型仍参与精确计数，只在返回试读提示时限制字节数
     if let Some(needle) = &filter.model_contains {
@@ -146,12 +146,13 @@ fn push_summary_counts(
         .push(" and histogram_version=")
         .push_bind(HISTOGRAM_VERSION);
     push_summary_buckets(query, buckets);
-    push_collection_filter(query, collection, filter);
+    push_collection_filter(query, collection, filter)?;
     if filter.model_contains.is_some() {
         // 保留投影边界，防止 PostgreSQL 将表达式推迟到排序后执行
         query.push(" offset 0) as page_counts");
     }
     query.push(" group by bucket_start");
+    Ok(())
 }
 
 fn push_fact_counts(

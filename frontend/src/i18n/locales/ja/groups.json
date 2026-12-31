@@ -69,7 +69,7 @@
       "capacity": "容量"
     },
     "page": {
-      "description": "アカウントを分類し、API キーごとに利用可能なアカウントを指定します",
+      "description": "API キーが使えるアカウントをグループで管理します。料金はグループ内の組み込みアカウントのみを集計します",
       "empty": "グループがありません",
       "selectCurrentPageGroup": "このページのグループを選択",
       "selectGroup": "グループを選択",

@@ -157,6 +157,8 @@ impl OtherRequestOutcome {
 /// 用量记录过滤条件
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct UsageFilter {
+    /// 宿主管理默认内置，Key 账单显式跨所有平台，此字段同时参与缓存键
+    pub scope: crate::model::usage_data::ProviderScope,
     pub client_api_key_name: Option<String>,
     pub provider_account_search: Option<String>,
     pub client_api_key_ref: Option<String>,

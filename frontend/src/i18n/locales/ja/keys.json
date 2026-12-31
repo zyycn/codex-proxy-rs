@@ -45,7 +45,7 @@
     "confirmNextTime": "次回利用時に決定",
     "statistics": {
       "title": "利用統計",
-      "heading": "利用統計 · {name}",
+      "heading": "全プラットフォームの利用統計 · {name}",
       "metric": "集計指標",
       "period": "集計期間",
       "days": "過去 {days} 日間",
@@ -138,7 +138,7 @@
       "lastUsed": "最終利用"
     },
     "page": {
-      "description": "API キーとアクセスできるアカウントを管理します",
+      "description": "組み込みとプラグインの両方の利用料金がキーの利用枠に含まれます",
       "noApiKeyYet": "API キーがありません",
       "selectCurrentPageKey": "このページのキーを選択",
       "selectKey": "キーを選択",

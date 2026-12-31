@@ -8,17 +8,19 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use gateway_core::account::ProviderAccountId;
 use gateway_core::diagnostics::MAX_TRACE_SNAPSHOT_BYTES;
 use gateway_core::engine::observation::{REQUEST_RECOVERY_WINDOW, SessionTransportRecovery};
 use gateway_core::engine::provider::ContinuationRequestObservation;
 use gateway_core::engine::{
     AttemptRecord as CoreAttemptRecord, EntryRejection, ExecutionStore, IntermediateFailure,
     ModelRequestFinalization as CoreModelRequestFinalization, ModelRequestId,
-    NewModelRequest as CoreNewModelRequest, ProbeFailure, RecoveryReport, admission::KeyLimit,
+    NewModelRequest as CoreNewModelRequest, ProbeFailure, ProviderExecutionIdentity,
+    RecoveryReport, admission::KeyLimit,
 };
 use gateway_core::error::{StoreError as CoreStoreError, StoreErrorKind as CoreStoreErrorKind};
 use gateway_core::metering::CostSource;
-use gateway_core::routing::{AccountRoutingScopeKind, AccountRoutingSnapshot};
+use gateway_core::routing::{AccountRoutingScopeKind, AccountRoutingSnapshot, UpstreamModelId};
 use gateway_core::upstream::UpstreamSendState;
 
 use crate::{
@@ -132,7 +134,7 @@ pub struct ModelRequestAttemptStart {
     pub reasoning_effort: Option<String>,
     pub model_request_id: String,
     pub attempt_count: u32,
-    pub provider_kind: String,
+    pub provider: ProviderExecutionIdentity,
     pub account_snapshot: Option<gateway_core::account::AccountHistorySnapshot>,
     pub provider_account_ref: Option<String>,
     pub upstream_model_id: Option<String>,
@@ -143,11 +145,19 @@ pub struct ModelRequestAttemptStart {
     pub capacity_total_slots: Option<u64>,
 }
 
+fn provider_instance(identity: &ProviderExecutionIdentity) -> StoreResult<Option<Uuid>> {
+    identity
+        .origin
+        .instance_id()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|source| invalid("invalid provider instance ID").with_source(source))
+}
+
 impl ModelRequestAttemptStart {
     pub fn validate(&self) -> StoreResult<()> {
         for (field, value) in [
             ("model_request_id", self.model_request_id.as_str()),
-            ("provider_kind", self.provider_kind.as_str()),
             ("upstream_transport", self.upstream_transport.as_str()),
         ] {
             require_nonempty(ENTITY, field, value)?;
@@ -189,6 +199,9 @@ fn validate_timings(timings: &ModelRequestTimings) -> StoreResult<()> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelRequestFinalization {
+    pub provider: Option<ProviderExecutionIdentity>,
+    pub provider_account_ref: Option<ProviderAccountId>,
+    pub upstream_model_id: Option<UpstreamModelId>,
     pub billing_snapshot_json: Option<Value>,
     pub model_request_id: String,
     pub outcome: ModelRequestOutcome,
@@ -449,7 +462,8 @@ impl ModelRequestRepository for PgExecutionStore {
                  requested_model_id, image_generation_requested, started_at,
                  continuation_affinity_hash, continuation_requested, request_kind, request_observation_json,
                  provider_kind, provider_account_ref, upstream_model_id,
-                 upstream_transport, attempt_count, upstream_send_state
+                 upstream_transport, attempt_count, upstream_send_state,
+                 provider_origin, provider_instance_id, provider_operation
                ) select $1, $2, $3, $4, $5, $6, $7, $9, $10, $11,
                  $12::jsonb || jsonb_build_object(
                    'account', coalesce($14::jsonb, '{}'::jsonb),
@@ -457,7 +471,7 @@ impl ModelRequestRepository for PgExecutionStore {
                    'scheduling', ($12::jsonb -> 'scheduling') || jsonb_strip_nulls(jsonb_build_object(
                      'accountSelectionWaitMs', $19::bigint,
                      'capacityUsedSlots', $20::bigint, 'capacityTotalSlots', $21::bigint))),
-                 $13, $15, $16, $17, 1, 'not_sent'
+                 $13, $15, $16, $17, 1, 'not_sent', $22, $23, $24
                returning id
              ) insert into model_request_leases (request_id, lease_expires_at)
                select id, $8 from inserted",
@@ -474,7 +488,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(request.continuation.requested)
         .bind(request.request_kind)
         .bind(observation)
-        .bind(attempt.provider_kind)
+        .bind(attempt.provider.kind.as_str())
         .bind(attempt.account_snapshot.map(sqlx::types::Json))
         .bind(attempt.provider_account_ref)
         .bind(attempt.upstream_model_id)
@@ -492,6 +506,9 @@ impl ModelRequestRepository for PgExecutionStore {
             attempt.capacity_total_slots,
             "capacity_total_slots",
         )?)
+        .bind(attempt.provider.origin.as_str())
+        .bind(provider_instance(&attempt.provider)?)
+        .bind(attempt.provider.operation)
         .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| {
@@ -513,6 +530,7 @@ impl ModelRequestRepository for PgExecutionStore {
         let count = sqlx::query_scalar::<_, i32>(
             "update model_requests
              set provider_kind = $2,
+                 provider_origin = $13, provider_instance_id = $14, provider_operation = $15,
                  provider_account_ref = $4,
                  upstream_model_id = $5,
                  upstream_transport = $6,
@@ -521,7 +539,11 @@ impl ModelRequestRepository for PgExecutionStore {
                    'request', jsonb_strip_nulls(coalesce(request_observation_json -> 'request', '{}'::jsonb) || jsonb_build_object('reasoningEffort', $12::text)),
                    'account', coalesce($3::jsonb, '{}'::jsonb),
                    'transport', jsonb_strip_nulls(jsonb_build_object('httpVersion', $7::text)),
-                   'scheduling', coalesce(request_observation_json -> 'scheduling', '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
+                   'scheduling', coalesce(case
+                     when (provider_kind, provider_instance_id, provider_account_ref) is distinct from ($2, $14, $4)
+                       then (request_observation_json -> 'scheduling') - 'capacityUsedSlots' - 'capacityTotalSlots'
+                     else request_observation_json -> 'scheduling'
+                   end, '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
                      'accountSelectionWaitMs', case when $9::bigint is not null
                        then coalesce((request_observation_json #>> '{scheduling,accountSelectionWaitMs}')::bigint, 0) + $9 end,
                      'capacityUsedSlots', $10::bigint, 'capacityTotalSlots', $11::bigint)))
@@ -530,7 +552,7 @@ impl ModelRequestRepository for PgExecutionStore {
              returning attempt_count",
         )
         .bind(&attempt.model_request_id)
-        .bind(attempt.provider_kind)
+        .bind(attempt.provider.kind.as_str())
         .bind(attempt.account_snapshot.map(sqlx::types::Json))
         .bind(attempt.provider_account_ref)
         .bind(attempt.upstream_model_id)
@@ -553,6 +575,9 @@ impl ModelRequestRepository for PgExecutionStore {
             "capacity_total_slots",
         )?)
         .bind(attempt.reasoning_effort)
+        .bind(attempt.provider.origin.as_str())
+        .bind(provider_instance(&attempt.provider)?)
+        .bind(attempt.provider.operation)
         .fetch_optional(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("begin model request attempt", source))?
@@ -644,6 +669,9 @@ impl ModelRequestRepository for PgExecutionStore {
         finalization.validate()?;
         let observation = RequestObservation::finalized(&finalization)?;
         let transport_recovery = finalization.session_transport_recovery.as_ref();
+        // 准备失败也有平台归属。若末次尝试的异步记录丢失，以终态的实际执行身份收尾
+        // 未知的账号快照、容量和传输版本不能沿用前一次尝试
+        let provider = finalization.provider.as_ref();
         // 墙上时间可能回拨；终态必须可落盘，实际耗时仍保留 Core 的单调时钟观测
         // 从本次请求的会话锚点出发查找恢复目标，用独立 EXISTS 跳过空集
         // 否则空库缓存的执行计划可能先扫描历史请求，再逐行重算恢复目标
@@ -652,6 +680,12 @@ impl ModelRequestRepository for PgExecutionStore {
             "with finalized as (
              update model_requests
              set outcome = $2, upstream_send_state = $3, attempt_count = $4,
+                 provider_kind = coalesce($35, provider_kind),
+                 provider_origin = case when $35 is null then provider_origin else $36 end,
+                 provider_instance_id = case when $35 is null then provider_instance_id else $37 end,
+                 provider_operation = case when $35 is null then provider_operation else $38 end,
+                 provider_account_ref = case when attempt_count < $4 and $35 is not null then $39 else provider_account_ref end,
+                 upstream_model_id = case when attempt_count < $4 and $35 is not null then $40 else upstream_model_id end,
                  downstream_committed_at = $5,
                  client_status_code = coalesce(client_status_code, $6), upstream_status_code = $7,
                  client_response_id = $8, upstream_request_id = $9, upstream_response_id = $10,
@@ -661,17 +695,24 @@ impl ModelRequestRepository for PgExecutionStore {
                  image_generation_succeeded = $20, cost_source = $21,
                  cost_amount = $22::numeric, cost_currency = $23,
                  completed_at = greatest($24, started_at),
-                 upstream_transport = coalesce($25, upstream_transport), service_tier = $26,
+                 upstream_transport = case when attempt_count < $4 and $35 is not null then $25
+                                           else coalesce($25, upstream_transport) end,
+                 service_tier = $26,
                  provider_observation_json = $27, error_details = $28,
                  diagnostic_trace_json = $29, billing_snapshot_json = $30,
-                 request_observation_json = request_observation_json || ($31::jsonb || jsonb_build_object(
-                   'transport', case when ($31::jsonb -> 'transport') ? 'httpVersion'
+                 request_observation_json = (case when attempt_count < $4 and $35 is not null
+                     then request_observation_json - 'account' #- '{request,reasoningEffort}'
+                          #- '{scheduling,capacityUsedSlots}' #- '{scheduling,capacityTotalSlots}'
+                          #- '{scheduling,accountSelectionWaitMs}'
+                     else request_observation_json end) || ($31::jsonb || jsonb_build_object(
+                   'transport', case when (attempt_count < $4 and $35 is not null)
+                                          or ($31::jsonb -> 'transport') ? 'httpVersion'
                      then $31::jsonb -> 'transport'
                      else ($31::jsonb -> 'transport') || jsonb_strip_nulls(jsonb_build_object(
                        'httpVersion', request_observation_json #>> '{transport,httpVersion}')) end,
                    'continuation', coalesce(request_observation_json -> 'continuation', '{}'::jsonb)
                      || ($31::jsonb -> 'continuation')))
-             where id = $1 and outcome = 'running'
+             where id = $1 and outcome = 'running' and attempt_count <= $4
              returning id, client_api_key_ref, continuation_affinity_hash, request_kind,
                        continuation_requested, provider_kind, outcome, started_at, completed_at,
                        started_at - make_interval(secs => $32) as recovery_since
@@ -775,6 +816,12 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(REQUEST_RECOVERY_WINDOW.as_secs_f64())
         .bind(transport_recovery.map(|recovery| recovery.provider.as_str()))
         .bind(transport_recovery.map(|recovery| recovery.failed_transport.as_str()))
+        .bind(provider.map(|provider| provider.kind.as_str()))
+        .bind(provider.map(|provider| provider.origin.as_str()))
+        .bind(provider.map(provider_instance).transpose()?.flatten())
+        .bind(provider.and_then(|provider| provider.operation.as_deref()))
+        .bind(finalization.provider_account_ref.as_ref().map(ProviderAccountId::as_str))
+        .bind(finalization.upstream_model_id.as_ref().map(UpstreamModelId::as_str))
         .fetch_one(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("finalize model request", source))
@@ -1165,6 +1212,9 @@ impl ExecutionStore for PgExecutionStore {
         let completed = ModelRequestRepository::finalize_model_request(
             self,
             ModelRequestFinalization {
+                provider: finalization.provider,
+                provider_account_ref: finalization.provider_account_ref,
+                upstream_model_id: finalization.upstream_model_id,
                 billing_snapshot_json: finalization
                     .cost
                     .breakdown()
@@ -1331,7 +1381,11 @@ fn attempt_start_row(attempt: CoreAttemptRecord) -> ModelRequestAttemptStart {
         reasoning_effort: attempt.reasoning_effort,
         model_request_id: attempt.request_id.as_str().to_owned(),
         attempt_count: attempt.attempt_count.get(),
-        provider_kind: attempt.provider_kind.as_str().to_owned(),
+        provider: ProviderExecutionIdentity {
+            kind: attempt.provider_kind,
+            origin: attempt.provider_origin,
+            operation: attempt.provider_operation,
+        },
         account_snapshot: attempt.account_snapshot,
         provider_account_ref: attempt
             .provider_account_ref

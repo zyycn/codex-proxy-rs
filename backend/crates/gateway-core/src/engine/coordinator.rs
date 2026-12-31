@@ -33,7 +33,7 @@ use crate::engine::{
     CommitRequirement, ContinuationAttempt, CoordinatedEvent, EngineError, ExecutionOutcome,
     ExecutionStore, GatewayEngine, IntermediateFailure, ModelRequestFailureObservation,
     ModelRequestFinalization, ModelRequestId, NewModelRequest, ProviderAccountStateOwner,
-    RequestAttemptContext, UpstreamSendState,
+    ProviderExecutionIdentity, RequestAttemptContext, UpstreamSendState,
 };
 use crate::error::{
     ContinuationRecoveryDisposition, GatewayError, GatewayErrorKind, ProviderError,
@@ -407,7 +407,7 @@ where
             attempts: 0,
             websocket_observation_sequence: 0,
             routing_attempts: 0,
-            last_attempt_account: None,
+            recorded: RecordedExecution::default(),
             account_rotations: 0,
             candidate_index,
             excluded_accounts: BTreeSet::new(),
@@ -464,6 +464,15 @@ where
         }
         Ok(session)
     }
+}
+
+/// 冷流丢弃后仍须保留最后一次真实尝试的归属，重试时的选号结果不能从异步写入反推
+#[derive(Default)]
+struct RecordedExecution {
+    provider: Option<ProviderExecutionIdentity>,
+    account: Option<crate::account::ProviderAccountId>,
+    model: Option<crate::identity::UpstreamModelId>,
+    transport: Option<String>,
 }
 
 struct CurrentAttempt {
@@ -577,10 +586,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     websocket_observation_sequence: u64,
     /// 路由预算只统计正常选号/账号恢复，不被 Provider-owned 传输预算消耗
     routing_attempts: u32,
-    /// 上一 attempt 实际选中的账号；与选号成功的 attempt 一一同步更新。
-    /// 旧 CurrentAttempt 在丢弃时被 drop、excluded_accounts 无序、持久化记录异步
-    /// best-effort，都不能还原「上一账号」，因此由本字段单独记账。
-    last_attempt_account: Option<crate::account::ProviderAccountId>,
+    recorded: RecordedExecution,
     /// 本次请求已实际发生的故障换号次数，额度或模型资格导致的重选不计入
     account_rotations: u32,
     candidate_index: usize,
@@ -610,6 +616,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     last_retryable_failure: Option<ProviderError>,
     /// 与 `last_retryable_failure` 同属一个 attempt 的原始失败批次
     last_retryable_failure_events: Vec<ProviderEvent>,
+    /// 插件观测单独按故障归因决定是否回报 Provider
     last_observed_provider: Option<crate::identity::ProviderKind>,
     /// 原子失败批次已交给协议层、但尚待下游提交后收敛的原 Provider 错误
     pending_terminal_failure: Option<PendingTerminalFailure>,
@@ -1266,14 +1273,32 @@ where
         {
             return Err(EngineError::ClientAccess(denial.error.clone()));
         }
-        let provider = self
+        if self.cancellation.is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
+        if self.deadline.is_elapsed() {
+            return Err(EngineError::Deadline);
+        }
+        let (provider, origin) = self
             .engine
             .providers
-            .get(candidate.provider())
-            .cloned()
+            .registration(candidate.provider())
             .ok_or_else(|| EngineError::ProviderNotRegistered {
                 provider: candidate.provider().as_str().to_owned(),
             })?;
+        let provider = Arc::clone(provider);
+        let identity = ProviderExecutionIdentity {
+            kind: candidate.provider().clone(),
+            origin: origin.clone(),
+            operation: Some(match &self.operation {
+                Operation::ProviderHttp(request) => request.endpoint().to_owned(),
+                operation => operation.kind().as_str().to_owned(),
+            }),
+        };
+        // 首次准备即可归属平台，跨平台重试必须等新冷流校验通过才替换旧尝试的身份
+        if self.attempts == 0 {
+            self.recorded.provider = Some(identity.clone());
+        }
         if self.attempts == 0
             && self.client_transport == super::execution::ClientTransport::WebSocket
             && self
@@ -1582,9 +1607,8 @@ where
             return Err(EngineError::ContinuationPinMismatch);
         }
         // 仅在新账号选中后按上次失败原因记账，排除首次选号、同号恢复和资格重选
-        if let Some(account) = account
-            && self.last_attempt_account.as_ref() != Some(account)
-            && self.last_attempt_account.replace(account.clone()).is_some()
+        if let (Some(account), Some(previous)) = (account, self.recorded.account.as_ref())
+            && previous != account
             && !self
                 .last_retryable_failure
                 .as_ref()
@@ -1600,6 +1624,12 @@ where
                 account.clone(),
             ));
         }
+        if self.attempts > 0 {
+            self.recorded.provider = Some(identity.clone());
+        }
+        self.recorded.account = account.cloned();
+        self.recorded.model = metadata.upstream_model().cloned();
+        self.recorded.transport = Some(metadata.transport().as_str().to_owned());
         let attempt_record = AttemptRecord {
             reasoning_effort: self
                 .request_reasoning_effort
@@ -1609,7 +1639,9 @@ where
             request_id: self.request_id.clone(),
             attempt_count: next_attempt,
             trigger,
-            provider_kind: metadata.provider().clone(),
+            provider_kind: identity.kind,
+            provider_origin: identity.origin,
+            provider_operation: identity.operation,
             provider_account_ref: account.cloned(),
             upstream_model_id: metadata.upstream_model().cloned(),
             upstream_transport: metadata.transport().as_str().to_owned(),
@@ -2226,6 +2258,9 @@ where
             }
             self.last_retryable_failure_events = pending.events;
             self.last_retryable_failure = Some(pending.error);
+            if let Some(response) = &current.response_observation {
+                self.recorded.transport = Some(response.transport().as_str().to_owned());
+            }
             self.reset_uncommitted_observations();
             PullOutcome::AttemptDiscarded
         } else {
@@ -2439,8 +2474,12 @@ where
             "request.finished",
             json!({"outcome": "succeeded", "attempts": self.attempts}),
         );
+        let recorded = std::mem::take(&mut self.recorded);
         self.persist_finalization(ModelRequestFinalization {
             request_id: self.request_id.clone(),
+            provider: recorded.provider,
+            provider_account_ref: recorded.account,
+            upstream_model_id: recorded.model,
             outcome: ExecutionOutcome::Succeeded,
             send_state: if self.local_prewarm {
                 self.current_send_state()
@@ -2454,7 +2493,7 @@ where
             client_response_id: self.observation.client_response_id.clone(),
             upstream_request_id,
             upstream_response_id: self.observation.upstream_response_id.clone(),
-            upstream_transport,
+            upstream_transport: upstream_transport.or(recorded.transport),
             session_transport_recovery,
             http_version,
             websocket_pool,
@@ -2627,8 +2666,12 @@ where
             self.current_transport_observation();
         let service_tier = self.current_service_tier();
         let provider_metadata_json = self.current_provider_metadata_json();
+        let recorded = std::mem::take(&mut self.recorded);
         self.persist_finalization(ModelRequestFinalization {
             request_id: self.request_id.clone(),
+            provider: recorded.provider,
+            provider_account_ref: recorded.account,
+            upstream_model_id: recorded.model,
             outcome: finalization.outcome,
             send_state: finalization.send_state,
             attempt_count: self.attempts,
@@ -2638,7 +2681,7 @@ where
             client_response_id: self.observation.client_response_id.clone(),
             upstream_request_id: finalization.upstream_request_id.or(upstream_request_id),
             upstream_response_id: self.observation.upstream_response_id.clone(),
-            upstream_transport,
+            upstream_transport: upstream_transport.or(recorded.transport),
             session_transport_recovery: None,
             http_version,
             websocket_pool,

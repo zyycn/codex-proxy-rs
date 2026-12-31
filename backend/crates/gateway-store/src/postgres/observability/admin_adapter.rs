@@ -303,11 +303,22 @@ impl PgObservabilityRepository {
     }
 
     pub async fn usage_record_detail(&self, request_id: &str) -> StoreResult<UsageRecordDetail> {
+        self.scoped_usage_record_detail(request_id, &ProviderScope::Builtin)
+            .await
+    }
+
+    async fn scoped_usage_record_detail(
+        &self,
+        request_id: &str,
+        scope: &ProviderScope,
+    ) -> StoreResult<UsageRecordDetail> {
         self.query_budget
             .run(
                 &self.pool,
                 "load usage record detail",
-                |mut connection| async move { usage_record_detail(&mut connection, request_id).await },
+                |mut connection| async move {
+                    usage_record_detail(&mut connection, request_id, scope).await
+                },
             )
             .await
     }
@@ -368,12 +379,21 @@ impl AdminObservabilityStore for PgAdminObservabilityStore {
     async fn diagnostic_errors(
         &self,
         target: &gateway_admin::model::diagnostics::DiagnosticTarget,
+        scope: &gateway_admin::model::usage_data::ProviderScope,
         limit: u16,
     ) -> AdminStoreResult<Vec<admin_observability::OpsError>> {
         let target = target.clone();
-        self.repository.query_budget.run(&self.repository.pool, "export diagnostic errors", |mut connection| async move {
-            diagnostic_errors(&mut connection, &target, limit).await
-        }).await.map_err(observability_error)
+        self.repository
+            .query_budget
+            .run(
+                &self.repository.pool,
+                "export diagnostic errors",
+                |mut connection| async move {
+                    diagnostic_errors(&mut connection, &target, scope, limit).await
+                },
+            )
+            .await
+            .map_err(observability_error)
     }
 
     fn query_timeout(&self) -> std::time::Duration {
@@ -555,10 +575,11 @@ impl AdminObservabilityStore for PgAdminObservabilityStore {
     async fn usage_record_detail(
         &self,
         request_id: &str,
+        scope: &gateway_admin::model::usage_data::ProviderScope,
     ) -> AdminStoreResult<admin_observability::UsageDetail> {
         let detail = self
             .repository
-            .usage_record_detail(request_id)
+            .scoped_usage_record_detail(request_id, scope)
             .await
             .map_err(observability_error)?;
         Ok(detail)

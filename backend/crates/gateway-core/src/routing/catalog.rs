@@ -65,6 +65,7 @@ pub struct ContributedModelAlias {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContributedProvider {
     pub owner: String,
+    pub plugin_id: String,
     pub provider: ProviderKind,
     pub models: BTreeMap<PublicModelId, UpstreamModelId>,
 }
@@ -230,6 +231,9 @@ pub struct ProviderCatalogUnavailable;
 
 /// 快照编译与对账使用的对象安全目录端口
 pub trait ProviderCatalogPort: Send + Sync {
+    /// 目录和配置均已稳定，发布前可以在本代次内绑定执行器
+    fn prepare_registry(&self, _snapshot: &super::RuntimeSnapshot) {}
+
     /// Provider 解释认证类型，快照只冻结直连事实；未知扩展不默认获得转供资格
     fn is_direct_account(&self, _provider: &ProviderKind, _authentication_kind: &str) -> bool {
         false

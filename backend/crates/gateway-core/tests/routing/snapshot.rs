@@ -749,9 +749,11 @@ impl SnapshotStorePort for SequencedSnapshotStore {
     }
 }
 
+#[derive(Default)]
 struct PublishingCatalog {
     generation: AtomicU64,
     queries: AtomicUsize,
+    bindings: Mutex<Vec<Option<ExtensionSetId>>>,
 }
 
 struct TestExtensionLease {
@@ -1154,6 +1156,7 @@ pub(super) fn platform_snapshot() -> gateway_core::routing::RuntimeSnapshot {
         ));
         lease.platforms.push(ContributedProvider {
             owner: name.into(),
+            plugin_id: "team".into(),
             provider: provider.clone(),
             models: [(id.clone(), UpstreamModelId::new("chat-v2").unwrap())].into(),
         });
@@ -1593,6 +1596,7 @@ fn compile_aliases(
             Arc::new(PublishingCatalog {
                 generation: AtomicU64::new(1),
                 queries: AtomicUsize::new(1),
+                ..Default::default()
             }),
         )
         .with_extensions(Arc::new(AliasPreparation(ExtensionSetReference::new(
@@ -1934,6 +1938,21 @@ fn catalog_generations(generation: u64) -> BTreeMap<ProviderKind, ProviderCatalo
 }
 
 impl ProviderCatalogPort for PublishingCatalog {
+    fn prepare_registry(&self, snapshot: &gateway_core::routing::RuntimeSnapshot) {
+        let provider = ProviderKind::new("alpha").unwrap();
+        let model = PublicModelId::new("upstream-model").unwrap();
+        assert!(
+            snapshot
+                .registry()
+                .resolve_model(&provider, &model)
+                .is_some()
+        );
+        self.bindings
+            .lock()
+            .unwrap()
+            .push(snapshot.extensions().map(|set| set.id().clone()));
+    }
+
     fn catalog_generations(&self) -> BTreeMap<ProviderKind, ProviderCatalogGeneration> {
         catalog_generations(self.generation.load(Ordering::SeqCst))
     }
@@ -2868,10 +2887,7 @@ fn known_empty_catalog_should_report_model_not_found() {
 
 #[test]
 fn compiler_retries_when_provider_publishes_catalog_during_compilation() {
-    let catalog = Arc::new(PublishingCatalog {
-        generation: AtomicU64::new(0),
-        queries: AtomicUsize::new(0),
-    });
+    let catalog = Arc::new(PublishingCatalog::default());
     let compiler = RuntimeSnapshotCompiler::new(
         Arc::new(TestSnapshotStore::new(Ok(facts(3, 3)))),
         catalog.clone(),
@@ -2879,6 +2895,7 @@ fn compiler_retries_when_provider_publishes_catalog_during_compilation() {
 
     let snapshot = block_on(compiler.compile()).expect("stable catalog snapshot");
 
+    assert_eq!(*catalog.bindings.lock().unwrap(), [None]);
     assert_eq!(catalog.queries.load(Ordering::SeqCst), 2);
     assert_eq!(
         snapshot
@@ -2900,10 +2917,7 @@ fn compiler_retries_when_provider_publishes_catalog_during_compilation() {
 
 #[test]
 fn catalog_stability_retry_reuses_and_retains_extensions_for_the_same_revision() {
-    let catalog = Arc::new(PublishingCatalog {
-        generation: AtomicU64::new(0),
-        queries: AtomicUsize::new(0),
-    });
+    let catalog = Arc::new(PublishingCatalog::default());
     let drops = Arc::new(AtomicUsize::new(0));
     let extensions = Arc::new(CountingExtensionPreparation {
         prepares: AtomicUsize::new(0),
@@ -2917,6 +2931,10 @@ fn catalog_stability_retry_reuses_and_retains_extensions_for_the_same_revision()
 
     let snapshot = block_on(compiler.compile()).expect("stable catalog snapshot");
 
+    assert_eq!(
+        *catalog.bindings.lock().unwrap(),
+        [Some(snapshot.extensions().unwrap().id().clone())]
+    );
     assert_eq!(catalog.queries.load(Ordering::SeqCst), 2);
     assert_eq!(
         extensions.prepares.load(Ordering::SeqCst),
@@ -2931,10 +2949,7 @@ fn catalog_stability_retry_reuses_and_retains_extensions_for_the_same_revision()
 
 #[test]
 fn catalog_stability_retry_reprepares_extensions_after_revision_change() {
-    let catalog = Arc::new(PublishingCatalog {
-        generation: AtomicU64::new(0),
-        queries: AtomicUsize::new(0),
-    });
+    let catalog = Arc::new(PublishingCatalog::default());
     let drops = Arc::new(AtomicUsize::new(0));
     let extensions = Arc::new(CountingExtensionPreparation {
         prepares: AtomicUsize::new(0),
@@ -2946,12 +2961,16 @@ fn catalog_stability_retry_reprepares_extensions_after_revision_change() {
             loads: AtomicUsize::new(0),
             current_revision: revision(2),
         }),
-        catalog,
+        catalog.clone(),
     )
     .with_extensions(extensions.clone());
 
     let snapshot = block_on(compiler.compile()).expect("new revision snapshot");
 
+    assert_eq!(
+        *catalog.bindings.lock().unwrap(),
+        [Some(snapshot.extensions().unwrap().id().clone())]
+    );
     assert_eq!(snapshot.revision(), revision(2));
     assert_eq!(snapshot.extensions().unwrap().id().as_str(), "prepared-2");
     assert_eq!(extensions.prepares.load(Ordering::SeqCst), 2);

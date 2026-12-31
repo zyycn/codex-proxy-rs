@@ -614,6 +614,16 @@ async fn group_costs_follow_current_members_and_pending_source_replacements() {
         "3.25",
     )
     .await;
+    seed_group_cost_snapshot(
+        &database.pool,
+        "req_group_plugin",
+        "acct_group_move",
+        &[MIXED_GROUP],
+        "100",
+    )
+    .await;
+    sqlx::query("update model_requests set provider_kind='p-other',provider_origin='plugin' where id='req_group_plugin'")
+        .execute(&database.pool).await.unwrap();
     sqlx::query(
         "update model_requests set started_at=now()-interval '2 hours' where id='req_group_move'",
     )

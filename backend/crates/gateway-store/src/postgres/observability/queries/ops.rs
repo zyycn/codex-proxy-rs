@@ -110,6 +110,7 @@ pub(crate) async fn list_ops_errors(
 pub(crate) async fn diagnostic_errors(
     connection: &mut PgConnection,
     target: &gateway_admin::model::diagnostics::DiagnosticTarget,
+    scope: &ProviderScope,
     limit: u16,
 ) -> StoreResult<Vec<OpsErrorRecord>> {
     use gateway_admin::model::diagnostics::DiagnosticTarget;
@@ -121,11 +122,14 @@ pub(crate) async fn diagnostic_errors(
             statement
                 .push(REQUEST_ERROR_SELECT)
                 .push(" and mr.id = ")
-                .push_bind(id)
+                .push_bind(id);
+            push_provider_scope(&mut statement, Some(scope))?;
+            statement
                 .push(" and mr.error_kind is not null union all ")
                 .push(OPS_EVENT_SELECT)
                 .push(" and oe.model_request_id = ")
                 .push_bind(id);
+            push_provider_scope(&mut statement, Some(scope))?;
         }
         DiagnosticTarget::Operation(id) => {
             statement

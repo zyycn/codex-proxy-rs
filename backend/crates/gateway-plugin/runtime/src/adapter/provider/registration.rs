@@ -33,6 +33,7 @@ use std::{
 };
 
 pub(crate) struct RegisteredProvider {
+    plugin_id: String,
     instance_id: String,
     contribution_id: String,
     registration: ProviderRegistration,
@@ -43,6 +44,7 @@ pub(crate) struct RegisteredProvider {
 
 pub(crate) async fn prepare(
     manifest: &Manifest,
+    plugin_id: String,
     instance: &PluginInstance,
     session: &Arc<RpcSession>,
     callbacks: &Arc<PluginCallbacks>,
@@ -110,6 +112,7 @@ pub(crate) async fn prepare(
     })?;
     callbacks.set_provider_registration(&registration)?;
     Ok(Some(RegisteredProvider {
+        plugin_id,
         instance_id: instance.id.clone(),
         contribution_id: contribution.id.clone(),
         registration,
@@ -212,6 +215,7 @@ impl RegisteredProvider {
         }
         let contribution = ContributedProvider {
             owner: self.instance_id.clone(),
+            plugin_id: self.plugin_id.clone(),
             provider: provider.clone(),
             models: targets,
         };

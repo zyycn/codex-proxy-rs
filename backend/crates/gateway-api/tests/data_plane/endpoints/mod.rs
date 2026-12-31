@@ -52,6 +52,7 @@ fn endpoint_client(key: &str, endpoint: ProviderEndpoint) -> AuthenticatedClient
     let lease = Lease {
         provider: ContributedProvider {
             owner: model.owner.clone(),
+            plugin_id: "test.echo".into(),
             provider: provider.clone(),
             models: [(
                 model.id.clone(),

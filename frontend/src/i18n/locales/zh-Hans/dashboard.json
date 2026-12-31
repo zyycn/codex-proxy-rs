@@ -37,7 +37,7 @@
       "recent": "最近"
     },
     "title": "系统概览",
-    "today": "当日统计",
+    "today": "内置平台当日统计",
     "refresh": {
       "action": "刷新概览",
       "lastUpdated": "自动刷新 30 秒，最近刷新 {updatedAt}",
@@ -59,7 +59,7 @@
       "totalRequests": "总请求",
       "requestCount": "请求次数",
       "totalTokens": "总 Token",
-      "totalCharges": "总计费",
+      "totalCharges": "内置费用",
       "totalCacheHits": "总缓存命中",
       "totalCache": "总缓存"
     },

@@ -1,6 +1,7 @@
 //! `model_requests` 完成用量事实的 PostgreSQL 语义
 
-use gateway_admin::model::usage_data::UsageReadFilter;
+use crate::StoreResult;
+use gateway_admin::model::usage_data::{ProviderScope, UsageReadFilter, UsageRecordFilter};
 use sqlx::{Postgres, QueryBuilder};
 
 /// 只把已完整交付给客户端、且存在用量证据的成功响应投影为用量事实
@@ -58,12 +59,56 @@ pub(crate) fn push_unrecovered_request_filter(query: &mut QueryBuilder<Postgres>
     query.push(format!(" and {alias}.recovered_at is null"));
 }
 
-pub(crate) fn push_usage_read_filter(query: &mut QueryBuilder<Postgres>, filter: &UsageReadFilter) {
+/// 历史请求和外部贡献可能没有来源，此时仅保留命名空间能区分插件和内置。
+/// 选定平台前的网关错误归入内置视图。
+pub(crate) fn builtin_provider_predicate(provider: &str, origin: Option<&str>) -> String {
+    let historical = format!("coalesce({provider},'') not like 'p-%'");
+    match origin {
+        Some(column) => format!("coalesce({column}='builtin', {historical})"),
+        None => historical,
+    }
+}
+
+pub(super) fn push_provider_scope(
+    query: &mut QueryBuilder<Postgres>,
+    scope: Option<&ProviderScope>,
+) -> StoreResult<()> {
+    match scope {
+        Some(ProviderScope::Builtin) => {
+            query.push(" and ").push(builtin_provider_predicate(
+                "mr.provider_kind",
+                Some("mr.provider_origin"),
+            ));
+        }
+        Some(ProviderScope::PluginInstance(id)) => {
+            let instance = uuid::Uuid::parse_str(id)
+                .map_err(|_| super::usage_data::invalid("invalid provider instance"))?;
+            query
+                .push(" and mr.provider_origin='plugin' and mr.provider_instance_id=")
+                .push_bind(instance);
+        }
+        Some(ProviderScope::Provider(provider)) => {
+            query
+                .push(" and mr.provider_kind=")
+                .push_bind(provider.clone());
+        }
+        None | Some(ProviderScope::All) => {}
+    }
+    Ok(())
+}
+
+pub(super) fn push_record_filter(
+    query: &mut QueryBuilder<Postgres>,
+    filter: &UsageRecordFilter,
+    model_column: &str,
+) -> StoreResult<()> {
+    push_provider_scope(query, filter.scope.as_ref())?;
     for (column, value) in [
-        ("mr.provider_kind", &filter.records.provider),
-        ("mr.upstream_model_id", &filter.records.model),
-        ("mr.provider_account_ref", &filter.records.account_ref),
-        ("mr.client_api_key_ref", &filter.records.client_key_ref),
+        ("mr.provider_kind", &filter.provider),
+        ("mr.provider_operation", &filter.provider_operation),
+        (model_column, &filter.model),
+        ("mr.provider_account_ref", &filter.account_ref),
+        ("mr.client_api_key_ref", &filter.client_key_ref),
     ] {
         if let Some(value) = value {
             query
@@ -71,10 +116,54 @@ pub(crate) fn push_usage_read_filter(query: &mut QueryBuilder<Postgres>, filter:
                 .push_bind(value.clone());
         }
     }
+    Ok(())
+}
+
+pub(super) fn push_usage_read_filter(
+    query: &mut QueryBuilder<Postgres>,
+    filter: &UsageReadFilter,
+) -> StoreResult<()> {
+    push_record_filter(query, &filter.records, "mr.upstream_model_id")?;
     if let Some(group) = &filter.routing_group_ref {
         query
             .push(" and mr.routing_group_refs @> array[")
             .push_bind(group.clone())
             .push("]::text[]");
+    }
+    Ok(())
+}
+
+pub(super) fn push_contribution_filter(
+    query: &mut QueryBuilder<Postgres>,
+    filter: &UsageRecordFilter,
+) {
+    // 贡献中的 operation 是网关操作，不能推断插件操作或所属实例。
+    if filter.provider_operation.is_some()
+        || matches!(filter.scope, Some(ProviderScope::PluginInstance(_)))
+    {
+        query.push(" and false");
+        return;
+    }
+    if matches!(filter.scope, Some(ProviderScope::Builtin)) {
+        query
+            .push(" and ")
+            .push(builtin_provider_predicate("a.dimensions[1]", None));
+    }
+    if let Some(ProviderScope::Provider(provider)) = &filter.scope {
+        query
+            .push(" and a.dimensions[1]=")
+            .push_bind(provider.clone());
+    }
+    for (index, value) in [
+        (1, &filter.provider),
+        (2, &filter.model),
+        (3, &filter.account_ref),
+        (4, &filter.client_key_ref),
+    ] {
+        if let Some(value) = value {
+            query
+                .push(format!(" and a.dimensions[{index}]="))
+                .push_bind(value.clone());
+        }
     }
 }

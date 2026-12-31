@@ -23,6 +23,7 @@ async fn provider_reuses_its_process_but_freezes_new_accounts_and_catalog_per_re
         .unwrap();
     assert_eq!(active.providers().len(), 1);
     let platform = &active.providers()[0];
+    assert_eq!(platform.plugin_id, crate::support::DEFAULT_PLUGIN_ID);
     assert_eq!(platform.owner, "instance-one");
     assert_eq!(platform.provider.as_str(), "p-team-a");
     let model = &active.models()[0];
@@ -92,6 +93,11 @@ async fn provider_rejects_duplicate_id_and_keeps_same_named_models_of_other_inst
         .await
         .unwrap();
     assert_eq!(active.providers().len(), 2);
+    assert_eq!(
+        active.providers()[0].plugin_id,
+        active.providers()[1].plugin_id
+    );
+    assert_eq!(active.providers()[1].owner, "instance-two");
     assert_eq!(active.models().len(), 2);
     for (index, name, account) in [
         (0, "p-team-a/chat", "acct_one"),

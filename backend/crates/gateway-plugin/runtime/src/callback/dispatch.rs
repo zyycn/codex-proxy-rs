@@ -149,7 +149,10 @@ impl CallbackHandler for PluginCallbacks {
                     .await;
             }
             if let Some(operation) = super::usage::Method::parse(&method) {
-                return self.usage.call(&call, operation, params, &payload).await;
+                return self
+                    .usage
+                    .call(&call, &self.service_actor, operation, params, &payload)
+                    .await;
             }
             if let Some(operation) = super::private_state::Method::parse(&method) {
                 return self.private_state.call(operation, params, &payload).await;

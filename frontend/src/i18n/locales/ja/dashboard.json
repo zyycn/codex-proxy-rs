@@ -37,7 +37,7 @@
       "recent": "直近"
     },
     "title": "システム概要",
-    "today": "本日の統計",
+    "today": "本日（組み込み）",
     "refresh": {
       "action": "概要を更新",
       "lastUpdated": "30 秒ごとに自動更新、最終更新 {updatedAt}",
@@ -59,7 +59,7 @@
       "totalRequests": "総リクエスト数",
       "requestCount": "リクエスト数",
       "totalTokens": "総トークン数",
-      "totalCharges": "合計料金",
+      "totalCharges": "組み込みの料金",
       "totalCacheHits": "総キャッシュヒット数",
       "totalCache": "総キャッシュ量"
     },

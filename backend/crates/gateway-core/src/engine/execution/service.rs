@@ -520,11 +520,11 @@ impl DefaultExecutionService {
         .await
     }
 
-    fn frozen_providers(&self, snapshot: &RuntimeSnapshot) -> FrozenProviders {
+    fn frozen_providers(&self, snapshot: &Arc<RuntimeSnapshot>) -> FrozenProviders {
         FrozenProviders::for_request(
             &self.providers,
             self.execution_extensions.as_ref(),
-            snapshot.extensions(),
+            snapshot,
         )
     }
 
@@ -536,7 +536,7 @@ impl DefaultExecutionService {
         let providers = self.frozen_providers(client.snapshot());
         let mut scope = client.catalog_scope();
         for kind in client.policy.account_scope().provider_kinds() {
-            if kind.is_plugin() && providers.get(kind).is_none() {
+            if providers.missing_extension(kind) {
                 scope = Arc::new(scope.excluding_provider(kind));
             }
         }
@@ -795,7 +795,7 @@ impl DefaultExecutionService {
             .map_err(map_routing_error)?;
             for candidate in plan.candidates() {
                 let kind = candidate.provider();
-                if kind.is_plugin() && providers.get(kind).is_none() {
+                if providers.missing_extension(kind) {
                     return Err(unavailable_model_provider());
                 }
             }
@@ -1776,6 +1776,7 @@ impl ExecutionService for DefaultExecutionService {
     fn has_endpoint(&self, method: &str, path: &str, websocket: bool) -> bool {
         self.snapshots.acquire().is_ok_and(|snapshot| {
             snapshot
+                .registry()
                 .endpoints()
                 .is_some_and(|endpoints| endpoints.contains(method, path, websocket))
         })
@@ -2066,9 +2067,12 @@ impl ExecutionService for DefaultExecutionService {
     }
 
     fn live_gateway(&self) -> Option<Arc<dyn crate::live::LiveGateway>> {
-        self.providers
+        let snapshot = self.snapshots.acquire().ok()?;
+        let providers = self.frozen_providers(&snapshot);
+        snapshot
+            .registry()
             .iter()
-            .find_map(|provider| provider.live_gateway())
+            .find_map(|entry| providers.get(entry.id)?.live_gateway())
     }
 }
 

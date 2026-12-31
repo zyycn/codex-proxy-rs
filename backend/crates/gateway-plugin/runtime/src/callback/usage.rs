@@ -43,6 +43,7 @@ impl UsagePorts {
     pub(super) async fn call(
         &self,
         call: &CallResources,
+        actor: &UsageActor,
         method: Method,
         params: serde_json::Value,
         payload: &[u8],
@@ -52,13 +53,21 @@ impl UsagePorts {
         }
         match method {
             Method::Scan | Method::Statistics => {
-                let query = if method == Method::Scan {
+                let mut query = if method == Method::Scan {
                     UsageReadQuery::Records(serde_json::from_slice(payload).map_err(|_| invalid())?)
                 } else {
                     UsageReadQuery::Statistics(
                         serde_json::from_slice(payload).map_err(|_| invalid())?,
                     )
                 };
+                let filter = match &mut query {
+                    UsageReadQuery::Records(query) => &mut query.filter,
+                    UsageReadQuery::Statistics(query) => &mut query.filter,
+                };
+                filter
+                    .records
+                    .scope
+                    .get_or_insert_with(|| actor.default_scope());
                 let service = self
                     .0
                     .get()

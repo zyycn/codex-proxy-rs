@@ -716,6 +716,7 @@ pub(super) struct MemoryObservations {
     pub concurrency_selections: Vec<bool>,
     pub trends: Vec<(TimeRange, UsageFilter)>,
     pub records: Vec<UsageQuery>,
+    pub diagnostic_scopes: Vec<gateway_admin::model::usage_data::ProviderScope>,
     pub errors: Vec<OpsErrorQuery>,
 }
 
@@ -1597,8 +1598,14 @@ impl ObservabilityStore for UnusedStore {
     async fn diagnostic_errors(
         &self,
         target: &gateway_admin::model::diagnostics::DiagnosticTarget,
+        scope: &gateway_admin::model::usage_data::ProviderScope,
         limit: u16,
     ) -> AdminStoreResult<Vec<gateway_admin::model::observability::OpsError>> {
+        self.observations
+            .lock()
+            .unwrap()
+            .diagnostic_scopes
+            .push(scope.clone());
         let errors = self.ops_errors.lock().expect("ops errors");
         Ok(errors
             .iter()
@@ -1744,7 +1751,16 @@ impl ObservabilityStore for UnusedStore {
         })
     }
 
-    async fn usage_record_detail(&self, request_id: &str) -> AdminStoreResult<UsageDetail> {
+    async fn usage_record_detail(
+        &self,
+        request_id: &str,
+        scope: &gateway_admin::model::usage_data::ProviderScope,
+    ) -> AdminStoreResult<UsageDetail> {
+        self.observations
+            .lock()
+            .unwrap()
+            .diagnostic_scopes
+            .push(scope.clone());
         self.usage_detail
             .lock()
             .expect("usage detail")

@@ -19,6 +19,10 @@ impl PluginHandler for UsageHandler {
                 .query_statistics(QueryUsageStatistics {
                     filter: UsageReadFilter {
                         records: UsageRecordFilter {
+                            scope: Some(ProviderScope::PluginInstance(
+                                "4b90a2ca-09a6-40cc-a4d3-616a5dff7b85".into(),
+                            )),
+                            provider_operation: Some("video.create".into()),
                             start_ms: 0,
                             end_ms: 1000,
                             provider: None,
@@ -28,7 +32,7 @@ impl PluginHandler for UsageHandler {
                         },
                         routing_group_ref: None,
                     },
-                    group_by: UsageGrouping::Model,
+                    group_by: UsageGrouping::ProviderOperation,
                     batch_size: Some(1),
                 })
                 .await?;
@@ -77,10 +81,21 @@ fn batch(complete: bool) -> UsageReadBatch {
 }
 
 async fn callback(host: &mut HostPeer, expected: &str) -> u64 {
-    let Message::Callback { id, method, .. } = receive(host).await.message else {
+    let frame = receive(host).await;
+    let Message::Callback { id, method, .. } = frame.message else {
         panic!("callback expected");
     };
     assert_eq!(method, expected);
+    if expected == STATISTICS_QUERY {
+        let query: serde_json::Value = serde_json::from_slice(&frame.payload).unwrap();
+        assert_eq!(query["group_by"], "provider_operation");
+        let filter = &query["filter"]["records"];
+        assert_eq!(filter["provider_operation"], "video.create");
+        assert_eq!(
+            filter["scope"],
+            json!({"plugin_instance":"4b90a2ca-09a6-40cc-a4d3-616a5dff7b85"})
+        );
+    }
     id
 }
 

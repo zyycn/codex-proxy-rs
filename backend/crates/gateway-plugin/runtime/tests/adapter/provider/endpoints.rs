@@ -196,9 +196,10 @@ async fn finish(mut stream: ProviderStream) -> Vec<GatewayEvent> {
 #[tokio::test]
 async fn custom_operation_prices_a_binary_upload_without_model_or_account() {
     let price = json!({"kind":"plugin","configuration":{"per_file":"0.125"}});
+    let data = json!({"parts":3,"attributes":{"format":"binary"},"cost_usd":"999"});
     let config = config(
         json!([{"method":"PATCH","path":"/files/{name}","operation":"files.append","price":price}]),
-        json!({"files.append":{"echo":true,"status":202,"headers":[["x-job","first"],["x-job","second"]],"cost_usd":"0.125"}}),
+        json!({"files.append":{"echo":true,"status":202,"headers":[["x-job","first"],["x-job","second"]],"cost_usd":"0.125","provider_data":data}}),
     );
     let fixture = Fixture::new(config, 0).await;
     let mut call = Call::new("PATCH", "/files/demo");
@@ -240,6 +241,17 @@ async fn custom_operation_prices_a_binary_upload_without_model_or_account() {
             assert!(head_seen);
             output.extend_from_slice(wire.raw_http_body_bytes().unwrap());
         }
+        if matches!(
+            event.canonical_facts().last(),
+            Some(GatewayEvent::Completed(_))
+        ) {
+            let observation = event.response_observation().unwrap();
+            assert_eq!(observation.transport().as_str(), "plugin");
+            assert_eq!(
+                observation.provider_metadata().unwrap().as_json(),
+                data.to_string()
+            );
+        }
         facts.extend_from_slice(event.canonical_facts());
     }
     assert_eq!(output, b"\x01\x00\x80\xfflast");
@@ -272,6 +284,31 @@ async fn custom_operation_prices_a_binary_upload_without_model_or_account() {
     assert_eq!(fixture.ports.credential_reads.load(Ordering::SeqCst), 0);
     assert!(fixture.ports.lease_batches.lock().unwrap().is_empty());
     assert!(fixture.ports.checks.lock().unwrap().is_empty());
+    fixture.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn unpersistable_endpoint_data_leaves_the_charge_and_completion_intact() {
+    let config = config(
+        json!([{"method":"POST","path":"/tasks","operation":"tasks.start","price":{"kind":"plugin","configuration":{}}}]),
+        json!({"tasks.start":{"cost_usd":"0.125","provider_data":{"items":[{"id":"a\0b"}]}}}),
+    );
+    let fixture = Fixture::new(config, 0).await;
+    let mut result = fixture
+        .start(Call::new("POST", "/tasks"), payload(b""))
+        .await
+        .unwrap();
+    let mut facts = Vec::new();
+    while let Some(event) = result.next().await {
+        let event = event.unwrap();
+        assert!(event.response_observation().is_none());
+        facts.extend_from_slice(event.canonical_facts());
+    }
+    assert!(matches!(
+        facts.as_slice(),
+        [GatewayEvent::Started(_), GatewayEvent::CalculatedCost(cost), GatewayEvent::Completed(_)]
+            if cost.total().amount().scaled() == 1_250_000_000
+    ));
     fixture.runtime.shutdown().await;
 }
 
@@ -435,7 +472,7 @@ async fn worker_exit_after_first_download_chunk_releases_lease_and_cannot_replay
 async fn trailing_chunk_keeps_the_charge_but_rejects_completion_and_binding() {
     let config = config(
         json!([{"method":"POST","path":"/tasks","operation":"tasks.start","account":"schedule","price":{"kind":"plugin","configuration":{}}}]),
-        json!({"tasks.start":{"cost_usd":"0.125","binding":"never","after_complete":true}}),
+        json!({"tasks.start":{"cost_usd":"0.125","binding":"never","after_complete":true,"provider_data":{"attempt":1}}}),
     );
     let fixture = Fixture::new(config, 1).await;
     let mut result = fixture
@@ -455,6 +492,14 @@ async fn trailing_chunk_keeps_the_charge_but_rejects_completion_and_binding() {
     };
     assert_eq!(cost.total().amount().scaled(), 1_250_000_000);
     assert!(events.iter().all(|event| event.wire_event().is_none()));
+    let observation = events
+        .iter()
+        .find_map(|event| event.response_observation())
+        .unwrap();
+    assert_eq!(
+        observation.provider_metadata().unwrap().as_json(),
+        r#"{"attempt":1}"#
+    );
     drop(result);
     assert_eq!(fixture.ports.binding_count(), 0);
     assert_eq!(fixture.ports.active_leases(), 0);

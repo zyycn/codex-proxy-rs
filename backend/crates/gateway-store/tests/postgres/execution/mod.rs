@@ -1,20 +1,23 @@
 //! 验证执行记录端口的请求、尝试、恢复租约与快照持久化
 
-mod endpoints;
+pub(super) mod endpoints;
 mod source_governance;
 
 use std::time::{Duration as StdDuration, SystemTime};
 
 use chrono::{DateTime, Duration, Utc};
 use gateway_admin::{
-    model::observability as admin_observability, ports::store::ObservabilityStore as _,
+    model::{observability as admin_observability, usage_data::ProviderScope},
+    ports::store::ObservabilityStore as _,
 };
+use gateway_core::account::{AccountHistorySnapshot, ProviderAccountId};
 use gateway_core::diagnostics::{MAX_TRACE_SNAPSHOT_BYTES, TraceContext};
 use gateway_core::engine::observation::SessionTransportRecovery;
 use gateway_core::engine::{
     ExecutionOutcome, ExecutionStore, ModelRequestFailureObservation,
     ModelRequestFinalization as CoreModelRequestFinalization, ModelRequestId,
     ModelRequestTimings as CoreModelRequestTimings, NewModelRequest as CoreNewModelRequest,
+    ProviderExecutionIdentity,
 };
 use gateway_core::error::{
     GatewayError, GatewayErrorKind, ProviderConnectionObservation, StoreErrorKind,
@@ -22,7 +25,10 @@ use gateway_core::error::{
 use gateway_core::metering::{CalculatedCost, CostEstimate, Usage};
 use gateway_core::operation::OperationKind;
 use gateway_core::policy::ClientApiKeyId;
-use gateway_core::routing::{AccountRoutingSnapshot, ConfigRevision, ProviderKind, PublicModelId};
+use gateway_core::routing::{
+    AccountRoutingSnapshot, ConfigRevision, ProviderKind, ProviderOrigin, PublicModelId,
+    UpstreamModelId,
+};
 use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
 use gateway_store::postgres::{
     ModelRequestAttemptStart, ModelRequestRepository, NewModelRequest, ObservabilityPageSize,
@@ -32,6 +38,14 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::{TestDatabase, admin_observability_store, observability_repository};
+
+pub(super) fn builtin_identity() -> ProviderExecutionIdentity {
+    ProviderExecutionIdentity {
+        kind: ProviderKind::new("openai").unwrap(),
+        origin: ProviderOrigin::Builtin,
+        operation: None,
+    }
+}
 
 #[test]
 fn model_request_rejects_empty_historical_client_key_ref() {
@@ -173,7 +187,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         capacity_total_slots: None,
         model_request_id: "req_merged".to_owned(),
         attempt_count: 1,
-        provider_kind: "openai".to_owned(),
+        provider: builtin_identity(),
         account_snapshot: None,
         provider_account_ref: Some("acct_merged".to_owned()),
         upstream_model_id: None,
@@ -233,7 +247,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
             capacity_total_slots: Some(4),
             model_request_id: "req_merged".to_owned(),
             attempt_count: 2,
-            provider_kind: "openai".to_owned(),
+            provider: builtin_identity(),
             account_snapshot: None,
             provider_account_ref: Some("acct_merged".to_owned()),
             upstream_model_id: None,
@@ -254,7 +268,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
             reasoning_effort: None,
             model_request_id: "req_merged".into(),
             attempt_count: 3,
-            provider_kind: "openai".into(),
+            provider: builtin_identity(),
             account_snapshot: None,
             provider_account_ref: Some("acct_merged".into()),
             upstream_model_id: None,
@@ -567,7 +581,7 @@ async fn billing_snapshot_survives_later_price_changes_and_usage_detail_reads() 
     .unwrap();
     let observation = admin_observability_store(&database.pool);
     let original = observation
-        .usage_record_detail("req_billing_snapshot")
+        .usage_record_detail("req_billing_snapshot", &ProviderScope::Builtin)
         .await
         .unwrap();
     let Some(admin_observability::UsageBilling::Calculated(saved)) = &original.request.billing
@@ -583,14 +597,14 @@ async fn billing_snapshot_survives_later_price_changes_and_usage_detail_reads() 
         .await
         .unwrap();
     let after = observation
-        .usage_record_detail("req_billing_snapshot")
+        .usage_record_detail("req_billing_snapshot", &ProviderScope::Builtin)
         .await
         .unwrap();
     assert_eq!(original.request.billing, after.request.billing);
     sqlx::query("update model_requests set billing_snapshot_json = billing_snapshot_json - 'longContextBillingApplied' where id = 'req_billing_snapshot'")
         .execute(&database.pool).await.unwrap();
     let legacy = observation
-        .usage_record_detail("req_billing_snapshot")
+        .usage_record_detail("req_billing_snapshot", &ProviderScope::Builtin)
         .await
         .unwrap();
     let Some(admin_observability::UsageBilling::Calculated(legacy)) = legacy.request.billing else {
@@ -684,8 +698,11 @@ async fn expired_image_request_should_be_recovered_as_failed() {
     database.close().await;
 }
 
-fn successful_core_finalization(id: &str) -> CoreModelRequestFinalization {
+pub(super) fn successful_core_finalization(id: &str) -> CoreModelRequestFinalization {
     CoreModelRequestFinalization {
+        provider: None,
+        provider_account_ref: None,
+        upstream_model_id: None,
         diagnostic_trace_json: None,
         request_id: ModelRequestId::new(id).expect("request id"),
         outcome: ExecutionOutcome::Succeeded,
@@ -745,7 +762,7 @@ async fn clock_rollback_preserves_terminal_outcomes_and_errors_after_recovery() 
                 capacity_total_slots: None,
                 model_request_id: id.clone(),
                 attempt_count: 1,
-                provider_kind: "openai".to_owned(),
+                provider: builtin_identity(),
                 account_snapshot: None,
                 provider_account_ref: Some("acct_clock_rollback".to_owned()),
                 upstream_model_id: Some("coding".to_owned()),
@@ -1895,6 +1912,9 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
         json!({"outcome": "failed", "errorKind": "no_available_provider", "attemptCount": 0}),
     );
     CoreModelRequestFinalization {
+        provider: None,
+        provider_account_ref: None,
+        upstream_model_id: None,
         request_id: request.id.clone(),
         outcome: ExecutionOutcome::Failed,
         send_state: UpstreamSendState::NotSent,
@@ -1997,6 +2017,9 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
     let row = stored_row(&database.pool, request.id.as_str()).await;
     for field in [
         "provider_kind",
+        "provider_origin",
+        "provider_instance_id",
+        "provider_operation",
         "provider_account_ref",
         "provider_account_name_snapshot",
         "provider_account_email_snapshot",
@@ -2089,7 +2112,7 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
     }
     let admin = admin_observability_store(&database.pool);
     let admin_detail = admin
-        .usage_record_detail(request.id.as_str())
+        .usage_record_detail(request.id.as_str(), &ProviderScope::Builtin)
         .await
         .expect("admin detail");
     assert_eq!(admin_detail.trace, Some(trace));
@@ -2824,7 +2847,14 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             reasoning_effort: None,
             model_request_id: id.clone(),
             attempt_count: 1,
-            provider_kind: "openai".to_owned(),
+            provider: ProviderExecutionIdentity {
+                kind: ProviderKind::new("p-previous").unwrap(),
+                origin: ProviderOrigin::Plugin {
+                    instance_id: uuid::Uuid::now_v7().to_string(),
+                    plugin_id: "previous".into(),
+                },
+                operation: Some("generate".into()),
+            },
             account_snapshot: None,
             provider_account_ref: Some("account_before_retry".to_owned()),
             upstream_model_id: Some("model".to_owned()),
@@ -2848,12 +2878,21 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             .await
             .unwrap();
         let committed = stored_row(&database.pool, &id).await;
+        assert_eq!(committed["provider_origin"], "plugin");
+        assert!(committed["provider_instance_id"].is_string());
+        attempt.provider = builtin_identity();
         attempt.attempt_count = 2;
         attempt.provider_account_ref = Some("account_after_retry".to_owned());
         attempt.upstream_transport = "http_sse".to_owned();
         attempt.http_version = Some("HTTP/2".to_owned());
         attempt.account_selection_wait_ms = Some(7);
-        attempt.capacity_used_slots = Some(2);
+        // 不同平台可能没有容量快照，只有请求累计等待保留
+        let slots = if transport == "websocket" {
+            Some((2, 10))
+        } else {
+            None
+        };
+        (attempt.capacity_used_slots, attempt.capacity_total_slots) = slots.unzip();
         assert_eq!(
             store
                 .begin_model_request_attempt(attempt.clone())
@@ -2870,6 +2909,10 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             retried["client_status_code"],
             committed["client_status_code"]
         );
+        assert_eq!(retried["provider_kind"], "openai");
+        assert_eq!(retried["provider_origin"], "builtin");
+        assert!(retried["provider_instance_id"].is_null());
+        assert!(retried["provider_operation"].is_null());
         assert_eq!(retried["upstream_send_state"], "sent");
         assert_eq!(retried["provider_account_ref"], "account_after_retry");
         assert_eq!(retried["upstream_transport"], "http_sse");
@@ -2878,8 +2921,12 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             12
         );
         assert_eq!(
-            retried["request_observation_json"]["scheduling"]["capacityUsedSlots"],
-            2
+            retried["capacity_used_slots"].as_u64(),
+            attempt.capacity_used_slots
+        );
+        assert_eq!(
+            retried["capacity_total_slots"].as_u64(),
+            attempt.capacity_total_slots
         );
         assert_eq!(
             retried["request_observation_json"]["transport"]["httpVersion"],
@@ -2936,7 +2983,7 @@ async fn concurrent_retry_updates_keep_request_context_and_clear_previous_transp
         reasoning_effort: None,
         model_request_id: request.id.as_str().to_owned(),
         attempt_count: 1,
-        provider_kind: "openai".to_owned(),
+        provider: builtin_identity(),
         account_snapshot: None,
         provider_account_ref: Some("deleted_account".to_owned()),
         upstream_model_id: Some("model".to_owned()),
@@ -3008,4 +3055,83 @@ async fn concurrent_retry_updates_keep_request_context_and_clear_previous_transp
         1_000
     );
     database.close().await;
+}
+
+#[tokio::test]
+async fn terminal_retry_identity_survives_a_dropped_attempt_observation() {
+    let Some(db) = TestDatabase::create("retry_identity").await else {
+        return;
+    };
+    let store = crate::postgres::execution_store(&db.pool);
+    let id = "req_retry_missing_observation";
+    let request = accepted_request(id);
+    let attempt = ModelRequestAttemptStart {
+        model_request_id: id.into(),
+        attempt_count: 1,
+        provider: builtin_identity(),
+        account_snapshot: Some(AccountHistorySnapshot {
+            name: "previous".into(),
+            email: None,
+            authentication_kind: "oauth".into(),
+            plan_type_snapshot: None,
+            plan_type_display_snapshot: None,
+            notes_snapshot: None,
+        }),
+        provider_account_ref: Some("acct_first".into()),
+        upstream_model_id: Some("first-model".into()),
+        upstream_transport: "websocket".into(),
+        http_version: Some("HTTP/1.1".into()),
+        reasoning_effort: Some("high".into()),
+        capacity_used_slots: Some(1),
+        capacity_total_slots: Some(4),
+        account_selection_wait_ms: Some(42),
+    };
+    store.create_model_request(request).await.unwrap();
+    store.begin_model_request_attempt(attempt).await.unwrap();
+    let before = stored_row(&db.pool, id).await;
+    assert_eq!(before["provider_account_name_snapshot"], "previous");
+    assert_eq!(before["provider_origin"], "builtin");
+
+    // 第二次尝试已实际发送，持久化进度缺失，先前的平台与账号不能认领本次结果
+    let mut result = successful_core_finalization(id);
+    let instance = uuid::Uuid::now_v7().to_string();
+    result.attempt_count = 2;
+    result.provider = Some(ProviderExecutionIdentity {
+        kind: ProviderKind::new("p-vision").unwrap(),
+        origin: ProviderOrigin::Plugin {
+            instance_id: instance.clone(),
+            plugin_id: "test.vision".into(),
+        },
+        operation: Some("generate".into()),
+    });
+    result.provider_account_ref = Some(ProviderAccountId::new("acct_last").unwrap());
+    result.upstream_model_id = Some(UpstreamModelId::new("last-model").unwrap());
+    result.upstream_transport = Some("http_sse".into());
+    result.http_version = None;
+    result.downstream_committed_at = Some(result.completed_at);
+    ExecutionStore::finalize_model_request(&store, result)
+        .await
+        .unwrap();
+    let row = stored_row(&db.pool, id).await;
+    assert_eq!(row["attempt_count"], 2);
+    assert_eq!(row["provider_kind"], "p-vision");
+    assert_eq!(row["provider_origin"], "plugin");
+    assert_eq!(row["provider_instance_id"], instance);
+    assert_eq!(row["provider_operation"], "generate");
+    assert_eq!(row["provider_account_ref"], "acct_last");
+    assert_eq!(row["upstream_model_id"], "last-model");
+    assert_eq!(row["upstream_transport"], "http_sse");
+    assert_eq!(row["admission_decision_ms"], 2);
+    for field in [
+        "provider_account_name_snapshot",
+        "provider_account_authentication_kind_snapshot",
+        "http_version",
+        "capacity_used_slots",
+        "capacity_total_slots",
+        "account_selection_wait_ms",
+        "reasoning_effort",
+    ] {
+        assert_eq!(row.get(field), Some(&Value::Null), "{field}");
+    }
+    db.close().await;
 }

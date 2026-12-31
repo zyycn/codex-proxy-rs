@@ -9,7 +9,7 @@ use gateway_core::{
     error::{ProviderError, ProviderErrorKind},
     event::{
         FinishReason, GatewayEvent, ProtocolWireEvent, ProviderEvent, ProviderResponseHeader,
-        ResponseMeta,
+        ProviderResponseMetadata, ProviderResponseObservation, ResponseMeta,
     },
     metering::Usage,
     operation::RawHttpPayload,
@@ -46,6 +46,7 @@ struct ActiveCall {
     deadline: BoxFuture<'static, ()>,
     account_id: Option<String>,
     pricing: Pricing,
+    transport: &'static str,
     websocket: bool,
     started: bool,
 }
@@ -147,12 +148,13 @@ async fn begin(
         return Err(local_failure(request_limits::too_large()));
     }
     let websocket = request.websocket;
+    let transport = transport.map_or("plugin", UpstreamTransport::as_str);
     context.trace().record(
         "plugin.provider",
         serde_json::json!({
             "instanceId": provider.instance_id, "providerId": request.provider_id,
             "operation": request.operation, "method": request.method, "websocket": websocket,
-            "generation": rpc.generation, "transport": transport.map_or("plugin", UpstreamTransport::as_str)
+            "generation": rpc.generation, "transport": transport
         }),
     );
     let bytes = request
@@ -197,6 +199,7 @@ async fn begin(
         deadline,
         account_id: check.map(|check| check.account_id),
         pricing,
+        transport,
         websocket,
         started: false,
     })
@@ -275,10 +278,16 @@ impl ActiveCall {
                 usage,
                 cost_usd,
                 binding,
+                provider_data,
             } => {
                 let usage = usage.map(|usage| decode_usage(usage, sent)).transpose()?;
-                self.complete(usage, cost_usd.as_deref(), binding.as_deref())
-                    .await?
+                self.complete(
+                    usage,
+                    cost_usd.as_deref(),
+                    binding.as_deref(),
+                    provider_data.as_deref(),
+                )
+                .await?
             }
         };
         self.started = true;
@@ -295,7 +304,17 @@ impl ActiveCall {
         usage: Option<Usage>,
         cost_usd: Option<&str>,
         binding: Option<&str>,
+        provider_data: Option<&serde_json::Value>,
     ) -> Result<ProviderEvent, ProviderError> {
+        // 与标准模型操作共用观测边界，无法存储的附加数据不影响已取得的计量事实
+        let observation = provider_data
+            .and_then(|data| serde_json::to_string(data).ok())
+            .and_then(ProviderResponseMetadata::new)
+            .and_then(|metadata| {
+                let transport =
+                    gateway_core::upstream::UpstreamTransport::new(self.transport).ok()?;
+                Some(ProviderResponseObservation::new(transport).with_provider_metadata(metadata))
+            });
         let mut facts = Vec::new();
         let cost = self
             .pricing
@@ -319,9 +338,11 @@ impl ActiveCall {
         .await;
         if let Err(error) = terminal {
             // 已取得的计量事实仍需交给 Core 结算，失败时不携带成功事件
-            return Err(error.with_atomic_client_events(
-                facts.into_iter().map(ProviderEvent::canonical).collect(),
-            ));
+            let events = facts
+                .into_iter()
+                .map(ProviderEvent::canonical)
+                .chain(observation.map(ProviderEvent::observation));
+            return Err(error.with_atomic_client_events(events.collect()));
         }
         let meta = ResponseMeta::for_provider_endpoint(self.context.request_id().as_str());
         if !self.started {
@@ -334,7 +355,11 @@ impl ActiveCall {
         let first = facts
             .next()
             .ok_or_else(|| invalid(send_state(self.managed.as_deref())))?;
-        Ok(facts.fold(ProviderEvent::canonical(first), ProviderEvent::with_fact))
+        let mut event = facts.fold(ProviderEvent::canonical(first), ProviderEvent::with_fact);
+        if let Some(observation) = observation {
+            event.attach_observation(observation);
+        }
+        Ok(event)
     }
 
     async fn bind(&mut self, task: &str) -> Result<(), ProviderError> {

@@ -11,22 +11,28 @@ pub(super) fn register(
     service: &Arc<dyn UsageDataService>,
 ) -> Result<(), AdminError> {
     macro_rules! read {
-        ($name:literal, $method:ident, $input:ty) => {{
+        ($name:literal, $method:ident, $input:ty $(, $filter:ident)?) => {{
             let service = service.clone();
-            registry.register_usage($name, move |request: $input| {
+            registry.register_usage($name, move |mut request: $input| {
+                request.$($filter.)?scope.get_or_insert_with(super::actor::default_usage_scope);
                 let service = service.clone();
                 Box::pin(async move { service.$method(request).await })
             })?;
         }};
     }
     read!("usage.records.get", get_record, GetUsageRecord);
-    read!("usage.records.list", list_records, ListUsageRecords);
+    read!("usage.records.list", list_records, ListUsageRecords, filter);
     read!(
         "usage.aggregates.list",
         list_aggregates,
-        ListUsageAggregates
+        ListUsageAggregates,
+        filter
     );
-    read!("pricing.evaluate", evaluate_pricing, EvaluateUsagePricing);
+    let pricing = service.clone();
+    registry.register_usage("pricing.evaluate", move |request: EvaluateUsagePricing| {
+        let service = pricing.clone();
+        Box::pin(async move { service.evaluate_pricing(request).await })
+    })?;
     let aggregates = service.clone();
     registry.register_usage(
         "usage.aggregates.write",

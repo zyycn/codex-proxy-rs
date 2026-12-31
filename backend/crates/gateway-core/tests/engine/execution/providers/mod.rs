@@ -4,11 +4,32 @@ mod endpoints;
 
 use super::*;
 use gateway_core::routing::{
-    ContributedProvider, EndpointAccount, EndpointRegistry, ProviderEndpoint,
+    ContributedProvider, EndpointAccount, EndpointRegistry, ProviderEndpoint, ProviderOrigin,
 };
 
 const PLATFORM: &str = "p-example";
 const MODEL: &str = "p-example/chat";
+
+fn assert_identity(store: &TrackingExecutionStore, operation: &str) {
+    let attempts = store.attempts.lock().unwrap();
+    assert_eq!(attempts.len(), 1);
+    let attempt = &attempts[0];
+    assert_eq!(attempt.provider_kind.as_str(), PLATFORM);
+    assert_eq!(attempt.provider_operation.as_deref(), Some(operation));
+    assert_eq!(
+        attempt.provider_origin,
+        ProviderOrigin::Plugin {
+            instance_id: "example".into(),
+            plugin_id: "plugin-example".into(),
+        }
+    );
+    let finalizations = store.finalizations.lock().unwrap();
+    assert_eq!(finalizations.len(), 1);
+    let identity = finalizations[0].provider.as_ref().unwrap();
+    assert_eq!(identity.kind, attempt.provider_kind);
+    assert_eq!(identity.origin, attempt.provider_origin);
+    assert_eq!(identity.operation, attempt.provider_operation);
+}
 
 struct Published {
     _plans: Arc<ExecutionExtensionPlans>,
@@ -122,6 +143,15 @@ fn published(
     upstream: &str,
     executor: Option<Arc<Executor>>,
 ) -> RuntimeSnapshot {
+    published_by(index, "example", upstream, executor)
+}
+
+fn published_by(
+    index: &ExecutionExtensionIndex,
+    instance: &str,
+    upstream: &str,
+    executor: Option<Arc<Executor>>,
+) -> RuntimeSnapshot {
     let (id, plans) = registration(index, upstream, executor.map(|e| e as Arc<dyn Provider>));
     let native = ProviderKind::new("openai").unwrap();
     let plugin = ProviderKind::new(PLATFORM).unwrap();
@@ -152,7 +182,7 @@ fn published(
         .clone()
         .with_model_mappings([("alias".to_owned(), MODEL.to_owned())].into());
     let model = ContributedModel {
-        owner: "example".into(),
+        owner: instance.into(),
         protocol: "openai".into(),
         id: PublicModelId::new(MODEL).unwrap(),
         provider: plugin.clone(),
@@ -163,6 +193,7 @@ fn published(
     };
     let platform = ContributedProvider {
         owner: model.owner.clone(),
+        plugin_id: "plugin-example".into(),
         provider: plugin,
         models: [(model.id.clone(), UpstreamModelId::new(upstream).unwrap())].into(),
     };
@@ -230,13 +261,24 @@ fn prepared_request_keeps_its_executor_and_model_across_publication_and_does_not
         let new = Arc::new(Executor::default());
         let handle = RuntimeSnapshotHandle::new(published(&index, "chat-v1", Some(old.clone())));
         let admissions = Arc::new(Admissions::default());
-        let service = execution(handle.clone(), index.clone(), admissions.clone());
+        let store = Arc::new(TrackingExecutionStore::default());
+        let service = execution_with_store(
+            handle.clone(),
+            index.clone(),
+            admissions.clone(),
+            store.clone(),
+        );
         let mut input = request(&service, ClientTransport::HttpJson);
         let prepared = service
             .prepare_execution(input.client.clone())
             .await
             .unwrap();
-        handle.publish(published(&index, "chat-v2", Some(new.clone())));
+        handle.publish(published_by(
+            &index,
+            "replacement",
+            "chat-v2",
+            Some(new.clone()),
+        ));
         let mut started = service
             .start_prepared(
                 prepared,
@@ -257,6 +299,7 @@ fn prepared_request_keeps_its_executor_and_model_across_publication_and_does_not
             [("chat-v1".to_owned(), false)]
         );
         assert_eq!(new.observed.load(Ordering::SeqCst), 0);
+        assert_identity(&store, "generate");
         let service = service.with_budget(super::journal::limited_budget(&admissions));
         input.public_model = PublicModelId::new(MODEL).unwrap();
         let mut started = service.start(input).await.unwrap();
@@ -268,6 +311,52 @@ fn prepared_request_keeps_its_executor_and_model_across_publication_and_does_not
             *new.attempts.lock().unwrap(),
             [("chat-v2".to_owned(), true)]
         );
+        let replacement = ProviderOrigin::Plugin {
+            instance_id: "replacement".into(),
+            plugin_id: "plugin-example".into(),
+        };
+        assert_eq!(
+            store.attempts.lock().unwrap()[1].provider_origin,
+            replacement
+        );
+        assert_eq!(
+            store.finalizations.lock().unwrap()[1]
+                .provider
+                .as_ref()
+                .unwrap()
+                .origin,
+            replacement
+        );
+    });
+}
+
+#[test]
+fn withdrawing_a_platform_keeps_only_the_active_session_on_the_old_registry() {
+    block_on(async {
+        let index = ExecutionExtensionIndex::default();
+        let executor = Arc::new(Executor::default());
+        let retired = Arc::downgrade(&executor);
+        let handle = RuntimeSnapshotHandle::new(published(&index, "chat-v1", Some(executor)));
+        let service = execution(handle.clone(), index, Arc::default());
+        let mut input = request(&service, ClientTransport::HttpJson);
+        input.public_model = PublicModelId::new(MODEL).unwrap();
+        let mut active = service.start(input).await.unwrap();
+        assert!(service.has_endpoint("POST", "/v1/render", false));
+
+        handle.publish(start_snapshot());
+        assert!(!service.has_endpoint("POST", "/v1/render", false));
+        let mut next = request(&service, ClientTransport::HttpJson);
+        next.public_model = PublicModelId::new(MODEL).unwrap();
+        assert!(!service.contains_public_model(&next.client, &next.public_model));
+        assert!(service.start(next).await.is_err());
+        assert!(matches!(active.session.next_event().await,
+            Err(EngineError::Provider(error)) if error.retry_is_prohibited()));
+        assert_eq!(
+            *retired.upgrade().unwrap().attempts.lock().unwrap(),
+            [("chat-v1".to_owned(), false)]
+        );
+        drop(active);
+        assert!(retired.upgrade().is_none());
     });
 }
 

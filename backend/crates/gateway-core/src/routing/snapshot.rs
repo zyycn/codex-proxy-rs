@@ -19,8 +19,8 @@ use crate::validation::RoutingError;
 use super::{
     AccountGroupId, ClientRoutingScope, ConfigRevision, DirectAccountModel, FrozenAccountScope,
     ModelCapabilities, ProviderCandidate, ProviderCatalogGeneration, ProviderCatalogPort,
-    ProviderKind, ProviderModel, PublicModelId, RoutingContext, RoutingGroupSnapshot, RoutingPlan,
-    RuntimeAccount, RuntimeAccountDirectory, UpstreamModelId,
+    ProviderKind, ProviderModel, ProviderOrigin, PublicModelId, RoutingContext,
+    RoutingGroupSnapshot, RoutingPlan, RuntimeAccount, RuntimeAccountDirectory, UpstreamModelId,
 };
 
 const MAXIMUM_SNAPSHOT_STABILITY_ATTEMPTS: usize = 4;
@@ -41,23 +41,16 @@ fn configured_model<'a>(requested: &'a str, settings: &'a SettingsValues) -> Opt
     None
 }
 
-enum ModelTarget<'a> {
+pub(super) enum ModelTarget<'a> {
     Builtin(&'a str),
     Plugin(super::extensions::QualifiedModel<'a>),
 }
 
 impl<'a> ModelTarget<'a> {
-    fn upstream(&self) -> &'a str {
+    pub(super) fn upstream(&self) -> &'a str {
         match self {
             Self::Builtin(name) => name,
             Self::Plugin(model) => model.target.as_str(),
-        }
-    }
-
-    fn belongs_to(&self, provider: &ProviderKind) -> bool {
-        match self {
-            Self::Builtin(_) => !provider.is_plugin(),
-            Self::Plugin(model) => model.provider == provider,
         }
     }
 }
@@ -479,6 +472,7 @@ impl RuntimeSnapshotCompiler {
                         observed_generations
                     })
                     .with_extensions(extensions);
+                catalogs.prepare_registry(&snapshot);
                 return Ok(snapshot);
             }
             instability = RuntimeSnapshotCompileError::CatalogChanged;
@@ -717,8 +711,9 @@ pub struct RuntimeSnapshot {
     extensions: Option<crate::routing::extensions::ExtensionSetReference>,
     unavailable_models: Arc<BTreeMap<PublicModelId, BTreeSet<String>>>,
     revision: ConfigRevision,
-    providers: Arc<BTreeSet<ProviderKind>>,
-    provider_models: Arc<BTreeMap<ProviderKind, BTreeMap<UpstreamModelId, ModelCapabilities>>>,
+    pub(super) providers: Arc<BTreeMap<ProviderKind, ProviderOrigin>>,
+    pub(super) provider_models:
+        Arc<BTreeMap<ProviderKind, BTreeMap<UpstreamModelId, ModelCapabilities>>>,
     provider_model_presentations:
         Arc<BTreeMap<ProviderKind, BTreeMap<UpstreamModelId, super::ModelPresentation>>>,
     provider_catalog_generations: Arc<BTreeMap<ProviderKind, ProviderCatalogGeneration>>,
@@ -788,15 +783,17 @@ impl RuntimeSnapshot {
         extensions: Option<crate::routing::extensions::ExtensionSetReference>,
     ) -> Self {
         let providers = Arc::make_mut(&mut self.providers);
-        providers.retain(|provider| !provider.is_plugin());
+        providers.retain(|_, origin| matches!(origin, ProviderOrigin::Builtin));
         if let Some(set) = &extensions {
-            providers.extend(
-                set.providers()
-                    .iter()
-                    .map(|entry| &entry.provider)
-                    .filter(|provider| provider.is_plugin())
-                    .cloned(),
-            );
+            providers.extend(set.registered_providers().map(|entry| {
+                (
+                    entry.provider.clone(),
+                    ProviderOrigin::Plugin {
+                        instance_id: entry.owner.clone(),
+                        plugin_id: entry.plugin_id.clone(),
+                    },
+                )
+            }));
         }
         self.extensions = extensions;
         self.unavailable_models = Arc::default();
@@ -846,7 +843,7 @@ impl RuntimeSnapshot {
         self.extensions.as_ref()
     }
 
-    fn contributed_models(&self) -> &[super::ContributedModel] {
+    pub(super) fn contributed_models(&self) -> &[super::ContributedModel] {
         self.extensions.as_ref().map_or(&[], |set| set.models())
     }
 
@@ -858,7 +855,15 @@ impl RuntimeSnapshot {
         let Some(target) = self.model_target(model.id.as_str()) else {
             return false;
         };
-        if !target.belongs_to(&model.provider) {
+        let Some(registration) = self.registry().get(&model.provider) else {
+            return false;
+        };
+        if !registration.owns(&model.id, &target)
+            || registration
+                .origin
+                .instance_id()
+                .is_some_and(|owner| owner != model.owner)
+        {
             return false;
         }
         Self::authorized_source_accounts(&model.provider, target.upstream(), &model.accounts, scope)
@@ -879,7 +884,7 @@ impl RuntimeSnapshot {
         })
     }
 
-    fn model_alias(&self, model: &str) -> Option<&super::ContributedModelAlias> {
+    pub(super) fn model_alias(&self, model: &str) -> Option<&super::ContributedModelAlias> {
         self.extensions.as_ref()?.model_alias(model)
     }
 
@@ -939,9 +944,15 @@ impl RuntimeSnapshot {
         privacy_compiler: Option<Arc<dyn crate::settings::privacy::PrivacyPolicyCompiler>>,
         previous: Option<&Self>,
     ) -> Result<Self, RoutingError> {
-        let mut provider_set = BTreeSet::new();
+        let mut origins = BTreeMap::new();
         for provider in providers {
-            if !provider_set.insert(provider.clone()) {
+            if provider.is_plugin() {
+                return Err(RoutingError::InvalidIdentifier);
+            }
+            if origins
+                .insert(provider.clone(), ProviderOrigin::Builtin)
+                .is_some()
+            {
                 return Err(RoutingError::DuplicateEntity {
                     entity: "provider",
                     id: provider.to_string(),
@@ -962,7 +973,7 @@ impl RuntimeSnapshot {
                 presentation,
             } = model;
             exhaustive_provider_catalogs.insert(provider.clone());
-            if !provider_set.contains(&provider) {
+            if !origins.contains_key(&provider) {
                 return Err(RoutingError::NotFound {
                     entity: "provider",
                     id: provider.to_string(),
@@ -1016,7 +1027,7 @@ impl RuntimeSnapshot {
             unavailable_models: Arc::default(),
             extensions: None,
             revision,
-            providers: Arc::new(provider_set),
+            providers: Arc::new(origins),
             provider_models: Arc::new(model_map),
             provider_model_presentations: Arc::new(presentation_map),
             provider_catalog_generations: Arc::new(BTreeMap::new()),
@@ -1091,9 +1102,9 @@ impl RuntimeSnapshot {
     /// 返回目录发现模型与设置映射的并集，仅用于公开模型展示
     #[must_use]
     pub fn public_models_for_provider(&self, provider: &ProviderKind) -> Vec<PublicModelId> {
-        if !self.providers.contains(provider) {
+        let Some(registration) = self.registry().get(provider) else {
             return Vec::new();
-        }
+        };
         let mut models = BTreeSet::new();
         if let Some(discovered) = self.provider_models.get(provider) {
             models.extend(
@@ -1126,7 +1137,7 @@ impl RuntimeSnapshot {
         }
         models.retain(|model| {
             self.model_target(model.as_str())
-                .is_some_and(|target| target.belongs_to(provider))
+                .is_some_and(|target| registration.owns(model, &target))
         });
         models.into_iter().collect()
     }
@@ -1137,7 +1148,10 @@ impl RuntimeSnapshot {
         &self,
         provider: &ProviderKind,
     ) -> Vec<super::PublicModelProfile> {
-        if provider.is_plugin() {
+        if matches!(
+            self.registry().origin(provider),
+            Some(ProviderOrigin::Plugin { .. })
+        ) {
             return self.plugin_profiles(provider, None, None);
         }
         let Some(presentations) = self.provider_model_presentations.get(provider) else {
@@ -1155,9 +1169,9 @@ impl RuntimeSnapshot {
 
     #[must_use]
     pub fn public_models(&self) -> Vec<PublicModelId> {
-        self.providers
+        self.registry()
             .iter()
-            .flat_map(|provider| self.public_models_for_provider(provider))
+            .flat_map(|entry| self.public_models_for_provider(entry.id))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect()
@@ -1169,7 +1183,7 @@ impl RuntimeSnapshot {
         let mut models = BTreeSet::new();
         for (account_id, account) in self.account_directory.accounts_in_group(group) {
             let provider = account.provider_kind();
-            if !self.providers.contains(provider) {
+            if self.registry().get(provider).is_none() {
                 continue;
             }
             let access = account.model_access();
@@ -1303,7 +1317,10 @@ impl RuntimeSnapshot {
             let mut sources = Vec::new();
             for candidate in plan.candidates() {
                 // 独立平台的真实型号由本代静态目录保留，能力和账号已经过执行计划核实
-                if candidate.provider().is_plugin() {
+                if matches!(
+                    self.registry().origin(candidate.provider()),
+                    Some(ProviderOrigin::Plugin { .. })
+                ) {
                     if let Some(platform) = self.extensions.as_ref().and_then(|set| {
                         set.qualified_model(configured_model(model.as_str(), self.settings())?)
                     }) {
@@ -1373,7 +1390,10 @@ impl RuntimeSnapshot {
         scope: &FrozenAccountScope,
         protocol: Option<&str>,
     ) -> Vec<super::PublicModelProfile> {
-        if provider.is_plugin() {
+        if matches!(
+            self.registry().origin(provider),
+            Some(ProviderOrigin::Plugin { .. })
+        ) {
             return self.plugin_profiles(provider, Some(scope), protocol);
         }
         let mut profiles = self.public_model_profiles_for_provider(provider);
@@ -1462,24 +1482,18 @@ impl RuntimeSnapshot {
         public_model: &PublicModelId,
         provider: &ProviderKind,
     ) -> bool {
-        if !self.providers.contains(provider) {
+        let Some(registration) = self.registry().get(provider) else {
             return false;
-        }
-        if self
-            .model_alias(public_model.as_str())
-            .is_some_and(|alias| &alias.provider != provider)
-        {
-            return false;
-        }
+        };
         let Some(target) = self.model_target(public_model.as_str()) else {
             return false;
         };
-        let ModelTarget::Builtin(upstream) = target else {
-            return target.belongs_to(provider);
-        };
-        if provider.is_plugin() {
+        if !registration.owns(public_model, &target) {
             return false;
         }
+        let ModelTarget::Builtin(upstream) = target else {
+            return true;
+        };
         let Ok(upstream_model) = UpstreamModelId::from_client_wire(upstream) else {
             return false;
         };
@@ -1508,7 +1522,11 @@ impl RuntimeSnapshot {
         let Some(target) = self.model_target(public_model.as_str()) else {
             return false;
         };
-        if !target.belongs_to(provider) {
+        if !self
+            .registry()
+            .get(provider)
+            .is_some_and(|entry| entry.owns(public_model, &target))
+        {
             return false;
         }
         if let ModelTarget::Plugin(model) = target {
@@ -1584,7 +1602,11 @@ impl RuntimeSnapshot {
         let Some(target) = self.model_target(public_model.as_str()) else {
             return false;
         };
-        if !target.belongs_to(provider) {
+        if !self
+            .registry()
+            .get(provider)
+            .is_some_and(|entry| entry.owns(public_model, &target))
+        {
             return false;
         }
         if let ModelTarget::Plugin(model) = target {
@@ -1726,7 +1748,7 @@ impl RuntimeSnapshot {
     }
 
     // 先解析当前请求的映射，再按限定名绑定平台，实际型号不参与第二轮全局查找
-    fn model_target<'a>(&'a self, requested: &'a str) -> Option<ModelTarget<'a>> {
+    pub(super) fn model_target<'a>(&'a self, requested: &'a str) -> Option<ModelTarget<'a>> {
         if self.unavailable_models.contains_key(requested) {
             return None;
         }
@@ -1747,11 +1769,9 @@ impl RuntimeSnapshot {
             {
                 return None;
             }
-            return self
-                .extensions
-                .as_ref()?
-                .qualified_model(current)
-                .map(ModelTarget::Plugin);
+            let model = self.extensions.as_ref()?.qualified_model(current)?;
+            self.registry().get(model.provider)?;
+            return Some(ModelTarget::Plugin(model));
         }
         if let Some(alias) = self.model_alias(requested) {
             return (!alias.provider.is_plugin()
@@ -1790,16 +1810,23 @@ impl RuntimeSnapshot {
         account_scope
             .provider_kinds()
             .iter()
-            .filter(|provider| self.provider_available(provider, context))
+            .filter(|provider| self.available_registration(provider, context).is_some())
     }
 
-    fn provider_available(&self, provider: &ProviderKind, context: &RoutingContext) -> bool {
-        self.providers.contains(provider)
-            && context
-                .required_provider
-                .as_ref()
-                .is_none_or(|required| required == provider)
-            && !context.blocked_providers.contains(provider)
+    fn available_registration(
+        &self,
+        provider: &ProviderKind,
+        context: &RoutingContext,
+    ) -> Option<super::ProviderRegistration<'_>> {
+        if context
+            .required_provider
+            .as_ref()
+            .is_some_and(|required| required != provider)
+            || context.blocked_providers.contains(provider)
+        {
+            return None;
+        }
+        self.registry().get(provider)
     }
 
     #[must_use]
@@ -1964,10 +1991,10 @@ impl RuntimeSnapshot {
         {
             return Ok(self.model_plan(operation, account_scope, search?));
         }
-        let grouped = self.providers.iter().any(|provider| {
-            destination.belongs_to(provider)
+        let grouped = self.registry().iter().any(|registration| {
+            registration.owns(public_model, &destination)
                 && self
-                    .model_group(provider, upstream_model.as_str())
+                    .model_group(registration.id, upstream_model.as_str())
                     .is_some()
         });
         if !grouped
@@ -1989,22 +2016,10 @@ impl RuntimeSnapshot {
         let mut group_model_denied = false;
         let mut search_unavailable = false;
         for provider in &providers {
-            if !self.providers.contains(provider) || !destination.belongs_to(provider) {
+            let Some(registration) = self.available_registration(provider, context) else {
                 continue;
-            }
-            if direct_model.is_none()
-                && self
-                    .model_alias(public_model.as_str())
-                    .is_some_and(|alias| &alias.provider != provider)
-            {
-                continue;
-            }
-            if context
-                .required_provider
-                .as_ref()
-                .is_some_and(|expected| expected != provider)
-                || context.blocked_providers.contains(provider)
-            {
+            };
+            if !registration.owns(public_model, &destination) {
                 continue;
             }
             let group = self.model_group(provider, upstream_model.as_str());
@@ -2066,13 +2081,19 @@ impl RuntimeSnapshot {
                 {
                     continue;
                 }
-                let capabilities = self
-                    .provider_models
-                    .get(provider)
-                    .and_then(|models| models.get(upstream_model));
+                let super::RegisteredModel {
+                    native: capabilities,
+                    contributions,
+                    ..
+                } = registration.sources(
+                    public_model,
+                    &destination,
+                    upstream_model.as_str(),
+                    direct_model.is_some(),
+                );
                 // 内置平台的原生协议以目录为准，独立平台用本代模型贡献声明的协议
                 if operation.requires_native_protocol()
-                    && !provider.is_plugin()
+                    && matches!(registration.origin, ProviderOrigin::Builtin)
                     && !capabilities.is_some_and(|model| {
                         model
                             .native_generation_protocols
@@ -2085,18 +2106,6 @@ impl RuntimeSnapshot {
                 if direct_model.is_some() && capabilities.is_none() {
                     continue;
                 }
-                let contributions: Vec<_> = match &destination {
-                    ModelTarget::Plugin(model) => model.sources().collect(),
-                    ModelTarget::Builtin(_) => self
-                        .contributed_models()
-                        .iter()
-                        .filter(|model| {
-                            direct_model.is_none()
-                                && &model.provider == provider
-                                && &model.id == public_model
-                        })
-                        .collect(),
-                };
                 if enforce_routing_policy
                     && let Some(native_accounts) =
                         capabilities.and_then(|model| model.operation_accounts(operation.kind()))
@@ -2144,7 +2153,7 @@ impl RuntimeSnapshot {
                             if model.protocol != operation.protocol() {
                                 return false;
                             }
-                            if provider.is_plugin() {
+                            if matches!(registration.origin, ProviderOrigin::Plugin { .. }) {
                                 model
                                     .capabilities
                                     .match_requirements(&requirements)
@@ -2294,7 +2303,10 @@ impl RuntimeSnapshot {
                 return Err(RoutingError::InvalidReasoningVariant);
             }
             // 模型存在性必须包含被请求路由限制排除的 Provider；目录未知时不能断言模型不存在
-            let mut scoped_providers = providers.intersection(&self.providers).peekable();
+            let mut scoped_providers = providers
+                .iter()
+                .filter(|id| self.registry().get(id).is_some())
+                .peekable();
             if !matches!(destination, ModelTarget::Plugin(_))
                 && scoped_providers.peek().is_some()
                 && scoped_providers.all(|provider| {
@@ -2457,9 +2469,9 @@ impl RuntimeSnapshot {
         let unavailable = || RoutingError::NoCapableProviderEndpoint {
             provider: provider.as_str().to_owned(),
         };
-        if !self.provider_available(provider, context) {
-            return Err(unavailable());
-        }
+        let registration = self
+            .available_registration(provider, context)
+            .ok_or_else(unavailable)?;
         let registered = match operation {
             Operation::ProviderHttp(request) => request.matched_endpoint(),
             _ => None,
@@ -2472,8 +2484,10 @@ impl RuntimeSnapshot {
                 return Err(unavailable());
             }
             self.endpoint_scope(matched, &account_scope)?
-        } else {
+        } else if matches!(registration.origin, ProviderOrigin::Builtin) {
             self.native_endpoint_scope(provider, upstream_model, operation, &account_scope)?
+        } else {
+            return Err(unavailable());
         };
         let candidate = ProviderCandidate {
             dedicated_web_search: false,
@@ -2498,14 +2512,12 @@ impl RuntimeSnapshot {
         operation: &Operation,
         account_scope: &Arc<FrozenAccountScope>,
     ) -> Result<Arc<FrozenAccountScope>, RoutingError> {
-        let available = !provider.is_plugin()
-            && upstream_model.is_none_or(|model| {
-                matches!(
-                    self.model_target(model.as_str()),
-                    Some(ModelTarget::Builtin(_))
-                )
-            })
-            && account_scope.provider_kinds().contains(provider);
+        let available = upstream_model.is_none_or(|model| {
+            matches!(
+                self.model_target(model.as_str()),
+                Some(ModelTarget::Builtin(_))
+            )
+        }) && account_scope.provider_kinds().contains(provider);
         if available
             && upstream_model
                 .is_some_and(|model| account_scope.groups_deny_model(Some(model.as_str())))

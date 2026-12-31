@@ -199,7 +199,7 @@ impl PluginRuntime {
                         .and_then(Weak::upgrade)
                         .filter(|instance| instance.session.is_ready())
                 };
-                // 新启动的进程须验证当前节点的部署密钥，复用同一实例刷新目录时不重复解密全池
+                // 新进程按已存账号复核认证方式，复用实例刷新目录时沿用已核验的声明
                 let starting = reusable.is_none();
                 let mut middleware = None;
                 let result = if let Some(instance) = reusable {

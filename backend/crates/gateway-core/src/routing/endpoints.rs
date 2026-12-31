@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{FrozenAccountScope, ProviderKind, PublicModelId, RuntimeSnapshot};
+use super::{
+    FrozenAccountScope, ProviderKind, ProviderRegistryView, PublicModelId, RuntimeSnapshot,
+};
 use crate::operation::{EndpointAccount, EndpointMatch, ProviderEndpoint};
 use crate::validation::RoutingError;
 
@@ -35,7 +37,7 @@ fn valid_path(path: &str) -> bool {
 
 impl Route {
     fn new(provider: ProviderKind, endpoint: ProviderEndpoint) -> Result<Self, RoutingError> {
-        if !provider.is_plugin()
+        if !super::valid_provider_id(provider.as_str())
             || !valid_path(&endpoint.path)
             || http::Method::from_bytes(endpoint.method.as_bytes()).is_err()
             || endpoint.operation.trim().is_empty()
@@ -120,6 +122,18 @@ pub struct EndpointRegistry {
 }
 
 impl EndpointRegistry {
+    pub(super) fn for_provider<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+    ) -> impl Iterator<Item = &'a ProviderEndpoint> {
+        self.http
+            .values()
+            .chain(self.websocket.values())
+            .flatten()
+            .filter(move |route| &route.provider == provider)
+            .map(|route| &route.endpoint)
+    }
+
     pub fn new(
         entries: impl IntoIterator<Item = (ProviderKind, ProviderEndpoint)>,
     ) -> Result<Self, RoutingError> {
@@ -152,6 +166,7 @@ impl EndpointRegistry {
         path: &str,
         websocket: bool,
         provider: Option<&ProviderKind>,
+        registered: impl Fn(&ProviderKind) -> bool,
     ) -> Option<&Route> {
         if !valid_path(path) {
             return None;
@@ -164,7 +179,7 @@ impl EndpointRegistry {
         let mut routes = table
             .get(method)?
             .iter()
-            .filter(|route| route.matches(path));
+            .filter(|route| route.matches(path) && registered(&route.provider));
         let mut selected = routes.next()?;
         // 不同实例仅能按已解析模型共享端点，有歧义时只隔离相交的具体路径
         for other in routes {
@@ -180,11 +195,44 @@ impl EndpointRegistry {
 
     #[must_use]
     pub fn contains(&self, method: &str, path: &str, websocket: bool) -> bool {
-        self.lookup(method, path, websocket, None).is_some()
+        self.lookup(method, path, websocket, None, |_| true)
+            .is_some()
     }
 
     #[must_use]
     pub fn requires_model(&self, method: &str, path: &str, websocket: bool) -> bool {
+        self.lookup(method, path, websocket, None, |_| true)
+            .is_some_and(Route::requires_model)
+    }
+}
+
+/// 预检和认证后解析均先排除本代没有唯一归属的端点，再检查共享路径的歧义
+#[derive(Clone, Copy)]
+pub struct RegisteredEndpoints<'a> {
+    table: &'a EndpointRegistry,
+    providers: ProviderRegistryView<'a>,
+}
+
+impl<'a> RegisteredEndpoints<'a> {
+    fn lookup(
+        self,
+        method: &str,
+        path: &str,
+        websocket: bool,
+        provider: Option<&ProviderKind>,
+    ) -> Option<&'a Route> {
+        self.table.lookup(method, path, websocket, provider, |id| {
+            self.providers.origin(id).is_some()
+        })
+    }
+
+    #[must_use]
+    pub fn contains(self, method: &str, path: &str, websocket: bool) -> bool {
+        self.lookup(method, path, websocket, None).is_some()
+    }
+
+    #[must_use]
+    pub fn requires_model(self, method: &str, path: &str, websocket: bool) -> bool {
         self.lookup(method, path, websocket, None)
             .is_some_and(Route::requires_model)
     }
@@ -222,8 +270,7 @@ impl RuntimeSnapshot {
                 .filter(|source| {
                     source
                         .capabilities
-                        .endpoint_operations
-                        .contains(&endpoint.operation)
+                        .supports_endpoint_operation(&endpoint.operation)
                 })
                 .flat_map(|source| {
                     Self::authorized_source_accounts(
@@ -255,8 +302,8 @@ impl RuntimeSnapshot {
     }
 
     #[must_use]
-    pub fn endpoints(&self) -> Option<&EndpointRegistry> {
-        self.extensions()?.endpoints()
+    pub fn endpoints(&self) -> Option<RegisteredEndpoints<'_>> {
+        self.registry().endpoints()
     }
 
     pub fn resolve_endpoint(
@@ -266,13 +313,34 @@ impl RuntimeSnapshot {
         websocket: bool,
         model: Option<&str>,
     ) -> Result<EndpointMatch, RoutingError> {
+        self.registry()
+            .resolve_endpoint(method, path, websocket, model)
+    }
+}
+
+impl<'a> ProviderRegistryView<'a> {
+    #[must_use]
+    pub fn endpoints(self) -> Option<RegisteredEndpoints<'a>> {
+        Some(RegisteredEndpoints {
+            table: self.snapshot.extensions()?.endpoints()?,
+            providers: self,
+        })
+    }
+
+    pub fn resolve_endpoint(
+        self,
+        method: &str,
+        path: &str,
+        websocket: bool,
+        model: Option<&str>,
+    ) -> Result<EndpointMatch, RoutingError> {
         let missing = || RoutingError::NotFound {
             entity: "provider endpoint",
             id: method.to_owned(),
         };
-        let generation = self.extensions().ok_or_else(missing)?;
-        let selected = model.and_then(|name| self.qualified_model(name));
-        let route = generation
+        let generation = self.snapshot.extensions().ok_or_else(missing)?;
+        let selected = model.and_then(|name| self.snapshot.qualified_model(name));
+        let route = self
             .endpoints()
             .and_then(|registry| {
                 registry.lookup(
@@ -283,13 +351,6 @@ impl RuntimeSnapshot {
                 )
             })
             .ok_or_else(missing)?;
-        if !generation
-            .providers()
-            .iter()
-            .any(|entry| entry.provider == route.provider)
-        {
-            return Err(missing());
-        }
         let requested_model = match route.endpoint.model.as_deref() {
             None => None,
             Some("$model") => Some(PublicModelId::new(
@@ -300,13 +361,15 @@ impl RuntimeSnapshot {
         .transpose()
         .map_err(|_| RoutingError::InvalidIdentifier)?;
         let upstream_model = if let Some(id) = &requested_model {
-            let target = self.qualified_model(id.as_str()).ok_or_else(missing)?;
+            let target = self
+                .snapshot
+                .qualified_model(id.as_str())
+                .ok_or_else(missing)?;
             if target.provider != &route.provider
                 || !target.sources().any(|source| {
                     source
                         .capabilities
-                        .endpoint_operations
-                        .contains(&route.endpoint.operation)
+                        .supports_endpoint_operation(&route.endpoint.operation)
                 })
             {
                 return Err(missing());

@@ -18,7 +18,7 @@ fn scan(batch_size: u16) -> UsageReadQuery {
     })
 }
 
-async fn statistics(
+pub(super) async fn statistics(
     store: &PgUsageDataStore,
     filter: UsageReadFilter,
     group_by: UsageGrouping,
@@ -183,6 +183,7 @@ async fn scan_delivers_ten_thousand_records_from_one_snapshot() {
     );
     let current = store
         .get_record(GetUsageRecord {
+            scope: None,
             id: "request_09000".into(),
         })
         .await

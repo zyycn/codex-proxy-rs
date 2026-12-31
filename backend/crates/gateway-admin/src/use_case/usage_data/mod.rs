@@ -117,6 +117,7 @@ impl UsageDataService for DefaultUsageDataService {
     }
     async fn get_record(&self, request: GetUsageRecord) -> UsageDataResult<UsageRecord> {
         validation::text(&request.id, 128)?;
+        validation::scope(request.scope.as_ref())?;
         self.store.get_record(request).await
     }
     async fn list_records(&self, request: ListUsageRecords) -> UsageDataResult<UsageRecordPage> {

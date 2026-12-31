@@ -502,6 +502,8 @@ async fn plugin_receives_selected_credentials_and_prices_local_execution_without
     let records = tempfile::tempdir().unwrap();
     let marker = records.path().join("call");
     let mut config = local_config();
+    let data = json!({"pages":8,"source":"offline"});
+    config["upstream_events"][1]["provider_data"] = data.clone();
     let price = config["provider_registration"]["models"][0]["price"].clone();
     config["upstream_marker"] = json!(marker);
     let (_cache, _store, runtime, ports) = setup_provider(config).await;
@@ -511,7 +513,19 @@ async fn plugin_receives_selected_credentials_and_prices_local_execution_without
     assert!(!marker.exists());
     let mut facts = Vec::new();
     while let Some(event) = stream.next().await {
-        facts.extend_from_slice(event.unwrap().canonical_facts());
+        let event = event.unwrap();
+        if matches!(
+            event.canonical_facts().last(),
+            Some(GatewayEvent::Completed(_))
+        ) {
+            let observation = event.response_observation().unwrap();
+            assert_eq!(observation.transport().as_str(), "plugin");
+            assert_eq!(
+                observation.provider_metadata().unwrap().as_json(),
+                data.to_string()
+            );
+        }
+        facts.extend_from_slice(event.canonical_facts());
     }
     let [
         GatewayEvent::Started(_),

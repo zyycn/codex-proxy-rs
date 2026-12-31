@@ -1,9 +1,9 @@
-//! 原生 Provider 的执行边界
+//! Provider 注册与执行边界
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -18,6 +18,7 @@ use crate::account::{
 };
 use crate::engine::AttemptContext;
 use crate::engine::execution::ClientTransport;
+use crate::engine::extensions::ExecutionExtensionIndex;
 use crate::engine::middleware::{
     MiddlewareBody, MiddlewareContext, MiddlewareError, MiddlewareFrame, MiddlewareFraming,
     MiddlewareHeader, MiddlewareNext, MiddlewareRequest, MiddlewareResponse,
@@ -29,9 +30,10 @@ use crate::event::{
 use crate::identity::ProviderKind;
 use crate::operation::Operation;
 use crate::policy::ClientApiKeyId;
+pub use crate::routing::ProviderOrigin;
 use crate::routing::{
     ProviderCandidate, ProviderCatalogGeneration, ProviderCatalogPort, ProviderCatalogUnavailable,
-    ProviderModelCapabilities, PublicModelId, UpstreamModelId,
+    ProviderModelCapabilities, ProviderRegistryView, PublicModelId, UpstreamModelId,
 };
 use crate::settings::privacy::PrivacyPolicyCompiler;
 use crate::upstream::OpaqueUpstreamValue;
@@ -1452,19 +1454,57 @@ impl ProviderRegistryBuilder {
     pub fn build(self) -> ProviderRegistry {
         ProviderRegistry {
             providers: Arc::new(self.providers),
-            privacy_compiler: None,
+            ..Default::default()
         }
     }
 }
 
-/// 组合根或单个扩展代次内的不可变 Provider 注册表
+type Executors = BTreeMap<ProviderKind, Arc<dyn Provider>>;
+
+/// 组合根和扩展计划各自在注册时提供执行器，组装结果仅由对应代次持有。
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
-    pub(super) providers: Arc<BTreeMap<ProviderKind, Arc<dyn Provider>>>,
+    providers: Arc<Executors>,
+    bound: OnceLock<Arc<Executors>>,
+    execution_extensions: Option<ExecutionExtensionIndex>,
     pub(crate) privacy_compiler: Option<Arc<dyn PrivacyPolicyCompiler>>,
 }
 
 impl ProviderRegistry {
+    pub(crate) fn with_execution_extensions(
+        mut self,
+        index: Option<ExecutionExtensionIndex>,
+    ) -> Self {
+        self.execution_extensions = index;
+        self
+    }
+
+    /// 快照编译器在发布前完成绑定，执行和重试只需共享本代不可变表。
+    /// 直接装配快照的调用方同样只会在首次绑定时遍历声明。
+    pub(super) fn bind(&self, builtins: &Self, registry: ProviderRegistryView<'_>) -> Self {
+        let providers = self.bound.get_or_init(|| {
+            Arc::new(
+                registry
+                    .iter()
+                    .filter_map(|registration| {
+                        let source = match registration.origin {
+                            ProviderOrigin::Builtin => builtins,
+                            ProviderOrigin::Plugin { .. } => self,
+                        };
+                        let executor = source.get(registration.id)?;
+                        Some((registration.id.clone(), Arc::clone(executor)))
+                    })
+                    .collect(),
+            )
+        });
+        Self {
+            providers: Arc::clone(providers),
+            bound: OnceLock::new(),
+            execution_extensions: None,
+            privacy_compiler: None,
+        }
+    }
+
     /// 从一组异构 Provider 构造冻结注册表
     pub fn new(
         providers: impl IntoIterator<Item = Arc<dyn Provider>>,
@@ -1523,6 +1563,12 @@ impl ProviderRegistry {
 }
 
 impl ProviderCatalogPort for ProviderRegistry {
+    fn prepare_registry(&self, snapshot: &crate::routing::RuntimeSnapshot) {
+        if let Some(index) = &self.execution_extensions {
+            index.prepare_registry(self, snapshot);
+        }
+    }
+
     fn is_direct_account(&self, provider: &ProviderKind, authentication_kind: &str) -> bool {
         self.providers
             .get(provider)

@@ -749,32 +749,33 @@ impl<'a> AnalyticsSnapshot<'a> {
                 .iter()
                 .map(|item| item.key.clone())
                 .collect::<Vec<_>>();
+            let label_scope = host_request_predicate(&filter.scope, "mr");
             let statement = if dimension == DiagnosticDimension::Account {
-                "select requested.id, coalesce(h.provider_kind, a.provider_kind) as provider_kind,
+                format!("select requested.id, coalesce(h.provider_kind, a.provider_kind) as provider_kind,
                         a.platform_icon, h.authentication_kind, h.plan_type, h.plan_type_display,
                         coalesce(h.account_name, h.account_email, requested.id) as name, h.account_email
                  from unnest($1::text[]) requested(id)
-                 left join provider_accounts a on a.id = requested.id
+                 left join builtin_provider_accounts a on a.id = requested.id
                  left join lateral (
                      select provider_kind, provider_account_authentication_kind_snapshot as authentication_kind,
                             provider_account_plan_type_snapshot as plan_type,
                             provider_account_plan_type_display_snapshot as plan_type_display,
                             nullif(btrim(provider_account_name_snapshot), '') as account_name,
                             nullif(btrim(provider_account_email_snapshot), '') as account_email
-                     from model_request_observations where provider_account_ref = requested.id
+                     from model_request_observations mr where provider_account_ref = requested.id and {label_scope}
                      order by started_at desc, id desc limit 1
-                 ) h on true"
+                 ) h on true")
             } else {
-                "select requested.id, null::text as provider_kind, null::text as platform_icon,
+                format!("select requested.id, null::text as provider_kind, null::text as platform_icon,
                         null::text as authentication_kind, null::text as plan_type, null::text as plan_type_display,
                         coalesce(h.client_api_key_name_snapshot, requested.id) as name, null::text as account_email
                  from unnest($1::text[]) requested(id)
                  left join lateral (
-                     select client_api_key_name_snapshot from model_request_observations
-                     where client_api_key_ref = requested.id order by started_at desc, id desc limit 1
-                 ) h on true"
+                     select client_api_key_name_snapshot from model_request_observations mr
+                     where client_api_key_ref = requested.id and {label_scope} order by started_at desc, id desc limit 1
+                 ) h on true")
             };
-            let labels = sqlx::query(statement)
+            let labels = sqlx::query(sqlx::AssertSqlSafe(statement))
                 .bind(ids)
                 .fetch_all(&mut *self.tx)
                 .await
@@ -825,7 +826,12 @@ impl<'a> AnalyticsSnapshot<'a> {
             spans,
         } = self.bucket_plan(range, true).await?;
         let (starts, ends): (Vec<_>, Vec<_>) = spans.into_iter().unzip();
-        let (days, hours) = split_complete_buckets(hours, 86400)?;
+        // 日计数只维护内置 TopN，全平台查询仍合并带来源的小时桶
+        let (days, hours) = if filter.scope == ProviderScope::Builtin {
+            split_complete_buckets(hours, 86400)?
+        } else {
+            (Vec::new(), hours)
+        };
         let mut query = QueryBuilder::<Postgres>::new("with edge_facts as materialized (");
         if starts.is_empty() {
             query.push("select null::text as key,0::bigint as request_count where false");
@@ -853,6 +859,9 @@ impl<'a> AnalyticsSnapshot<'a> {
                 .push_bind(collection).push(" and schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and histogram_version=").push_bind(HISTOGRAM_VERSION);
             push_summary_buckets(&mut query, &buckets);
+            if table != "request_analytics_1d_counts" {
+                push_summary_scope(&mut query, collection, &filter.scope)?;
+            }
             if let Some(outcome) = &filter.outcome {
                 query.push(" and outcome=").push_bind(outcome);
             }
@@ -870,6 +879,7 @@ impl<'a> AnalyticsSnapshot<'a> {
             };
             query.push(format!(" union all select dimensions[{index}] as key,coalesce((counts->>'request_count')::bigint,0) as request_count from request_analytics_1h where collection='usage_contribution' and dimensions[{index}]<>'' and bucket_start >= "))
                 .push_bind(range.start).push(" and bucket_start < ").push_bind(range.end);
+            contributions::push_contribution_scope(&mut query, &filter.scope);
             if let Some(reference) = reference {
                 query
                     .push(format!(" and dimensions[{index}]="))
@@ -1042,7 +1052,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                     .push_bind(collection).push(" and schema_version=").push_bind(SCHEMA_VERSION)
                     .push(" and histogram_version=").push_bind(HISTOGRAM_VERSION);
                 push_summary_buckets(&mut query, &buckets);
-                push_collection_filter(&mut query, collection, filter);
+                push_collection_filter(&mut query, collection, filter)?;
                 if let Some(keys) = selected_keys {
                     query
                         .push(" and dimensions[1]=any(")
@@ -1459,6 +1469,7 @@ pub(crate) fn push_analytics_filter(
 ) {
     let mut typed = filter.clone();
     let text = UsageRecordFilter {
+        scope: typed.scope.clone(),
         client_api_key_name: typed.client_api_key_name.take(),
         provider_account_search: typed.provider_account_search.take(),
         search: typed.search.take(),
@@ -1479,11 +1490,24 @@ pub(super) fn model_positions(collection: &str) -> (usize, usize) {
     }
 }
 
+pub(super) fn push_summary_scope(
+    query: &mut QueryBuilder<Postgres>,
+    collection: &str,
+    scope: &ProviderScope,
+) -> StoreResult<()> {
+    if *scope == ProviderScope::Builtin {
+        let dimensions = worker::collection_columns(collection)?.len();
+        query.push(format!(" and cardinality(dimensions)={dimensions}"));
+    }
+    Ok(())
+}
+
 pub(super) fn push_collection_filter(
     query: &mut QueryBuilder<Postgres>,
     collection: &str,
     filter: &UsageRecordFilter,
-) {
+) -> StoreResult<()> {
+    push_summary_scope(query, collection, &filter.scope)?;
     let (dimension_filter, either_filter, either_positions) = match collection {
         "provider_model" => (
             filter.provider_kind.clone(),
@@ -1539,4 +1563,5 @@ pub(super) fn push_collection_filter(
             value,
         );
     }
+    Ok(())
 }

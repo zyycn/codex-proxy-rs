@@ -73,6 +73,7 @@
     },
     "providers": {
       "all": "全部平台",
+      "allBuiltin": "全部内置平台",
       "filter": "按平台筛选",
       "unknown": "未知平台",
       "customAuth": "自定义认证 · {normalized}",

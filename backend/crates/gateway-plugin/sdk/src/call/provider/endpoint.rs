@@ -8,7 +8,7 @@ use super::{OperationId, ProviderCredential, ProviderPrice};
 use crate::call::{
     model::{
         ExecutionEncodingError, MAX_EXECUTION_PAYLOAD_BYTES, Usage,
-        codec::{pack, unpack},
+        codec::{encode_provider_data, pack, unpack},
     },
     upstream_adapter,
 };
@@ -150,6 +150,8 @@ pub enum EndpointEvent {
         cost_usd: Option<String>,
         binding: Option<String>,
         usage: Option<Usage>,
+        /// 平台自行筛选的业务观测对象，不参与计价或任务绑定
+        provider_data: Option<Box<serde_json::Value>>,
     },
 }
 
@@ -171,17 +173,20 @@ enum Metadata {
         binding: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_data: Option<Box<serde_json::Value>>,
     },
 }
 
 impl EndpointEvent {
-    /// 创建不附带费用、任务绑定或用量的完成事件，缺省费用不代表免费
+    /// 创建不附带费用、任务绑定、用量或业务数据的完成事件，缺省费用不代表免费
     #[must_use]
     pub const fn complete() -> Self {
         Self::Complete {
             cost_usd: None,
             binding: None,
             usage: None,
+            provider_data: None,
         }
     }
 
@@ -200,10 +205,26 @@ impl EndpointEvent {
         Ok(self)
     }
 
+    /// 为完成事件填写平台业务数据，保留费用、用量和任务绑定
+    ///
+    /// # Errors
+    /// 仅完成事件可携带 JSON 对象，紧凑编码后最多 32 KiB
+    pub fn with_provider_data(
+        mut self,
+        data: serde_json::Value,
+    ) -> Result<Self, ExecutionEncodingError> {
+        let Self::Complete { provider_data, .. } = &mut self else {
+            return Err(ExecutionEncodingError);
+        };
+        encode_provider_data(&data)?;
+        *provider_data = Some(Box::new(data));
+        Ok(self)
+    }
+
     /// 将事件元数据与原始字节分别写入同一个有界封套
     ///
     /// # Errors
-    /// 元数据无法序列化、分块超过 [EndpointChunk::MAX_BYTES] 或事件超过执行载荷预算时返回错误
+    /// 业务对象无效、元数据无法序列化、分块超过 [EndpointChunk::MAX_BYTES] 或事件超过执行载荷预算时返回错误
     pub fn encode(self) -> Result<Vec<u8>, ExecutionEncodingError> {
         let (metadata, payload) = match self {
             Self::Head { status, headers } => (Metadata::Head { status, headers }, Vec::new()),
@@ -215,14 +236,21 @@ impl EndpointEvent {
                 cost_usd,
                 binding,
                 usage,
-            } => (
-                Metadata::Complete {
-                    cost_usd,
-                    binding,
-                    usage,
-                },
-                Vec::new(),
-            ),
+                provider_data,
+            } => {
+                if let Some(data) = &provider_data {
+                    encode_provider_data(data)?;
+                }
+                (
+                    Metadata::Complete {
+                        cost_usd,
+                        binding,
+                        usage,
+                        provider_data,
+                    },
+                    Vec::new(),
+                )
+            }
         };
         pack(EVENT_PREFIX, &metadata, [payload])
     }
@@ -244,10 +272,12 @@ impl EndpointEvent {
                 cost_usd,
                 binding,
                 usage,
+                provider_data,
             } if payload.is_empty() => Ok(Self::Complete {
                 cost_usd,
                 binding,
                 usage,
+                provider_data,
             }),
             _ => Err(ExecutionEncodingError),
         }

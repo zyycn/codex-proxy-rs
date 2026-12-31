@@ -8,14 +8,39 @@
 
 | `host.usage()` 方法 | SDK 操作 | 服务名 | 输入与结果 |
 | --- | --- | --- | --- |
-| `get_record` | `GetRecord` | `usage.records.get` | 按 `id` 读取原生请求明细，包含费用快照与 Provider 观测 |
-| `list_records` | `ListRecords` | `usage.records.list` | 按时间、Provider、模型、账号、Key 筛选，返回明细与下一页游标 |
+| `get_record` | `GetRecord` | `usage.records.get` | 按 `id` 读取请求明细，包含费用快照与 Provider 观测 |
+| `list_records` | `ListRecords` | `usage.records.list` | 按时间、查询范围、Provider、平台操作、模型、账号、Key 筛选，返回明细与下一页游标 |
 | `write_records` | [`WriteRecords`](#明细维护) | `usage.records.write` | 批量 `put`、`update`、`delete`，返回实际变更的 ID |
 | `list_aggregates` | `ListAggregates` | `usage.aggregates.list` | 分页读取调用方维护的聚合贡献，支持同样的时间与维度筛选 |
 | `write_aggregates` | [`WriteAggregates`](#聚合维护) | `usage.aggregates.write` | 按聚合键批量覆盖或删除统计贡献 |
 | `evaluate_pricing` | [`EvaluatePricing`](#费用试算与写回) | `pricing.evaluate` | 根据当前价目或指定价格试算，逐项返回 `estimated` 或 `not_estimable` |
 
-请求列表只含明细。全局与分组统计包含聚合贡献，趋势由[统计查询](#完整扫描与分组统计)提供。批量写入前先核对[限制与重试规则](#批量错误与重试)
+请求列表只含明细。全局与分组统计包含聚合贡献，趋势由[统计查询](#完整扫描与分组统计)提供。统计中的原生请求指来自请求明细的记录，包含内置平台和插件平台。批量写入前先核对[限制与重试规则](#批量错误与重试)
+
+## 查询范围与平台身份
+
+`GetUsageRecord.scope` 和 `UsageRecordFilter.scope` 都是 `Option<ProviderScope>`。列表与聚合查询传入 `filter`，扫描与统计传入 `filter.records`。省略或填 `None` 时，声明 `provider` 能力的插件默认查询当前实例，其他插件默认查询全部。插件可以显式选择下列任一范围
+
+| Rust | JSON | 纳入范围 |
+| --- | --- | --- |
+| `ProviderScope::Builtin` | `"builtin"` | 内置平台，包含网关在选定平台前拒绝的请求 |
+| `ProviderScope::PluginInstance(id)` | `{"plugin_instance":"实例 UUID"}` | 请求时归属该实例的记录 |
+| `ProviderScope::Provider(id)` | `{"provider":"p-video"}` | 指定平台的记录 |
+| `ProviderScope::All` | `"all"` | 所有平台和未选定平台的记录 |
+
+`Some(ProviderScope::default())` 显式选择 `Builtin`。查询使用请求时保存的身份，插件停用、升级或卸载不影响历史筛选。缺少来源的历史记录和外部聚合按平台 ID 区分，`p-` 前缀归插件，其余计入内置范围。没有实例归属的记录不会命中实例筛选
+
+`provider` 与 `provider_operation` 分别按平台 ID 和实际操作名精确筛选。操作名长度为 1～128 字节，不能含控制字符。多个条件取交集，在分页和统计前应用。`get_record` 查询范围外的 ID 返回 `not_found`，跨实例取回明细时要沿用列表的 `scope`
+
+`UsageRecord` 和 `UsageRecordFact` 顶层返回三个可选字段，历史记录缺失时为 `null`
+
+| 字段 | 说明 |
+| --- | --- |
+| `provider_origin` | `builtin` 或 `plugin`，未选定平台时可为空 |
+| `provider_instance_id` | 执行请求的插件实例 ID |
+| `provider_operation` | 平台实际操作，例如 `generate` 或 `video.create`。`data.operation` 保留网关记录的操作类别 |
+
+列表和单条明细还提供可选的 `client_status_code`、`upstream_status_code`，分别表示客户端和上游 HTTP 状态。请求结果见 `data.outcome`。插件上报的业务对象通过 `provider_observation` 读取，详情见[独立 Provider](providers.md)
 
 ## 完整扫描与分组统计
 
@@ -31,17 +56,32 @@ SDK 用 `host.usage.read.next` 拉取、`host.usage.read.close` 关闭。四种�
 ```rust,no_run
 use gateway_plugin_sdk::{PluginFault, client::HostClient};
 use gateway_plugin_sdk::call::services::usage::{
-    QueryUsageStatistics, UsageGrouping, UsageReadBatch, UsageReadFilter,
+    ProviderScope, QueryUsageStatistics, UsageGrouping, UsageReadBatch,
+    UsageReadFilter, UsageRecordFilter,
 };
 
 async fn read_statistics(
     host: &HostClient,
-    filter: UsageReadFilter,
+    start_ms: i64,
+    end_ms: i64,
+    scope: Option<ProviderScope>,
     mut consume: impl FnMut(UsageReadBatch),
 ) -> Result<(), PluginFault> {
     let mut reader = host.usage().query_statistics(QueryUsageStatistics {
-        filter,
-        group_by: UsageGrouping::KeyModel,
+        filter: UsageReadFilter {
+            records: UsageRecordFilter {
+                start_ms,
+                end_ms,
+                scope,
+                provider: None,
+                provider_operation: None,
+                model: None,
+                account_ref: None,
+                client_key_ref: None,
+            },
+            routing_group_ref: None,
+        },
+        group_by: UsageGrouping::ProviderOperation,
         batch_size: None,
     }).await?;
     while let Some(batch) = reader.next_batch().await? {
@@ -61,9 +101,10 @@ async fn read_statistics(
 
 ### 分组与覆盖
 
-`UsageGrouping` 支持 `model`、`key`、`key_model`、`routing_group`。首行 `group = null` 为全局总计，其余为全部分组。`observation.total_groups` 不含总计
+`UsageGrouping` 支持 `model`、`key`、`key_model`、`routing_group`、`provider_operation`。首行 `group = null` 为本次查询范围内的总计，其余为全部分组。`observation.total_groups` 不含总计
 
 - **路由**　按 `routing_group_refs` 分组，空列表归未关联。筛选先匹配请求，再计入所属各组，全局只计一次
+- **操作**　读取 `group.provider_operation`。不同平台的同名操作会合并，需要单个平台或实例的数据时传入对应的 `scope`。外部贡献不带平台操作或实例身份，按操作分组时单列，按操作或实例筛选时排除
 - **缺维度**　原生缺失身份为 `null`。外部贡献单列 `unassigned_contribution = true` 并计入总计。显式筛选只匹配已提供的维度，按路由分组筛选排除外部贡献
 - **越界**　合并有符号贡献后任一组计数或金额越界，读取失败，整份结果不完整
 
@@ -85,6 +126,8 @@ async fn read_statistics(
 ## 明细维护
 
 仅操作已结束的请求。`put` 与 `update` 清除原计价明细快照，后续按写入值读取。影响历史统计，不重新结算或修改 Key 预算账本
+
+来源、实例和平台操作由宿主记录，写入体 `UsageRecordData` 不包含这些字段。已有 `provider_origin` 的记录禁止用 `put` 更换 `data.provider`，更换时整批返回 `invalid_input`
 
 | 操作 | 行为 |
 | --- | --- |

@@ -177,16 +177,14 @@ impl PgRequestAnalyticsRepository {
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| postgres_unavailable("replace analytics facts", error))?;
-        let current = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{PROJECT_REQUEST} returning {columns}"
-        )))
-        .bind(ids)
-        .bind(costs.ids)
-        .bind(costs.standard)
-        .bind(costs.no_cache)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|error| postgres_unavailable("project analytics facts", error))?;
+        let current = sqlx::query(sqlx::AssertSqlSafe(project_request(&columns)))
+            .bind(ids)
+            .bind(costs.ids)
+            .bind(costs.standard)
+            .bind(costs.no_cache)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|error| postgres_unavailable("project analytics facts", error))?;
         // 事实、已发布汇总与构建前缀在同一事务中撤销和添加，重试不会重复计数
         super::incremental::update_summaries(tx, &previous, &current).await?;
         Ok(())
@@ -319,7 +317,7 @@ async fn read_status(
 }
 
 // 投影与极值重算共用同一维度顺序，避免两条路径对集合身份作不同解释
-pub(super) const COLLECTION_COLUMNS: &[(&str, &[&str])] = &[
+const COLLECTION_COLUMNS: &[(&str, &[&str])] = &[
     ("global", &[]),
     (
         "provider_model",
@@ -351,6 +349,13 @@ pub(super) const COLLECTION_COLUMNS: &[(&str, &[&str])] = &[
     ("failure", &["error_kind"]),
 ];
 
+pub(super) fn collection_columns(collection: &str) -> StoreResult<&'static [&'static str]> {
+    COLLECTION_COLUMNS
+        .iter()
+        .find_map(|(name, columns)| (*name == collection).then_some(*columns))
+        .ok_or_else(|| invalid("unknown analytics collection"))
+}
+
 pub(super) fn collections(
     row: &sqlx::postgres::PgRow,
 ) -> StoreResult<Vec<(&'static str, Vec<String>)>> {
@@ -359,8 +364,10 @@ pub(super) fn collections(
     if get::<Option<DateTime<Utc>>>(row, "recovered_at")?.is_some() {
         return Ok(result);
     }
+    // 只为插件增加一维。内置与未选平台的汇总键保持不变，过期时仍能按原键扣减
+    let plugin = get::<Option<&str>>(row, "provider_origin")?.filter(|origin| *origin == "plugin");
     for &(collection, columns) in COLLECTION_COLUMNS {
-        let dimensions = columns
+        let mut dimensions = columns
             .iter()
             .map(|column| {
                 if matches!(*column, "client_status_code" | "upstream_status_code") {
@@ -372,6 +379,7 @@ pub(super) fn collections(
                 }
             })
             .collect::<StoreResult<Vec<_>>>()?;
+        dimensions.extend(plugin.map(str::to_owned));
         result.push((collection, dimensions));
     }
     Ok(result)
@@ -386,7 +394,12 @@ async fn publish_generation(
     Ok(())
 }
 
-const PROJECT_REQUEST: &str = "insert into request_analytics_facts as mr (
+fn project_request(columns: &str) -> String {
+    let builtin = crate::postgres::usage_facts::builtin_provider_predicate(
+        "source.provider_kind",
+        Some("source.provider_origin"),
+    );
+    format!("insert into request_analytics_facts as mr (
     id, started_at, completed_at, client_api_key_ref, provider_account_ref, routing_group_refs,
     operation, provider_kind, requested_model_id, upstream_model_id, outcome, client_status_code,
     upstream_status_code, client_transport, upstream_transport, attempt_count, client_response_id,
@@ -396,7 +409,7 @@ const PROJECT_REQUEST: &str = "insert into request_analytics_facts as mr (
     image_output_tokens, total_tokens, cost_source, cost_currency, cost_amount, first_token_ms,
     latency_ms, admission_decision_ms, account_selection_wait_ms, upstream_response_ms,
     ops_failure_count, ops_rate_limited_count, ops_auth_failure_count, ops_provider_5xx_count,
-    standard_cost_amount, no_cache_cost_amount
+    standard_cost_amount, no_cache_cost_amount, provider_origin, provider_instance_id, provider_operation
 ) select
     source.id, source.started_at, source.completed_at, source.client_api_key_ref,
     source.provider_account_ref,
@@ -412,7 +425,8 @@ const PROJECT_REQUEST: &str = "insert into request_analytics_facts as mr (
     source.cost_currency, source.cost_amount, source.first_token_ms, source.latency_ms,
     source.admission_decision_ms, source.account_selection_wait_ms, source.upstream_response_ms,
     ops.failure_count, ops.rate_limited_count, ops.auth_failure_count, ops.provider_5xx_count,
-    costs.standard::numeric, costs.no_cache::numeric
+    costs.standard::numeric, costs.no_cache::numeric,
+    case when {builtin} then 'builtin' else 'plugin' end, source.provider_instance_id, source.provider_operation
 from unnest($1::text[]) job(id)
 join model_request_observations source on source.id=job.id
 left join unnest($2::text[], $3::text[], $4::text[]) costs(id, standard, no_cache) on costs.id=source.id
@@ -422,4 +436,5 @@ cross join lateral (
            count(*) filter(where failure_kind in ('authentication','authorization','invalid_credential') or status_code in (401,403))::bigint as auth_failure_count,
            count(*) filter(where status_code between 500 and 599)::bigint as provider_5xx_count
     from ops_events where model_request_id=source.id
-) ops";
+) ops returning {columns}")
+}

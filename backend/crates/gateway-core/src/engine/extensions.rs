@@ -1,7 +1,10 @@
 //! 执行扩展计划的冻结解析、入口请求事实与插件调用作用域
 
-use super::provider::{Provider, ProviderRegistry};
-use crate::{identity::ProviderKind, routing::extensions::ExtensionSetReference};
+use super::provider::{Provider, ProviderOrigin, ProviderRegistry};
+use crate::{
+    identity::ProviderKind,
+    routing::{RuntimeSnapshot, extensions::ExtensionSetReference},
+};
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -102,14 +105,16 @@ pub struct ExecutionExtensionPlans {
 
 /// 路由后执行、响应处理和所有重试都读取同一份注册表
 pub(super) struct FrozenProviders {
-    builtins: ProviderRegistry,
+    executors: ProviderRegistry,
+    snapshot: Option<Arc<RuntimeSnapshot>>,
     pub(super) extensions: Option<FrozenExecutionPlans>,
 }
 
 impl FrozenProviders {
     pub(super) const fn builtins(builtins: ProviderRegistry) -> Self {
         Self {
-            builtins,
+            executors: builtins,
+            snapshot: None,
             extensions: None,
         }
     }
@@ -117,20 +122,53 @@ impl FrozenProviders {
     pub(super) fn for_request(
         builtins: &ProviderRegistry,
         index: Option<&ExecutionExtensionIndex>,
-        generation: Option<&ExtensionSetReference>,
+        snapshot: &Arc<RuntimeSnapshot>,
     ) -> Self {
+        let extensions = snapshot.extensions().and_then(|set| index?.resolve(set));
+        let executors = match &extensions {
+            Some(set) => set.plans.providers.bind(builtins, snapshot.registry()),
+            None => builtins.clone(),
+        };
         Self {
-            builtins: builtins.clone(),
-            extensions: generation.and_then(|set| index?.resolve(set)),
+            executors,
+            snapshot: Some(Arc::clone(snapshot)),
+            extensions,
         }
     }
 
     pub(super) fn get(&self, kind: &ProviderKind) -> Option<&Arc<dyn Provider>> {
-        if kind.is_plugin() {
-            self.extensions.as_ref()?.provider(kind)
-        } else {
-            self.builtins.get(kind)
+        self.registration(kind).map(|(provider, _)| provider)
+    }
+
+    /// 动态平台的目录与执行器同代发布；缺失时不能进入请求准入。
+    /// 内置平台仍可在实际选中候选时验证执行器，避免未用到的备用候选阻塞当前调用。
+    pub(super) fn missing_extension(&self, kind: &ProviderKind) -> bool {
+        let Some(snapshot) = &self.snapshot else {
+            return false;
+        };
+        match snapshot.registry().origin(kind) {
+            Some(ProviderOrigin::Builtin) => false,
+            Some(ProviderOrigin::Plugin { .. }) => {
+                self.extensions.is_none() || !self.executors.contains(kind)
+            }
+            None => true,
         }
+    }
+
+    pub(super) fn registration(
+        &self,
+        kind: &ProviderKind,
+    ) -> Option<(&Arc<dyn Provider>, &ProviderOrigin)> {
+        let provider = self.executors.get(kind)?;
+        let Some(snapshot) = &self.snapshot else {
+            return Some((provider, &ProviderOrigin::Builtin));
+        };
+        let origin = snapshot.registry().origin(kind)?;
+        // 未能取得本代执行计划时，固定表中的同名对象不能接管插件请求。
+        if self.extensions.is_none() && matches!(origin, ProviderOrigin::Plugin { .. }) {
+            return None;
+        }
+        Some((provider, origin))
     }
 }
 
@@ -141,14 +179,6 @@ pub(super) struct FrozenExecutionPlans {
 }
 
 impl FrozenExecutionPlans {
-    fn provider(&self, kind: &ProviderKind) -> Option<&Arc<dyn Provider>> {
-        self.generation
-            .providers()
-            .iter()
-            .find(|entry| &entry.provider == kind)?;
-        self.plans.providers.get(kind)
-    }
-
     pub(super) fn middleware(&self) -> Option<super::middleware::FrozenMiddlewarePlan> {
         Some(super::middleware::FrozenMiddlewarePlan::new(
             self.plans.middleware.clone()?,
@@ -185,6 +215,13 @@ pub struct ExecutionExtensionIndex {
 }
 
 impl ExecutionExtensionIndex {
+    /// 发布前完成执行器绑定。索引只持有执行计划的弱引用，不能延长上一代寿命。
+    pub(super) fn prepare_registry(&self, builtins: &ProviderRegistry, snapshot: &RuntimeSnapshot) {
+        if let Some(set) = snapshot.extensions().and_then(|set| self.resolve(set)) {
+            set.plans.providers.bind(builtins, snapshot.registry());
+        }
+    }
+
     pub fn register(
         &self,
         id: crate::routing::extensions::ExtensionSetId,
@@ -222,10 +259,8 @@ impl ExecutionExtensionIndex {
         generation: &ExtensionSetReference,
         kind: &ProviderKind,
     ) -> Option<Arc<dyn Provider>> {
-        if !kind.is_plugin() {
-            return None;
-        }
-        self.resolve(generation)?.provider(kind).cloned()
+        generation.provider(kind)?;
+        self.resolve(generation)?.plans.providers.get(kind).cloned()
     }
 
     #[must_use]

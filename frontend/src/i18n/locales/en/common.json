@@ -73,6 +73,7 @@
     },
     "providers": {
       "all": "All platforms",
+      "allBuiltin": "All built-in platforms",
       "filter": "Filter by platform",
       "unknown": "Unknown platform",
       "customAuth": "Custom authentication · {normalized}",

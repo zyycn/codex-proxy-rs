@@ -169,7 +169,7 @@
       "requestsPerMinute": "RPM"
     },
     "header": {
-      "title": "利用統計",
+      "title": "全プラットフォームの利用統計",
       "currentKey": "現在のキー",
       "keyPrefix": "キーの接頭辞",
       "keyConfiguration": "キー設定",
@@ -195,10 +195,10 @@
       "usageTrends": "利用状況の推移",
       "requestHealthTimeline": "リクエストの稼働状況の推移",
       "updated": "最終更新 {asOfDisplay}",
-      "description": "リクエストの使用量、性能の推移、呼び出しエラーの履歴を確認できます",
+      "description": "組み込みプラットフォームの使用量、性能、リクエスト履歴",
       "dateRangeLabel": "集計期間は一度に最大 366 日まで選択できます",
       "requestDetails": "リクエスト履歴",
-      "recordsDescription": "成功・失敗したリクエストの履歴",
+      "recordsDescription": "プラットフォームで絞り込まない場合は、選択前のゲートウェイエラーも表示します",
       "noRequestsMatchTheseFilters": "条件に一致するリクエスト履歴がありません",
       "viewErrorDetails": "エラーの詳細を表示",
       "viewUsageRecordDetails": "利用履歴の詳細を表示"

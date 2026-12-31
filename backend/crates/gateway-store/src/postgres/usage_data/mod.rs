@@ -37,7 +37,7 @@ impl UsageDataStore for PgUsageDataStore {
         self.budget
             .run(&self.pool, "usage record", |mut connection| async move {
                 let mut tx = begin(&mut connection).await?;
-                records::get(&mut tx, &request.id).await
+                records::get(&mut tx, request).await
             })
             .await
             .map_err(public_error)
@@ -151,7 +151,7 @@ async fn begin(connection: &mut ObservabilityConnection) -> StoreResult<Transact
 fn at(ms: i64) -> StoreResult<DateTime<Utc>> {
     DateTime::from_timestamp_millis(ms).ok_or_else(|| invalid("invalid usage time"))
 }
-fn invalid(message: &str) -> StoreError {
+pub(super) fn invalid(message: &str) -> StoreError {
     StoreError::InvalidData {
         entity: "usage data",
         message: message.into(),

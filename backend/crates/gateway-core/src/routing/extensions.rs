@@ -52,13 +52,13 @@ pub struct ExtensionSetReference {
     id: ExtensionSetId,
     lease: Arc<dyn ExtensionSetLease>,
     alias_positions: Arc<HashMap<String, usize>>,
-    provider_models: Arc<HashMap<String, ProviderModelPositions>>,
+    platforms: Arc<HashMap<String, PlatformPosition>>,
 }
 
-/// 只索引本代声明，避免列举每个模型时反复遍历全部协议及账号
-struct ProviderModelPositions {
+/// 无模型平台也参与注册，限定名只索引同一实例声明的能力
+struct PlatformPosition {
     provider: usize,
-    sources: Vec<usize>,
+    sources: HashMap<String, Vec<usize>>,
 }
 
 pub(super) struct QualifiedModel<'a> {
@@ -68,9 +68,10 @@ pub(super) struct QualifiedModel<'a> {
     positions: &'a [usize],
 }
 
-impl QualifiedModel<'_> {
-    pub fn sources(&self) -> impl Iterator<Item = &ContributedModel> {
-        self.positions.iter().map(|&i| &self.models[i])
+impl<'a> QualifiedModel<'a> {
+    pub fn sources(&self) -> impl Iterator<Item = &'a ContributedModel> + use<'a> {
+        let models = self.models;
+        self.positions.iter().map(move |&i| &models[i])
     }
 }
 
@@ -84,38 +85,56 @@ impl ExtensionSetReference {
                 .entry(alias.id.as_str().to_owned())
                 .or_insert(position);
         }
-        let mut provider_models = HashMap::new();
+        let mut platforms = HashMap::new();
+        let mut seen = BTreeSet::new();
         for (position, entry) in lease.providers().iter().enumerate() {
-            for id in entry.models.keys() {
-                if id.as_str().split_once('/').is_some_and(|(prefix, name)| {
-                    prefix == entry.provider.as_str()
-                        && entry.provider.is_plugin()
-                        && !name.is_empty()
-                }) {
-                    provider_models.insert(
-                        id.as_str().to_owned(),
-                        ProviderModelPositions {
-                            provider: position,
-                            sources: Vec::new(),
-                        },
-                    );
-                }
+            let id = entry.provider.as_str();
+            // 有歧义的平台不能按注册顺序决定归属，其他平台仍可发布
+            if !seen.insert(id) {
+                platforms.remove(id);
+                continue;
             }
+            if !super::valid_provider_id(id)
+                || entry.owner.trim().is_empty()
+                || entry.plugin_id.trim().is_empty()
+                || entry.owner.chars().any(char::is_control)
+                || entry.plugin_id.chars().any(char::is_control)
+            {
+                continue;
+            }
+            platforms.insert(
+                id.to_owned(),
+                PlatformPosition {
+                    provider: position,
+                    sources: HashMap::new(),
+                },
+            );
         }
         for (position, model) in lease.models().iter().enumerate() {
-            if let Some(entry) = provider_models.get_mut(model.id.as_str()) {
-                let platform = &lease.providers()[entry.provider];
-                if platform.owner == model.owner && platform.provider == model.provider {
-                    entry.sources.push(position);
-                }
+            let Some((prefix, name)) = model.id.as_str().split_once('/') else {
+                continue;
+            };
+            let Some(entry) = platforms.get_mut(prefix) else {
+                continue;
+            };
+            let platform = &lease.providers()[entry.provider];
+            if !name.is_empty()
+                && platform.provider == model.provider
+                && platform.owner == model.owner
+                && platform.models.contains_key(&model.id)
+            {
+                entry
+                    .sources
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(position);
             }
         }
-        provider_models.retain(|_, entry| !entry.sources.is_empty());
         Self {
             id,
             lease,
             alias_positions: Arc::new(alias_positions),
-            provider_models: Arc::new(provider_models),
+            platforms: Arc::new(platforms),
         }
     }
     #[must_use]
@@ -164,18 +183,31 @@ impl ExtensionSetReference {
     }
 
     #[must_use]
+    pub fn provider(&self, kind: &ProviderKind) -> Option<&ContributedProvider> {
+        let entry = self.platforms.get(kind.as_str())?;
+        Some(&self.providers()[entry.provider])
+    }
+
+    pub(super) fn registered_providers(&self) -> impl Iterator<Item = &ContributedProvider> {
+        self.platforms
+            .values()
+            .map(|entry| &self.providers()[entry.provider])
+    }
+
+    #[must_use]
     pub fn endpoints(&self) -> Option<&EndpointRegistry> {
         self.lease.endpoints()
     }
 
     pub(super) fn qualified_model(&self, id: &str) -> Option<QualifiedModel<'_>> {
-        let positions = self.provider_models.get(id)?;
-        let platform = &self.providers()[positions.provider];
+        let (prefix, name) = id.split_once('/')?;
+        let entry = self.platforms.get(prefix)?;
+        let platform = &self.providers()[entry.provider];
         Some(QualifiedModel {
             provider: &platform.provider,
             target: platform.models.get(id)?,
             models: self.models(),
-            positions: &positions.sources,
+            positions: entry.sources.get(name)?,
         })
     }
 }

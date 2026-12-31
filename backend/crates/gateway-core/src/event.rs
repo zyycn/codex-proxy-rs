@@ -545,26 +545,34 @@ pub struct ProviderResponseTimings {
 
 /// Provider 已筛选的响应观测 JSON
 ///
-/// Core 只验证它是有界 JSON object，并在请求终态原样交给存储层；字段语义、
-/// 脱敏和版本演进均由所属 Provider 负责
-/// 这样 Provider 专有协议不会渗入路由
-/// 或管理领域
+/// Core 校验对象大小和可存储性，在请求终态原样交给存储层
+/// 字段语义、脱敏和版本演进均由所属 Provider 负责
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderResponseMetadata(Arc<str>);
 
 impl ProviderResponseMetadata {
     const MAX_BYTES: usize = 32 * 1024;
 
-    /// 从 Provider 已筛选的 JSON object 创建观测快照
+    /// 观测须为不超过 32 KiB 的 JSON 对象，键和字符串值均不得包含 NUL
     #[must_use]
     pub fn new(json: String) -> Option<Self> {
         if json.len() > Self::MAX_BYTES {
             return None;
         }
-        serde_json::from_str::<Value>(&json)
-            .ok()
-            .filter(Value::is_object)
-            .map(|_| Self(json.into()))
+        let value = serde_json::from_str::<Value>(&json).ok()?;
+        (value.is_object() && !Self::contains_nul(&value)).then(|| Self(json.into()))
+    }
+
+    // PostgreSQL jsonb 不接受 NUL，校验解码后的字符串以保留字面量反斜线
+    fn contains_nul(value: &Value) -> bool {
+        match value {
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(key, value)| key.contains('\0') || Self::contains_nul(value)),
+            Value::Array(items) => items.iter().any(Self::contains_nul),
+            Value::String(text) => text.contains('\0'),
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
+        }
     }
 
     /// 返回不透明的 JSON 文本，供持久化 adapter 原样验证和写入

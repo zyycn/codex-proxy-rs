@@ -128,6 +128,7 @@ impl Peer {
         let complete = EndpointEvent::Complete {
             cost_usd: response["cost_usd"].as_str().map(str::to_owned),
             binding: response["binding"].as_str().map(str::to_owned),
+            provider_data: response.get("provider_data").cloned().map(Box::new),
             usage: response
                 .get("usage")
                 .map(|usage| serde_json::from_value(usage.clone()).unwrap()),

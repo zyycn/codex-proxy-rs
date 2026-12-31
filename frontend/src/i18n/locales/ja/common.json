@@ -73,6 +73,7 @@
     },
     "providers": {
       "all": "すべてのプラットフォーム",
+      "allBuiltin": "すべての組み込みプラットフォーム",
       "filter": "プラットフォームで絞り込み",
       "unknown": "不明なプラットフォーム",
       "customAuth": "カスタム認証 · {normalized}",

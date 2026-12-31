@@ -96,37 +96,38 @@ impl<'c> BusinessSnapshot<'c> {
         writer: &mut (impl AsyncWrite + Unpin),
     ) -> Result<(), BackupError> {
         let header = format!(
-            "\n-- CPR 业务备份：已发布的全局小时用量与维护贡献\nCOPY {}.request_analytics_1h (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions) FROM stdin;\n",
+            "\n-- CPR 业务备份：已发布的平台小时用量与维护贡献\nCOPY {}.request_analytics_1h (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions) FROM stdin;\n",
             self.schema
         );
         writer
             .write_all(header.as_bytes())
             .await
             .map_err(write_failed)?;
-        // 原生统计只合并 global，不能把按账号、Key 等重复投影的同一请求再次相加
+        // 每条请求在 provider_model 中只出现一次，保留平台维度以便恢复后仍能区分内置与插件用量
         // 贡献身份包含本次备份 ID，恢复后再备份时与上一次恢复的基线互不覆盖
         let mut stream = self.transaction.copy_out_raw(r#"COPY (
             WITH native AS MATERIALIZED (
-                SELECT bucket_start, counts, costs FROM request_analytics_1h WHERE collection='global'
+                SELECT bucket_start, dimensions[1] AS provider, counts, costs
+                FROM request_analytics_1h WHERE collection='provider_model'
             ), counters AS (
-                SELECT bucket_start, c.key, sum(c.value::numeric) AS value
+                SELECT bucket_start, provider, c.key, sum(c.value::numeric) AS value
                 FROM native CROSS JOIN LATERAL jsonb_each_text(counts) c
                 WHERE c.key IN ('request_count','success_count','failure_count','cancelled_count','incomplete_count',
                     'completed_request_count','input_tokens','output_tokens','cached_input_tokens','cache_write_input_tokens',
                     'reasoning_output_tokens','image_input_tokens','image_output_tokens','total_tokens')
-                GROUP BY bucket_start,c.key
+                GROUP BY bucket_start,provider,c.key
             ), amounts AS (
-                SELECT bucket_start, c.key, sum(c.value::numeric)::text AS value
+                SELECT bucket_start, provider, c.key, sum(c.value::numeric)::text AS value
                 FROM native CROSS JOIN LATERAL jsonb_each_text(costs) c
-                WHERE c.key NOT IN ('standard_usd','no_cache_usd') GROUP BY bucket_start,c.key
+                WHERE c.key NOT IN ('standard_usd','no_cache_usd') GROUP BY bucket_start,provider,c.key
             ), totals AS (
-                SELECT bucket_start, jsonb_object_agg(key,value) AS counts FROM counters GROUP BY bucket_start
+                SELECT bucket_start, provider, jsonb_object_agg(key,value) AS counts FROM counters GROUP BY bucket_start,provider
             ), costs AS (
-                SELECT bucket_start, jsonb_object_agg(key,value) AS costs FROM amounts GROUP BY bucket_start
+                SELECT bucket_start, provider, jsonb_object_agg(key,value) AS costs FROM amounts GROUP BY bucket_start,provider
             )
-            SELECT bucket_start, 'usage_contribution', ARRAY['','','','','','','backup:'||current_setting('cpr.backup_id')],
+            SELECT bucket_start, 'usage_contribution', ARRAY[provider,'','','','','','backup:'||current_setting('cpr.backup_id')],
                 '',0,0,counts,coalesce(costs.costs,'{}'::jsonb),'{}'::jsonb
-            FROM totals LEFT JOIN costs USING(bucket_start)
+            FROM totals LEFT JOIN costs USING(bucket_start,provider)
             UNION ALL
             SELECT bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions
             FROM request_analytics_1h WHERE collection='usage_contribution'

@@ -169,7 +169,7 @@
       "requestsPerMinute": "RPM"
     },
     "header": {
-      "title": "使用統計",
+      "title": "全平臺用量統計",
       "currentKey": "當前密鑰",
       "keyPrefix": "密鑰前綴",
       "keyConfiguration": "密鑰配置",
@@ -195,10 +195,10 @@
       "usageTrends": "使用趨勢",
       "requestHealthTimeline": "請求健康時間線",
       "updated": "更新於 {asOfDisplay}",
-      "description": "查看請求用量、性能趨勢與調用錯誤記錄",
+      "description": "內置平臺的用量、效能和請求記錄",
       "dateRangeLabel": "統計日期範圍，單次最多選擇 366 天",
       "requestDetails": "請求記錄",
-      "recordsDescription": "成功請求與失敗請求記錄",
+      "recordsDescription": "未按平臺篩選時，也會顯示選定平臺前發生的閘道錯誤",
       "noRequestsMatchTheseFilters": "所選條件下暫無請求記錄",
       "viewErrorDetails": "查看錯誤詳情",
       "viewUsageRecordDetails": "查看使用記錄詳情"

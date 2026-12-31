@@ -2049,16 +2049,12 @@ async fn usage_record_query_accepts_error_sources_only_for_error_status() {
             String::from_utf8_lossy(&body)
         );
         if let Some(status_value) = expected {
+            let observed = fixture.observations.lock().unwrap();
+            let query = observed.records.last().unwrap();
+            assert_eq!(query.status, status_value);
             assert_eq!(
-                fixture
-                    .observations
-                    .lock()
-                    .unwrap()
-                    .records
-                    .last()
-                    .unwrap()
-                    .status,
-                status_value
+                query.filter.scope,
+                gateway_admin::model::usage_data::ProviderScope::Builtin
             );
         }
     }

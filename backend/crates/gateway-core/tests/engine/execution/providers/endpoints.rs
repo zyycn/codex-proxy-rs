@@ -82,6 +82,7 @@ fn tasks(index: &ExecutionExtensionIndex, provider: Arc<TaskProvider>) -> Runtim
         endpoints: EndpointRegistry::new([(kind.clone(), endpoint)]).unwrap(),
         platform: ContributedProvider {
             owner: "example".into(),
+            plugin_id: "plugin-example".into(),
             provider: kind,
             models: BTreeMap::new(),
         },
@@ -174,6 +175,7 @@ fn accountless_endpoint_charges_the_authenticated_key_and_releases_admission_onc
         assert_eq!(provider.0.load(Ordering::SeqCst), 1);
         assert_eq!(store.requested_models(), [None]);
         assert_eq!(store.upstream_models(), [None]);
+        assert_identity(&store, "task.cancel");
         assert!(
             store.attempts.lock().unwrap()[0]
                 .provider_account_ref
@@ -260,6 +262,7 @@ fn scheduled_endpoint_keeps_the_alias_and_never_replays_even_a_replay_safe_failu
         assert!(started.session.is_finalized());
         assert_eq!(store.requested_models(), [Some("alias".into())]);
         assert_eq!(store.upstream_models(), [Some("chat-v1".into())]);
+        assert_identity(&store, "render");
         assert_eq!(
             *provider.attempts.lock().unwrap(),
             [("chat-v1".into(), true)]

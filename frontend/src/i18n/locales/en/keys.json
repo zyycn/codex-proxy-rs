@@ -45,7 +45,7 @@
     "confirmNextTime": "Confirm next time",
     "statistics": {
       "title": "Usage statistics",
-      "heading": "Usage statistics · {name}",
+      "heading": "Usage across all platforms · {name}",
       "metric": "Metric",
       "period": "Period",
       "days": "Last {days} days",
@@ -138,7 +138,7 @@
       "lastUsed": "Last used"
     },
     "page": {
-      "description": "Manage API keys and account access",
+      "description": "Key budgets cover charges from built-in and plugin platforms",
       "noApiKeyYet": "No API key yet",
       "selectCurrentPageKey": "Select current page key",
       "selectKey": "Select key",

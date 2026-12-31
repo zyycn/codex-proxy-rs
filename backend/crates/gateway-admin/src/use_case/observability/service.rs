@@ -12,6 +12,7 @@ use crate::model::observability::{
     UsagePage, UsageQuery, UsageSummary,
 };
 use crate::model::provider_credentials::ProviderQuotaRequest;
+use crate::model::usage_data::ProviderScope;
 use crate::model::{AdminError, PageSize};
 use crate::ports::provider::ProviderAdminRegistry;
 use crate::ports::store::{
@@ -99,8 +100,12 @@ pub(crate) struct DefaultObservabilityService {
 }
 
 impl DefaultObservabilityService {
-    pub(super) async fn load_usage_detail(&self, id: &str) -> AdminStoreResult<UsageDetail> {
-        let mut detail = self.store.usage_record_detail(id).await?;
+    pub(super) async fn load_usage_detail(
+        &self,
+        id: &str,
+        scope: &ProviderScope,
+    ) -> AdminStoreResult<UsageDetail> {
+        let mut detail = self.store.usage_record_detail(id, scope).await?;
         if let Some(replay) = &mut detail.replay {
             replay.compare_sent_attempts(&self.providers);
         }
@@ -280,7 +285,7 @@ impl ObservabilityService for DefaultObservabilityService {
             return Err(AdminError::invalid("用量记录 ID 不能为空"));
         }
         let mut detail = self
-            .load_usage_detail(request_id)
+            .load_usage_detail(request_id, &ProviderScope::Builtin)
             .await
             .map_err(|error| map_store_error(error, "usage record"))?;
         self.enrich_detail_billing(std::slice::from_mut(&mut detail.request));

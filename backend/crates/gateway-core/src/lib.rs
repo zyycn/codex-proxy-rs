@@ -381,7 +381,10 @@ pub fn prepare(
     execution_extensions: Option<engine::extensions::ExecutionExtensionIndex>,
     frontend_authentication: Option<engine::authentication::FrontendAuthenticationExtensionIndex>,
 ) -> CoreStartup {
-    let control = prepare_control_plane(ports.clone(), providers.clone(), extensions);
+    let catalogs = providers
+        .clone()
+        .with_execution_extensions(execution_extensions.clone());
+    let control = prepare_control_plane(ports.clone(), catalogs, extensions);
     CoreStartup {
         ports,
         providers,
@@ -545,7 +548,10 @@ pub fn prepare_command_plane(
     request_policies: Option<engine::policy::RequestPolicyExtensionIndex>,
     execution_extensions: Option<engine::extensions::ExecutionExtensionIndex>,
 ) -> CoreCommandPlaneStartup {
-    let control = prepare_control_plane(ports.clone(), providers.clone(), extensions);
+    let catalogs = providers
+        .clone()
+        .with_execution_extensions(execution_extensions.clone());
+    let control = prepare_control_plane(ports.clone(), catalogs, extensions);
     CoreCommandPlaneStartup {
         ports,
         providers,

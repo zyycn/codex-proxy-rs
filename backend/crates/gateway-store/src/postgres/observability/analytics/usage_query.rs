@@ -1,6 +1,7 @@
 //! 从互斥统计桶和窄事实生成完整分组游标，保留原生与外部贡献覆盖
 
 use super::*;
+use crate::postgres::usage_facts::{push_contribution_filter, push_usage_read_filter};
 use gateway_admin::model::usage_data::*;
 use sqlx::postgres::PgRow;
 
@@ -70,6 +71,14 @@ pub(crate) async fn declare_usage_statistics(
                 .push_bind(collection).push(" and a.schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and a.histogram_version=").push_bind(HISTOGRAM_VERSION);
             query::push_summary_buckets(&mut query, &buckets);
+            if let Some(scope) = &filter.records.scope {
+                query::push_summary_scope(&mut query, collection, scope)?;
+                if let ProviderScope::Provider(id) = scope {
+                    query
+                        .push(format!(" and {provider}="))
+                        .push_bind(id.clone());
+                }
+            }
             for (column, value) in [
                 (key, &filter.records.client_key_ref),
                 (model, &filter.records.model),
@@ -110,7 +119,7 @@ pub(crate) async fn declare_usage_statistics(
         }
         query.push(")");
         push_unrecovered_request_filter(&mut query, "mr");
-        super::super::super::usage_facts::push_usage_read_filter(&mut query, filter);
+        push_usage_read_filter(&mut query, filter)?;
         query.push(")");
         let counters = counter_names();
         let names = counters.iter().map(String::as_str).collect::<Vec<_>>();
@@ -136,18 +145,7 @@ pub(crate) async fn declare_usage_statistics(
         );
         query.push(format!(" union all select names.name,'contribution',a.counts,a.costs from request_analytics_1h a cross join lateral (values ({group}),('null')) names(name) where a.collection='usage_contribution' and a.bucket_start >= "))
             .push_bind(range.start).push(" and a.bucket_start < ").push_bind(range.end);
-        for (index, value) in [
-            (1, &filter.records.provider),
-            (2, &filter.records.model),
-            (3, &filter.records.account_ref),
-            (4, &filter.records.client_key_ref),
-        ] {
-            if let Some(value) = value {
-                query
-                    .push(format!(" and a.dimensions[{index}]="))
-                    .push_bind(value.clone());
-            }
-        }
+        push_contribution_filter(&mut query, &filter.records);
     }
     // 分组和全局总计在同一查询中生成；每条输入只贡献一次全局计数
     // 汇总在数据库完成，应用只接收当前批次，金额按原币种保留
@@ -194,7 +192,14 @@ pub(crate) async fn declare_usage_statistics(
 
 fn collection(query: &QueryUsageStatistics) -> Option<&'static str> {
     let filter = &query.filter;
-    if query.group_by == UsageGrouping::RoutingGroup || filter.routing_group_ref.is_some() {
+    // 统计桶没有实例、业务操作及路由组维度，相关查询只读带身份的窄事实。
+    if matches!(
+        query.group_by,
+        UsageGrouping::RoutingGroup | UsageGrouping::ProviderOperation
+    ) || filter.routing_group_ref.is_some()
+        || filter.records.provider_operation.is_some()
+        || matches!(filter.records.scope, Some(ProviderScope::PluginInstance(_)))
+    {
         return None;
     }
     let key = matches!(query.group_by, UsageGrouping::Key | UsageGrouping::KeyModel)
@@ -206,6 +211,7 @@ fn collection(query: &QueryUsageStatistics) -> Option<&'static str> {
         if query.group_by == UsageGrouping::Key
             && filter.records.model.is_none()
             && filter.records.provider.is_none()
+            && !matches!(filter.records.scope, Some(ProviderScope::Provider(_)))
         {
             Some("key")
         } else {
@@ -247,24 +253,35 @@ fn group_expression(
     group: &str,
     contribution: bool,
 ) -> String {
-    let (key, model, group) = match grouping {
-        UsageGrouping::Model => ("null::text", model, "null::text"),
-        UsageGrouping::Key => (key, "null::text", "null::text"),
-        UsageGrouping::KeyModel => (key, model, "null::text"),
-        UsageGrouping::RoutingGroup => ("null::text", "null::text", group),
+    const EMPTY: &str = "null::text";
+    let (key, model, group, operation) = match grouping {
+        UsageGrouping::Model => (EMPTY, model, EMPTY, EMPTY),
+        UsageGrouping::Key => (key, EMPTY, EMPTY, EMPTY),
+        UsageGrouping::KeyModel => (key, model, EMPTY, EMPTY),
+        UsageGrouping::RoutingGroup => (EMPTY, EMPTY, group, EMPTY),
+        UsageGrouping::ProviderOperation => (
+            EMPTY,
+            EMPTY,
+            EMPTY,
+            if contribution {
+                EMPTY
+            } else {
+                "mr.provider_operation"
+            },
+        ),
     };
     let unassigned = if contribution {
         match grouping {
             UsageGrouping::Model => format!("({model}) is null"),
             UsageGrouping::Key => format!("({key}) is null"),
             UsageGrouping::KeyModel => format!("({key}) is null or ({model}) is null"),
-            UsageGrouping::RoutingGroup => "true".to_owned(),
+            UsageGrouping::RoutingGroup | UsageGrouping::ProviderOperation => "true".to_owned(),
         }
     } else {
         "false".to_owned()
     };
     format!(
-        "jsonb_build_object('client_key_ref',{key},'model',{model},'routing_group_ref',{group},'unassigned_contribution',({unassigned}))::text"
+        "jsonb_build_object('client_key_ref',{key},'model',{model},'routing_group_ref',{group},'provider_operation',{operation},'unassigned_contribution',({unassigned}))::text"
     )
 }
 

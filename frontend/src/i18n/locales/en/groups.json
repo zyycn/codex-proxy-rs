@@ -69,7 +69,7 @@
       "capacity": "Capacity"
     },
     "page": {
-      "description": "Organize accounts and control which accounts each API key can use",
+      "description": "Groups control which accounts each API key can use. Costs cover only built-in accounts in each group.",
       "empty": "No groups yet",
       "selectCurrentPageGroup": "Select current page group",
       "selectGroup": "Select group",

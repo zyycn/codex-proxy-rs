@@ -3,13 +3,63 @@
 mod endpoint;
 
 use gateway_plugin_sdk::call::{
+    model::{ExecutionEvent, facts::ResponseObservation},
     provider::{
-        EndpointAccount, OperationId, ProviderCatalog, ProviderCredential, ProviderPrice,
-        ProviderRegistration, ProviderRequest, SaveProviderAccount,
+        EndpointAccount, EndpointEvent, OperationId, ProviderCatalog, ProviderCredential,
+        ProviderEvent, ProviderPrice, ProviderRegistration, ProviderRequest, SaveProviderAccount,
     },
     upstream_adapter::UpstreamAdapterRequest,
 };
 use serde_json::json;
+
+#[test]
+fn provider_data_shares_one_object_budget_and_preserves_existing_observation() {
+    let endpoint = EndpointEvent::complete;
+    let standard = || ProviderEvent::new(ExecutionEvent::default());
+    let mut event = standard();
+    let mut observation = ResponseObservation::new("http_json");
+    observation.status_code = Some(202);
+    event.observation = Some(observation);
+    let content = "x".repeat(32 * 1024 - r#"{"k":""}"#.len());
+    let data = json!({"k":content});
+    let encoded = endpoint()
+        .with_provider_data(data.clone())
+        .unwrap()
+        .encode()
+        .unwrap();
+    assert!(matches!(
+        EndpointEvent::decode(&encoded).unwrap(),
+        EndpointEvent::Complete { provider_data: Some(actual), .. } if *actual == data
+    ));
+    let encoded = event
+        .report_cost_usd("0")
+        .with_provider_data(data.clone())
+        .unwrap()
+        .encode()
+        .unwrap();
+    let decoded = ProviderEvent::decode(&encoded).unwrap();
+    let observation = decoded.observation.unwrap();
+    assert_eq!(observation.transport, "http_json");
+    assert_eq!(observation.status_code, Some(202));
+    assert_eq!(observation.provider_metadata.unwrap(), data.to_string());
+    assert_eq!(decoded.cost_usd.as_deref(), Some("0"));
+    for invalid in [
+        json!(null),
+        json!([]),
+        json!("x"),
+        json!({"k": content + "x"}),
+    ] {
+        assert!(endpoint().with_provider_data(invalid.clone()).is_err());
+        assert!(standard().with_provider_data(invalid.clone()).is_err());
+        let direct = EndpointEvent::Complete {
+            cost_usd: None,
+            binding: None,
+            usage: None,
+            provider_data: Some(Box::new(invalid)),
+        };
+        assert!(direct.encode().is_err());
+    }
+}
 
 #[test]
 fn operation_identifiers_use_the_same_validation_in_rust_and_json() {

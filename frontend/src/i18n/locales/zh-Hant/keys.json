@@ -45,7 +45,7 @@
     "confirmNextTime": "下次使用時確定",
     "statistics": {
       "title": "用量統計",
-      "heading": "用量統計 · {name}",
+      "heading": "全平臺用量統計 · {name}",
       "metric": "統計指標",
       "period": "統計期間",
       "days": "近 {days} 天",
@@ -138,7 +138,7 @@
       "lastUsed": "最後使用"
     },
     "page": {
-      "description": "管理 API密鑰及賬號訪問範圍",
+      "description": "內置平臺和插件平臺的消費共用密鑰預算",
       "noApiKeyYet": "暫無 API密鑰",
       "selectCurrentPageKey": "選擇當前頁密鑰",
       "selectKey": "選擇密鑰",

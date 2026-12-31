@@ -21,11 +21,26 @@ pub(crate) fn push_either_contains(
     query.push(" escape '\\')");
 }
 
+// 只接受查询代码中的表别名；请求参数一律通过绑定值传入
+pub(crate) fn host_request_predicate(scope: &ProviderScope, alias: &str) -> String {
+    match scope {
+        ProviderScope::Builtin => builtin_provider_predicate(
+            &format!("{alias}.provider_kind"),
+            Some(&format!("{alias}.provider_origin")),
+        ),
+        ProviderScope::All => "true".to_owned(),
+        ProviderScope::PluginInstance(_) | ProviderScope::Provider(_) => "false".to_owned(),
+    }
+}
+
 pub(crate) fn push_usage_filter(
     query: &mut QueryBuilder<Postgres>,
     filter: &UsageRecordFilter,
     alias: &str,
 ) {
+    query
+        .push(" and ")
+        .push(host_request_predicate(&filter.scope, alias));
     if let Some(value) = &filter.client_api_key_name {
         query.push(format!(" and {alias}.client_api_key_name_snapshot like "));
         query.push_bind(literal_contains_pattern(value));
@@ -631,6 +646,7 @@ fn push_non_success_count_filter(
     filter: &UsageRecordFilter,
 ) {
     let model_filter = UsageRecordFilter {
+        scope: filter.scope.clone(),
         provider_kind: filter.provider_kind.clone(),
         model: filter.model.clone(),
         outcome: filter.outcome.clone(),
@@ -641,6 +657,7 @@ fn push_non_success_count_filter(
         return;
     };
     let outcome_only = UsageRecordFilter {
+        scope: filter.scope.clone(),
         outcome: filter.outcome.clone(),
         ..Default::default()
     };
@@ -677,6 +694,7 @@ fn push_non_success_count_filter(
 pub(crate) async fn usage_record_detail(
     connection: &mut PgConnection,
     request_id: &str,
+    scope: &ProviderScope,
 ) -> StoreResult<UsageRecordDetail> {
     require_nonempty("model request", "id", request_id)?;
     validate_text(request_id, MAX_FILTER_BYTES, "request ID")?;
@@ -684,6 +702,7 @@ pub(crate) async fn usage_record_detail(
     statement.push(USAGE_TIMINGS_FROM);
     statement.push(" where mr.id = ");
     statement.push_bind(request_id.to_owned());
+    push_provider_scope(&mut statement, Some(scope))?;
     let row = statement
         .build()
         .fetch_optional(&mut *connection)
@@ -722,16 +741,24 @@ pub(crate) async fn usage_record_detail(
     let trace: Option<Value> = row
         .try_get("diagnostic_trace_json")
         .map_err(|source| postgres_unavailable("decode request trace", source))?;
-    let related_requests = sqlx::query_scalar::<_, Value>(
-        "select jsonb_build_object('requestId', related.id, 'outcome', related.outcome,
-             'relation', case when related.id = current.recovery_request_id then 'recovered_by' else 'recovers' end,
-             'completedAt', related.completed_at)
-         from model_request_observations current join model_request_observations related
-           on related.id = current.recovery_request_id or related.recovery_request_id = current.id
-         where current.id = $1 order by related.started_at limit 20"
-    ).bind(request_id).fetch_all(&mut *connection).await
+    let mut related = QueryBuilder::<Postgres>::new(
+        "select jsonb_build_object('requestId', mr.id, 'outcome', mr.outcome,
+             'relation', case when mr.id = current.recovery_request_id then 'recovered_by' else 'recovers' end,
+             'completedAt', mr.completed_at)
+         from model_request_observations current join model_request_observations mr
+           on mr.id = current.recovery_request_id or mr.recovery_request_id = current.id
+         where current.id = "
+    );
+    related.push_bind(request_id);
+    push_provider_scope(&mut related, Some(scope))?;
+    let related_requests = related
+        .push(" order by mr.started_at limit 20")
+        .build_query_scalar::<Value>()
+        .fetch_all(&mut *connection)
+        .await
         .map_err(|source| postgres_unavailable("load related recovery requests", source))?;
-    let replay = super::replay::replay_evidence(connection, &request, &related_requests).await?;
+    let replay =
+        super::replay::replay_evidence(connection, &request, &related_requests, scope).await?;
     Ok(UsageRecordDetail {
         replay,
         request,

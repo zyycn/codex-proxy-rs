@@ -641,7 +641,11 @@ pub trait ObservabilityStore: Send + Sync {
 
     async fn list_usage_records(&self, query: UsageQuery) -> AdminStoreResult<UsagePage>;
 
-    async fn usage_record_detail(&self, request_id: &str) -> AdminStoreResult<UsageDetail>;
+    async fn usage_record_detail(
+        &self,
+        request_id: &str,
+        scope: &crate::model::usage_data::ProviderScope,
+    ) -> AdminStoreResult<UsageDetail>;
 
     async fn usage_summary(
         &self,
@@ -663,6 +667,7 @@ pub trait ObservabilityStore: Send + Sync {
     async fn diagnostic_errors(
         &self,
         target: &crate::model::diagnostics::DiagnosticTarget,
+        scope: &crate::model::usage_data::ProviderScope,
         limit: u16,
     ) -> AdminStoreResult<Vec<crate::model::observability::OpsError>>;
 }

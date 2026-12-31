@@ -1232,6 +1232,14 @@ pub struct NewModelRequest {
     pub deadline_at: Deadline,
 }
 
+/// 请求所用的注册身份与业务操作，不依赖写入时的在线平台
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderExecutionIdentity {
+    pub kind: ProviderKind,
+    pub origin: provider::ProviderOrigin,
+    pub operation: Option<String>,
+}
+
 /// 每次真实上游发送前对同一 `model_requests` 行的更新
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptRecord {
@@ -1242,6 +1250,8 @@ pub struct AttemptRecord {
     pub attempt_count: NonZeroU32,
     pub trigger: AttemptTrigger,
     pub provider_kind: ProviderKind,
+    pub provider_origin: provider::ProviderOrigin,
+    pub provider_operation: Option<String>,
     pub provider_account_ref: Option<ProviderAccountId>,
     pub upstream_model_id: Option<UpstreamModelId>,
     pub upstream_transport: String,
@@ -1326,6 +1336,11 @@ pub struct ModelRequestFailureObservation {
 #[derive(Debug)]
 pub struct ModelRequestFinalization {
     pub request_id: ModelRequestId,
+    /// 最后一次合法尝试的身份，零次尝试时保留已进入准备的执行器，未选择则为空
+    pub provider: Option<ProviderExecutionIdentity>,
+    /// 重试观测写入可能丢失，终态与平台一起保留最后一次真实尝试的账号和模型
+    pub provider_account_ref: Option<ProviderAccountId>,
+    pub upstream_model_id: Option<UpstreamModelId>,
     pub outcome: ExecutionOutcome,
     pub send_state: UpstreamSendState,
     pub attempt_count: u32,

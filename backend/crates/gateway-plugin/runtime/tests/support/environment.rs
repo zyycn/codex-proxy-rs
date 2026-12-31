@@ -64,7 +64,7 @@ impl Environment {
         .unwrap()
     }
 
-    pub async fn prepare_empty_analytics(&self) {
+    pub async fn refresh_usage_analytics(&self) {
         use gateway_store::postgres::{ObservabilityQueryBudget, PgRequestAnalyticsRepository};
         use std::time::Duration;
 
@@ -85,12 +85,13 @@ impl Environment {
         let analytics = PgRequestAnalyticsRepository::new(pool.clone(), budget);
         for _ in 0..10 {
             analytics.maintain(100).await.unwrap();
-            if !analytics.status().await.unwrap().building {
+            let status = analytics.status().await.unwrap();
+            if !status.building && status.pending_requests == 0 && status.pending_buckets == 0 {
                 pool.close().await;
                 return;
             }
         }
-        panic!("empty analytics did not become ready");
+        panic!("usage analytics did not become ready");
     }
 
     pub async fn client_key(&self, id: &str, plaintext: &str) {

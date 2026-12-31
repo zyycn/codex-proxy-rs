@@ -254,6 +254,21 @@ fn snapshot_should_reject_model_for_missing_provider() {
 }
 
 #[test]
+fn builtin_registration_cannot_claim_a_plugin_platform() {
+    let result = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        settings(),
+        vec![ProviderKind::new("p-external").unwrap()],
+        vec![],
+        vec![],
+    );
+    assert!(matches!(
+        result,
+        Err(gateway_core::validation::RoutingError::InvalidIdentifier)
+    ));
+}
+
+#[test]
 fn snapshot_should_reject_duplicate_provider_model() {
     let result = RuntimeSnapshot::new(
         ConfigRevision::new(1).expect("revision"),
@@ -816,6 +831,16 @@ fn unknown_model_should_be_hidden_when_provider_catalog_is_available() {
 fn alias_should_only_be_available_from_a_provider_with_its_mapped_model() {
     let snapshot = snapshot();
     let alias = PublicModelId::new("grok-latest").expect("model");
+    let registry = snapshot.registry();
+    let openai = ProviderKind::new("openai").unwrap();
+    let xai = ProviderKind::new("xai").unwrap();
+    assert!(!registry.get(&openai).unwrap().models().contains(&alias));
+    assert!(registry.get(&xai).unwrap().models().contains(&alias));
+    assert_eq!(
+        registry.resolve_model(&xai, &alias).unwrap().upstream,
+        "grok-4.5"
+    );
+    assert!(registry.resolve_model(&openai, &alias).is_none());
 
     assert!(!snapshot.contains_public_model_for_provider(
         &alias,

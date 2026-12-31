@@ -118,6 +118,7 @@ fn response_preserves_duplicate_headers_binding_usage_and_explicit_zero_cost() {
         headers: headers(),
     };
     assert!(head.clone().report_cost_usd("0").is_err());
+    assert!(head.clone().with_provider_data(json!({})).is_err());
     assert!(EndpointEvent::decode(&head.clone().encode().unwrap()).unwrap() == head);
     let usage = Usage {
         input_tokens: Some(0),
@@ -128,14 +129,18 @@ fn response_preserves_duplicate_headers_binding_usage_and_explicit_zero_cost() {
         cost_usd: None,
         binding: Some("job-42".into()),
         usage: Some(usage.clone()),
+        provider_data: None,
     }
     .report_cost_usd("0.000000000000123")
+    .unwrap()
+    .with_provider_data(json!({"nested":[false, {"标签":"测试"}]}))
     .unwrap();
     let decoded = EndpointEvent::decode(&result.encode().unwrap()).unwrap();
     let expected = EndpointEvent::Complete {
         cost_usd: Some("0.000000000000123".into()),
         binding: Some("job-42".into()),
         usage: Some(usage),
+        provider_data: Some(Box::new(json!({"nested":[false, {"标签":"测试"}]}))),
     };
     assert!(decoded == expected);
     let unspecified = EndpointEvent::complete();
@@ -145,6 +150,7 @@ fn response_preserves_duplicate_headers_binding_usage_and_explicit_zero_cost() {
             cost_usd,
             binding: None,
             usage: None,
+            provider_data: None,
         };
         assert!(EndpointEvent::decode(&event.encode().unwrap()).unwrap() == expected);
     }
@@ -158,6 +164,7 @@ fn decoders_reject_invalid_text_truncation_and_unclaimed_payloads() {
     assert!(EndpointChunk::decode(&input).is_err());
     let chunk = EndpointEvent::Chunk(text);
     assert!(chunk.clone().report_cost_usd("0").is_err());
+    assert!(chunk.clone().with_provider_data(json!({})).is_err());
     let mut event = chunk.encode().unwrap();
     for length in 0..event.len() {
         assert!(EndpointEvent::decode(&event[..length]).is_err());

@@ -24,6 +24,7 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
         .usage()
         .get_record(GetUsageRecord {
             id: "sdk-usage".into(),
+            scope: None,
         })
         .await
         .unwrap();
@@ -32,6 +33,8 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
         Some(UsageCount(9_007_199_254_740_993))
     );
     let filter = UsageRecordFilter {
+        scope: None,
+        provider_operation: None,
         start_ms: 1780272000000,
         end_ms: 1780272002000,
         provider: None,
@@ -247,6 +250,8 @@ pub(super) async fn hold(
         .scan_records(ScanUsageRecords {
             filter: UsageReadFilter {
                 records: UsageRecordFilter {
+                    scope: None,
+                    provider_operation: None,
                     start_ms: 1780272000000,
                     end_ms: 1780272002000,
                     provider: None,

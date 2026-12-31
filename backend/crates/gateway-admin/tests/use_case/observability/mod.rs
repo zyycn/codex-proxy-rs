@@ -130,6 +130,7 @@ impl ObservabilityStore for FixtureObservabilityStore {
     async fn diagnostic_errors(
         &self,
         _target: &gateway_admin::model::diagnostics::DiagnosticTarget,
+        _scope: &gateway_admin::model::usage_data::ProviderScope,
         _limit: u16,
     ) -> AdminStoreResult<Vec<gateway_admin::model::observability::OpsError>> {
         Err(super::unavailable("diagnostic errors"))
@@ -268,7 +269,11 @@ impl ObservabilityStore for FixtureObservabilityStore {
         })
     }
 
-    async fn usage_record_detail(&self, _: &str) -> AdminStoreResult<UsageDetail> {
+    async fn usage_record_detail(
+        &self,
+        _: &str,
+        _scope: &gateway_admin::model::usage_data::ProviderScope,
+    ) -> AdminStoreResult<UsageDetail> {
         Err(super::unavailable("usage detail"))
     }
 

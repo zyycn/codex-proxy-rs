@@ -3,6 +3,7 @@
 mod catalog;
 mod endpoints;
 pub mod extensions;
+mod registry;
 pub mod request_settings;
 pub mod snapshot;
 
@@ -18,7 +19,10 @@ pub use catalog::{
     ProviderCatalogPort, ProviderCatalogUnavailable, ProviderModelCapabilities,
     ProviderModelContent, ProviderModelDescriptor, PublicModelDescriptor, ReasoningModelVariant,
 };
-pub use endpoints::EndpointRegistry;
+pub use endpoints::{EndpointRegistry, RegisteredEndpoints};
+pub use registry::{
+    ProviderOrigin, ProviderRegistration, ProviderRegistryView, RegisteredModel, valid_provider_id,
+};
 pub use snapshot::RuntimeSnapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -384,6 +388,11 @@ impl ModelCapabilities {
     ) -> Self {
         self.endpoint_operations = operations.into_iter().collect();
         self
+    }
+
+    #[must_use]
+    pub fn supports_endpoint_operation(&self, operation: &str) -> bool {
+        self.endpoint_operations.contains(operation)
     }
 
     #[must_use]

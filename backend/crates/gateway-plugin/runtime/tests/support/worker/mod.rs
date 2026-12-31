@@ -2122,6 +2122,9 @@ impl Peer {
                 .get("failure")
                 .map(|value| serde_json::from_value(value.clone()).unwrap());
             message.cost_usd = event["cost_usd"].as_str().map(str::to_owned);
+            if let Some(data) = event.get("provider_data") {
+                message = message.with_provider_data(data.clone()).unwrap();
+            }
             if event["wire"] == "http" {
                 message.event.wire = Some(WireEvent {
                     protocol: protocol.to_owned(),

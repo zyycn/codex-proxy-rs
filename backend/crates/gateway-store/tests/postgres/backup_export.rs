@@ -7,12 +7,15 @@ use gateway_admin::{
         ClientKeyBudgetMutationOrigin, ClientKeyBudgetWindowPeriod, ExplicitClientKeyBudgetWindow,
         SetClientKeyBudgetWindow,
     },
+    model::usage_data::ProviderScope,
     ports::store::{AdminStoreErrorKind, ClientKeyStore as _},
 };
 use gateway_core::engine::budget::ClientBudgetPort as _;
 use gateway_core::lifecycle::CancellationToken;
 use gateway_store::backup::{pg_dump::PgDumpAdapter, staging::StagingArea};
-use gateway_store::postgres::{ObservabilityRange, PgAdminClientKeyStore, PgClientBudgetStore};
+use gateway_store::postgres::{
+    ObservabilityRange, PgAdminClientKeyStore, PgClientBudgetStore, UsageRecordFilter,
+};
 use std::{process::Stdio, sync::Arc};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -37,13 +40,21 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         insert into plugin_artifacts(sha256,plugin_id,metadata_json,source_json,archive,accepted_at) values(repeat('a',64),'backup.test','{\"version\":\"1.0.0\"}','{}',decode('010203','hex'),now());
         update runtime_settings set usage_retention_days=3;
         update model_requests set cost_source='provider_reported',cost_amount=0.5,cost_currency='USD';
+        update model_requests set provider_kind='openai',provider_origin='builtin' where id='native_a';
+        update model_requests set provider_kind='p-video',provider_origin='plugin',
+            provider_instance_id='11111111-1111-4111-8111-111111111111',provider_operation='video.create'
+            where id='native_b';
         insert into request_analytics_1h(bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
-        values('2026-10-15T12:00:00Z','usage_contribution',array['plugin','model','','','','','maintained'],'',0,0,'{\"request_count\":7,\"total_tokens\":900}','{\"USD\":\"1.25\"}','{}')")
+        values('2026-10-15T12:00:00Z','usage_contribution',array['p-other','model','','','','','maintained'],'',0,0,'{\"request_count\":7,\"total_tokens\":900}','{\"USD\":\"1.25\"}','{}')")
         .execute(&database.pool).await.unwrap();
     drain_analytics(&database.pool).await;
     let range = ObservabilityRange::new(hour, hour + TimeDelta::hours(1)).unwrap();
+    let all = UsageRecordFilter {
+        scope: ProviderScope::All,
+        ..Default::default()
+    };
     let before = observability_repository(&database.pool)
-        .usage_summary(range, Default::default())
+        .usage_summary(range, all.clone())
         .await
         .unwrap();
     assert_eq!(before.requests.request_count, 9);
@@ -227,12 +238,33 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         assert_eq!(retention_days, 3);
         drain_analytics(&database.pool).await;
         let restored = observability_repository(&database.pool)
-            .usage_summary(range, Default::default())
+            .usage_summary(range, all.clone())
             .await
             .unwrap();
         assert_eq!(restored.requests.request_count, expected_requests);
         assert_eq!(restored.requests.total_tokens, expected_tokens);
         assert_eq!(restored.attempts.costs, before.attempts.costs);
+        // 再次归档时，首次恢复后新增的未选平台请求仍计入宿主，两个插件的费用都不计入
+        let builtin = observability_repository(&database.pool)
+            .usage_summary(range, UsageRecordFilter::default())
+            .await
+            .unwrap();
+        assert_eq!(builtin.requests.request_count, expected_requests - 8);
+        assert_eq!(builtin.attempts.costs[0].amount.as_str(), "0.5");
+        for provider in ["openai", "p-video"] {
+            let by_platform = observability_repository(&database.pool)
+                .usage_summary(
+                    range,
+                    UsageRecordFilter {
+                        provider_kind: Some(provider.into()),
+                        ..all.clone()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(by_platform.requests.request_count, 1, "{provider}");
+            assert_eq!(by_platform.attempts.costs[0].amount.as_str(), "0.5");
+        }
         if first {
             seed(
                 &database.pool,

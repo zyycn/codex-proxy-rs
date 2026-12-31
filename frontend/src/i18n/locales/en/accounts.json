@@ -786,7 +786,7 @@
       "count": "Accounts"
     },
     "page": {
-      "description": "Account availability, quota, and usage",
+      "description": "Availability, quotas, and usage for built-in platform accounts",
       "noAccountDataYet": "No accounts found",
       "collapseStatistics": "Collapse statistics",
       "expandStatistics": "Expand statistics",

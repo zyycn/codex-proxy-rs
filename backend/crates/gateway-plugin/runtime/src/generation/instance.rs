@@ -371,7 +371,8 @@ impl PluginRuntime {
             callbacks.clone(),
         )?;
         prepared.provider =
-            crate::adapter::provider::prepare(manifest, &instance, session, &callbacks).await?;
+            crate::adapter::provider::prepare(manifest, plugin_id, &instance, session, &callbacks)
+                .await?;
         let upstream_entries = crate::adapter::upstream_adapter::prepare(
             manifest,
             instance_id,

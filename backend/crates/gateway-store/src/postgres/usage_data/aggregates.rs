@@ -108,24 +108,14 @@ pub(super) async fn list(
 ) -> StoreResult<UsageAggregatePage> {
     let limit = request.limit.get();
     let mut q = QueryBuilder::new(
-        "select bucket_start,dimensions,counts,costs from request_analytics_1h where collection=",
+        "select bucket_start,dimensions,counts,costs from request_analytics_1h a where collection=",
     );
     q.push_bind(AGGREGATE_COLLECTION)
         .push(" and bucket_start >= ")
         .push_bind(at(request.filter.start_ms)?)
         .push(" and bucket_start < ")
         .push_bind(at(request.filter.end_ms)?);
-    for (index, value) in [
-        (1, request.filter.provider),
-        (2, request.filter.model),
-        (3, request.filter.account_ref),
-        (4, request.filter.client_key_ref),
-    ] {
-        if let Some(value) = value {
-            q.push(format!(" and dimensions[{index}]="))
-                .push_bind(value);
-        }
-    }
+    super::super::usage_facts::push_contribution_filter(&mut q, &request.filter);
     if let Some(cursor) = request.cursor {
         let identity: UsageAggregateKey =
             serde_json::from_str(&cursor).map_err(|_| invalid("invalid aggregate cursor"))?;

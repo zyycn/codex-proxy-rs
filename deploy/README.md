@@ -833,8 +833,9 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
    **开启 `host.logging.file.enabled` 时，stdout 仅保留 `gateway_startup` 通道**；
    `docker logs` 看不到业务错误不代表没有错误。关闭普通文件日志且开启 `host.logging.stdout`
    时，普通日志才按级别输出到 stdout；专用 dump/OAuth 恢复通道不会混入
-5. 查不到请求记录时，先在“分析统计 → 错误”选择“全部平台”，清空账号筛选，按 Key 名称和时间查找。
-   Key 限流和建流前失败都可能没有平台和账号。Key 排队超时的 `errorKind` 为 `key_concurrency_queue_timeout`，
+5. 查内置平台请求或选定平台前的网关拒绝时，在「分析统计 → 错误」选择「全部内置平台」，清空账号筛选，按 Key 名称和时间查找。
+   插件请求从[对应实例](../docs/plugins.md#独立-provider)查看。运维错误可跨平台查询，按 `errorId` [导出诊断包](../docs/api.md#诊断与恢复关联)。
+   准备失败时可能已有平台但没有账号，尝试次数为零。Key 排队超时的 `errorKind` 为 `key_concurrency_queue_timeout`，
    客户端状态码为 429，上游状态码为空。也可在运维错误接口用 `requestId` 和 `clientStatusCode=429` 定位。
    鉴权、解析、未知路由、方法错误和执行前中间件失败记录为 `api/http_ingress` 运维事件，
    路由、权限、取消和其他准入拒绝由执行层记录。这些运维事件没有模型请求或用量。
@@ -869,7 +870,10 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 2. 从目标 Release 下载部署附件并校验摘要。对照同版 `config.example.yaml` 将所需配置合入现有 `config.yaml`，保留凭据和 Compose 自定义项
 3. Compose 使用同一 Release 的 `compose.yaml`，其中固定了镜像版本。使用二进制归档时，将 `api.asset_directory` 指向归档内的 `../web/dist`。如果设置了 `host.system_update.web_dist_dir`，应指向同一静态资源目录
 
-[迁移 0069](../backend/migrations/0069_plugin_providers.sql) 会重建 `model_requests` 的检查约束并扫描已有记录，请[停流升级](cluster.md#升级与回滚)，请求明细量大时为校验预留更长的维护窗口
+涉及以下迁移时请[停流升级](cluster.md#升级与回滚)
+
+- [0069](../backend/migrations/0069_plugin_providers.sql) 重建 `model_requests` 的检查约束并校验已有记录。请求明细量大时，请预留扫描时间
+- [0070](../backend/migrations/0070_provider_execution_identity.sql) 从新请求开始记录平台来源、实例和业务操作。迁移不扫描或回填历史请求，也不触发统计重建。旧记录按原保留期清理，按实例或业务操作筛选时不命中。升级前已合并的统计可能包含当时的插件用量，随对应记录到期逐步扣减
 
 若库中有 OpenAI SIWC 账号，升级时会将账号、分组关系和账号排班移入 `retired_openai_siwc_accounts`。归档和备份含凭据，须按生产库权限保护。分组及 Key 绑定保留。若需继续使用，请重新授权 Codex OAuth 账号并加入对应分组
 
@@ -1021,7 +1025,9 @@ OpenAI 主动额度重置卡及消费结果由上游持有，不属于本地备�
 
 业务归档 `.sql.gz` 保留网关所用 PostgreSQL schema 的结构、迁移记录和业务数据。Key 当前日、周的限额边界与已用额度随库恢复。请求明细、运维与审计日志、逐请求费用去重记录和可重建的统计明细不在归档内
 
-原生用量保留备份快照中已发布的 UTC 小时汇总，包含请求数、成功与失败数、Token 和实际费用。异步统计尚未处理的请求以及已清理并撤销的历史用量不计入。统计重建期间须等待就绪后重试。恢复后可查全局总量与小时趋势；需要按 Key 或账号筛选、查看请求详情或分析历史延迟时，使用整库灾备。插件贡献按原维度保留
+原生用量按平台保留已发布的 UTC 小时汇总，包含请求数、成功与失败数、Token 和实际费用。异步统计尚未处理的请求以及已清理并撤销的历史用量不计入。统计重建期间须等待就绪后重试
+
+恢复后，[管理端用量](../docs/api.md#用量查询范围)沿用内置平台范围。插件显式按平台或全局查询时可计入对应的历史汇总。原生汇总不含实例、业务操作、模型、Key 或账号维度。需要按这些条件查询历史用量、查看请求详情或分析延迟时，使用整库灾备。插件自行写入的聚合贡献按原维度保留
 
 插件包体、下载凭据、制品接受记录、配置、绑定与私有状态均存于 PostgreSQL。备份须一并保留共用账号和出站代理。单个插件包体上限为 32 MiB，计入数据库与备份容量；冷启动时可从库中重新解包
 

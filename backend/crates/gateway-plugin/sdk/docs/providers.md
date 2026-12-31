@@ -74,6 +74,15 @@
 
 管理员为实际型号设置的标准档覆盖价优先，倍率由宿主应用。省略价目时插件仍可上报金额，未上报表示未知。要求计价的 Key 须在请求前已有有效价目
 
+### 上报业务数据
+
+调用 `with_provider_data` 将平台自行筛选的业务数据写入请求记录。参数为 JSON 对象，按 UTF-8 紧凑编码后最多 32 KiB，类型或大小不符时返回 `ExecutionEncodingError`。只提交可持久化的业务字段，勿包含凭据、令牌或原始请求正文
+
+- 标准模型在完成事件上调用 `ProviderEvent::new(completed).with_provider_data(data)?`。方法替换 `observation.provider_metadata`，保留其他观测字段。省略 `observation` 时按自行执行的 `plugin` 传输处理。托管出站时，先用注册的传输名设置 `event.observation = Some(gateway_plugin_sdk::call::model::facts::ResponseObservation::new("http_sse"))`
+- 自定义端点调用下例中的方法，直接构造 `EndpointEvent::Complete` 时可填 `provider_data: Some(Box::new(data))`。响应头和正文分块不能携带业务数据
+
+宿主将该对象作为请求记录的平台观测，未上报时留空。键或字符串值含 NUL 时宿主忽略这次观测数据，保留已有有效值。业务字段不改变客户端响应、费用、账号绑定或请求身份
+
 ## 自定义端点
 
 `ProviderRegistration.endpoints` 声明客户端可以调用的 HTTP 和 WebSocket 路由。标准模型入口和内置接口仍由宿主处理。`models`、`endpoints` 均可省略，默认空列表。以下平台只提供一个统计上传字节数的 HTTP 接口，无需模型或上游账号
@@ -135,7 +144,9 @@ async fn serve(call: TypedCall<EndpointRequest>) -> Result<TypedReply<Empty>, Pl
     }
     let fault = |_| PluginFault::new(ErrorCode::Fault, "端点响应编码失败");
     let body = EndpointEvent::Chunk(EndpointChunk::Data(bytes.to_string().into_bytes()));
-    let done = EndpointEvent::complete().report_cost_usd("0").map_err(fault)?;
+    let done = EndpointEvent::complete()
+        .report_cost_usd("0").map_err(fault)?
+        .with_provider_data(serde_json::json!({"uploaded_bytes": bytes})).map_err(fault)?;
     let events = vec![body.encode().map_err(fault)?, done.encode().map_err(fault)?];
     Ok(TypedReply::new(Empty {}).with_stream(ResponseStream::from_chunks(events)))
 }
@@ -145,7 +156,7 @@ async fn serve(call: TypedCall<EndpointRequest>) -> Result<TypedReply<Empty>, Pl
 
 1. `Head { status, headers }` 可省略，若发送必须排在最前且只发一次。HTTP 默认 200，可设为 200～599。WebSocket 省略或填写 101
 2. `Chunk(EndpointChunk)` 可发多次。HTTP 使用 `Data(Vec<u8>)`，WebSocket 使用 `Text(String)` 或 `Binary(Vec<u8>)`。收发共用 `EndpointChunk::MAX_BYTES` 的单块净荷限制，较大的 HTTP 正文分块处理
-3. `Complete { cost_usd, binding, usage }` 必须唯一且在最后。按[计价](#计价)上报费用或用量，需要保留任务与账号的对应关系时填写 `binding`
+3. `Complete { cost_usd, binding, usage, provider_data }` 必须唯一且在最后。按[计价](#计价)上报费用或用量，需要保留任务与账号的对应关系时填写 `binding`，可选填[业务数据](#上报业务数据)
 
 自定义 RPC 客户端用 `EndpointRequest::encode(body)` 和 `EndpointRequest::decode(bytes)` 处理请求。`host.endpoints.read` 的请求和响应控制对象均为 `{}`，请求载荷为空。响应载荷有字节时用 `EndpointChunk::decode` 解码，编码后的空消息仍是 `Some(chunk)`。仅零字节载荷表示结束，对应 `None`。取消、超时、协议错误或插件退出时，宿主终止受影响的端点调用，不重放请求
 

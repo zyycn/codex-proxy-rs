@@ -2,19 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 插件平台使用独立命名空间，作为平台主键和公开模型名前缀
-#[must_use]
-pub fn valid_provider_id(id: &str) -> bool {
-    id.len() <= 64
-        && id.strip_prefix("p-").is_some_and(|slug| {
-            !slug.is_empty()
-                && !slug.starts_with('-')
-                && !slug.ends_with('-')
-                && slug
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        })
-}
+pub use gateway_core::routing::valid_provider_id;
 
 /// 认证方式由插件命名，宿主只限制持久化标识的长度和控制字符
 #[must_use]

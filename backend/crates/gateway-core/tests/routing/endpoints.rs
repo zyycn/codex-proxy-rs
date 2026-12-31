@@ -4,7 +4,7 @@ use super::*;
 use gateway_core::{
     routing::{
         ContributedModel, ContributedProvider, EndpointAccount, EndpointMatch, EndpointRegistry,
-        ProviderEndpoint, RoutingPlan,
+        ProviderEndpoint, ProviderOrigin, RoutingPlan,
         extensions::{ExtensionSetId, ExtensionSetLease, ExtensionSetReference},
     },
     validation::{OperationError, RoutingError},
@@ -334,6 +334,147 @@ fn stale_modified_and_cross_platform_matches_cannot_enter_a_new_plan() {
 }
 
 #[test]
+fn registered_names_capabilities_and_endpoints_share_the_frozen_platform_owner() {
+    let active = published("active", "render:submit");
+    let registry = active.registry();
+    let builtin = ProviderKind::new("alpha").unwrap();
+    let native = registry.get(&builtin).unwrap();
+    assert_eq!(native.origin, &ProviderOrigin::Builtin);
+    assert_eq!(native.origin.instance_id(), None);
+    assert_eq!(native.origin.as_str(), "builtin");
+    let listed = PublicModelId::new("listed-model").unwrap();
+    assert!(native.models().contains(&listed));
+    assert!(
+        registry
+            .resolve_model(&builtin, &listed)
+            .unwrap()
+            .native
+            .is_some()
+    );
+    assert!(native.endpoints().next().is_none());
+    let alias = PublicModelId::new("chain").unwrap();
+    assert!(registry.resolve_model(&builtin, &alias).is_none());
+    assert!(registry.resolve_model(&provider("b"), &alias).is_none());
+    let entry = registry.get(&provider("a")).unwrap();
+    assert_eq!(entry.origin.as_str(), "plugin");
+    assert_eq!(entry.origin.instance_id(), Some("a"));
+    assert_eq!(entry.origin.plugin_id(), Some("team"));
+    assert_eq!(
+        registry.origin(&provider("b")).unwrap().instance_id(),
+        Some("b")
+    );
+    assert!(entry.models().contains(&alias));
+    let resolved = registry.resolve_model(entry.id, &alias).unwrap();
+    assert_eq!(resolved.upstream, "chat-v2");
+    assert!(resolved.native.is_none());
+    assert_eq!(resolved.contributions.len(), 1);
+    assert_eq!(resolved.contributions[0].owner, "a");
+    let matched = registry
+        .resolve_endpoint("PATCH", "/render", false, Some(alias.as_str()))
+        .unwrap();
+    assert_eq!(&matched.provider, entry.id);
+    assert!(
+        entry
+            .endpoints()
+            .any(|endpoint| endpoint == &matched.endpoint)
+    );
+    assert!(
+        registry
+            .capabilities(entry.id, &alias)
+            .any(|capabilities| capabilities
+                .supports_endpoint_operation(&matched.endpoint.operation))
+    );
+    let next = active.clone().with_extensions(None);
+    assert!(next.registry().get(entry.id).is_none());
+    assert!(next.registry().endpoints().is_none());
+    assert!(next.registry().resolve_model(entry.id, &alias).is_none());
+    assert!(
+        next.registry()
+            .iter()
+            .all(|item| item.origin == &ProviderOrigin::Builtin)
+    );
+    assert!(plan(&active, scope(&active, "key_first"), &matched).is_ok());
+    assert!(plan(&next, scope(&next, "key_first"), &matched).is_err());
+}
+
+#[test]
+fn conflicting_registrations_never_replace_static_or_unrelated_providers() {
+    let first = published("original", "render:submit");
+    let set = first.extensions().unwrap();
+    let mut providers = set.providers().to_vec();
+    let builtin = ProviderKind::new("alpha").unwrap();
+    let mut conflict = providers[0].clone();
+    conflict.owner = "duplicate".into();
+    providers.push(conflict.clone());
+    conflict.provider = builtin.clone();
+    providers.push(conflict.clone());
+    conflict.provider = ProviderKind::new("p-UPPER").unwrap();
+    providers.push(conflict.clone());
+    conflict.provider = provider("missing-owner");
+    conflict.owner.clear();
+    providers.push(conflict);
+    let mut models = set.models().to_vec();
+    let mut unrelated = models[1].clone();
+    unrelated.owner = "duplicate".into();
+    models.push(unrelated);
+    let lease = Published {
+        providers,
+        models,
+        endpoints: set.endpoints().unwrap().clone(),
+    };
+    let current = first.with_extensions(Some(ExtensionSetReference::new(
+        ExtensionSetId::new("conflict".into()).unwrap(),
+        Arc::new(lease),
+    )));
+    let registry = current.registry();
+    assert_eq!(registry.origin(&builtin), Some(&ProviderOrigin::Builtin));
+    assert!(registry.origin(&provider("a")).is_none());
+    assert!(
+        registry
+            .origin(&ProviderKind::new("p-UPPER").unwrap())
+            .is_none()
+    );
+    assert!(registry.origin(&provider("missing-owner")).is_none());
+    assert!(
+        current
+            .extensions()
+            .unwrap()
+            .provider(&provider("a"))
+            .is_none()
+    );
+    assert!(
+        !registry
+            .endpoints()
+            .unwrap()
+            .contains("PATCH", "/tasks/42", false)
+    );
+    assert!(
+        registry
+            .resolve_endpoint("PATCH", "/tasks/42", false, None)
+            .is_err()
+    );
+    assert!(
+        registry
+            .resolve_endpoint("PATCH", "/render", false, Some("chain"))
+            .is_err()
+    );
+    let name = PublicModelId::new("p-team-b/chat").unwrap();
+    let matched = registry
+        .resolve_endpoint("PATCH", "/render", false, Some(name.as_str()))
+        .unwrap();
+    assert_eq!(matched.provider, provider("b"));
+    assert_eq!(
+        registry
+            .resolve_model(&matched.provider, &name)
+            .unwrap()
+            .contributions
+            .len(),
+        1
+    );
+    assert!(plan(&current, scope(&current, "key_both"), &matched).is_ok());
+}
+
+#[test]
 fn service_without_models_or_accounts_is_visible_only_in_its_published_generation() {
     let base = super::snapshot::platform_snapshot();
     let service = provider("service");
@@ -346,6 +487,7 @@ fn service_without_models_or_accounts_is_visible_only_in_its_published_generatio
         models: vec![],
         providers: vec![ContributedProvider {
             owner: "service".into(),
+            plugin_id: "jobs".into(),
             provider: service.clone(),
             models: BTreeMap::new(),
         }],

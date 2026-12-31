@@ -894,7 +894,11 @@ async fn request_status_pages_share_one_request_timeline() {
     );
     // 诊断包仍可按请求 ID 关联中间事件，不受列表时间范围或最终结果限制
     let errors = super::admin_observability_store(&database.pool)
-        .diagnostic_errors(&DiagnosticTarget::Request("status_a".into()), 100)
+        .diagnostic_errors(
+            &DiagnosticTarget::Request("status_a".into()),
+            &gateway_admin::model::usage_data::ProviderScope::Builtin,
+            100,
+        )
         .await
         .unwrap();
     assert_eq!(errors.len(), 2);
@@ -1017,6 +1021,143 @@ async fn error_origin_filters_matching_requests_before_counting_and_paging() {
                 "{origin:?} / {model:?} / page {current_page}"
             );
         }
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
+    use gateway_admin::model::{observability::UsageRecordStatus, usage_data::ProviderScope};
+    use gateway_store::postgres::DiagnosticDimension;
+    let Some(database) = TestDatabase::create("host_provider_usage_scope").await else {
+        return;
+    };
+    let start = chrono::DateTime::parse_from_rfc3339("2026-09-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    // 同一 Key、同模型、同一时间桶，历史记录无 origin 时才依赖平台名前缀
+    for (minute, id, provider, origin) in [
+        (1, "native", Some("openai"), Some("builtin")),
+        (2, "plugin", Some("p-team"), Some("plugin")),
+        (3, "historical", Some("p-legacy"), None),
+        (4, "explicit", Some("openai"), Some("plugin")),
+        (5, "rejected", None, None),
+    ] {
+        seed(&database.pool, id, start + TimeDelta::minutes(minute), &[]).await;
+        sqlx::query("update model_requests set provider_kind=$2,provider_origin=$3 where id=$1")
+            .bind(id)
+            .bind(provider)
+            .bind(origin)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("update model_requests set outcome='failed',client_status_code=403,downstream_committed_at=null,error_kind='gateway_rejected' where id='rejected'")
+        .execute(&database.pool).await.unwrap();
+    super::drain_analytics(&database.pool).await;
+    let repo = observability_repository(&database.pool);
+    let day = ObservabilityRange::new(start, start + TimeDelta::days(1)).unwrap();
+    for (scope, ids) in [
+        (ProviderScope::Builtin, vec!["rejected", "native"]),
+        (
+            ProviderScope::All,
+            vec!["rejected", "explicit", "historical", "plugin", "native"],
+        ),
+    ] {
+        let filter = UsageRecordFilter {
+            scope,
+            client_api_key_ref: Some("key_analytics".into()),
+            ..Default::default()
+        };
+        for (status, expected) in [
+            (UsageRecordStatus::All, ids.as_slice()),
+            (UsageRecordStatus::Success, &ids[1..]),
+            (UsageRecordStatus::Error(None), &ids[..1]),
+        ] {
+            for page in 0..=expected.len() {
+                let result = repo
+                    .list_usage_records(UsageRecordQuery {
+                        status,
+                        range: day,
+                        filter: filter.clone(),
+                        current_page: page as u32 + 1,
+                        page_size: ObservabilityPageSize::new(1).unwrap(),
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(result.total, expected.len() as u64);
+                assert_eq!(
+                    result.items.first().map(|item| item.id.as_str()),
+                    expected.get(page).copied()
+                );
+            }
+        }
+        // 完整日、小时、十五分钟和零散区间分别命中不同的汇总与事实来源
+        for minutes in [1440, 60, 15, 9] {
+            let range =
+                ObservabilityRange::new(start, start + TimeDelta::minutes(minutes)).unwrap();
+            let summary = repo
+                .usage_summary(range, filter.clone())
+                .await
+                .unwrap()
+                .requests;
+            assert_eq!(summary.request_count, ids.len() as u64);
+            assert_eq!(summary.failure_count, 1);
+            assert_eq!(summary.total_tokens, (ids.len() as u64 - 1) * 120);
+            let keys = repo
+                .usage_diagnostics(range, filter.clone(), DiagnosticDimension::ApiKey, 1)
+                .await
+                .unwrap();
+            assert_eq!(keys.total_request_count, summary.request_count);
+            assert_eq!(keys.items[0].request_count, summary.request_count);
+        }
+    }
+    // 手工汇入的插件用量也参与全局消费，但不应挤入内置排名
+    sqlx::query(
+        r#"insert into request_analytics_1h
+         (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
+         values ($1,'usage_contribution',array['p-import','model_a','','key_analytics','','','import'],'',0,0,
+         '{"request_count":10,"success_count":10}','{}','{}')"#,
+    ).bind(start).execute(&database.pool).await.unwrap();
+    for (scope, count) in [(ProviderScope::Builtin, 2), (ProviderScope::All, 15)] {
+        let filter = UsageRecordFilter {
+            scope,
+            ..Default::default()
+        };
+        assert_eq!(
+            repo.usage_summary(day, filter.clone())
+                .await
+                .unwrap()
+                .requests
+                .request_count,
+            count
+        );
+        let top = repo
+            .usage_diagnostics(day, filter, DiagnosticDimension::ApiKey, 1)
+            .await
+            .unwrap();
+        assert_eq!(top.total_request_count, count);
+        assert_eq!(top.items[0].request_count, count);
+    }
+    // 来源发生修正时，分页计数先撤销已发布旧版本，再纳入待投影源版本
+    sqlx::query("update model_requests set provider_kind='openai',provider_origin=case id when 'native' then 'plugin' else 'builtin' end where id in ('native','explicit','plugin')")
+        .execute(&database.pool).await.unwrap();
+    for published in [false, true] {
+        if published {
+            super::drain_analytics(&database.pool).await;
+        }
+        let page = repo
+            .list_usage_records(UsageRecordQuery {
+                status: UsageRecordStatus::Success,
+                range: day,
+                filter: Default::default(),
+                current_page: 2,
+                page_size: ObservabilityPageSize::new(1).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.items[0].id, "plugin");
     }
     database.close().await;
 }

@@ -75,6 +75,9 @@ impl PluginCallbacks {
                 publisher: manifest.publisher.clone(),
                 name: manifest.name.clone(),
                 instance_id: instance.id.clone(),
+                is_provider: manifest
+                    .contributes
+                    .contains_key(&gateway_plugin_sdk::Capability::Provider),
             },
             resources: resources::PluginResources::new(instance, ports.resources),
             provider: OnceLock::new(),

@@ -17,7 +17,7 @@ pub(crate) async fn provider_account_usage(
     let mut statement = QueryBuilder::<Postgres>::new(
         "select pa.id, pa.provider_kind, pa.authentication_kind, pa.name, pa.email,
                 pa.platform_icon, pa.notes, pa.plan_type
-         from provider_accounts pa",
+         from builtin_provider_accounts pa",
     );
     if let Some(account_ids) = &query.account_ids {
         statement
@@ -35,6 +35,7 @@ pub(crate) async fn provider_account_usage(
             .push_bind(query.range.start)
             .push(" and mr.started_at < ")
             .push_bind(query.range.end);
+        push_provider_scope(&mut statement, Some(&ProviderScope::Builtin))?;
         push_completed_usage_fact_filter(&mut statement, "mr");
         statement
             .push(

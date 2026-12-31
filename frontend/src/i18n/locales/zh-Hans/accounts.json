@@ -786,7 +786,7 @@
       "count": "账号数"
     },
     "page": {
-      "description": "维护账号池，查看可用性、配额与使用状态",
+      "description": "管理内置平台账号，查看可用性、配额和用量",
       "noAccountDataYet": "暂无账号数据",
       "collapseStatistics": "收起统计",
       "expandStatistics": "展开统计",

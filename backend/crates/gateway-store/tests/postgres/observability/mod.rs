@@ -14,6 +14,7 @@ use gateway_admin::{
     model::{
         accounts::{AccountConcurrencyPage, AccountFreeze, AccountRuntimeSnapshot},
         observability as admin_observability,
+        usage_data::ProviderScope,
     },
     ports::store::{
         AccountRuntimeStore, AdminStoreResult, ObservabilityStore as AdminObservabilityStore,
@@ -1934,6 +1935,19 @@ async fn recovered_continuation_failure_should_be_visible_in_ops_but_hidden_from
         retained,
         ("failed".to_owned(), Some("req_observe_success".to_owned()))
     );
+    // 同 Key 关联的另一个平台只在系统排障入口保留
+    sqlx::query("update model_requests set provider_origin='plugin',provider_kind='p-foreign' where id='req_observe_success'")
+        .execute(&database.pool).await.unwrap();
+    let builtin = repository
+        .usage_record_detail("req_observe_failed")
+        .await
+        .unwrap();
+    assert!(builtin.related_requests.is_empty());
+    let all = admin_observability_store(&database.pool)
+        .usage_record_detail("req_observe_failed", &ProviderScope::All)
+        .await
+        .unwrap();
+    assert_eq!(all.related_requests[0]["requestId"], "req_observe_success");
     database.close().await;
 }
 
@@ -2402,6 +2416,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
             status: Default::default(),
             range,
             filter: admin_observability::UsageFilter {
+                scope: ProviderScope::Builtin,
                 model_contains: None,
                 client_api_key_name: None,
                 provider_account_search: Some("@example.invalid".to_owned()),
@@ -2448,7 +2463,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert!(other_outcome.items.is_empty());
 
     let detail = store
-        .usage_record_detail("req_observe_success")
+        .usage_record_detail("req_observe_success", &ProviderScope::Builtin)
         .await
         .expect("admin usage detail");
     assert_eq!(
@@ -2473,7 +2488,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
         admin_observability::RequestOutcome::Succeeded
     );
     let failed = store
-        .usage_record_detail("req_observe_failed")
+        .usage_record_detail("req_observe_failed", &ProviderScope::Builtin)
         .await
         .expect("failed usage detail");
     assert_eq!(failed.attempts.len(), 2);
@@ -2481,7 +2496,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert_eq!(failed.attempts[1].downstream_committed, Some(false));
     assert!(
         store
-            .usage_record_detail("req_observe_uncommitted")
+            .usage_record_detail("req_observe_uncommitted", &ProviderScope::Builtin)
             .await
             .is_ok()
     );
@@ -3806,7 +3821,10 @@ async fn diagnostic_export_reads_exact_targets_and_prioritizes_final_error() {
         .unwrap();
     let store = admin_observability_store(&database.pool);
     let target = DiagnosticTarget::Request("req_observe_failed".into());
-    let errors = store.diagnostic_errors(&target, 129).await.unwrap();
+    let errors = store
+        .diagnostic_errors(&target, &ProviderScope::Builtin, 129)
+        .await
+        .unwrap();
     assert_eq!(errors.len(), 2);
     assert!(
         errors
@@ -3815,22 +3833,63 @@ async fn diagnostic_export_reads_exact_targets_and_prioritizes_final_error() {
     );
     assert_eq!(errors[0].source, "model_request");
     assert_eq!(
-        store.diagnostic_errors(&target, 1).await.unwrap()[0].source,
+        store
+            .diagnostic_errors(&target, &ProviderScope::Builtin, 1)
+            .await
+            .unwrap()[0]
+            .source,
         "model_request"
     );
     assert!(
         store
-            .diagnostic_errors(&DiagnosticTarget::Request("unrelated".into()), 129)
+            .diagnostic_errors(
+                &DiagnosticTarget::Request("unrelated".into()),
+                &ProviderScope::Builtin,
+                129
+            )
             .await
             .unwrap()
             .is_empty()
     );
+    // 同一故障仍可由系统排障入口导出，按请求 ID 导出和普通详情不能旁路范围
+    sqlx::query("update model_requests set provider_kind='p-sample',provider_origin='plugin' where id='req_observe_failed'")
+        .execute(&database.pool).await.unwrap();
+    assert!(
+        store
+            .diagnostic_errors(&target, &ProviderScope::Builtin, 129)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .diagnostic_errors(&target, &ProviderScope::All, 129)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(matches!(
+        observability_repository(&database.pool)
+            .usage_record_detail("req_observe_failed")
+            .await,
+        Err(gateway_store::StoreError::NotFound { .. })
+    ));
+    let detail = store
+        .usage_record_detail("req_observe_failed", &ProviderScope::All)
+        .await
+        .unwrap();
+    assert_eq!(detail.request.id, "req_observe_failed");
     sqlx::query("update ops_events set model_request_id = null, attempt_index = null where id = 'ops_observe_retry'")
         .execute(&database.pool)
         .await
         .unwrap();
     let errors = store
-        .diagnostic_errors(&DiagnosticTarget::Operation("ops_observe_retry".into()), 1)
+        .diagnostic_errors(
+            &DiagnosticTarget::Operation("ops_observe_retry".into()),
+            &ProviderScope::All,
+            1,
+        )
         .await
         .unwrap();
     assert_eq!(errors.len(), 1);

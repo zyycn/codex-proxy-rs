@@ -11,6 +11,20 @@ pub const MAX_EXECUTION_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 #[error("plugin execution payload has invalid encoding or exceeds its limit")]
 pub struct ExecutionEncodingError;
 
+/// 独立平台的标准事件和端点完成事件共享宿主观测对象的字节预算
+pub(in crate::call) fn encode_provider_data(
+    data: &serde_json::Value,
+) -> Result<String, ExecutionEncodingError> {
+    if !data.is_object() {
+        return Err(ExecutionEncodingError);
+    }
+    let json = serde_json::to_string(data).map_err(|_| ExecutionEncodingError)?;
+    if json.len() > 32 * 1024 {
+        return Err(ExecutionEncodingError);
+    }
+    Ok(json)
+}
+
 pub(super) fn encode_event(mut event: ExecutionEvent) -> Result<Vec<u8>, ExecutionEncodingError> {
     let wire = raw_wire(event.wire.as_mut())
         .map(std::mem::take)
