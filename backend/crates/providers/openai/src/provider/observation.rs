@@ -584,6 +584,7 @@ pub(super) fn terminal_response_is_incomplete(events: &[ProviderEvent]) -> bool 
 
 pub(super) async fn synchronize_passive_quota(
     quota: &CodexCredentialQuotaService,
+    lease: &CodexCredentialLease,
     account: &ProviderAccount,
     rate_limits: &[CodexRateLimitObservation],
     request_used_quota: bool,
@@ -592,7 +593,12 @@ pub(super) async fn synchronize_passive_quota(
         return;
     }
     if let Err(error) = quota
-        .synchronize_passive_rate_limits_with_usage(account, rate_limits, request_used_quota)
+        .synchronize_passive_rate_limits_with_usage(
+            account,
+            rate_limits,
+            request_used_quota,
+            lease.credit_probe_quota(),
+        )
         .await
     {
         tracing::warn!(
@@ -605,6 +611,7 @@ pub(super) async fn synchronize_passive_quota(
 
 pub(super) async fn synchronize_passive_quota_headers(
     quota: &CodexCredentialQuotaService,
+    lease: &CodexCredentialLease,
     account: &ProviderAccount,
     headers: &[(String, String)],
     observed_at: Option<std::time::SystemTime>,
@@ -622,6 +629,7 @@ pub(super) async fn synchronize_passive_quota_headers(
     if let Some(rate_limits) = parsed {
         synchronize_passive_quota(
             quota,
+            lease,
             account,
             &[CodexRateLimitObservation {
                 rate_limits,

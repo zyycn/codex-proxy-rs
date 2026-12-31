@@ -1850,6 +1850,7 @@ impl CodexCredentialSelector {
                     cloudflare,
                     cyber_policy_scope,
                     allows_account_state_mutation,
+                    credit_probe: probe.is_some(),
                     affinity_telemetry,
                     admitted_session: binding_key.filter(|_| !selection_hint).cloned(),
                     capacity: capacity.map(AccountCapacitySnapshot::with_acquired_request),
@@ -2083,6 +2084,7 @@ pub struct CodexCredentialLease {
     installation_id: String,
     cyber_policy_scope: Option<CodexCyberPolicyScope>,
     allows_account_state_mutation: bool,
+    credit_probe: bool,
     affinity_telemetry: AffinityTelemetry,
     // 已准入请求允许完成；只有中间件改变会话身份时才需要再次认领
     admitted_session: Option<ProviderSessionAffinityKey>,
@@ -2144,6 +2146,10 @@ impl CodexCredentialLease {
     #[must_use]
     pub const fn account(&self) -> &ProviderAccount {
         &self.account
+    }
+
+    pub(crate) fn credit_probe_quota(&self) -> Option<QuotaState> {
+        self.credit_probe.then_some(self.account.quota())
     }
 
     #[must_use]

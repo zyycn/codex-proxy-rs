@@ -10,7 +10,7 @@ impl CodexCredentialQuotaService {
         account: &ProviderAccount,
         observations: &[CodexRateLimitObservation],
     ) -> Result<bool, CodexCredentialQuotaError> {
-        self.synchronize_passive_rate_limits_with_usage(account, observations, true)
+        self.synchronize_passive_rate_limits_with_usage(account, observations, true, None)
             .await
     }
 
@@ -19,13 +19,13 @@ impl CodexCredentialQuotaService {
         account: &ProviderAccount,
         observations: &[CodexRateLimitObservation],
         request_used_quota: bool,
+        credit_probe: Option<QuotaState>,
     ) -> Result<bool, CodexCredentialQuotaError> {
         if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
             || observations.is_empty()
         {
             return Ok(false);
         }
-        let request_quota = account.quota();
         for attempt in 0..QUOTA_MERGE_ATTEMPTS {
             let account = match self.quota_merge_account(account, attempt).await {
                 Err(CodexCredentialQuotaError::RevisionConflict) => return Ok(false),
@@ -109,19 +109,20 @@ impl CodexCredentialQuotaService {
                 .map_or(latest, |base| base.max(latest));
             document::record_general_time(&mut quota, observed_at, general_at);
             let plan_type = observed_account_plan(account.plan_type(), observed_plan);
-            // 探测成功时可能只收到点数头，不能用它解除在途期间新增的拒绝
-            let probing = request_used_quota
-                && request_quota == prior
-                && previous
-                    .as_ref()
-                    .is_some_and(CodexAccountQuotaSnapshot::can_probe_credits);
-            let state = passive_access(
-                &snapshot,
-                prior,
-                general_state,
-                fresh_credits && (general_state.is_some() || probing),
-                account.auto_use_quota_credits(),
-            );
+            // 资格在领取时确定，响应跨过窗口重置仍可确认点数，但不能覆盖在途期间的新结论
+            let state = if credit_probe.is_some_and(|claimed| claimed != prior) {
+                prior
+            } else {
+                passive_access(
+                    &snapshot,
+                    prior,
+                    general_state,
+                    fresh_credits
+                        && (general_state.is_some()
+                            || (credit_probe.is_some() && request_used_quota)),
+                    account.auto_use_quota_credits(),
+                )
+            };
             if latest < observed_at && state.observed_at() <= prior.observed_at() {
                 return Ok(false);
             }

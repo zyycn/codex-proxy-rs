@@ -371,7 +371,8 @@ impl CodexAccountQuotaSnapshot {
     // 只接受通用套餐窗口触顶，不能将真实推理拒绝或单独的 allowed=false 当作探测机会
     // 合并快照可能保留先前的正余额，是否直接放行仍由本次观测决定
     pub(super) fn can_probe_credits(&self) -> bool {
-        self.quota.evidence() == Some(QuotaEvidence::AccountLimitReached)
+        (self.quota.evidence() == Some(QuotaEvidence::AccountLimitReached)
+            || self.legacy_subscription_limit())
             && !self.credit_restricted
             && !self.credits.as_ref().is_some_and(|credits| {
                 credits.has_credits == Some(false) && credits.unlimited != Some(true)

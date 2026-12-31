@@ -1485,6 +1485,7 @@ fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
         if allows_account_state_mutation {
             synchronize_passive_quota_headers(
                 &request.quota,
+                &request.lease,
                 &active_account,
                 &response.rate_limit_headers,
                 response.diagnostics.headers_observed_at,
@@ -1804,6 +1805,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 if allows_account_state_mutation {
                     synchronize_passive_quota(
                         &quota,
+                        &lease,
                         &active_account,
                         passive_quota_observation.rate_limits(),
                         decoder.semantic_output_seen(),
@@ -1888,6 +1890,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                     if allows_account_state_mutation {
                         synchronize_passive_quota(
                             &quota,
+                            &lease,
                             &active_account,
                             passive_quota_observation.rate_limits(),
                             decoder.semantic_output_seen(),
@@ -2004,6 +2007,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 let started = Instant::now();
                 synchronize_passive_quota(
                     &quota,
+                    &lease,
                     &active_account,
                     passive_quota_observation.rate_limits(),
                     completed && terminal_failure.is_none() || decoder.semantic_output_seen(),
@@ -2147,6 +2151,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         if allows_account_state_mutation {
             synchronize_passive_quota(
                 &quota,
+                &lease,
                 &active_account,
                 passive_quota_observation.rate_limits(),
                 completed && terminal_failure.is_none() || decoder.semantic_output_seen(),
