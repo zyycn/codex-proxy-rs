@@ -9,6 +9,7 @@ mod management;
 mod middleware;
 mod observation;
 mod policy;
+mod provider;
 mod upstream_adapter;
 
 fn assert_rejects_unknown_field<T: serde::de::DeserializeOwned>(mut wire: serde_json::Value) {

@@ -12,9 +12,9 @@ pub use crate::account::scope::{
 pub use crate::identity::ProviderKind;
 pub use catalog::{
     AccountModelMetadata, AgentModelListing, ContributedModel, ContributedModelAlias,
-    ExecutableModelMetadata, ModelMetadataSource, ProviderCatalogGeneration, ProviderCatalogPort,
-    ProviderCatalogUnavailable, ProviderModelCapabilities, ProviderModelContent,
-    ProviderModelDescriptor, PublicModelDescriptor, ReasoningModelVariant,
+    ContributedProvider, ExecutableModelMetadata, ModelMetadataSource, ProviderCatalogGeneration,
+    ProviderCatalogPort, ProviderCatalogUnavailable, ProviderModelCapabilities,
+    ProviderModelContent, ProviderModelDescriptor, PublicModelDescriptor, ReasoningModelVariant,
 };
 pub use snapshot::RuntimeSnapshot;
 
@@ -65,6 +65,22 @@ impl PublicModelId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// 已卸载平台的限定名同样保留，禁止作为内置平台未知型号透传
+    #[must_use]
+    pub fn is_plugin_qualified(&self) -> bool {
+        Self::qualified(self.as_str())
+    }
+
+    fn qualified(name: &str) -> bool {
+        ProviderKind::plugin_namespace(name) && name.contains('/')
+    }
+}
+
+impl std::borrow::Borrow<str> for PublicModelId {
+    fn borrow(&self) -> &str {
+        self.as_str()
     }
 }
 

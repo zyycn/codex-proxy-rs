@@ -121,6 +121,11 @@ impl CallbackHandler for PluginCallbacks {
             if let Some(middleware) = middleware {
                 return middleware.invoke(method, params, payload).await;
             }
+            if let Some(operation) = super::provider::Method::parse(&method) {
+                return self
+                    .provider_call(&context, operation, params, &payload)
+                    .await;
+            }
             if let Some(operation) = http::Internal::parse(&method) {
                 return tokio::select! {
                     biased;

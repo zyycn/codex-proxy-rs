@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use gateway_admin::{
     model::{
         MutationContext, Revision,
+        plugin_provider::ProviderSnapshot,
         plugins::{
             InspectedPluginArtifact, InstalledPluginArtifact, PluginArtifactMutation, PluginSource,
             distribution::{PluginSourceBinding, SourceCredential, SourceCredentialInfo},
@@ -151,6 +152,43 @@ fn unused() -> AdminStoreError {
 
 #[async_trait]
 impl PluginStore for Store {
+    async fn provider_authentication_kinds(
+        &self,
+        instance_id: &str,
+    ) -> AdminStoreResult<Vec<String>> {
+        let snapshot = self.snapshot.lock().unwrap();
+        Ok(snapshot
+            .instances
+            .iter()
+            .find(|instance| instance.id == instance_id)
+            .and_then(|instance| instance.configuration.get("stored_authentication_kind"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .into_iter()
+            .collect())
+    }
+
+    async fn provider_snapshot(&self, instance_id: &str) -> AdminStoreResult<ProviderSnapshot> {
+        let snapshot = self.snapshot.lock().unwrap();
+        let Some(instance) = snapshot.instances.iter().find(|i| i.id == instance_id) else {
+            return Ok(ProviderSnapshot::default());
+        };
+        Ok(ProviderSnapshot {
+            account_ids: instance
+                .configuration
+                .get("provider_account_ids")
+                .cloned()
+                .map(|value| serde_json::from_value(value).unwrap())
+                .unwrap_or_default(),
+            catalog: instance
+                .configuration
+                .get("provider_catalog")
+                .cloned()
+                .map(|value| serde_json::from_value(value).unwrap())
+                .unwrap_or_default(),
+        })
+    }
+
     async fn management_target_is_current(
         &self,
         target: &gateway_admin::model::plugins::management::PluginManagementTarget,

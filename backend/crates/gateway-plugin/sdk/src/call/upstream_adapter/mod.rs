@@ -6,6 +6,9 @@ use super::model::ExecutionEvent;
 
 mod codec;
 
+pub(crate) use codec::decode_request;
+pub(super) use codec::encode_request;
+
 pub const REGISTER_METHOD: &str = "upstream_adapter.register";
 pub const EXECUTE_METHOD: &str = "upstream_adapter.execute";
 
@@ -149,6 +152,8 @@ pub struct UpstreamAdapterEvent {
     pub observation: Option<super::model::facts::ResponseObservation>,
     pub continuation: Option<UpstreamContinuation>,
     pub failure: Option<UpstreamFailure>,
+    /// 独立 Provider 按插件价目结算的美元金额，十进制字符串
+    pub cost_usd: Option<String>,
 }
 
 impl UpstreamAdapterEvent {
@@ -159,6 +164,7 @@ impl UpstreamAdapterEvent {
             observation: None,
             continuation: None,
             failure: None,
+            cost_usd: None,
         }
     }
 

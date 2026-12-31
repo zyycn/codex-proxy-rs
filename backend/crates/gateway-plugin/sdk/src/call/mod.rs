@@ -10,6 +10,7 @@ pub mod middleware;
 pub mod model;
 pub mod observation;
 pub mod policy;
+pub mod provider;
 pub mod queues;
 pub mod registration;
 pub mod resources;

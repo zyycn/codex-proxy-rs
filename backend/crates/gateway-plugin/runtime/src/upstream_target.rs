@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use gateway_admin::model::AdminError;
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
-    call::upstream_adapter::{UpstreamAdapterDeclaration, UpstreamPathPurpose},
+    call::upstream_adapter::{UpstreamAdapterDeclaration, UpstreamPath, UpstreamPathPurpose},
 };
 use url::Url;
 
@@ -16,10 +16,15 @@ pub(crate) struct UpstreamTarget {
 
 impl UpstreamTarget {
     pub(crate) fn compile(declaration: &UpstreamAdapterDeclaration) -> Result<Self, AdminError> {
-        let base = Url::parse(&declaration.base_url)
-            .map_err(|_| AdminError::invalid("上游 Base URL 无效"))?;
-        let paths = declaration
-            .paths
+        Self::new(&declaration.base_url, &declaration.paths)
+    }
+
+    pub(crate) fn new(base_url: &str, paths: &[UpstreamPath]) -> Result<Self, AdminError> {
+        let base = Url::parse(base_url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+            .ok_or_else(|| AdminError::invalid("上游 Base URL 无效"))?;
+        let paths = paths
             .iter()
             .map(|path| (path.path.clone(), path.purpose))
             .collect();

@@ -9,7 +9,7 @@ pub(in crate::postgres::provider_accounts) async fn provider_versions(
 ) -> Result<Vec<(QuotaObservationVersion, String)>, CoreStoreError> {
     let rows = sqlx::query(
         "select id, credential_revision, quota_observed_at, authentication_kind
-             from provider_accounts
+             from builtin_provider_accounts
              where provider_kind = $1 and enabled and quota_observed_at is not null",
     )
     .bind(provider.as_str())
@@ -37,7 +37,7 @@ pub(in crate::postgres::provider_accounts) async fn versions(
         .iter()
         .map(CoreProviderAccountId::as_str)
         .collect::<Vec<_>>();
-    let rows = sqlx::query("select id, credential_revision, quota_observed_at from provider_accounts where id = any($1) and quota_observed_at is not null")
+    let rows = sqlx::query("select id, credential_revision, quota_observed_at from builtin_provider_accounts where id = any($1) and quota_observed_at is not null")
         .bind(ids).fetch_all(&repository.pool).await.map_err(database_error)?;
     rows.iter()
         .filter_map(|row| super::super::quota_version_from_row(row).transpose())
@@ -94,7 +94,7 @@ pub(in crate::postgres::provider_accounts) async fn write(
         }
         let mut transaction = repository.pool.begin().await.map_err(database_error)?;
         // 先锁账号，再用新语句读取代理投影，避免等待行锁期间提交的变更使用旧语句快照
-        sqlx::query("select id from provider_accounts where id = $1 for update")
+        sqlx::query("select id from builtin_provider_accounts where id = $1 for update")
             .bind(observation.account_id.as_str())
             .fetch_optional(&mut *transaction)
             .await

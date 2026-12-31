@@ -9,8 +9,7 @@ use std::sync::{
 };
 
 use gateway_core::{
-    engine::{nested::ExecutionEffects, upstream_adapter::UpstreamAccountConnection},
-    upstream::UpstreamSendState,
+    engine::upstream_adapter::UpstreamAccountConnection, upstream::UpstreamSendState,
 };
 use gateway_host::outbound::HttpRequest;
 use gateway_plugin_sdk::{
@@ -75,7 +74,6 @@ pub(crate) struct ManagedUpstream {
     pub(crate) account: Arc<dyn UpstreamAccountConnection>,
     pub(crate) send_state: Arc<SendWatermark>,
     pub(crate) replay: Arc<super::replay::HttpReplay>,
-    pub(crate) effects: Option<Arc<ExecutionEffects>>,
     target: Arc<UpstreamTarget>,
     websocket: tokio::sync::Mutex<websocket::SocketSlot>,
     pool: Arc<ConnectionPool>,
@@ -87,7 +85,6 @@ impl ManagedUpstream {
     pub(crate) fn new(
         account: Arc<dyn UpstreamAccountConnection>,
         target: Arc<UpstreamTarget>,
-        effects: Option<Arc<ExecutionEffects>>,
         pool: Arc<ConnectionPool>,
         owner: ConnectionOwner,
         connection: Option<&str>,
@@ -97,7 +94,6 @@ impl ManagedUpstream {
         Ok(Arc::new(Self {
             account,
             target,
-            effects,
             pool,
             owner,
             websocket_allowed,

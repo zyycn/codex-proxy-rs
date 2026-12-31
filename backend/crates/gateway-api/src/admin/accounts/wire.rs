@@ -196,9 +196,7 @@ fn parse_provider(value: &str) -> Result<Option<ProviderKind>, WireValidationErr
     if value.is_empty() {
         return Ok(None);
     }
-    ProviderKind::new(value.to_owned())
-        .map(Some)
-        .map_err(|_| WireValidationError::new("provider"))
+    super::credentials::parse_native_provider(value).map(Some)
 }
 
 fn parse_sort(

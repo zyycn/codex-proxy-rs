@@ -131,7 +131,7 @@
     },
     "fields": {
       "copyFullKey": "复制完整密钥",
-      "allAccounts": "全部账号",
+      "allAccounts": "全部内置账号",
       "keyPrefix": "密钥前缀",
       "quotaUsage": "额度使用",
       "requestLimits": "请求限制",
@@ -153,9 +153,9 @@
     },
     "scope": {
       "allAccounts": {
-        "title": "允许访问全部账号",
+        "title": "允许访问全部内置账号",
         "confirm": "允许访问",
-        "description": "保存后也可访问未分组和以后新增的账号"
+        "description": "不选分组时，可访问全部内置账号，包括未分组和以后新增的账号。要访问插件账号，请选择其所在的已启用分组"
       }
     },
     "batch": {

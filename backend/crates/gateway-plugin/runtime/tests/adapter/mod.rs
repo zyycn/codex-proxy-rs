@@ -2,3 +2,4 @@
 
 mod command_line;
 mod management;
+pub(crate) mod provider;

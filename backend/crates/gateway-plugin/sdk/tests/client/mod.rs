@@ -6,6 +6,7 @@ mod http;
 mod models;
 mod pending_read;
 mod plugin;
+mod provider;
 mod queues;
 mod session;
 mod upstream_adapter;

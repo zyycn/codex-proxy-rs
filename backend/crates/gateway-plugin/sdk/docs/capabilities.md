@@ -2,7 +2,7 @@
 
 [返回 SDK](../README.md) · [清单与图标](manifest.md)
 
-`contributes` 声明处理器。[完整信任](manifest.md#完整信任)下，宿主回调无需权限声明或阶段授权
+`contributes` 声明处理器。[完整信任](manifest.md#完整信任)下，宿主回调无需单独声明权限。宿主仍按父调用校验资源归属和使用条件
 
 | 开发任务 | 入口 |
 | --- | --- |
@@ -27,9 +27,9 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 session.run(plugin).await?;
 ```
 
-`PluginBuilder::from_json` 与打包 CLI 共用[作者清单](manifest.md)，按清单响应 `plugin.register`。`build()` 核对必需处理器。模型目录、上游适配器、管理和命令行注册结果各限 64 KiB，按原始 JSON 字节计
+`PluginBuilder::from_json` 与打包 CLI 共用[作者清单](manifest.md)，按清单响应 `plugin.register`。`build()` 核对必需处理器。模型目录、独立 Provider、上游适配器、管理和命令行注册结果各限 64 KiB，按原始 JSON 字节计
 
-- 可直接绑定认证器、受管上游、目录、管理、命令行或中间件，也可用 `on(methods::..., handler)` 注册类型化方法。方法常量固定请求、响应、阶段与载荷位置
+- 可直接绑定认证器、独立 Provider、受管上游、目录、管理、命令行或中间件，也可用 `on(methods::..., handler)` 注册类型化方法。方法常量固定请求、响应、阶段与载荷位置
 - 状态迁移独立于能力声明。任一 `state[]` 含 `migratesFrom` 即须注册 `methods::STATE_MIGRATE`
 - 分派前校验阶段并解码。`TypedCall` 含上下文、宿主客户端与取消信号。结果用 `TypedReply`，流用有界 `ResponseStream`
 - 控制参数仅放普通元数据，敏感载荷会被拒绝。CLI 参数、凭据及迁移批次用二进制 JSON，管理 HTTP 正文用原始字节
@@ -50,12 +50,13 @@ session.run(plugin).await?;
 
 ## 能力与方法
 
-插件使用宿主已有的 Provider。各能力支持的版本和声明方式见[扩展项简写](manifest.md#扩展项简写)。通过 `Capability::ALL` 枚举能力，`binding_kind()` 区分随实例注册、认证映射、请求处理与事件订阅。`allowed_stages()` 给出可用阶段，`accepts_stages()` 检查整组声明。类型化方法的 `name()` 返回对应 RPC 名称
+各能力支持的版本和声明方式见[扩展项简写](manifest.md#扩展项简写)。通过 `Capability::ALL` 枚举能力，`binding_kind()` 区分随实例注册、认证映射、请求处理与事件订阅。`allowed_stages()` 给出清单可用阶段，`accepts_stages()` 检查整组声明。类型化方法的 `name()` 返回对应 RPC 名称
 
 | 能力 | 类型化方法 |
 | --- | --- |
 | `middleware` | `PluginBuilder::middleware` / `middleware.handle` |
 | `upstream_adapter` | `PluginBuilder::upstream_adapter` / `methods::UPSTREAM_ADAPTER_REGISTER`、`methods::UPSTREAM_ADAPTER_EXECUTE`，见[受管上游](upstream-adapters.md) |
+| [`provider`](providers.md) | `PluginBuilder::provider` / `methods::PROVIDER_REGISTER`、`methods::PROVIDER_EXECUTE`，每实例注册一个独立平台 |
 | `model_router` | `methods::ROUTE_MODEL` |
 | `model_catalog` | `PluginBuilder::model_catalog` / `methods::MODEL_CATALOG_REGISTER_V2` |
 | `retry_policy` | `methods::RETRY_DECISION` |
@@ -79,6 +80,8 @@ session.run(plugin).await?;
 | `models()`、`affinity()` | [模型目录、执行与亲和查询](#key模型与模型调用) |
 | `proxies()`、`http()`、`upstream()` | [代理目录与受管 HTTP 出站](#网络)、[上游适配器的 HTTP 与 WebSocket](upstream-adapters.md#执行与受管出站) |
 | `state()`、`logs()`、`backups()` | [私有状态与日志](#状态日志与迁移)、[业务归档](#业务归档) |
+
+独立平台的账号、凭据、分组和模型使用[实例资源回调](providers.md#管理账号和目录)。`provider.execute` 可自行执行，使用普通宿主服务，或选择[托管出站](providers.md#执行请求)
 
 下文 `host.accounts().facts(query)` 等为 Rust 调用，`host.data.accounts.list` 等为 RPC 方法名。底层可用 `host.call(method, params, payload)` 发送回调，或用 `host.service::<O>(input)` 调用公开服务。领域方法各自固定回调、服务或内部 HTTP 路径，失败不切换路径或自动重试
 
@@ -200,12 +203,12 @@ for account in page.accounts {
 
 | SDK 方法 | 回调 | 行为 |
 | --- | --- | --- |
-| `host.accounts().list(query)` | `host.auth.list` | 按 `provider_id` 过滤并分页，省略时不限平台，返回不含原始凭据的运行投影 |
+| `host.accounts().list(query)` | `host.auth.list` | 分页查询内置账号，可按 `provider_id` 过滤，返回不含原始凭据的运行投影 |
 | `host.accounts().get_runtime(query)` | `host.auth.get_runtime` | 读取单个账号的运行状态与凭据版本 |
 | `host.credentials().get(query)` | `host.auth.get` | 原始凭据只放在二进制载荷中 |
 | `host.credentials().save(request)` | `host.auth.save` | 新建时显式提供 Provider，由宿主生成账号 ID。替换时必须提交精确 credential revision |
 
-插件自选账号与 Provider，无需安装允许列表。宿主校验归属、资格、凭据版本及并发事务。日志、审计正文和控制元数据禁含原始凭据
+内置账号无需安装允许列表。宿主校验归属、资格、凭据版本及并发事务。独立平台通过[自有账号入口](providers.md#管理账号和目录)管理。日志、审计正文和控制元数据禁含原始凭据
 
 ### 自有资源与维护
 
@@ -720,20 +723,23 @@ restore_and_validate_response(response).await
 
 ### 扩展的组合边界
 
-`request middleware → 原生选路与选号 → attempt middleware → 原生上游或 upstream_adapter`。响应逆序返回。适配器位于终端，不得再调 `next` 或换号重试
+`request middleware → 选路与选号 → attempt middleware → 内置上游、upstream_adapter 或 provider`。响应逆序返回。终端处理器不得再调 `next` 或换号重试
 
 | 工作 | 组合方式 |
 | --- | --- |
 | 请求头／正文改写、提前拒绝、响应头处理 | `middleware` 包裹一次 `next.run(request)` |
 | 响应逐帧转换、观察 | 返回惰性 `map_frames` / `inspect_frames`，不能在 `next` 返回时就把流视为结束 |
 | Provider 已生成请求的最终 URL、头部或字节改写 | `outbound` 返回最终请求，Provider 随后发送 |
-| 新上游路径、协议编码、错误及用量解析 | `upstream_adapter` 终端，复用已选账号和原生结算 |
-| 账号代理、默认凭据注入、网络发送状态 | 宿主网络外层，插件可覆盖默认请求头，普通 HTTP 与账号 HTTP 共用发送和正文资源实现 |
+| 内置上游的路径、协议编码、错误及用量解析 | `upstream_adapter` 终端，复用已选账号和原生结算 |
+| 独立平台的账号、目录与协议处理 | [`provider`](providers.md) 终端，插件按所选账号凭据执行，可选择托管出站 |
+| 账号代理、默认凭据注入、网络发送状态 | 宿主网络外层，普通 HTTP 与账号 HTTP 共用发送和正文资源实现 |
 | 路由、调度、重试决策 | 各自的决策端口，Core 保持最终裁决和预算 |
 | RPC Credit、取消、流关闭、WebSocket 续接 | 会话及资源生命周期，不作为可重排的中间件 |
 | 终态观察、管理与维护 | 对应的观察／管理／维护入口，不嵌入请求 `next` 链 |
 
 ### 模型目录
+
+独立平台用 [`ProviderRegistration.models` 和目录发布接口](providers.md#管理账号和目录)声明模型，无需构造 `adapter_id`
 
 `model_catalog` 仅支持 v2，在 registration 阶段通过 `model_catalog.register` 一次提交
 `ModelCatalogRegistrationV2 { aliases, models }`，不接受请求级 binding。

@@ -165,8 +165,18 @@ pub(super) async fn inventory(
             }
         }
     }
+    let provider_impacts = if matches!(scope, PluginViewScope::Catalog)
+        || !artifacts
+            .values()
+            .any(|artifact| artifact.metadata.contributes.contains_key("provider"))
+    {
+        BTreeMap::new()
+    } else {
+        super::provider::impacts(&mut tx, plugin_id).await?
+    };
     tx.commit().await.map_err(|_| unavailable())?;
     Ok(PluginInventory {
+        provider_impacts,
         snapshot,
         artifacts,
         groups,
@@ -253,9 +263,10 @@ async fn check_revision(
 async fn validate_artifact_acceptance(
     tx: &mut Transaction<'_, Postgres>,
     instance: &PluginInstance,
-) -> AdminStoreResult<()> {
+) -> AdminStoreResult<bool> {
     let row = sqlx::query(
-        "select metadata_json, accepted_at from plugin_artifacts where sha256=$1 for key share",
+        "select accepted_at, metadata_json->'contributes' ? 'provider' as provides_platform
+         from plugin_artifacts where sha256=$1 for key share",
     )
     .bind(&instance.artifact_sha256)
     .fetch_optional(&mut **tx)
@@ -273,7 +284,7 @@ async fn validate_artifact_acceptance(
             "plugin instance acceptance facts do not match its artifact",
         ));
     }
-    Ok(())
+    row.try_get("provides_platform").map_err(|_| unavailable())
 }
 
 async fn validate_binding_references(
@@ -360,7 +371,7 @@ async fn save_inner(
     let id = uuid::Uuid::parse_str(&instance.id).map_err(|_| conflict())?;
     let mut tx = pool.begin().await.map_err(|_| unavailable())?;
     check_revision(&mut tx, expected).await?;
-    validate_artifact_acceptance(&mut tx, &instance).await?;
+    let provides_platform = validate_artifact_acceptance(&mut tx, &instance).await?;
     // 停用是损坏配置的恢复路径，必须原样保留绑定；再次启用时才要求引用仍存在
     if instance.enabled {
         validate_binding_references(&mut tx, &instance).await?;
@@ -372,6 +383,9 @@ async fn save_inner(
         .bind(id).bind(&instance.artifact_sha256).bind(&instance.name).bind(instance.enabled).bind(&instance.configuration)
         .bind(sqlx::types::Json(&instance.bindings)).bind(i64::try_from(revision.get()).map_err(|_| unavailable())?)
         .execute(&mut *tx).await.map_err(|error| if error.as_database_error().is_some_and(|e| e.is_foreign_key_violation()) { conflict() } else {unavailable()})?;
+    if instance.enabled {
+        super::provider::register(&mut tx, id, &instance, provides_platform).await?;
+    }
     let secrets: BTreeMap<_, _> = instance
         .secrets
         .iter()
@@ -482,6 +496,7 @@ pub(super) async fn delete(
     if enabled {
         return Err(conflict());
     }
+    super::provider::retire(&mut tx, key).await?;
     sqlx::query("delete from plugin_instances where id=$1")
         .bind(key)
         .execute(&mut *tx)

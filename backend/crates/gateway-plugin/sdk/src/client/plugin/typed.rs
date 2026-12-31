@@ -134,17 +134,16 @@ pub(super) fn decode_payload<P: DeserializeOwned>(
     Ok(typed_call(call, request, false))
 }
 
-pub(super) fn decode_upstream(
+pub(super) fn decode_upstream<P: DeserializeOwned>(
     mut call: PluginCall,
     stages: &'static [Stage],
-) -> Result<TypedCall<crate::call::upstream_adapter::UpstreamAdapterRequest>, PluginFault> {
+) -> Result<TypedCall<P>, PluginFault> {
     validate_stage(&call, stages)?;
     if !empty_object(&call.params) {
         return Err(invalid_input());
     }
-    let (request, body) =
-        crate::call::upstream_adapter::UpstreamAdapterRequest::decode(&call.payload)
-            .map_err(|_| invalid_input())?;
+    let (request, body) = crate::call::upstream_adapter::decode_request(&call.payload)
+        .map_err(|_| invalid_input())?;
     call.payload = body;
     Ok(typed_call(call, request, true))
 }

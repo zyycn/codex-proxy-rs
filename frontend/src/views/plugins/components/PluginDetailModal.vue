@@ -2,15 +2,15 @@
 import type { InstalledPlugin } from '../utils/catalog'
 
 import type { PluginArtifact, PluginInstance, PluginManagementView } from '@/api'
-import { ZButton, ZDialog, ZEmpty, ZIconButton, ZSegmented, ZTag } from '@codex-proxy/ui'
-import { Download, ExternalLink, History, Layers, Play, Power, RefreshCw, Settings2 } from '@lucide/vue'
+import { ZButton, ZDialog, ZEmpty, ZFormItem, ZIconButton, ZSegmented, ZSelect, ZTag } from '@codex-proxy/ui'
+import { Download, ExternalLink, History, Layers, Play, Plus, Power, RefreshCw, Settings2, Trash2 } from '@lucide/vue'
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { pluginPageLocation } from '@/router/plugin'
 import { dialogBusyProps } from '@/utils/dialog'
 import { PLUGIN_STATUS_LABELS } from '../constants'
-import { configurationStatus, currentPluginInstance, hasPluginSettings, pluginStatusType } from '../utils/catalog'
+import { configurationStatus, currentPluginInstance, hasPluginSettings, pluginInstanceLabel, pluginStatusType } from '../utils/catalog'
 import { artifactForInstance } from '../utils/model'
 import PluginConfigurationSummary from './PluginConfigurationSummary.vue'
 import PluginHelpPopover from './PluginHelpPopover.vue'
@@ -23,6 +23,7 @@ const props = defineProps<{ plugin: InstalledPlugin | null, views: PluginManagem
 
 defineEmits<{
   accept: [artifact: PluginArtifact]
+  create: [artifact: PluginArtifact]
   edit: [instance: PluginInstance]
   enable: [instance: PluginInstance]
   disable: [instance: PluginInstance]
@@ -30,6 +31,7 @@ defineEmits<{
   deleteVersion: [artifact: PluginArtifact]
   rollback: [instance: PluginInstance]
   installVersion: []
+  selectVersionInstance: [id: string | undefined]
   checkUpdate: []
   switchVersion: [artifact: PluginArtifact]
   uninstall: []
@@ -64,14 +66,30 @@ const sections = computed(() => ([
     icon: Layers,
   },
 ]))
-const current = computed(() => props.plugin && currentPluginInstance(props.plugin))
-const legacy = computed(() => props.plugin?.configurations.filter(instance => instance.id !== current.value?.id) ?? [])
-const currentArtifact = computed(() => current.value && artifactForInstance(current.value, props.plugin?.artifacts ?? []))
+const configurations = computed(() => {
+  const plugin = props.plugin
+  return plugin?.configurations.map(instance => ({
+    instance,
+    label: pluginInstanceLabel(instance, plugin.configurations),
+    artifact: artifactForInstance(instance, plugin.artifacts),
+  })) ?? []
+})
+// 按实例优先级选择已使用的平台版本，加载版本历史不能改变新增实例的目标。
+const providerArtifact = computed(() => configurations.value.find(({ artifact }) =>
+  artifact?.acceptedAt && artifact.metadata.contributes.provider,
+)?.artifact)
+const visibleConfigurations = computed(() => providerArtifact.value
+  ? configurations.value
+  : configurations.value.slice(0, 1))
+const showVersionTarget = computed(() => Boolean(providerArtifact.value) && configurations.value.length > 1)
+const versionTargets = computed(() => configurations.value.map(({ instance, label, artifact }) => ({
+  label,
+  description: artifact?.metadata.version,
+  value: instance.id,
+  disabled: !artifact,
+})))
 const acceptedArtifact = computed(() => props.plugin?.artifacts.find(artifact => artifact.acceptedAt) ?? null)
 const viewByInstance = computed(() => new Map(props.views.map(view => [view.target.instanceId, view])))
-function capabilities(instance: PluginInstance) {
-  return artifactForInstance(instance, props.plugin?.artifacts ?? [])?.metadata.contributes ?? {}
-}
 function configurationNotes(instance: PluginInstance) {
   const notes: string[] = []
   if (configurationStatus(instance) === 'pending')
@@ -95,21 +113,36 @@ watch(open, (value) => {
     <div v-if="plugin" class="grid gap-5">
       <div class="flex flex-wrap items-center gap-3">
         <ZSegmented v-model="section" :options="sections" :aria-label="t('plugins.details.pluginDetailsSection')" />
-        <div v-if="plugin.artifact.source.kind !== 'builtin'" class="ml-auto flex items-center gap-2">
-          <ZIconButton v-if="plugin.source?.source.kind === 'github' || plugin.source?.source.kind === 'url'" :aria-label="t('systemUpdate.actions.check')" :disabled="busy" @click="$emit('checkUpdate')">
-            <RefreshCw class="size-4" />
+        <div class="ml-auto flex items-center gap-2">
+          <ZIconButton v-if="providerArtifact && section === 'configurations'" :aria-label="t('plugins.instances.add')" :disabled="busy" @click="$emit('create', providerArtifact)">
+            <Plus class="size-5" />
           </ZIconButton>
-          <ZIconButton :aria-label="t('plugins.details.manualInstallationVersion')" :disabled="busy" @click="$emit('installVersion')">
-            <Download class="size-5" />
-          </ZIconButton>
+          <template v-if="plugin.artifact.source.kind !== 'builtin' && (!showVersionTarget || section === 'versions')">
+            <ZIconButton v-if="plugin.source?.source.kind === 'github' || plugin.source?.source.kind === 'url'" :aria-label="t('systemUpdate.actions.check')" :disabled="busy" @click="$emit('checkUpdate')">
+              <RefreshCw class="size-4" />
+            </ZIconButton>
+            <ZIconButton :aria-label="t('plugins.details.manualInstallationVersion')" :disabled="busy" @click="$emit('installVersion')">
+              <Download class="size-5" />
+            </ZIconButton>
+          </template>
         </div>
       </div>
+      <ZFormItem v-if="section === 'versions' && showVersionTarget" :label="t('plugins.instances.versionTarget')">
+        <ZSelect
+          :model-value="currentPluginInstance(plugin)?.id"
+          :aria-label="t('plugins.instances.versionTarget')"
+          :options="versionTargets"
+          :disabled="busy"
+          class="w-full"
+          @update:model-value="$emit('selectVersionInstance', $event)"
+        />
+      </ZFormItem>
       <template v-if="section === 'configurations'">
         <ZEmpty v-if="!plugin.configurations.length" :title="acceptedArtifact ? t('plugins.details.pluginHasNotBeenInitialized') : t('plugins.details.pluginIsNotInstalled')" size="small" surface="inset" />
-        <article v-for="instance in current ? [current] : []" :key="instance.id" class="grid min-h-36 content-between gap-3 rounded-z bg-z-fill-alter p-4">
+        <article v-for="{ instance, label, artifact } in visibleConfigurations" :key="instance.id" :aria-label="label" class="grid content-between gap-3 rounded-z bg-z-fill-alter p-4" :class="{ 'min-h-36': !providerArtifact }">
           <div class="flex flex-wrap items-center gap-2">
-            <strong class="min-w-0 flex-1 wrap-break-word text-z-sm">{{ t('plugins.catalog.currentVersion') }}</strong>
-            <ZTag>{{ artifactForInstance(instance, plugin.artifacts)?.metadata.version ?? t('plugins.details.versionNotAvailable') }}</ZTag>
+            <strong class="min-w-0 flex-1 wrap-anywhere text-z-sm">{{ providerArtifact ? label : t('plugins.catalog.currentVersion') }}</strong>
+            <ZTag>{{ artifact?.metadata.version ?? t('plugins.details.versionNotAvailable') }}</ZTag>
             <PluginStatusNotice :instance="instance" />
             <ZTag v-if="!['failed', 'incompatible'].includes(configurationStatus(instance))" :type="pluginStatusType(configurationStatus(instance))">
               {{ PLUGIN_STATUS_LABELS[configurationStatus(instance)] }}
@@ -122,8 +155,8 @@ watch(open, (value) => {
           </div>
           <PluginConfigurationSummary
             :instance="instance"
-            :metadata="artifactForInstance(instance, plugin.artifacts)?.metadata"
-            :show-command="configurationStatus(instance) === 'enabled' && Boolean(capabilities(instance).command_line)"
+            :metadata="artifact?.metadata"
+            :show-command="configurationStatus(instance) === 'enabled' && Boolean(artifact?.metadata.contributes.command_line)"
           />
           <PluginRuntimeLoad v-if="instance.runtime.load" :load="instance.runtime.load" :revision="instance.runtime.actualRevision" />
           <div class="flex flex-wrap items-center justify-end gap-2">
@@ -143,7 +176,7 @@ watch(open, (value) => {
                 </ZIconButton>
               </RouterLink>
             </template>
-            <ZIconButton v-if="instance.configurationRequired || (currentArtifact && hasPluginSettings(currentArtifact))" size="small" :aria-label="t('plugins.details.settings')" :disabled="busy" @click="$emit('edit', instance)">
+            <ZIconButton v-if="instance.configurationRequired || (artifact && hasPluginSettings(artifact))" size="small" :aria-label="t('plugins.details.settings')" :disabled="busy" @click="$emit('edit', instance)">
               <Settings2 class="size-4" />
             </ZIconButton>
             <ZIconButton v-if="['failed', 'incompatible'].includes(configurationStatus(instance))" :aria-label="t('plugins.details.restart')" size="small" :disabled="busy || Boolean(instance.loadError)" @click="$emit('enable', instance)">
@@ -158,10 +191,14 @@ watch(open, (value) => {
             <ZIconButton v-if="plugin.versionCount > 1" :aria-label="t('plugins.details.fallbackVersion')" size="small" type="default" :disabled="busy" @click="$emit('rollback', instance)">
               <History class="size-4" />
             </ZIconButton>
+            <ZIconButton v-if="providerArtifact && !instance.enabled && configurations.length > 1" :aria-label="t('plugins.management.deletePluginConfiguration')" size="small" class="group" :disabled="busy" @click="$emit('deleteConfiguration', instance)">
+              <Trash2 class="size-4 text-z-error-text group-disabled:text-z-text-disabled" />
+            </ZIconButton>
           </div>
         </article>
         <PluginLegacyConfigurations
-          :instances="legacy"
+          v-if="!providerArtifact"
+          :instances="plugin.configurations.slice(1)"
           :artifacts="plugin.artifacts"
           :busy="busy"
           @edit="$emit('edit', $event)"

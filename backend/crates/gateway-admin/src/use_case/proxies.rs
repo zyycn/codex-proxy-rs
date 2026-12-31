@@ -512,7 +512,7 @@ impl ProxiesService for DefaultProxiesService {
     }
 }
 
-fn validate_proxy_id(id: &str) -> Result<(), AdminError> {
+pub(super) fn validate_proxy_id(id: &str) -> Result<(), AdminError> {
     if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
         return Err(AdminError::invalid("代理 ID 不合法"));
     }

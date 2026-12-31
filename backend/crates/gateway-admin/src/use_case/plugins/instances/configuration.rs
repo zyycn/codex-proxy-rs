@@ -1,6 +1,6 @@
 //! 插件配置的输入约束、创建幂等比较与候选快照变换
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gateway_core::{policy::ClientApiKeyId, routing::AccountGroupId};
 use secrecy::ExposeSecret;
@@ -8,6 +8,7 @@ use secrecy::ExposeSecret;
 use crate::model::{
     AdminError, Revision,
     plugins::{
+        InstalledPluginArtifact, PluginArtifactMetadata,
         instances::{
             ConfigurePluginInstance, PluginInstance, PluginInstanceReplacement,
             PluginInstanceSnapshot,
@@ -49,6 +50,48 @@ pub(super) fn same_creation_request(
         && existing.configuration == input.configuration
         && existing.bindings == input.bindings
         && same_secrets
+}
+
+/// 同插件只有不同平台能同时启用。显式替换只停用原实例，不能转让平台身份
+pub(super) fn validate_activation(
+    input: &ConfigurePluginInstance,
+    existing: Option<&PluginInstance>,
+    snapshot: &PluginInstanceSnapshot,
+    target: &PluginArtifactMetadata,
+    artifacts: &BTreeMap<&str, &InstalledPluginArtifact>,
+) -> Result<(), AdminError> {
+    let platform = target.provider_id(&input.configuration);
+    if platform.is_none() && target.contributes.contains_key("provider") {
+        return Err(AdminError::invalid("插件平台标识不合法"));
+    }
+    for other in snapshot.instances.iter().filter(|item| item.enabled) {
+        let current = &artifacts
+            .get(other.artifact_sha256.as_str())
+            .ok_or_else(|| AdminError::not_found("插件制品不存在"))?
+            .metadata;
+        let other_platform = current.provider_id(&other.configuration);
+        if existing.is_some_and(|instance| instance.id == other.id) {
+            if other_platform.is_some() && platform != other_platform {
+                return Err(AdminError::conflict("已启用的插件平台不能变更标识"));
+            }
+            continue;
+        }
+        if let (Some(id), Some(previous)) = (platform, other_platform) {
+            if id == previous {
+                return Err(AdminError::conflict("插件平台标识已被占用"));
+            }
+        } else if current.plugin_id == target.plugin_id
+            && !input
+                .replace_instances
+                .iter()
+                .any(|replacement| replacement.id == other.id)
+        {
+            return Err(AdminError::conflict(
+                "此插件已有启用配置，请先切换或停用旧配置",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn validate_input(instance: &PluginInstance) -> Result<(), AdminError> {

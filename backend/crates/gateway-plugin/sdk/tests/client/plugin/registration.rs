@@ -7,6 +7,11 @@ use gateway_plugin_sdk::{
         catalog::ModelCatalogRegistrationV2,
         frontend_authentication::{FrontendAuthenticationIdentifier, FrontendAuthenticationResult},
         policy::{AccountScheduleDecision, ModelRouteDecision, RetryDecision},
+        provider::{
+            ProviderCredential, ProviderEvent, ProviderOperation, ProviderPrice,
+            ProviderRegistration, ProviderRequest, ProviderUpstream, UpstreamPath,
+            UpstreamPathPurpose, UpstreamTransport,
+        },
         registration::REGISTER_METHOD,
         upstream_adapter::UpstreamAdapterRegistration,
     },
@@ -104,6 +109,24 @@ fn standalone_and_composed_middleware_require_the_same_mounts() {
     }
 }
 
+fn provider_registration() -> ProviderRegistration {
+    ProviderRegistration {
+        provider_id: "p-demo".into(),
+        display_name: "Demo".into(),
+        protocol: "openai".into(),
+        authentication_kinds: vec!["bearer".into()],
+        upstream: Some(ProviderUpstream {
+            base_url: "https://example.invalid".into(),
+            paths: vec![UpstreamPath {
+                path: "/generate".into(),
+                purpose: UpstreamPathPurpose::Inference,
+            }],
+            transport: UpstreamTransport::HttpJson,
+        }),
+        models: vec![],
+    }
+}
+
 fn registered_plugin(manifest: Manifest) -> gateway_plugin_sdk::client::ComposedPlugin {
     PluginBuilder::from_manifest(manifest)
         .unwrap()
@@ -133,6 +156,8 @@ fn registered_plugin(manifest: Manifest) -> gateway_plugin_sdk::client::Composed
             aliases: vec![],
             models: vec![],
         })
+        .unwrap()
+        .provider(provider_registration(), |_| async { unreachable!() })
         .unwrap()
         .on(methods::RETRY_DECISION, |_| async {
             Ok(TypedReply::new(RetryDecision::Delegate))
@@ -298,10 +323,149 @@ async fn all_extensions_register_together_and_keep_their_special_call_contracts(
             methods::FRONTEND_IDENTIFIER.name(),
             Stage::Authentication,
         ),
+        (23, methods::PROVIDER_REGISTER.name(), Stage::Upstream),
     ] {
         send_call(&mut host, id, method, stage, json!({}), vec![]).await;
         assert_invalid_input(receive(&mut host).await, id);
     }
+    shutdown(&mut host, task).await;
+}
+
+#[tokio::test]
+async fn independent_provider_requires_both_handlers_and_emits_standard_events() {
+    use gateway_plugin_sdk::{
+        call::model::{CanonicalEvent, ExecutionEvent, FinishReason},
+        client::ResponseStream,
+    };
+    let source = author_manifest(json!({"provider": {}}), json!([]));
+    let incomplete = PluginBuilder::from_json(&source)
+        .unwrap()
+        .on(methods::PROVIDER_REGISTER, |_| async {
+            Ok(TypedReply::new(provider_registration()))
+        })
+        .unwrap()
+        .build();
+    assert!(matches!(
+        incomplete,
+        Err(AuthorError::MissingMethod("provider.execute"))
+    ));
+    let manifest = Manifest::from_author_slice(&source).unwrap();
+    let contributes = manifest.contributes.clone();
+    let plugin = PluginBuilder::from_manifest(manifest)
+        .unwrap()
+        .provider(provider_registration(), |call| async move {
+            assert_eq!(call.request.provider_id, "p-demo");
+            assert_eq!(call.request.operation, ProviderOperation::Generate);
+            assert_eq!(call.request.account_id, "acct");
+            assert_eq!(call.request.credential_revision, 9);
+            assert_eq!(call.request.authentication_kind, "bearer");
+            assert_eq!(call.request.credential.material["token"], "fixture");
+            let Some(ProviderPrice::Plugin { configuration }) = call.request.price else {
+                panic!("应收到插件计价配置");
+            };
+            assert_eq!(call.payload, [0, 255]);
+            let mut event = ProviderEvent::new(ExecutionEvent {
+                facts: vec![CanonicalEvent::Completed {
+                    id: "r".into(),
+                    model: Some(call.request.upstream_model),
+                    reason: FinishReason::Stop,
+                }],
+                ..Default::default()
+            });
+            event.cost_usd = Some(configuration["unit"].as_str().unwrap().to_owned());
+            Ok(TypedReply::new(Empty {})
+                .with_stream(ResponseStream::from_chunks(vec![event.encode().unwrap()])))
+        })
+        .unwrap()
+        .build()
+        .unwrap();
+    let (mut host, task) = start_session(plugin, contributes).await;
+    send_call(
+        &mut host,
+        1,
+        "provider.register",
+        Stage::Registration,
+        json!({}),
+        vec![],
+    )
+    .await;
+    let (control, payload) = unwrap_result(receive(&mut host).await, 1);
+    assert_eq!(control, json!({}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&payload).unwrap(),
+        serde_json::to_value(provider_registration()).unwrap()
+    );
+    let request = ProviderRequest {
+        provider_id: "p-demo".into(),
+        operation: ProviderOperation::Generate,
+        upstream_model: "actual".into(),
+        client_key_id: "key".into(),
+        account_id: "acct".into(),
+        credential_revision: 9,
+        authentication_kind: "bearer".into(),
+        credential: ProviderCredential {
+            schema_version: 1,
+            material: json!({"token":"fixture"}),
+        },
+        price: Some(ProviderPrice::Plugin {
+            configuration: json!({"unit":"0"}),
+        }),
+        protocol: "openai".into(),
+        client_transport: "http".into(),
+        fast_mode: "default".into(),
+        request_elapsed_ms: 0,
+        headers: vec![],
+    }
+    .encode(vec![0, 255])
+    .unwrap();
+    for (id, stage, params, body) in [
+        (3, Stage::Registration, json!({}), request.clone()),
+        (5, Stage::Upstream, json!({"extra":true}), request.clone()),
+        (7, Stage::Upstream, json!({}), vec![1]),
+    ] {
+        send_call(&mut host, id, "provider.execute", stage, params, body).await;
+        assert_invalid_input(receive(&mut host).await, id);
+    }
+    send_call(
+        &mut host,
+        9,
+        "provider.execute",
+        Stage::Upstream,
+        json!({}),
+        request,
+    )
+    .await;
+    write_frame(
+        &mut host.writer,
+        &Frame::control(Message::Credit {
+            id: 9,
+            bytes: 4096,
+            frames: 1,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        unwrap_result(receive(&mut host).await, 9),
+        (json!({}), vec![])
+    );
+    let frame = receive(&mut host).await;
+    assert!(matches!(
+        frame.message,
+        Message::Stream {
+            id: 9,
+            sequence: 0,
+            more: false
+        }
+    ));
+    let event = ProviderEvent::decode(&frame.payload).unwrap();
+    assert_eq!(event.cost_usd.as_deref(), Some("0"));
+    assert!(matches!(event.event.facts.as_slice(),
+        [CanonicalEvent::Completed {model: Some(model), reason:FinishReason::Stop,..}] if model == "actual"));
+    assert!(matches!(
+        receive(&mut host).await.message,
+        Message::End { id: 9, error: None }
+    ));
     shutdown(&mut host, task).await;
 }
 

@@ -650,7 +650,7 @@ impl ProviderAdminRegistry {
     ///
     /// # Errors
     ///
-    /// 重复注册同一 ProviderKind 或同一全局设置的处理者时返回 Conflict
+    /// 占用插件命名空间、重复注册同一 ProviderKind 或同一全局设置的处理者时返回 Conflict
     pub fn new(
         providers: impl IntoIterator<Item = Arc<dyn ProviderAdmin>>,
     ) -> Result<Self, ProviderAdminError> {
@@ -659,6 +659,9 @@ impl ProviderAdminRegistry {
         let mut installation_seed_owner = None;
         for provider in providers {
             let kind = provider.provider_kind().clone();
+            if kind.is_plugin() {
+                return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
+            }
             if let Some(policy) = provider.privacy_policy()
                 && privacy.replace(policy).is_some()
             {

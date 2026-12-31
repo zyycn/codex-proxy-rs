@@ -133,6 +133,7 @@ pub(super) async fn required_plugin_credential(
         .credential_details_by_id(account_id)
         .await
         .map_err(|error| map_store_error(error, resource))?
+        .filter(|item| !item.credential.provider_kind.is_plugin())
         .ok_or_else(|| AdminError::not_found("服务商凭据不存在"))
 }
 

@@ -61,7 +61,15 @@ pub struct ContributedModelAlias {
     pub target: UpstreamModelId,
 }
 
-/// 适配模型的冻结账号支持事实；没有选择账号或改写请求的能力
+/// 本代独立平台的限定名与实际型号，账号和协议能力由同一实例的模型贡献提供
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContributedProvider {
+    pub owner: String,
+    pub provider: ProviderKind,
+    pub models: BTreeMap<PublicModelId, UpstreamModelId>,
+}
+
+/// 适配器或独立平台的冻结账号支持事实，没有选择账号或改写请求的能力
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContributedModel {
     pub owner: String,

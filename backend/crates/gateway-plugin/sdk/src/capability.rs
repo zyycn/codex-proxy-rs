@@ -65,6 +65,7 @@ capabilities! {
     Scheduler => ("scheduler", 6, Request, [Scheduling]);
     ModelRouter => ("model_router", 2, Request, [Routing]);
     ModelCatalog => ("model_catalog", 2, Registration, [Registration]);
+    Provider => ("provider", 1, Registration, [Registration]);
     RetryPolicy => ("retry_policy", 2, Request, [Retry]);
     Middleware => ("middleware", 7, Request, [Http, WebSocket, Service, Request, Attempt, Outbound]);
     UpstreamAdapter => ("upstream_adapter", 5, Request, [Upstream]);
@@ -101,7 +102,7 @@ impl Capability {
     }
 }
 
-/// 调用阶段描述当前处理器位置，不限定插件访问宿主资源
+/// 调用阶段描述当前处理器位置，具体资源约束由宿主按父调用核验
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {

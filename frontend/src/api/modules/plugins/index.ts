@@ -56,6 +56,7 @@ export interface PluginArtifactMetadata {
 
 export interface PluginArtifact {
   metadata: PluginArtifactMetadata
+  configurationDefaults?: Record<string, unknown>
   source: PluginSource
   installedAt: string
   acceptedAt: string | null
@@ -240,6 +241,12 @@ export interface PluginInstance {
   running: boolean
   publishedRevision: number | null
   runtime: PluginInstanceRuntime
+  providerImpact?: {
+    accountCount: number
+    groupMembershipCount: number
+    activeRequestCount: number
+    aliases: string[]
+  }
 }
 
 export interface PluginApiDeprecation {
@@ -524,6 +531,15 @@ export function getPluginInstances(options: RequestOptions = {}) {
   return request<PluginInstance[]>({
     url: '/api/admin/plugins/instances',
     method: 'GET',
+    ...options,
+  })
+}
+
+export function createPluginInstance(data: ConfigurePluginInstanceRequest, options: RequestOptions = {}) {
+  return request<PluginInstanceMutationResponse>({
+    url: '/api/admin/plugins/instances',
+    method: 'POST',
+    data,
     ...options,
   })
 }

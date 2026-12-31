@@ -103,18 +103,22 @@ impl PluginCallbacks {
     pub(crate) fn prepare_upstream(
         &self,
         context: &CallContext,
-        managed: Arc<upstream::ManagedUpstream>,
+        managed: Option<Arc<upstream::ManagedUpstream>>,
         extension_scope: gateway_core::engine::extensions::ExtensionCallScope,
         request_body_limit: usize,
+        account: &dyn gateway_core::engine::upstream_adapter::UpstreamAccountConnection,
+        effects: Option<Arc<gateway_core::engine::nested::ExecutionEffects>>,
     ) -> Result<Arc<CallbackScope>, PluginFault> {
         if context.stage != gateway_plugin_sdk::Stage::Upstream
-            || context.account_id.as_deref() != Some(managed.account.account_id().as_str())
-            || context.credential_revision != Some(managed.account.credential_revision().get())
+            || context.account_id.as_deref() != Some(account.account_id().as_str())
+            || context.credential_revision != Some(account.credential_revision().get())
         {
             return Err(denied());
         }
-        let mut scope = CallbackScope::new(context, managed.account.outbound_proxy().cloned())
-            .with_upstream(managed);
+        // 自行出站与托管出站沿用同一尝试的账号、代理、子调用预算及副作用记录
+        let mut scope = CallbackScope::new(context, account.outbound_proxy().cloned());
+        scope.upstream = managed;
+        scope.execution_effects = effects;
         scope.extension_scope = extension_scope;
         scope.request_body_limit = Some(request_body_limit);
         self.register_scope(context, scope)

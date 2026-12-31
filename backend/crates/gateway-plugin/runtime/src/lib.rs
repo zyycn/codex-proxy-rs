@@ -7,6 +7,7 @@ mod deprecation;
 mod generation;
 mod model_headers;
 mod package;
+mod provider_catalog;
 mod rpc;
 mod upstream_target;
 

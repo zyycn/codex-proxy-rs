@@ -89,6 +89,10 @@ export function usePluginManagement() {
   }
 
   async function onInstalled({ artifact, defaultInstanceId, configurationRequired }: PluginArtifactMutationResponse, switchTarget?: PluginInstance) {
+    const previous = selectedPlugin.value
+    const target = previous && showDetail.value
+      ? currentPluginInstance(previous)
+      : undefined
     const [plugin] = await Promise.all([
       detail.loadDetail(artifact.metadata.pluginId, {
         resetSection: Boolean(defaultInstanceId),
@@ -110,6 +114,12 @@ export function usePluginManagement() {
       }
     }
     const current = currentPluginInstance(plugin)
+    // 手动安装期间若实例消失或顺序变化，不向管理员提议切换另一个平台。
+    if (!defaultInstanceId && current && current.id !== target?.id && plugin.artifacts.some(item => item.metadata.contributes.provider)) {
+      detailSection.value = 'versions'
+      showDetail.value = true
+      return
+    }
     if (current && current.artifactSha256 !== artifact.metadata.sha256) {
       versionActions.requestVersionSwitch(artifact)
       return
@@ -135,6 +145,7 @@ export function usePluginManagement() {
     detailSection,
     openInstall,
     openDetail: detail.openDetail,
+    selectVersionInstance: detail.selectVersionInstance,
     withHistory: detail.withHistory,
     loadingHistory: detail.loadingHistory,
     uninstall,

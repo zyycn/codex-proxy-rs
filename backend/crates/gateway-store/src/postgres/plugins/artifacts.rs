@@ -93,6 +93,20 @@ pub(super) fn decode(row: &sqlx::postgres::PgRow) -> AdminStoreResult<InstalledP
 
 #[async_trait]
 impl PluginStore for PgPluginStore {
+    async fn provider_authentication_kinds(
+        &self,
+        instance_id: &str,
+    ) -> AdminStoreResult<Vec<String>> {
+        super::provider::authentication_kinds(&self.pool, instance_id).await
+    }
+
+    async fn provider_snapshot(
+        &self,
+        instance_id: &str,
+    ) -> AdminStoreResult<gateway_admin::model::plugin_provider::ProviderSnapshot> {
+        super::provider::snapshot(&self.pool, instance_id).await
+    }
+
     async fn management_target_is_current(
         &self,
         target: &gateway_admin::model::plugins::management::PluginManagementTarget,

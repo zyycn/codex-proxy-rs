@@ -13,6 +13,16 @@ pub enum PluginViewScope<'a> {
     Detail(&'a str),
 }
 
+/// 删除平台前只投影影响数量和管理员配置的别名，不暴露账号内容
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderImpact {
+    pub account_count: u64,
+    pub group_membership_count: u64,
+    pub active_request_count: u64,
+    pub aliases: Vec<String>,
+}
+
 pub struct PluginArtifactGroup {
     pub plugin_id: String,
     pub latest_sha256: String,
@@ -23,6 +33,7 @@ pub struct PluginArtifactGroup {
 
 /// 按最近安装时间排列，制品只包含实例引用和无配置时的展示、初始化候选
 pub struct PluginInventory {
+    pub provider_impacts: BTreeMap<String, ProviderImpact>,
     pub snapshot: PluginInstanceSnapshot,
     pub groups: Vec<PluginArtifactGroup>,
     pub artifacts: BTreeMap<String, InstalledPluginArtifact>,
@@ -45,6 +56,7 @@ pub struct PluginCatalogItem {
     pub metadata: PluginArtifactMetadata,
     pub version_count: u64,
     pub status: PluginCatalogStatus,
+    /// 同插件存在互斥的启用配置，不包含身份各异的独立平台
     pub multiple_enabled: bool,
     pub current: Option<PluginInstanceView>,
 }

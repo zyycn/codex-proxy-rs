@@ -62,6 +62,16 @@ async fn catalog_separates_list_detail_history_and_runtime_projections() {
     assert!(item["current"].get("configuration").is_none());
     let detail = fetch("catalog/test.icon", StatusCode::OK).await;
     assert_eq!(detail["versionCount"], 1);
+    assert!(
+        detail["artifacts"][0]
+            .get("configurationDefaults")
+            .is_none()
+    );
+    let platform = fetch("catalog/test.platform", StatusCode::OK).await;
+    assert_eq!(
+        platform["artifacts"][0]["configurationDefaults"],
+        serde_json::json!({"region":"lab"})
+    );
     assert!(detail["configurations"][0].get("configuration").is_some());
     assert!(
         fetch("catalog/test.missing", StatusCode::OK)

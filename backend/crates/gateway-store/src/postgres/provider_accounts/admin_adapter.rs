@@ -147,7 +147,7 @@ impl PgAdminAccountStore {
         require_nonempty(ENTITY, "id", account_id)
             .map_err(|error| admin_store_error(ENTITY, error))?;
         let provider_kind =
-            sqlx::query_scalar("select provider_kind from provider_accounts where id = $1")
+            sqlx::query_scalar("select provider_kind from builtin_provider_accounts where id = $1")
                 .bind(account_id)
                 .fetch_optional(&self.pool)
                 .await
@@ -302,7 +302,7 @@ impl AccountStore for PgAdminAccountStore {
     }
 
     async fn account_exists(&self, account_id: &str) -> AdminStoreResult<bool> {
-        sqlx::query_scalar("select exists(select 1 from provider_accounts where id = $1)")
+        sqlx::query_scalar("select exists(select 1 from builtin_provider_accounts where id = $1)")
             .bind(account_id)
             .fetch_one(&self.pool)
             .await
@@ -615,7 +615,7 @@ impl AccountStore for PgAdminAccountStore {
                 |mut connection| async move {
                     sqlx::query_as(
                         "select id, provider_kind, authentication_kind
-                     from provider_accounts where id = any($1::text[])",
+                     from builtin_provider_accounts where id = any($1::text[])",
                     )
                     .bind(&ids)
                     .fetch_all(&mut *connection)
@@ -949,7 +949,7 @@ impl AccountStore for PgAdminAccountStore {
             // 凭据序列化后重新确认账号存在，并阻止删除越过本次审计提交
             let (revision, locked_ids): (i64, Vec<String>) = sqlx::query_as(
                 "select config_revision, array(
-                    select id from provider_accounts where id = any($1::text[]) order by id for key share
+                    select id from builtin_provider_accounts where id = any($1::text[]) order by id for key share
                  ) from runtime_settings where id = 1",
             )
             .bind(&ids)

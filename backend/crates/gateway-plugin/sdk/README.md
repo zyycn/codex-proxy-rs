@@ -7,6 +7,7 @@ Rust 插件只需依赖 `gateway-plugin-sdk`。SDK `0.1.0` 处于实验阶段，
 | 编写插件 | [Workbench 示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md) · [清单](docs/manifest.md) · [能力与回调](docs/capabilities.md) · [AI 协作](../../../../.agents/skills/cpr-plugin-dev/SKILL.md) |
 | 调用宿主 | [按领域查找方法](docs/capabilities.md#宿主资源回调) · [管理接口与队列](docs/capabilities.md#调用宿主管理接口) · [公开服务](docs/capabilities.md#公开服务) |
 | 参与账号调度 | [声明能力](docs/manifest.md#扩展项简写) · [候选与调度规则](docs/capabilities.md#账号调度) |
+| 接入独立平台 | [注册 Provider](docs/providers.md#注册平台) · [管理账号和目录](docs/providers.md#管理账号和目录) · [执行请求](docs/providers.md#执行请求) |
 | 处理并发与通信 | [并发与期限](#并发与期限) · [声明调用预算](#声明调用预算) · [帧与会话](#帧与会话) |
 | 打包与部署 | [CLI 打包](../../../apps/plugin-cli/README.md) → [安装并启用](../../../../docs/plugins.md#安装) → [确认运行状态](../../../../docs/plugins.md#确认运行状态) |
 | 修改 SDK | [生成服务合同](#生成服务合同) · [验证命令](#验证命令) · [与独立插件联调](../../../../docs/development.md#本地-sdk-验证) |
@@ -23,6 +24,7 @@ Rust 插件只需依赖 `gateway-plugin-sdk`。SDK `0.1.0` 处于实验阶段，
 | `call::middleware` | HTTP、WebSocket 消息、公开服务、模型请求、attempt 与上游出站准备的洋葱调用、单次 next 与惰性正文合同 |
 | `call::services` | 公开服务的类型化操作、输入输出及错误合同，`usage` 提供[用量查询、维护与计价](docs/usage-data.md) |
 | `call::upstream_adapter` | 内置 OpenAI / xAI 的[受管上游适配器](docs/upstream-adapters.md)注册、执行、出站与续接合同 |
+| `call::provider` | [独立 Provider](docs/providers.md) 的平台注册、模型目录、账号管理和执行合同 |
 | `call::policy` | 模型路由、账号调度与重试决策合同 |
 | `call::catalog` | 直接指向上游模型的别名，以及由同实例适配器提供的模型，见[模型目录](docs/capabilities.md#模型目录) |
 | `call::data` | 账号事实、当前额度与历史额度观测 |
@@ -163,7 +165,7 @@ RPC v9 按顺序传输大端 `u32` 帧头长度、大端 `u64` 载荷长度、JS
 | 成功的 `End` | `data_bytes` 为 0，载荷为空 |
 | 其他控制消息 | 载荷为空 |
 
-入口快照、中间件、受管 HTTP 和受管上游适配器的字节型头值在 JSON 中使用标准带填充的 Base64 字符串。
+入口快照、中间件、受管 HTTP、独立 Provider 和受管上游适配器的字节型头值在 JSON 中使用标准带填充的 Base64 字符串。
 具名头保留 `{name, value}`，二元组保留 `[name, value]`，追加操作和尾部头使用相同编码。顺序、重复项和非 UTF-8 字节原样保留，Rust 字节值类型为 `Vec<u8>`。
 错误 JSON 保存 `code`、`send_state`、`http_status`、`message` 和可选的 `details`。
 有原始响应时，`response` 描述状态码 `status`、可空的 `content_type_bytes`、有序的 `headers[{name, value_bytes}]` 和 `body_bytes`。

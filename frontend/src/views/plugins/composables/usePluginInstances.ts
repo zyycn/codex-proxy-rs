@@ -2,13 +2,14 @@ import type { Ref } from 'vue'
 import type { PluginRefreshContext } from '../utils/actions'
 import type { ConfigurePluginInstanceRequest, PluginArtifact, PluginCompatibilityConfirmation, PluginInstance, PluginVersionPlan } from '@/api'
 import { shallowRef } from 'vue'
-import { deletePluginInstance, disablePluginInstance, getPluginDetail, getPluginVersionPlan, updatePluginInstance } from '@/api'
+import { createPluginInstance, deletePluginInstance, disablePluginInstance, getPluginDetail, getPluginVersionPlan, updatePluginInstance } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
-import { notifyPluginError } from '../utils/actions'
+import { generateRequestId } from '@/utils/operation'
+import { checkProviderRemoval, notifyPluginError, providerRemovalBlocked } from '../utils/actions'
 import { configurationStatus } from '../utils/catalog'
-import { hasInvalidFailurePolicy } from '../utils/model'
+import { artifactForInstance, hasInvalidFailurePolicy } from '../utils/model'
 
 interface InstanceContext extends PluginRefreshContext {
   artifacts: Ref<PluginArtifact[]>
@@ -30,7 +31,7 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
     request: ConfigurePluginInstanceRequest
     compatibilityWarning: string | null
     compatibilityConfirmation: PluginCompatibilityConfirmation | null
-    instanceId?: string
+    instanceId: string
     artifact: PluginArtifact
     replacements: (Pick<PluginInstance, 'id' | 'name' | 'revision'> & { version?: string })[]
   } | null>(null)
@@ -38,11 +39,21 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
   const showInstanceDelete = shallowRef(false)
   const pendingDeleteInstance = shallowRef<PluginInstance | null>(null)
   const busyInstanceId = shallowRef('')
+  let creationId: string
+
+  function openCreateInstance(artifact: PluginArtifact) {
+    creationId = generateRequestId()
+    openConfiguration(artifact, null)
+  }
 
   function openEditInstance(instance: PluginInstance) {
+    openConfiguration(artifactForInstance(instance, artifacts.value) ?? null, instance)
+  }
+
+  function openConfiguration(artifact: PluginArtifact | null, instance: PluginInstance | null) {
     configurationDraft.value = null
     configurationError.value = ''
-    configurationArtifact.value = artifacts.value.find(value => value.metadata.sha256 === instance.artifactSha256) ?? null
+    configurationArtifact.value = artifact
     editingInstance.value = instance
     showInstance.value = true
   }
@@ -51,10 +62,14 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
     if (savingInstance.value || showEnableConfirmation.value)
       return
     const instance = editingInstance.value
-    if (!instance)
-      return
-    const input = { ...request, expectedRevision: configurationDraft.value?.instanceRevision ?? instance.revision }
     const result = await action.run(async () => {
+      if (!instance) {
+        // 新实例单独保存，启用前仍须核对版本、兼容性和冲突范围。
+        await createPluginInstance({ ...request, creationId, enabled: false }, { silent: true })
+        await instanceSaved(t('plugins.instances.created'))
+        return true
+      }
+      const input = { ...request, expectedRevision: configurationDraft.value?.instanceRevision ?? instance.revision }
       if (request.enabled) {
         const pending = await prepareInstanceEnable(input, instance.id)
         if (pending.replacements.length || pending.compatibilityWarning) {
@@ -85,14 +100,22 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
       throw new Error(plan.loadError)
     if (!detail)
       throw new Error(t('plugins.instances.versionMissing'))
-    const replacements = detail.configurations
-      .filter(current => current.enabled && current.id !== instanceId)
-      .map(({ id, name, revision, artifactSha256 }) => ({
-        id,
-        name,
-        revision,
-        version: detail.artifacts.find(value => value.metadata.sha256 === artifactSha256)?.metadata.version,
-      }))
+    const replacements = detail.configurations.flatMap((current) => {
+      if (!current.enabled || current.id === instanceId)
+        return []
+      const other = artifactForInstance(current, detail.artifacts)
+      // 两端都是平台实例时可并行。平台标识冲突由宿主拒绝，不能代为停用。
+      if (artifact.metadata.contributes.provider && other?.metadata.contributes.provider)
+        return []
+      return [
+        {
+          id: current.id,
+          name: current.name,
+          revision: current.revision,
+          version: other?.metadata.version,
+        },
+      ]
+    })
     return {
       request,
       compatibilityWarning: plan.compatibilityWarning,
@@ -159,18 +182,18 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
       await refresh(true, true)
   }
 
-  async function persistInstance(request: ConfigurePluginInstanceRequest, instanceId?: string) {
-    if (!instanceId)
-      return
+  async function persistInstance(request: ConfigurePluginInstanceRequest, instanceId: string) {
     await updatePluginInstance({ id: instanceId, instance: request }, { silent: true })
+    await instanceSaved(request.replaceInstances?.length
+      ? t('plugins.instances.switchedCurrentConfiguration')
+      : request.enabled
+        ? t('plugins.instances.pluginSettingsApplied')
+        : t('plugins.instances.savedDisabled'))
+  }
+
+  async function instanceSaved(message: string) {
     showEnableConfirmation.value = false
-    ZNotification.success({
-      message: request.replaceInstances?.length
-        ? t('plugins.instances.switchedCurrentConfiguration')
-        : request.enabled
-          ? t('plugins.instances.pluginSettingsApplied')
-          : t('plugins.instances.savedDisabled'),
-    })
+    ZNotification.success({ message })
     await refresh(true)
     showInstance.value = false
     onSaved()
@@ -202,10 +225,20 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
 
   async function confirmInstanceDelete() {
     const instance = pendingDeleteInstance.value
-    if (!instance || busyInstanceId.value)
+    if (!instance || busyInstanceId.value || providerRemovalBlocked(instance))
       return
     busyInstanceId.value = instance.id
     try {
+      if (instance.providerImpact) {
+        const artifact = artifactForInstance(instance, artifacts.value)
+        if (!artifact)
+          throw new Error(t('plugins.instances.versionMissing'))
+        const detail = await getPluginDetail(artifact.metadata.pluginId, { silent: true })
+        const current = detail?.configurations.find(value => value.id === instance.id)
+        if (!current || current.enabled || current.revision !== instance.revision)
+          throw new Error(t('plugins.configuration.stale'))
+        checkProviderRemoval(instance, current)
+      }
       await deletePluginInstance({ id: instance.id }, { silent: true })
       showInstanceDelete.value = false
       ZNotification.success({
@@ -214,6 +247,10 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
       await refresh(true)
     }
     catch (error) {
+      if (instance.providerImpact) {
+        showInstanceDelete.value = false
+        await refresh(true, true)
+      }
       notifyPluginError(t('plugins.instances.pluginInstanceDeletionFailed'), error)
     }
     finally {
@@ -241,6 +278,7 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
     busyInstanceId,
     showInstanceDelete,
     pendingDeleteInstance,
+    openCreateInstance,
     openEditInstance,
     saveInstance,
     requestInstanceEnable,

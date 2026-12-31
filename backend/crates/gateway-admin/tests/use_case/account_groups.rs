@@ -353,6 +353,7 @@ fn group_record() -> AccountGroupRecord {
         color: AccountGroupColor::parse("#2563EBFF").expect("color"),
         enabled: true,
         member_count: 2,
+        plugin_member_count: 0,
         provider_counts: BTreeMap::from([("openai".to_owned(), 2)]),
         client_key_count: 1,
         account_summary: AccountGroupAccountSummary {

@@ -42,7 +42,7 @@ pub(crate) async fn prepare(
     if aliases.len().saturating_add(models.len()) > 256 {
         return Err(AdminError::invalid("单个插件最多贡献 256 个模型条目"));
     }
-    let aliases = aliases
+    let aliases: Vec<_> = aliases
         .into_iter()
         .map(|model| {
             let id = PublicModelId::new(model.id)
@@ -57,7 +57,7 @@ pub(crate) async fn prepare(
             })
         })
         .collect::<Result<_, AdminError>>()?;
-    let models = models
+    let models: Vec<_> = models
         .into_iter()
         .map(|model| {
             let mut targets = adapters
@@ -67,18 +67,6 @@ pub(crate) async fn prepare(
                 .next()
                 .filter(|_| targets.next().is_none())
                 .ok_or_else(|| AdminError::invalid("适配模型必须关联同实例的静态账号适配器"))?;
-            let mut capabilities =
-                ModelCapabilities::new([OperationKind::Generate].into(), model.max_output_tokens);
-            for feature in model.features {
-                let feature = match feature {
-                    RequestFeature::Tools => Feature::Tools,
-                    RequestFeature::Vision => Feature::Vision,
-                    RequestFeature::Reasoning => Feature::Reasoning,
-                    RequestFeature::JsonSchema => Feature::JsonSchema,
-                };
-                capabilities = capabilities.with_feature(feature, SupportLevel::Native);
-            }
-            let p = model.presentation;
             Ok(ContributedModel {
                 owner: instance.id.clone(),
                 protocol: target.protocol.clone(),
@@ -94,21 +82,28 @@ pub(crate) async fn prepare(
                             .map_err(|_| AdminError::invalid("适配模型账号无效"))
                     })
                     .collect::<Result<_, _>>()?,
-                capabilities,
-                presentation: ModelPresentation::new(p.display_name, p.description)
-                    .with_reasoning(p.default_reasoning_effort, p.supported_reasoning_efforts)
-                    .with_reasoning_summary(p.reasoning_summary)
-                    .with_context_window_tokens(p.context_window_tokens)
-                    .with_max_context_window_tokens(p.max_context_window_tokens)
-                    .with_image_input(p.image_input)
-                    .with_agent_tools(p.agent_tools, p.parallel_tool_calls)
-                    .with_search_tool(p.search_tool)
-                    .with_image_detail_original(p.image_detail_original)
-                    .with_verbosity(p.verbosity)
-                    .with_hidden(p.hidden),
+                capabilities: capabilities(
+                    [OperationKind::Generate],
+                    &model.features,
+                    model.max_output_tokens,
+                ),
+                presentation: presentation(model.presentation),
             })
         })
         .collect::<Result<_, AdminError>>()?;
+    if aliases.iter().any(|alias: &ContributedModelAlias| {
+        alias.id.is_plugin_qualified()
+            || alias.provider.is_plugin()
+            || PublicModelId::new(alias.target.as_str().to_owned())
+                .is_ok_and(|id| id.is_plugin_qualified())
+    }) || models
+        .iter()
+        .any(|model: &ContributedModel| model.id.is_plugin_qualified())
+    {
+        return Err(AdminError::invalid(
+            "插件平台限定名仅允许由所属 Provider 发布",
+        ));
+    }
     Ok(PreparedCatalog { aliases, models })
 }
 
@@ -131,4 +126,40 @@ pub(crate) fn validate_models(
         }
     }
     Ok(())
+}
+
+pub(super) fn capabilities(
+    operations: impl IntoIterator<Item = OperationKind>,
+    features: &[RequestFeature],
+    max_output_tokens: Option<u64>,
+) -> ModelCapabilities {
+    let mut capabilities =
+        ModelCapabilities::new(operations.into_iter().collect(), max_output_tokens);
+    for feature in features {
+        let feature = match feature {
+            RequestFeature::Tools => Feature::Tools,
+            RequestFeature::Vision => Feature::Vision,
+            RequestFeature::Reasoning => Feature::Reasoning,
+            RequestFeature::JsonSchema => Feature::JsonSchema,
+        };
+        capabilities = capabilities.with_feature(feature, SupportLevel::Native);
+    }
+
+    capabilities
+}
+
+pub(super) fn presentation(
+    p: gateway_plugin_sdk::call::catalog::ModelPresentation,
+) -> ModelPresentation {
+    ModelPresentation::new(p.display_name, p.description)
+        .with_reasoning(p.default_reasoning_effort, p.supported_reasoning_efforts)
+        .with_reasoning_summary(p.reasoning_summary)
+        .with_context_window_tokens(p.context_window_tokens)
+        .with_max_context_window_tokens(p.max_context_window_tokens)
+        .with_image_input(p.image_input)
+        .with_agent_tools(p.agent_tools, p.parallel_tool_calls)
+        .with_search_tool(p.search_tool)
+        .with_image_detail_original(p.image_detail_original)
+        .with_verbosity(p.verbosity)
+        .with_hidden(p.hidden)
 }

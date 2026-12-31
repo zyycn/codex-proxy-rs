@@ -434,6 +434,36 @@ Core 按原始协议提取搜索能力要求，Chat 的 `web_search_options` 同
 
 ## 5. Provider 与协议边界
 
+### 独立 Provider 的发布与调用
+
+内置平台由组合根创建，独立平台按已启用实例注册。两条路径在 Core 汇合。[平台适配器](../backend/crates/gateway-plugin/runtime/src/adapter/provider)把插件声明、当前账号归属和已发布目录编译成同一代的静态贡献与执行器
+
+```mermaid
+flowchart LR
+  I["内置平台"] --> B["固定 ProviderRegistry"]
+  P["独立进程 + SDK"] -->|provider.register| R["Plugin Runtime"]
+  S["Admin 与 Store"] -->|账号和目录版本| R
+  R --> V["ExtensionSetReference<br/>平台、限定名、账号范围"]
+  R --> E["ExecutionExtensionPlans<br/>ProviderRegistry"]
+  B --> C["Core 路由、调度与结算"]
+  V --> C
+  E -->|按冻结代次解析| C
+  C -->|选定的平台和账号| A["PluginProvider"]
+  A -->|核对账号版本及授权| S
+  A -->|provider.execute| P
+  P -->|可选 host.upstream| H["受管 HTTP 或 WebSocket"]
+  P --> D["本地计算或自行连接上游"]
+  P -->|事件、用量和可选费用| C
+```
+
+请求持有发布快照，执行索引通过弱引用找到同一代计划。目录更新可复用实例进程，重新冻结模型、账号和价格。新请求只看到新版本。旧流由原实例收尾。执行器缺失、注册失败或实例撤下时，保留的 `p-平台/模型` 名称不能透传给其他平台
+
+Core 负责客户端权限、调度、排队、租约、限流和取消。实例注册协议标识，模型分别声明操作和特性。执行器按版本复核授权，把所选账号的认证方式、私有材料和生效价目交给插件。插件决定认证、协议转换和传输，可直接生成结果，也可组合宿主服务。`host.upstream()` 负责受管连接和回收。由插件自行创建的网络请求、子任务和其他副作用由插件管理
+
+模型可以选择 Token 价目，或用 `plugin` 价目携带任意 JSON 规则，由插件随完成事件提交十进制美元金额。管理员对实际型号的标准档覆盖优先，倍率由宿主应用一次。已设预算的 Key 需要可用的定价方式。Core 统一登记尝试、交付和结算，详见[执行合同](../backend/crates/gateway-plugin/sdk/docs/providers.md)
+
+每个实例的可执行文件运行在独立进程。子进程退出时，Runtime 结束关联 RPC 和流，释放宿主持有的请求资源，其他实例可继续执行。无法确定是否已发送时不重放。进程边界隔离普通崩溃，完整信任进程共享宿主的系统权限，不提供操作系统级的资源配额或安全沙箱
+
 - **Core**　独占路由、账号调度、重试、交付事实与结算。只读 `Operation`、能力要求、Provider 候选、稳定错误及 canonical event，不依赖 Provider SDK 类型
 - **Provider**　独占 credential schema、OAuth、平台账号资格与会话归属、模型目录、额度投影、上游身份与 transport，负责协议适配、隐私规则及账号隔离
 - **组合根**　从三个内置 Provider 的 `lib.rs` 取得 `ProviderBundle`，注册执行器、管理端口及后台任务
@@ -555,7 +585,7 @@ Provider 拥有请求画像的默认值、校验、官方资料和 UA 生成。P
 
 Client Key 与账号分组形成授权范围：
 
-- 普通 Client Key 没有分组关联表示 `AllAccounts`
+- 普通 Client Key 没有分组关联表示 `AllAccounts`，只授权内置账号。独立平台必须有显式绑定的启用分组，分组须同时覆盖所选账号、实际型号和所需功能
 - 有关联时冻结各启用绑定分组的成员和模型规则。每个模型分别取允许它的组内账号并集，再叠加账号自身模型限制。选号、重试和目录展示共用这一范围
 - 已绑定分组为空或全部禁用时得到空池，绝不回退为全部账号
 - [分组功能权限](api.md#分组功能权限)随请求冻结。入口和 Provider 按所需功能逐项筛选启用分组，模型限制、Fast 和重试沿用筛选后的范围。历史记录保留原始绑定。听写、无模型的 MCP 和文件操作只按账号范围与功能资格选号，绑定了模型的文件和 Live 通话还需通过模型限制
@@ -1102,7 +1132,9 @@ Worker 按探测结果、凭据版本及冻结代次解除或顺延保护；旧�
 
 ### 凭据、日志与诊断
 
-Provider 的凭据 JSONB 以明文保存在 PostgreSQL，数据库与备份按敏感数据保护。内置 Provider 统一使用 `schema_version` 和 snake_case 字段，凭据内容由所属 Provider 解释。管理端定义[账号文件](api.md#cpr-账号文件)的公共字段，Provider 显式选择导出的凭据与连接参数
+内置 Provider 的凭据 JSONB 以明文保存在 PostgreSQL，数据库与备份按敏感数据保护。内置 Provider 统一使用 `schema_version` 和 snake_case 字段，凭据内容由所属 Provider 解释。管理端定义[账号文件](api.md#cpr-账号文件)的公共字段，Provider 显式选择导出的凭据与连接参数
+
+独立 Provider 账号沿用公共账号 ID、分组、并发租约、账本和同一凭据 JSONB 字段。实例独占平台名与账号资源，插件自行解释 `schema_version` 和 `material`。执行载荷含选定账号的凭据，禁止写入诊断日志。备份和访问控制见[部署说明](../deploy/README.md#独立-provider-账号)
 
 OAuth pending flow 使用带期限与所有者的一次性 claim，事务提交后才消费，失败时释放。明文读取限于明确的敏感接口
 

@@ -10,7 +10,7 @@ use gateway_core::routing::extensions::ExtensionSetReference;
 use gateway_plugin_runtime::PluginRuntime;
 use gateway_plugin_sdk::{
     Capability, Contributions, Stage,
-    call::{host, middleware, upstream_adapter},
+    call::{host, middleware, provider, upstream_adapter},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -43,7 +43,7 @@ async fn setup(queries: Value) -> (tempfile::TempDir, PluginRuntime, ExtensionSe
     (cache, runtime, generation)
 }
 
-fn request() -> PluginManagementRequest {
+pub(super) fn request() -> PluginManagementRequest {
     PluginManagementRequest {
         request_context: None,
         headers: Vec::new(),
@@ -67,6 +67,8 @@ async fn unknown_callback_methods_are_unsupported_without_affecting_known_method
         {"method":middleware::NEXT_METHOD,"params":{}},
         {"method":upstream_adapter::HTTP_DO,"params":{}},
         {"method":upstream_adapter::WEBSOCKET_OPEN,"params":{}},
+        {"method":provider::LIST_PROVIDER_ACCOUNTS,"query":{}},
+        {"method":provider::PROVIDER_CREDENTIAL,"query":{}},
         {"method":middleware::http::BODY_CREATE_METHOD,"params":{}}
     ]))
     .await;
@@ -91,6 +93,8 @@ async fn unknown_callback_methods_are_unsupported_without_affecting_known_method
             "unsupported",
             "unsupported",
             "invalid_input",
+            "permission_denied",
+            "permission_denied",
             "permission_denied",
             "permission_denied",
             "permission_denied"

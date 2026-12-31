@@ -1,5 +1,7 @@
 //! 执行扩展计划的冻结解析、入口请求事实与插件调用作用域
 
+use super::provider::{Provider, ProviderRegistry};
+use crate::{identity::ProviderKind, routing::extensions::ExtensionSetReference};
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -92,8 +94,76 @@ pub struct InvocationOrigin {
 /// 同一代次的具体执行计划；不拥有发布状态，运行资源由对应发布集合保活
 #[derive(Debug, Default)]
 pub struct ExecutionExtensionPlans {
+    /// 随本代静态目录发布的插件 Provider
+    pub providers: ProviderRegistry,
     pub middleware: Option<Arc<dyn super::middleware::MiddlewarePlan>>,
     pub upstream_adapters: Option<Arc<dyn super::upstream_adapter::UpstreamAdapterPlan>>,
+}
+
+/// 路由后执行、响应处理和所有重试都读取同一份注册表
+pub(super) struct FrozenProviders {
+    builtins: ProviderRegistry,
+    pub(super) extensions: Option<FrozenExecutionPlans>,
+}
+
+impl FrozenProviders {
+    pub(super) const fn builtins(builtins: ProviderRegistry) -> Self {
+        Self {
+            builtins,
+            extensions: None,
+        }
+    }
+
+    pub(super) fn for_request(
+        builtins: &ProviderRegistry,
+        index: Option<&ExecutionExtensionIndex>,
+        generation: Option<&ExtensionSetReference>,
+    ) -> Self {
+        Self {
+            builtins: builtins.clone(),
+            extensions: generation.and_then(|set| index?.resolve(set)),
+        }
+    }
+
+    pub(super) fn get(&self, kind: &ProviderKind) -> Option<&Arc<dyn Provider>> {
+        if kind.is_plugin() {
+            self.extensions.as_ref()?.provider(kind)
+        } else {
+            self.builtins.get(kind)
+        }
+    }
+}
+
+/// 同一请求只查一次执行索引，发布代次与对应执行计划一起保活
+pub(super) struct FrozenExecutionPlans {
+    generation: ExtensionSetReference,
+    plans: Arc<ExecutionExtensionPlans>,
+}
+
+impl FrozenExecutionPlans {
+    fn provider(&self, kind: &ProviderKind) -> Option<&Arc<dyn Provider>> {
+        self.generation
+            .providers()
+            .iter()
+            .find(|entry| &entry.provider == kind)?;
+        self.plans.providers.get(kind)
+    }
+
+    pub(super) fn middleware(&self) -> Option<super::middleware::FrozenMiddlewarePlan> {
+        Some(super::middleware::FrozenMiddlewarePlan::new(
+            self.plans.middleware.clone()?,
+            self.generation.clone(),
+        ))
+    }
+
+    pub(super) fn upstream_adapters(
+        &self,
+    ) -> Option<super::upstream_adapter::FrozenUpstreamAdapterPlan> {
+        Some(super::upstream_adapter::FrozenUpstreamAdapterPlan::new(
+            self.plans.upstream_adapters.clone()?,
+            self.generation.clone(),
+        ))
+    }
 }
 
 /// 同一发布代次不能被静默替换
@@ -132,39 +202,46 @@ impl ExecutionExtensionIndex {
         Ok(plans)
     }
 
-    fn resolve(
-        &self,
-        generation: &crate::routing::extensions::ExtensionSetReference,
-    ) -> Option<Arc<ExecutionExtensionPlans>> {
-        self.sets
+    fn resolve(&self, generation: &ExtensionSetReference) -> Option<FrozenExecutionPlans> {
+        let plans = self
+            .sets
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(generation.id())
-            .and_then(std::sync::Weak::upgrade)
+            .and_then(std::sync::Weak::upgrade)?;
+        Some(FrozenExecutionPlans {
+            generation: generation.clone(),
+            plans,
+        })
+    }
+
+    /// 仅解析指定代次公布的插件平台，调用方持有该代次直至执行结束
+    #[must_use]
+    pub fn provider(
+        &self,
+        generation: &ExtensionSetReference,
+        kind: &ProviderKind,
+    ) -> Option<Arc<dyn Provider>> {
+        if !kind.is_plugin() {
+            return None;
+        }
+        self.resolve(generation)?.provider(kind).cloned()
     }
 
     #[must_use]
     pub fn middleware(
         &self,
-        generation: &crate::routing::extensions::ExtensionSetReference,
+        generation: &ExtensionSetReference,
     ) -> Option<super::middleware::FrozenMiddlewarePlan> {
-        let plan = self.resolve(generation)?.middleware.clone()?;
-        Some(super::middleware::FrozenMiddlewarePlan::new(
-            plan,
-            generation.clone(),
-        ))
+        self.resolve(generation)?.middleware()
     }
 
     #[must_use]
     pub fn upstream_adapters(
         &self,
-        generation: &crate::routing::extensions::ExtensionSetReference,
+        generation: &ExtensionSetReference,
     ) -> Option<super::upstream_adapter::FrozenUpstreamAdapterPlan> {
-        let plan = self.resolve(generation)?.upstream_adapters.clone()?;
-        Some(super::upstream_adapter::FrozenUpstreamAdapterPlan::new(
-            plan,
-            generation.clone(),
-        ))
+        self.resolve(generation)?.upstream_adapters()
     }
 }
 

@@ -87,8 +87,8 @@ fn adapter_only_generation_stays_alive_until_the_last_frozen_plan_is_released() 
     let index = ExecutionExtensionIndex::default();
     let id = ExtensionSetId::new("adapter-only".into()).unwrap();
     let plans = Arc::new(ExecutionExtensionPlans {
-        middleware: None,
         upstream_adapters: Some(Arc::new(EmptyAdapterPlan)),
+        ..Default::default()
     });
     let weak_plans = Arc::downgrade(&plans);
     let published = Arc::new(PublishedPlans(index.register(id.clone(), plans).unwrap()));

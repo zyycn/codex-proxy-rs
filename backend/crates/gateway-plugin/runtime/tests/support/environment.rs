@@ -242,6 +242,15 @@ impl Environment {
             .map(str::to_owned)
             .unwrap_or_else(|| super::DEFAULT_PLUGIN_ID.to_owned());
         let mut contributes = Contributions::new();
+        if configuration.get("provider_registration").is_some() {
+            contributes.extend([super::contribution_for_id(
+                &plugin_id,
+                Capability::Provider,
+                vec![Stage::Registration],
+                vec![],
+                vec![],
+            )]);
+        }
         if configuration.get("maintenance_fixture").is_some() {
             contributes.extend([super::contribution_for_id(
                 &plugin_id,
@@ -602,6 +611,7 @@ impl Environment {
     }
 
     fn plugin_runtime_with_limits(&self, rpc_limits: RpcLimits) -> Arc<PluginRuntime> {
+        let ports = self.store.provider_ports();
         Arc::new(
             PluginRuntime::new(
                 self.store.admin_ports().plugins(),
@@ -619,7 +629,8 @@ impl Environment {
                     std::num::NonZeroUsize::new(128).unwrap(),
                 )),
             )
-            .with_oauth_pending(self.store.provider_ports().oauth_pending()),
+            .with_provider_ports(ports.leases(), ports.session_affinity(), ports.cooldowns())
+            .with_oauth_pending(ports.oauth_pending()),
         )
     }
 

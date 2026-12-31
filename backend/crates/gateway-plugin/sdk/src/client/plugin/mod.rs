@@ -17,6 +17,7 @@ use crate::{
             CommandInvocation, CommandRegistration, CommandResult, ManagementRegistration,
             ManagementRequest, ManagementResponse,
         },
+        provider::{ProviderRegistration, ProviderRequest},
         registration::{REGISTER_METHOD, Registration},
         upstream_adapter::{UpstreamAdapterRegistration, UpstreamAdapterRequest},
     },
@@ -156,6 +157,23 @@ impl PluginBuilder {
     {
         self.register(methods::FRONTEND_IDENTIFIER, identifier)?
             .on(methods::FRONTEND_AUTHENTICATE, handler)
+    }
+
+    /// 绑定独立平台声明及事件流处理器，插件可自行执行或使用托管出站
+    ///
+    /// # Errors
+    /// 未声明平台能力或重复注册时失败
+    pub fn provider<F, Fut>(
+        self,
+        registration: ProviderRegistration,
+        handler: F,
+    ) -> Result<Self, AuthorError>
+    where
+        F: Fn(TypedCall<ProviderRequest>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<TypedReply<Empty>, PluginFault>> + Send + 'static,
+    {
+        self.register(methods::PROVIDER_REGISTER, registration)?
+            .on(methods::PROVIDER_EXECUTE, handler)
     }
 
     /// 冻结上游适配器声明，执行处理器必须返回事件流

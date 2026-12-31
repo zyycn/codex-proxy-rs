@@ -1156,3 +1156,38 @@ async fn plugin_dispatch_reads_capacity_and_queues_and_updates_accounts_without_
         "plugin:installed-plugin:call:admin-child:request:maintenance"
     );
 }
+
+#[tokio::test]
+async fn native_account_directory_and_import_do_not_accept_plugin_platforms() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let app = admin::router::<AdminTestState>().with_state(fixture.state());
+    for (method, path, body) in [
+        ("GET", "/api/admin/accounts?provider=p-team-a", ""),
+        ("GET", "/api/admin/accounts?provider=P-team-a", ""),
+        (
+            "POST",
+            "/api/admin/accounts/import",
+            r#"{"provider":"p-team-a","data":{"id":"fixture"}}"#,
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::COOKIE, "cpr_session=valid-session")
+                    .header("x-request-id", "req_provider_scope")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(error["data"].is_null());
+    }
+}

@@ -20,6 +20,16 @@ export function usePluginDetail() {
   const artifacts = computed(() => selectedPlugin.value?.artifacts ?? [])
   const instances = computed(() => selectedPlugin.value?.configurations ?? [])
 
+  function selectVersionInstance(id: string | undefined) {
+    const plugin = selectedPlugin.value
+    if (!plugin || !id)
+      return
+    const instance = plugin.configurations.find(value => value.id === id)
+    const artifact = instance && artifactForInstance(instance, plugin.artifacts)
+    if (artifact)
+      selectedPlugin.value = { ...plugin, versionInstanceId: id, artifact }
+  }
+
   async function loadDetail(pluginId: string, { silent = false, resetSection = false }: { silent?: boolean, resetSection?: boolean } = {}) {
     const id = detail.start()
     loadingPluginId.value = pluginId
@@ -39,7 +49,12 @@ export function usePluginDetail() {
         selectedPlugin.value = null
         return
       }
-      const current = currentPluginInstance(data)
+      // 安装版本后详情会重载，保留管理员选中的实例，不改变服务端的列表顺序。
+      const previousId = !resetSection && selectedPlugin.value?.id === pluginId
+        ? selectedPlugin.value.versionInstanceId
+        : undefined
+      const versionInstanceId = data.configurations.find(instance => instance.id === previousId)?.id
+      const current = currentPluginInstance({ configurations: data.configurations, versionInstanceId })
       const artifact = current
         ? artifactForInstance(current, data.artifacts)
         : data.artifacts[0]
@@ -48,6 +63,7 @@ export function usePluginDetail() {
       const plugin = {
         ...data,
         id: pluginId,
+        versionInstanceId,
         artifact,
         source: sources.find(value => value.pluginId === pluginId),
       }
@@ -146,6 +162,7 @@ export function usePluginDetail() {
 
   return {
     selectedPlugin,
+    selectVersionInstance,
     showDetail,
     detailSection,
     credentials,

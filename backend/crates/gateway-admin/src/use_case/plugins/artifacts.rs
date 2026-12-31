@@ -59,6 +59,12 @@ pub struct PluginsService {
 }
 
 impl PluginsService {
+    /// 用制品声明推导新建实例的公开配置，不继承已有实例的值或敏感字段
+    #[must_use]
+    pub fn configuration_defaults(metadata: &PluginArtifactMetadata) -> serde_json::Value {
+        configuration_defaults(metadata, &serde_json::Value::Null)
+    }
+
     #[must_use]
     pub fn new(
         store: Arc<dyn PluginStore>,
@@ -380,6 +386,7 @@ pub(super) fn default_bindings(metadata: &PluginArtifactMetadata) -> Vec<PluginC
                     | "management"
                     | "command_line"
                     | "model_catalog"
+                    | "provider"
                     | "maintenance"
             )
         })
@@ -427,7 +434,7 @@ fn default_instance(
         artifact_sha256: metadata.sha256.clone(),
         enabled: false,
         trusted_process: true,
-        configuration: configuration_defaults(metadata, &serde_json::Value::Null),
+        configuration: PluginsService::configuration_defaults(metadata),
         secrets: Default::default(),
         bindings: default_bindings(metadata),
         revision,

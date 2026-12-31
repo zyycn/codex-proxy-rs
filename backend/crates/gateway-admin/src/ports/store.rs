@@ -125,12 +125,15 @@ pub struct AccountListContext<'a> {
     pub plan_sort: Option<&'a dyn super::provider::AccountPlanSort>,
 }
 
-/// 账号目录与公共账号写操作
+/// 内置平台账号目录与公共账号写操作
+///
+/// 管理端查询在计数、分页与读取凭据前排除插件平台账号，更新和批量操作在事务内复核
+/// 插件自有账号通过 PluginResourceStore 访问
 #[async_trait]
 pub trait AccountStore:
     super::reset_credit_automation::ResetCreditAutomationStore + Send + Sync
 {
-    /// 插件回调按授权 Provider/账号在数据库过滤后做稳定 cursor 分页
+    /// 通用插件回调限内置账号，在数据库按授权范围过滤后做稳定 cursor 分页
     async fn list_plugin_accounts(
         &self,
         query: PluginAccountListQuery,

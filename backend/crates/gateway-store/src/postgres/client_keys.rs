@@ -407,7 +407,7 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
                     case
                       when groups.binding_count = 0 then coalesce(
                         (select array_agg(distinct a.provider_kind order by a.provider_kind)
-                         from provider_accounts a),
+                         from builtin_provider_accounts a),
                         '{}'
                       )
                       else coalesce(groups.provider_kinds, '{}')
@@ -428,7 +428,7 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
                   from client_api_key_groups kg
                   join account_groups g on g.id = kg.account_group_id and g.enabled
                   join account_group_accounts gm on gm.account_group_id = g.id
-                  join provider_accounts a on a.id = gm.provider_account_id
+                  join routing_provider_accounts a on a.id = gm.provider_account_id
                   where kg.client_api_key_id = k.id) as provider_kinds
              ) groups on true
              where k.id = ",
@@ -719,7 +719,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             source: None, entity: ENTITY, id: id.as_str().to_owned()
         }))?;
         let rows: Vec<(String, String, Option<String>, String, Option<String>)> = sqlx::query_as(
-            "select a.id, a.name, a.email, a.provider_kind, a.platform_icon from provider_accounts a
+            "select a.id, a.name, a.email, a.provider_kind, a.platform_icon from builtin_provider_accounts a
              where a.id > $1
                and ($2 = '' or strpos(lower(a.name), lower($2)) > 0
                          or strpos(lower(coalesce(a.email, '')), lower($2)) > 0)
@@ -1802,7 +1802,7 @@ async fn load_client_key_memberships(
              from (select distinct account_group_id from bindings) b
              join account_groups g on g.id = b.account_group_id and g.enabled
              join account_group_accounts m on m.account_group_id = g.id
-             join provider_accounts a on a.id = m.provider_account_id
+             join routing_provider_accounts a on a.id = m.provider_account_id
             group by m.account_group_id
          )
          select requested_keys.key_id,
@@ -1810,7 +1810,7 @@ async fn load_client_key_memberships(
                 groups.enabled as group_enabled,
                 case when groups.id is null then
                     (select coalesce(array_agg(distinct provider_kind order by provider_kind), '{}')
-                       from provider_accounts)
+                       from builtin_provider_accounts)
                   else coalesce(group_providers.provider_kinds, '{}') end as provider_kinds
            from requested_keys
            left join bindings on bindings.client_api_key_id = requested_keys.key_id

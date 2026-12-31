@@ -5,6 +5,11 @@ use crate::model::{
     AdminError, MutationContext,
     account_groups::{CreateAccountGroup, NewAccountGroup},
     client_keys::NewClientKey,
+    plugin_provider::{
+        ChangeProviderGroups, DeleteProviderAccount, ProviderAccount, ProviderCatalog,
+        ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck, ProviderGroup,
+        PublishProviderModels, SaveProviderAccount,
+    },
     plugin_resources::{
         GroupMembersChange, GroupMembersChanged, ManagedKeyConfig, ManagedResource,
         PluginResourceOwner, ResourceMutation,
@@ -14,6 +19,61 @@ use async_trait::async_trait;
 
 #[async_trait]
 pub trait PluginResourceAccess: Send + Sync {
+    async fn list_provider_accounts(
+        &self,
+        owner: &PluginResourceOwner,
+    ) -> Result<Vec<ProviderAccount>, AdminError>;
+
+    async fn save_provider_account(
+        &self,
+        owner: &PluginResourceOwner,
+        command: SaveProviderAccount,
+        context: &MutationContext,
+    ) -> Result<ProviderAccount, AdminError>;
+
+    async fn delete_provider_account(
+        &self,
+        owner: &PluginResourceOwner,
+        command: DeleteProviderAccount,
+        context: &MutationContext,
+    ) -> Result<(), AdminError>;
+
+    async fn provider_credential(
+        &self,
+        owner: &PluginResourceOwner,
+        request: ProviderCredentialRequest,
+    ) -> Result<ProviderCredential, AdminError>;
+
+    async fn list_provider_groups(
+        &self,
+        owner: &PluginResourceOwner,
+    ) -> Result<Vec<ProviderGroup>, AdminError>;
+
+    async fn change_provider_groups(
+        &self,
+        owner: &PluginResourceOwner,
+        command: ChangeProviderGroups,
+        context: &MutationContext,
+    ) -> Result<ProviderAccount, AdminError>;
+
+    async fn authorize_provider_execution(
+        &self,
+        owner: &PluginResourceOwner,
+        check: &ProviderExecutionCheck,
+    ) -> Result<(), AdminError>;
+
+    async fn provider_models(
+        &self,
+        owner: &PluginResourceOwner,
+    ) -> Result<ProviderCatalog, AdminError>;
+
+    async fn publish_provider_models(
+        &self,
+        owner: &PluginResourceOwner,
+        command: PublishProviderModels,
+        context: &MutationContext,
+    ) -> Result<ProviderCatalog, AdminError>;
+
     async fn ensure_group(
         &self,
         owner: &PluginResourceOwner,
@@ -39,6 +99,61 @@ pub trait PluginResourceAccess: Send + Sync {
 
 #[async_trait]
 pub trait PluginResourceStore: Send + Sync {
+    async fn list_provider_accounts(
+        &self,
+        owner: &PluginResourceOwner,
+    ) -> AdminStoreResult<Vec<ProviderAccount>>;
+
+    async fn save_provider_account(
+        &self,
+        owner: &PluginResourceOwner,
+        command: SaveProviderAccount,
+        context: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<ProviderAccount>>;
+
+    async fn delete_provider_account(
+        &self,
+        owner: &PluginResourceOwner,
+        command: DeleteProviderAccount,
+        context: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<()>>;
+
+    async fn provider_credential(
+        &self,
+        owner: &PluginResourceOwner,
+        request: ProviderCredentialRequest,
+    ) -> AdminStoreResult<ProviderCredential>;
+
+    async fn list_provider_groups(
+        &self,
+        owner: &PluginResourceOwner,
+    ) -> AdminStoreResult<Vec<ProviderGroup>>;
+
+    async fn change_provider_groups(
+        &self,
+        owner: &PluginResourceOwner,
+        command: ChangeProviderGroups,
+        context: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<ProviderAccount>>;
+
+    async fn authorize_provider_execution(
+        &self,
+        owner: &PluginResourceOwner,
+        check: &ProviderExecutionCheck,
+    ) -> AdminStoreResult<()>;
+
+    async fn provider_models(
+        &self,
+        owner: &PluginResourceOwner,
+    ) -> AdminStoreResult<ProviderCatalog>;
+
+    async fn publish_provider_models(
+        &self,
+        owner: &PluginResourceOwner,
+        command: PublishProviderModels,
+        context: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<ProviderCatalog>>;
+
     async fn ensure_group(
         &self,
         owner: &PluginResourceOwner,

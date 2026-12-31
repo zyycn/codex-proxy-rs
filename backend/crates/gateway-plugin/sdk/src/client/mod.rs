@@ -13,6 +13,7 @@ mod middleware;
 mod models;
 mod pending_read;
 mod plugin;
+mod provider;
 mod queues;
 mod resources;
 mod services;

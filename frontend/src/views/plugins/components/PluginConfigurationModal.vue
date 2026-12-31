@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ConfigurePluginInstanceRequest, PluginArtifact, PluginInstance, PluginVersionPlan } from '@/api'
 
-import { ZButton, ZDialog, ZSegmented } from '@codex-proxy/ui'
+import { ZButton, ZDialog, ZFormItem, ZInput, ZSegmented } from '@codex-proxy/ui'
 import { Blocks, Settings2, ShieldCheck } from '@lucide/vue'
 import { cloneDeep } from 'es-toolkit'
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
@@ -28,6 +28,7 @@ const emit = defineEmits<{ save: [value: ConfigurePluginInstanceRequest] }>()
 const { t } = useI18n({ useScope: 'global' })
 
 const open = defineModel<boolean>({ required: true })
+const name = shallowRef('')
 const section = shallowRef('general')
 const configurationValid = shallowRef(true)
 const authenticationValid = shallowRef(true)
@@ -80,7 +81,7 @@ const helpItems = computed(() => {
   }
   return items
 })
-const hasParameters = computed(() => Boolean(props.artifact && hasPluginParameters(props.artifact))
+const hasParameters = computed(() => !props.instance || Boolean(props.artifact && hasPluginParameters(props.artifact))
   || existingSecretFields.value.length > 0
   || Object.keys(configuration.value).length > 0)
 const onlyBindings = computed(() => hasRequestBindings.value && !authenticationContribution.value
@@ -110,11 +111,22 @@ const sections = computed(() => [
       ]
     : []),
 ])
-const primaryLabel = computed(() => versionChanged.value
-  ? t('plugins.configuration.applyAndSwitch')
-  : props.instance?.configurationRequired
+const title = computed(() => {
+  if (!props.instance)
+    return t('plugins.instances.add')
+  return versionChanged.value
+    ? t('plugins.configuration.switchTo', { version: props.artifact?.metadata.version })
+    : t('plugins.configuration.pluginSettings')
+})
+const primaryLabel = computed(() => {
+  if (!props.instance)
+    return t('plugins.instances.createDisabled')
+  if (versionChanged.value)
+    return t('plugins.configuration.applyAndSwitch')
+  return props.instance.configurationRequired
     ? t('plugins.configuration.saveAndEnable')
-    : t('plugins.configuration.saveSettings'))
+    : t('plugins.configuration.saveSettings')
+})
 
 async function focusConfigurationInvalid() {
   section.value = 'general'
@@ -125,7 +137,7 @@ async function focusConfigurationInvalid() {
 async function submit() {
   const instance = props.instance
   const artifact = props.artifact
-  if (!instance || !artifact)
+  if (!artifact || !name.value.trim())
     return
   if (!configurationValid.value) {
     ZNotification.warning({ message: configurationFields.value?.validationMessage || t('plugins.configuration.checkPluginParameters') })
@@ -146,9 +158,9 @@ async function submit() {
     return
   }
   const input: ConfigurePluginInstanceRequest = {
-    name: instance.name,
+    name: name.value.trim(),
     artifactSha256: artifact.metadata.sha256,
-    enabled: instance.enabled || (!versionChanged.value && instance.configurationRequired),
+    enabled: Boolean(instance && (instance.enabled || (!versionChanged.value && instance.configurationRequired))),
     configuration: cloneDeep(configuration.value),
     bindings: cloneDeep(bindings.value),
   }
@@ -160,8 +172,9 @@ async function submit() {
 watch(open, async (value) => {
   if (!value)
     return
+  name.value = props.instance?.name ?? ''
   secretValues.value = {}
-  configuration.value = cloneDeep(props.draft?.configuration ?? props.instance?.configuration ?? {})
+  configuration.value = cloneDeep(props.draft?.configuration ?? props.instance?.configuration ?? props.artifact?.configurationDefaults ?? {})
   bindings.value = cloneDeep(props.draft?.bindings ?? props.instance?.bindings ?? [])
   configurationValid.value = true
   authenticationValid.value = true
@@ -182,14 +195,17 @@ function clearSecrets() {
 </script>
 
 <template>
-  <ZDialog v-model="open" destroy-on-close :title="versionChanged ? t('plugins.configuration.switchTo', { version: artifact?.metadata.version }) : t('plugins.configuration.pluginSettings')" :description="artifact ? `${artifact.metadata.displayName} · ${artifact.metadata.version}` : undefined" :width="onlyBindings ? '42rem' : '48rem'" v-bind="dialogBusyProps(saving)" @closed="clearSecrets">
-    <div v-if="artifact && instance" class="grid gap-5">
+  <ZDialog v-model="open" destroy-on-close :title="title" :description="artifact ? `${instance?.name ?? artifact.metadata.displayName} · ${artifact.metadata.version}` : undefined" :width="onlyBindings ? '42rem' : '48rem'" v-bind="dialogBusyProps(saving)" @closed="clearSecrets">
+    <div v-if="artifact" class="grid gap-5">
       <div v-if="error" role="alert" class="grid gap-1 text-z-sm text-z-warning-text">
         <span>{{ error }}</span>
         <span class="text-z-xs text-z-text-secondary">{{ t('plugins.configuration.unchangedVersion') }}</span>
       </div>
       <ZSegmented v-if="!onlyBindings && sections.length > 1" v-model="section" :options="sections" :aria-label="t('plugins.configuration.pluginSettingsPartition')" :disabled="saving" class="w-fit max-w-full" />
       <div v-show="section === 'general'" class="grid gap-5">
+        <ZFormItem v-if="!instance" :label="t('plugins.instances.name')" required>
+          <ZInput v-model="name" :aria-label="t('plugins.instances.name')" :disabled="saving" />
+        </ZFormItem>
         <PluginConfigurationFields
           ref="configurationFields"
           v-model:configuration="configuration"
@@ -205,7 +221,7 @@ function clearSecrets() {
         v-if="hasRequestBindings"
         v-show="section === 'requests'"
         ref="bindingEditor"
-        :key="`${instance.id}:${artifact.metadata.sha256}`"
+        :key="`${instance?.id}:${artifact.metadata.sha256}`"
         v-model="bindings"
         :metadata="artifact.metadata"
         :active="open && section === 'requests'"
@@ -239,7 +255,7 @@ function clearSecrets() {
       <ZButton :disabled="saving" @click="open = false">
         {{ t('common.actions.cancel') }}
       </ZButton>
-      <ZButton type="primary" :loading="saving" :disabled="!instance || !artifact" @click="submit">
+      <ZButton type="primary" :loading="saving" :disabled="!name.trim() || !artifact" @click="submit">
         {{ primaryLabel }}
       </ZButton>
     </template>

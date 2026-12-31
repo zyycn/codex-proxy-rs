@@ -522,6 +522,7 @@ async fn exports_and_request_writes_leave_a_connection_for_admission_and_settlem
             )
             .await
             .unwrap()
+            .journal
             .unwrap();
         billing.settle(charge).await.unwrap();
         drop(journal);

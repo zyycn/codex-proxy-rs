@@ -8,6 +8,357 @@ use gateway_core::routing::extensions::{ExtensionPreparationPort, ExtensionSetRe
 use gateway_plugin_sdk::Capability;
 use gateway_plugin_sdk::Contributions;
 use gateway_plugin_sdk::Stage;
+use serde_json::json;
+
+#[tokio::test]
+async fn provider_reuses_its_process_but_freezes_new_accounts_and_catalog_per_revision() {
+    let markers = tempfile::tempdir().unwrap();
+    let registered = markers.path().join("registrations");
+    let mut configuration = super::provider_config("https://example.invalid");
+    configuration["provider_registration_marker"] = json!(registered);
+    let (_cache, store, runtime, _ports) = super::setup_provider(configuration).await;
+    let mut candidate = store.snapshot.lock().unwrap().clone();
+    let active = PluginPreparation::prepare(&runtime, candidate.clone())
+        .await
+        .unwrap();
+    assert_eq!(active.providers().len(), 1);
+    let platform = &active.providers()[0];
+    assert_eq!(platform.owner, "instance-one");
+    assert_eq!(platform.provider.as_str(), "p-team-a");
+    let model = &active.models()[0];
+    assert_eq!(model.id.as_str(), "p-team-a/chat");
+    assert_eq!(platform.models[&model.id].as_str(), "chat-v2");
+    assert_eq!(model.accounts.len(), 1);
+    assert_eq!(model.accounts.first().unwrap().as_str(), "acct_one");
+
+    // 管理员修改目录只推进全局版本，进程看到的实例配置保持原样
+    {
+        let mut persisted = store.snapshot.lock().unwrap();
+        let data = &mut persisted.instances[0].configuration;
+        data["provider_account_ids"] = json!(["acct_two"]);
+        data["provider_catalog"] = json!({"revision":1, "models":[
+            {"id":"chat","upstream_model":"chat-v3","account_ids":["acct_two"],
+             "definition":{"features":[],"presentation":{},"operations":["generate"]}}
+        ]});
+    }
+    candidate.config_revision = Revision::new(2).unwrap();
+    let updated = PluginPreparation::prepare(&runtime, candidate.clone())
+        .await
+        .unwrap();
+    assert_eq!(updated.providers()[0].models[&model.id].as_str(), "chat-v3");
+    assert_eq!(
+        updated.models()[0].accounts.first().unwrap().as_str(),
+        "acct_two"
+    );
+    assert_eq!(updated.models()[0].accounts.len(), 1);
+
+    store.snapshot.lock().unwrap().instances[0].configuration["provider_catalog"] =
+        json!({"revision":2, "models":[]});
+    candidate.config_revision = Revision::new(3).unwrap();
+    let removed = PluginPreparation::prepare(&runtime, candidate)
+        .await
+        .unwrap();
+    assert!(removed.models().is_empty());
+    assert!(removed.providers()[0].models.is_empty());
+    assert_eq!(active.providers()[0].models[&model.id].as_str(), "chat-v2");
+    assert_eq!(model.accounts.first().unwrap().as_str(), "acct_one");
+    assert_eq!(
+        std::fs::read_to_string(registered).unwrap().lines().count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn provider_rejects_duplicate_id_and_keeps_same_named_models_of_other_instances_separate() {
+    let (_cache, store, runtime, _ports) =
+        super::setup_provider(super::provider_config("https://example.invalid")).await;
+    let mut snapshot = store.snapshot.lock().unwrap().clone();
+    let mut other = snapshot.instances[0].clone();
+    other.id = "instance-two".into();
+    other.name = "Other".into();
+    other.configuration["provider_account_ids"] = json!(["acct_two"]);
+    snapshot.instances.push(other);
+    *store.snapshot.lock().unwrap() = snapshot.clone();
+    let error = PluginPreparation::prepare(&runtime, snapshot.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.message(), "Provider 平台标识重复");
+
+    let second = &mut snapshot.instances[1].configuration;
+    second["provider_id"] = json!("p-team-b");
+    second["provider_registration"]["provider_id"] = json!("p-team-b");
+    *store.snapshot.lock().unwrap() = snapshot.clone();
+    let active = PluginPreparation::prepare(&runtime, snapshot.clone())
+        .await
+        .unwrap();
+    assert_eq!(active.providers().len(), 2);
+    assert_eq!(active.models().len(), 2);
+    for (index, name, account) in [
+        (0, "p-team-a/chat", "acct_one"),
+        (1, "p-team-b/chat", "acct_two"),
+    ] {
+        let model = &active.models()[index];
+        assert_eq!(model.id.as_str(), name);
+        assert_eq!(model.accounts.first().unwrap().as_str(), account);
+        assert_eq!(model.accounts.len(), 1);
+        assert_eq!(
+            active.providers()[index].models[&model.id].as_str(),
+            "chat-v2"
+        );
+    }
+
+    snapshot.config_revision = Revision::new(2).unwrap();
+    snapshot.instances[0].revision = snapshot.config_revision;
+    snapshot.instances[0].configuration["startup"] = "fail".into();
+    *store.snapshot.lock().unwrap() = snapshot;
+    let recovered = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(2).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(recovered.providers().len(), 1);
+    assert_eq!(recovered.models().len(), 1);
+    assert_eq!(recovered.models()[0].id.as_str(), "p-team-b/chat");
+    assert!(active.is_ready());
+}
+
+#[tokio::test]
+async fn provider_exit_during_execution_releases_capacity_and_leaves_its_peer_runnable() {
+    assert_exit_isolated(false).await;
+}
+
+#[tokio::test]
+async fn provider_exit_after_visible_output_ends_the_stream_without_replay() {
+    assert_exit_isolated(true).await;
+}
+
+async fn assert_exit_isolated(after_output: bool) {
+    use crate::adapter::provider::execute_in_generation;
+    use futures::StreamExt as _;
+    use gateway_core::event::GatewayEvent;
+
+    let markers = tempfile::tempdir().unwrap();
+    let calls = markers.path().join("executions");
+    let exit = markers.path().join("exit");
+    let mut configuration = super::provider_config("https://example.invalid");
+    configuration["provider_registration"]["upstream"] = json!(null);
+    configuration["upstream_marker"] = json!(calls);
+    configuration["upstream_events"] = json!([
+        {"event":{"facts":[{"type":"started","id":"response-one","model":"chat-v2"}]}},
+        {"event":{"facts":[{"type":"completed","id":"response-one","model":"chat-v2","reason":"stop"}]}}
+    ]);
+    let (_cache, store, runtime, ports) = super::setup_provider_pool(configuration, 2).await;
+    {
+        let mut snapshot = store.snapshot.lock().unwrap();
+        let first = &mut snapshot.instances[0];
+        let mut other = first.clone();
+        let accounts = first.configuration["provider_account_ids"].clone();
+        first.configuration["provider_account_ids"] = json!([accounts[0]]);
+        if after_output {
+            first.configuration["upstream_events"][1] = json!({"event":{"facts":[
+                {"type":"content_added","index":0,"kind":"text"},
+                {"type":"text_delta","index":0,"text":"partial"}
+            ]}});
+            first.configuration["provider_exit_after_events"] = json!(exit);
+        } else {
+            first.configuration["provider_exit_on_execute"] = json!(true);
+        }
+        other.id = "instance-two".into();
+        other.name = "Other".into();
+        other.configuration["provider_account_ids"] = json!([accounts[1]]);
+        other.configuration["provider_id"] = json!("p-team-b");
+        other.configuration["provider_registration"]["provider_id"] = json!("p-team-b");
+        snapshot.instances.push(other);
+    }
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let mut failed = execute_in_generation(&runtime, generation.clone(), "p-team-a")
+        .await
+        .unwrap();
+    assert_eq!(ports.active_leases(), 1);
+    if after_output {
+        assert!(matches!(
+            failed.next().await.unwrap().unwrap().canonical_facts(),
+            [GatewayEvent::Started(_)]
+        ));
+        let output = failed.next().await.unwrap().unwrap();
+        assert!(matches!(output.canonical_facts(),
+            [GatewayEvent::ContentAdded(_), GatewayEvent::TextDelta(delta)] if delta.text == "partial"));
+        std::fs::write(exit, []).unwrap();
+    }
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(5), failed.next())
+        .await
+        .expect("插件退出后应及时结束当前请求")
+        .unwrap();
+    assert!(matches!(failure, Err(error) if !error.replay_is_safe()));
+    assert!(failed.next().await.is_none());
+    drop(failed);
+    assert_eq!(ports.active_leases(), 0);
+    super::wait_until_unready(&generation).await;
+    assert!(generation.can_serve());
+
+    // 复用同一发布代次，验证不需要重启宿主或重新准备健康实例
+    let mut healthy = execute_in_generation(&runtime, generation, "p-team-b")
+        .await
+        .unwrap();
+    assert_eq!(ports.active_leases(), 1);
+    let mut completed = false;
+    while let Some(event) = healthy.next().await {
+        completed |= event
+            .unwrap()
+            .canonical_facts()
+            .iter()
+            .any(|fact| matches!(fact, GatewayEvent::Completed(_)));
+    }
+    assert!(completed);
+    assert_eq!(ports.active_leases(), 0);
+    let entries: Vec<serde_json::Value> = std::fs::read_to_string(calls)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["provider"], "p-team-a");
+    assert_eq!(entries[1]["provider"], "p-team-b");
+    assert_ne!(entries[0]["account"], entries[1]["account"]);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn provider_cold_start_checks_authentication_kinds_without_reading_credentials() {
+    let mut config = super::provider_config("https://example.invalid");
+    config["stored_authentication_kind"] = json!("x-api-key");
+    let (_cache, store, runtime, ports) = super::setup_provider(config).await;
+    let failed = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    assert!(failed.providers().is_empty());
+    assert!(failed.models().is_empty());
+    {
+        let mut snapshot = store.snapshot.lock().unwrap();
+        snapshot.config_revision = Revision::new(2).unwrap();
+        snapshot.instances[0].configuration["stored_authentication_kind"] = json!("bearer");
+    }
+    let recovered = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(2).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(recovered.providers().len(), 1);
+    assert_eq!(recovered.models()[0].id.as_str(), "p-team-a/chat");
+    assert_eq!(
+        ports
+            .credential_reads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn provider_accepts_a_managed_http_base_path_without_declared_routes() {
+    let mut config = super::provider_config("http://example.invalid/vendor/api/");
+    config["provider_registration"]["upstream"]["paths"] = json!([]);
+    let (_cache, store, runtime, _ports) = super::setup_provider(config).await;
+    let snapshot = store.snapshot.lock().unwrap().clone();
+    let active = PluginPreparation::prepare(&runtime, snapshot)
+        .await
+        .unwrap();
+    assert_eq!(active.providers()[0].provider.as_str(), "p-team-a");
+    assert_eq!(active.models()[0].id.as_str(), "p-team-a/chat");
+}
+
+#[tokio::test]
+async fn provider_publishes_custom_protocol_operations_and_pricing_without_a_managed_origin() {
+    use gateway_core::{
+        operation::{Feature, OperationKind},
+        routing::{ModelCapabilities, SupportLevel},
+    };
+
+    let mut config = super::provider_config("https://example.invalid");
+    let registration = &mut config["provider_registration"];
+    registration.as_object_mut().unwrap().remove("upstream");
+    registration["protocol"] = json!("vendor-v2");
+    registration["authentication_kinds"] = json!(["vendor-signature"]);
+    let model = &mut registration["models"][0];
+    model["id"] = json!("实验室/chat");
+    model["operations"] = json!(["generate", "generate_image", "search", "count_tokens"]);
+    model["features"] = json!(["tools", "vision", "reasoning", "json_schema"]);
+    model["price"] = json!({"kind":"plugin","configuration":{"per_request":"0.125"}});
+    config["stored_authentication_kind"] = json!("vendor-signature");
+    let (_cache, store, runtime, _ports) = super::setup_provider(config).await;
+    let snapshot = store.snapshot.lock().unwrap().clone();
+    let active = PluginPreparation::prepare(&runtime, snapshot)
+        .await
+        .unwrap();
+    assert_eq!(active.models().len(), 1);
+    let model = &active.models()[0];
+    assert_eq!(model.protocol, "vendor-v2");
+    assert_eq!(model.id.as_str(), "p-team-a/实验室/chat");
+    let expected = ModelCapabilities::new(
+        [
+            OperationKind::Generate,
+            OperationKind::GenerateImage,
+            OperationKind::Search,
+            OperationKind::CountTokens,
+        ]
+        .into(),
+        None,
+    )
+    .with_feature(Feature::Tools, SupportLevel::Native)
+    .with_feature(Feature::Vision, SupportLevel::Native)
+    .with_feature(Feature::Reasoning, SupportLevel::Native)
+    .with_feature(Feature::JsonSchema, SupportLevel::Native);
+    assert_eq!(model.capabilities, expected);
+}
+
+#[tokio::test]
+async fn provider_rejects_invalid_registration_without_replacing_the_active_generation() {
+    let mut configuration = super::provider_config("https://example.invalid");
+    configuration["stored_authentication_kind"] = json!("bearer");
+    let (_cache, store, runtime, _ports) = super::setup_provider(configuration).await;
+    let snapshot = store.snapshot.lock().unwrap().clone();
+    let active = PluginPreparation::prepare(&runtime, snapshot.clone())
+        .await
+        .unwrap();
+    for (field, value) in [
+        ("/provider_id", json!("p-team-b")),
+        ("/upstream/base_url", json!("file:///local")),
+        ("/protocol", json!("")),
+        ("/protocol", json!("a".repeat(65))),
+        ("/authentication_kinds", json!([])),
+        ("/authentication_kinds", json!(["a".repeat(129)])),
+        ("/authentication_kinds", json!(["bearer", "bearer"])),
+        ("/authentication_kinds", json!(["x-api-key"])),
+        ("/models/0/id", json!("other\nchat")),
+        ("/models/0/operations", json!([])),
+        ("/models/0/operations", json!(["generate", "generate"])),
+        ("/models/0/account_ids", json!(["acct_other"])),
+        ("/models/0/price/input_per_million", json!("invalid")),
+    ] {
+        let mut candidate = snapshot.clone();
+        candidate.config_revision = Revision::new(2).unwrap();
+        candidate.instances[0].revision = candidate.config_revision;
+        let registration = &mut candidate.instances[0].configuration["provider_registration"];
+        *registration.pointer_mut(field).unwrap() = value;
+        let error = PluginPreparation::prepare(&runtime, candidate)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            gateway_admin::model::AdminErrorKind::Invalid,
+            "{field}"
+        );
+        assert!(active.is_ready());
+    }
+    let mut candidate = snapshot;
+    candidate.config_revision = Revision::new(2).unwrap();
+    candidate.instances[0].revision = candidate.config_revision;
+    let config = &mut candidate.instances[0].configuration;
+    config["provider_id"] = json!("openai");
+    config["provider_registration"]["provider_id"] = json!("openai");
+    let error = PluginPreparation::prepare(&runtime, candidate)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+    assert_eq!(active.models()[0].id.as_str(), "p-team-a/chat");
+}
 
 // 故障时同名原生模型不能接管流量，停用插件后才解除保留
 fn assert_catalog_isolated(

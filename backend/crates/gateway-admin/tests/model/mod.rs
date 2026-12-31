@@ -6,6 +6,7 @@ mod audit;
 mod backup;
 mod client_keys;
 mod observability;
+mod plugin_provider;
 mod plugins;
 mod provider_credentials;
 mod quota_forecast;

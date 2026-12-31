@@ -74,12 +74,6 @@ impl CallbackScope {
         self
     }
 
-    pub(super) fn with_upstream(mut self, managed: Arc<super::upstream::ManagedUpstream>) -> Self {
-        self.execution_effects = managed.effects.clone();
-        self.upstream = Some(managed);
-        self
-    }
-
     pub(super) fn account_id(&self) -> Option<&str> {
         self.account_id.as_deref()
     }

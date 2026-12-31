@@ -4,7 +4,7 @@ use crate::{
     Capability, Stage,
     call::{
         catalog, frontend_authentication as frontend, host, management, middleware, observation,
-        policy, upstream_adapter,
+        policy, provider, upstream_adapter,
     },
 };
 
@@ -16,7 +16,7 @@ use super::{
     },
 };
 
-// 常规方法继承能力的固定阶段，注册方法显式指定 Registration
+// 与清单固定阶段不同的调用显式指定阶段
 macro_rules! required_methods {
     ($($capability:ident {
         $($(#[$doc:meta])* $method:ident($name:expr $(, $stage:ident)?) : $input:ty => $output:ty, $decode:ident, $encode:ident;)+
@@ -62,6 +62,12 @@ required_methods! {
     ModelCatalog {
         MODEL_CATALOG_REGISTER_V2("model_catalog.register"):
             Empty => catalog::ModelCatalogRegistrationV2, decode_metadata_without_payload, encode_payload;
+    }
+    Provider {
+        PROVIDER_REGISTER(provider::REGISTER_METHOD):
+            Empty => provider::ProviderRegistration, decode_metadata_without_payload, encode_payload;
+        PROVIDER_EXECUTE(provider::EXECUTE_METHOD, Upstream):
+            provider::ProviderRequest => Empty, decode_upstream, encode_stream;
     }
     RetryPolicy {
         RETRY_DECISION("policy.retry_decision"):

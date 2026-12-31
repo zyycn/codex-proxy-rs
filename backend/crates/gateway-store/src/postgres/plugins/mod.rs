@@ -5,6 +5,7 @@ mod calls;
 mod credentials;
 mod instances;
 mod mutation;
+mod provider;
 mod resources;
 mod sources;
 mod state;

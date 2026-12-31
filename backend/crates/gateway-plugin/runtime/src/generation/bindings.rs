@@ -50,9 +50,7 @@ impl BindingPlan {
             }
             match kind {
                 BindingKind::Registration => {
-                    return Err(AdminError::invalid(
-                        "目录、管理、命令行与维护随实例注册，不支持请求级绑定",
-                    ));
+                    return Err(AdminError::invalid("该能力随实例注册，不支持请求级绑定"));
                 }
                 BindingKind::Authentication => {
                     plan.authentication = Some(frontend_authentication::compile_binding(binding)?);

@@ -84,6 +84,8 @@
       "disable": "Disable “{name}”?",
       "affectedApiKeys": "Affected API keys ({count}): {value}",
       "affectedKeys": "Affected API keys: {count}",
+      "affectedPluginAccounts": "This group includes {count} plugin account hidden from the account list | This group includes {count} plugin accounts hidden from the account list",
+      "affectedPluginMemberships": "This will remove {count} plugin account membership from the selected groups | This will remove {count} plugin account memberships from the selected groups",
       "deleteAccountGroup": "Delete account group",
       "deleteWarning": "This group will stop working immediately, deletion cannot be undone",
       "unnamedGroup": "This group",

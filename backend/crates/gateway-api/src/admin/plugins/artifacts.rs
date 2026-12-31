@@ -26,6 +26,8 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 pub(super) struct ArtifactView {
     metadata: PluginArtifactMetadata,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    configuration_defaults: Option<serde_json::Value>,
     source: PluginSource,
     installed_at: String,
     accepted_at: Option<String>,
@@ -34,6 +36,11 @@ pub(super) struct ArtifactView {
 impl ArtifactView {
     pub(super) fn new(value: InstalledPluginArtifact) -> Self {
         Self {
+            configuration_defaults: value
+                .metadata
+                .contributes
+                .contains_key("provider")
+                .then(|| gateway_admin::PluginsService::configuration_defaults(&value.metadata)),
             metadata: value.metadata,
             source: value.source,
             installed_at: value.installed_at.to_rfc3339(),

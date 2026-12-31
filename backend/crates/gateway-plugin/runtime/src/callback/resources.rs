@@ -37,7 +37,7 @@ impl PluginResourcePorts {
 }
 
 pub(super) struct PluginResources {
-    owner: PluginResourceOwner,
+    pub(super) owner: PluginResourceOwner,
     ports: Arc<PluginResourcePorts>,
 }
 
@@ -53,6 +53,14 @@ impl PluginResources {
         }
     }
 
+    pub(super) fn access(&self) -> Result<Arc<dyn PluginResourceAccess>, PluginFault> {
+        self.ports
+            .0
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(denied)
+    }
+
     pub(super) async fn call(
         &self,
         context: &CallContext,
@@ -63,12 +71,7 @@ impl PluginResources {
         if params != serde_json::json!({}) {
             return Err(invalid());
         }
-        let access = self
-            .ports
-            .0
-            .get()
-            .and_then(Weak::upgrade)
-            .ok_or_else(denied)?;
+        let access = self.access()?;
         let mutation = mutation_context(context);
         match method {
             Method::EnsureGroup => {

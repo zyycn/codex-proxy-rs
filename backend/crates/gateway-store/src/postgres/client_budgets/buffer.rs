@@ -12,7 +12,9 @@ use gateway_core::{
     diagnostics::{OperationalDiagnostics, OperationalFailure},
     engine::{
         ModelRequestId,
-        budget::{ClientBudgetCharge, ClientBudgetError, ClientBudgetPort, ClientChargeJournal},
+        budget::{
+            ClientBudgetCharge, ClientBudgetError, ClientBudgetPort, ClientBudgetRegistration,
+        },
     },
     error::{ErrorDetails, GatewayError},
     policy::ClientApiKeyId,
@@ -104,7 +106,7 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
         key_id: ClientApiKeyId,
         request_id: ModelRequestId,
         revision: ConfigRevision,
-    ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
+    ) -> BoxFuture<'_, Result<ClientBudgetRegistration, GatewayError>> {
         Box::pin(async move {
             let pending = self.pending_for(&key_id)?;
             self.inner

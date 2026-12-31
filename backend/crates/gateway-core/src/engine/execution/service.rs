@@ -38,7 +38,9 @@ use crate::{
             NativeContinuationStoreErrorKind,
         },
         coordinator::CoordinationExtensions,
-        extensions::{ExecutionExtensionIndex, ExtensionCallScope},
+        extensions::{
+            ExecutionExtensionIndex, ExtensionCallScope, FrozenExecutionPlans, FrozenProviders,
+        },
         middleware::FrozenMiddlewarePlan,
         nested::{
             AffinityLookupPort, AffinityLookupRequest, AffinityLookupResult,
@@ -518,6 +520,29 @@ impl DefaultExecutionService {
         .await
     }
 
+    fn frozen_providers(&self, snapshot: &RuntimeSnapshot) -> FrozenProviders {
+        FrozenProviders::for_request(
+            &self.providers,
+            self.execution_extensions.as_ref(),
+            snapshot.extensions(),
+        )
+    }
+
+    /// 停用或准备失败的插件账号可能仍在分组里，仅移除缺少执行器的平台
+    fn catalog_providers(
+        &self,
+        client: &AuthenticatedClient,
+    ) -> (Arc<FrozenAccountScope>, FrozenProviders) {
+        let providers = self.frozen_providers(client.snapshot());
+        let mut scope = client.catalog_scope();
+        for kind in client.policy.account_scope().provider_kinds() {
+            if kind.is_plugin() && providers.get(kind).is_none() {
+                scope = Arc::new(scope.excluding_provider(kind));
+            }
+        }
+        (scope, providers)
+    }
+
     async fn start_authorized(
         &self,
         mut request: PendingStartExecution,
@@ -538,18 +563,10 @@ impl DefaultExecutionService {
             .iter()
             .map(|group| group.id().clone())
             .collect::<Vec<_>>();
-        let upstream_adapters = request
-            .client
-            .snapshot
-            .extensions()
-            .and_then(|set| self.execution_extensions.as_ref()?.upstream_adapters(set));
-        let middleware = self
-            .execution_extensions
-            .as_ref()
-            .and_then(|execution_extensions| {
-                let generation = request.client.snapshot.extensions()?.clone();
-                execution_extensions.middleware(&generation)
-            });
+        let providers = self.frozen_providers(request.client.snapshot());
+        let extensions = providers.extensions.as_ref();
+        let upstream_adapters = extensions.and_then(FrozenExecutionPlans::upstream_adapters);
+        let middleware = extensions.and_then(FrozenExecutionPlans::middleware);
         let request_policy = self.request_policies.as_ref().and_then(|policies| {
             let generation = request.client.snapshot.extensions()?.clone();
             let plan = policies.resolve(&generation)?;
@@ -692,61 +709,13 @@ impl DefaultExecutionService {
                     &routing_context,
                 ),
                 ExecutionTarget::Model(public_model) => {
-                    let mut target_model = public_model.clone();
                     let mut target_context = routing_context.clone();
-                    if let Some(policy) = &request_policy
-                        && policy.routes_model(public_model)
-                    {
-                        let available = request
-                            .client
-                            .snapshot
-                            .available_providers(&account_scope, &routing_context);
-                        match policy
-                            .route_model(request.operation.clone(), public_model.clone(), available)
-                            .await
-                            .map_err(|_| {
-                                GatewayError::new(
-                                    GatewayErrorKind::Internal,
-                                    "Model routing policy failed.",
-                                )
-                            })? {
-                            ModelRouteDecision::Unhandled => {}
-                            ModelRouteDecision::Reject => {
-                                return Err(GatewayError::new(
-                                    GatewayErrorKind::PolicyDenied,
-                                    "Model routing policy rejected the request.",
-                                ));
-                            }
-                            ModelRouteDecision::Route { provider, model } => {
-                                if provider.is_none() && model.is_none() {
-                                    return Err(GatewayError::new(
-                                        GatewayErrorKind::Internal,
-                                        "Model routing policy returned an empty target.",
-                                    ));
-                                }
-                                if let Some(provider) = provider {
-                                    if authorization
-                                        .required_provider
-                                        .as_ref()
-                                        .is_some_and(|required| required != &provider)
-                                        || !authorization
-                                            .account_scope
-                                            .provider_kinds()
-                                            .contains(&provider)
-                                    {
-                                        return Err(GatewayError::new(
-                                            GatewayErrorKind::PolicyDenied,
-                                            "Model routing policy exceeded the frozen provider scope.",
-                                        ));
-                                    }
-                                    target_context.required_provider = Some(provider);
-                                }
-                                if let Some(model) = model {
-                                    target_model = model;
-                                }
-                            }
-                        }
-                    }
+                    let target_model = match request_policy.as_ref().filter(|policy| policy.routes_model(public_model)) {
+                        Some(policy) => route_model(
+                            policy, &request, public_model, &providers, &account_scope, &mut target_context,
+                        ).await?,
+                        None => public_model.clone(),
+                    };
                     let pin = continuation.as_ref().and_then(ContinuationBinding::pinned);
                     let extension_route = ModelRouteScope {
                         client_api_key: request.client.policy.key_id(),
@@ -757,7 +726,7 @@ impl DefaultExecutionService {
                     let direct = request.client.snapshot
                         .available_provider_kinds(&account_scope, &target_context)
                         .find_map(|kind| {
-                            let provider = self.providers.get(kind)?;
+                            let provider = providers.get(kind)?;
                             let previous = pin.filter(|pin| pin.provider() == kind)
                                 .and_then(NativeContinuationPin::session_state);
                             let model = provider.direct_account_model(
@@ -824,6 +793,12 @@ impl DefaultExecutionService {
                 }
             }
             .map_err(map_routing_error)?;
+            for candidate in plan.candidates() {
+                let kind = candidate.provider();
+                if kind.is_plugin() && providers.get(kind).is_none() {
+                    return Err(unavailable_model_provider());
+                }
+            }
             if let Some(pin) = continuation.as_ref().and_then(ContinuationBinding::pinned) {
                 if !plan.candidates().iter().any(|candidate| candidate.provider() == pin.provider()
                     && candidate.account_scope().allows(pin.account())) {
@@ -868,6 +843,7 @@ impl DefaultExecutionService {
                         request_id: request_id.clone(),
                         started_at,
                         plan,
+                        providers,
                         extensions,
                         authorization,
                         guard,
@@ -988,7 +964,7 @@ impl DefaultExecutionService {
             };
             (admission, Some(duration_ms(admission_started_at.elapsed())))
         };
-        let journal = if let Some(budget) = &self.budget {
+        let budget = if let Some(budget) = &self.budget {
             match budget
                 .register(
                     request.client.policy.key_id().clone(),
@@ -997,14 +973,14 @@ impl DefaultExecutionService {
                 )
                 .await
             {
-                Ok(journal) => journal,
+                Ok(registration) => registration,
                 Err(error) => {
                     admission.release().await;
                     return Err(error);
                 }
             }
         } else {
-            None
+            Default::default()
         };
         let active_request = authorization.graph.as_ref().map(|graph| {
             self.register_active_request(
@@ -1022,7 +998,7 @@ impl DefaultExecutionService {
         });
         Ok(ExecutionStartGuard {
             admission,
-            journal,
+            budget,
             active_request,
             admission_decision_ms,
         })
@@ -1037,15 +1013,15 @@ impl DefaultExecutionService {
             request_id,
             started_at,
             plan,
+            providers,
             extensions,
             authorization,
             guard: start_guard,
             drain_guard,
         } = prepared;
-        let providers = self.providers.clone();
         let ExecutionStartGuard {
             admission,
-            journal,
+            budget,
             active_request,
             admission_decision_ms,
         } = start_guard;
@@ -1063,13 +1039,10 @@ impl DefaultExecutionService {
                 .or_else(|| plan.candidates().first())
                 .map(|candidate| candidate.provider()),
         };
-        let provider_observation =
-            observation_provider.map_or_else(Default::default, |candidate| {
-                providers.request_observation(
-                    candidate,
-                    &request.operation,
-                    request.client.policy.key_id(),
-                )
+        let provider_observation = observation_provider
+            .and_then(|candidate| providers.get(candidate))
+            .map_or_else(Default::default, |provider| {
+                provider.request_observation(&request.operation, request.client.policy.key_id())
             });
         if let Some(nested) = authorization.nested.as_ref() {
             tracing::debug!(
@@ -1089,8 +1062,8 @@ impl DefaultExecutionService {
             admission_decision_ms,
             provider_observation,
         );
-        let mut engine = GatewayEngine::new(self.observations.clone(), providers);
-        engine.journal = journal;
+        let mut engine = GatewayEngine::from_frozen(self.observations.clone(), providers);
+        engine.budget = budget;
         if let Some(store) = &self.account_error_protection {
             engine = engine.with_account_error_protection(Arc::clone(store));
         }
@@ -1678,9 +1651,9 @@ impl DefaultExecutionService {
             started_at,
             deadline_at: deadline_at.into(),
         };
-        let providers = self.providers.clone();
+        let providers = self.frozen_providers(&snapshot);
         let transient: Arc<dyn ExecutionStore> = Arc::new(TransientExecutionStore);
-        let coordinator = AttemptCoordinator::new(GatewayEngine::new(transient, providers));
+        let coordinator = AttemptCoordinator::new(GatewayEngine::from_frozen(transient, providers));
         let mut session = match coordinator
             .start_diagnostic(
                 new_request,
@@ -1843,7 +1816,7 @@ impl ExecutionService for DefaultExecutionService {
     }
 
     fn public_models(&self, client: &AuthenticatedClient) -> Vec<PublicModelId> {
-        let scope = client.catalog_scope();
+        let (scope, _) = self.catalog_providers(client);
         let snapshot = client.snapshot();
         let mut models = snapshot.public_models_for_scope(&scope);
         if let Some(denial) = client.provider_denial() {
@@ -1864,12 +1837,12 @@ impl ExecutionService for DefaultExecutionService {
         peer_route: Option<&'a http::HeaderValue>,
     ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {
         Box::pin(async move {
-            let scope = &client.catalog_scope();
-            let providers = &self.providers;
-            let adapters = client
-                .snapshot
-                .extensions()
-                .and_then(|set| self.execution_extensions.as_ref()?.upstream_adapters(set));
+            let (scope, providers) = self.catalog_providers(client);
+            let scope = &scope;
+            let adapters = providers
+                .extensions
+                .as_ref()
+                .and_then(FrozenExecutionPlans::upstream_adapters);
             let groups = scope
                 .routing_snapshot()
                 .groups_snapshot()
@@ -2001,9 +1974,10 @@ impl ExecutionService for DefaultExecutionService {
     }
 
     fn contains_public_model(&self, client: &AuthenticatedClient, model: &PublicModelId) -> bool {
+        let (scope, _) = self.catalog_providers(client);
         client
             .snapshot
-            .contains_public_model_for_scope(model, &client.catalog_scope())
+            .contains_public_model_for_scope(model, &scope)
     }
 
     fn prepare_execution(
@@ -2216,6 +2190,87 @@ fn constant_time_equal(left: &str, right: &str) -> bool {
             difference | (left ^ right)
         })
         == 0
+}
+
+fn unavailable_model_provider() -> GatewayError {
+    GatewayError::new(
+        GatewayErrorKind::NoAvailableProvider,
+        "The requested model provider is unavailable.",
+    )
+}
+
+async fn route_model(
+    policy: &RequestPolicyContext,
+    request: &PendingStartExecution,
+    public_model: &PublicModelId,
+    providers: &FrozenProviders,
+    scope: &FrozenAccountScope,
+    context: &mut RoutingContext,
+) -> Result<PublicModelId, GatewayError> {
+    let snapshot = request.client.snapshot();
+    let platform = snapshot
+        .plugin_target(public_model)
+        .map_err(map_routing_error)?;
+    let mut available = snapshot.available_providers(scope, context);
+    available.retain(|kind| providers.get(kind).is_some());
+    // 限定名和已解析的别名先锁定平台，其余请求可选当前授权范围内的执行器
+    if let Some(kind) = platform {
+        if !available.contains(kind)
+            || !snapshot.catalog_model_allowed_for_scope(kind, public_model, scope)
+        {
+            return Err(unavailable_model_provider());
+        }
+        available.retain(|candidate| candidate == kind);
+        context.required_provider = Some(kind.clone());
+    }
+    let decision = policy
+        .route_model(request.operation.clone(), public_model.clone(), available)
+        .await
+        .map_err(|_| {
+            GatewayError::new(GatewayErrorKind::Internal, "Model routing policy failed.")
+        })?;
+    match decision {
+        ModelRouteDecision::Unhandled => Ok(public_model.clone()),
+        ModelRouteDecision::Reject => Err(GatewayError::new(
+            GatewayErrorKind::PolicyDenied,
+            "Model routing policy rejected the request.",
+        )),
+        ModelRouteDecision::Route {
+            provider: None,
+            model: None,
+        } => Err(GatewayError::new(
+            GatewayErrorKind::Internal,
+            "Model routing policy returned an empty target.",
+        )),
+        ModelRouteDecision::Route { provider, model } => {
+            let outside_scope = || {
+                GatewayError::new(
+                    GatewayErrorKind::PolicyDenied,
+                    "Model routing policy exceeded the frozen provider scope.",
+                )
+            };
+            if let Some(provider) = provider {
+                if context
+                    .required_provider
+                    .as_ref()
+                    .is_some_and(|required| required != &provider)
+                    || !scope.provider_kinds().contains(&provider)
+                {
+                    return Err(outside_scope());
+                }
+                context.required_provider = Some(provider);
+            }
+            let Some(model) = model else {
+                return Ok(public_model.clone());
+            };
+            if platform.is_some()
+                && snapshot.plugin_target(&model).map_err(map_routing_error)? != platform
+            {
+                return Err(outside_scope());
+            }
+            Ok(model)
+        }
+    }
 }
 
 fn restrict_model_execution_scope(

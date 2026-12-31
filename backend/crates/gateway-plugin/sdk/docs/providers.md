@@ -1,0 +1,99 @@
+# 独立 Provider
+
+`provider` v1 让一个插件实例拥有自己的平台标识、账号和模型目录。插件定义协议、认证方式和操作，自行执行或选择托管出站。宿主负责分组授权、调度、排队、租约、限流、取消和结算。只替换内置 OpenAI 或 xAI 的上游协议时，使用[受管上游适配器](upstream-adapters.md)
+
+插件运行在[完整信任](manifest.md#完整信任)的独立进程中。执行时会收到所选账号的完整凭据。插件崩溃或退出时，宿主终止受影响的调用并回收资源，其他进程可以继续工作
+
+## 注册平台
+
+在[作者清单](manifest.md#扩展项简写)的 `contributes` 中声明 `"provider": {}`。需要管理页面时另声明 `"management": {"version": 2}`，需要后台对账时另声明 `"maintenance": {}`，并分别注册处理器
+
+`PluginSession::accept` 后，从 `session.handshake().configuration` 读取管理员填写的 `provider_id`。据此构造 `call::provider::ProviderRegistration`，通过 `PluginBuilder::provider(registration, execute)` 同时绑定两项方法。也可用 `on` 分别绑定 `methods::PROVIDER_REGISTER` 与 `methods::PROVIDER_EXECUTE`，缺任一项都会使 `build()` 失败
+
+| RPC | 阶段 | 输入和输出 |
+| --- | --- | --- |
+| `provider.register` | `registration` | 输入 `{}`，返回 `ProviderRegistration` 的 JSON 载荷，最多 64 KiB。仅返回本地声明，避免在启动时访问上游 |
+| `provider.execute` | `upstream` | 输入 `TypedCall<ProviderRequest>`，返回 `TypedReply<Empty>` 及事件流。宿主按目标平台调用，无需配置请求匹配顺序 |
+
+以下声明将 `p-team/chat` 映射到上游 `chat-v2`。插件自行执行，模型支持生成和 token 计数
+
+```json
+{
+  "provider_id": "p-team",
+  "display_name": "Team",
+  "authentication_kinds": ["team-session"],
+  "protocol": "openai",
+  "models": [{
+    "id": "chat",
+    "upstream_model": "chat-v2",
+    "account_ids": [],
+    "operations": ["generate", "count_tokens"],
+    "features": ["tools"],
+    "max_output_tokens": 4096,
+    "presentation": {},
+    "price": { "kind": "tokens", "input_per_million": "0.50", "output_per_million": "2.00" }
+  }]
+}
+```
+
+- `provider_id` 与实例配置一致且全局唯一，含 `p-` 前缀最多 64 字节。后缀非空，只用小写英文字母、数字和连字符，首尾不能是连字符。`display_name` 填 1～128 个字符的展示名
+- `authentication_kinds` 至少声明一个自定义认证标识，不能重复。每个标识最多 128 字节。升级时须覆盖已有账号使用的认证方式
+- `protocol` 用来匹配客户端请求，最多 64 字节，不能以 `__` 开头。可以自定义协议名，实际请求仍须由对应入口产生。展示名、认证标识和协议均不接受纯空白或控制字符
+- `upstream` 可省略。需要托管出站时，在注册对象中加入 `"upstream":{"base_url":"https://api.example.invalid/","transport":"http_sse"}`。配置说明见[执行请求](#执行请求)
+
+### 模型约束
+
+每个目录最多 256 项。`id` 是平台内短名，长度 1～191 字节，允许 Unicode 和斜线，不能全为空白或包含控制字符。宿主拼接 `provider_id/id`，例如 `p-team-a/实验室/chat`。短名和 `upstream_model` 各自唯一
+
+`account_ids` 必填，只能引用本实例账号且不重复。空数组表示本实例所有满足条件的账号，仍需通过分组授权和运行时资格检查
+
+`operations` 至少声明一个操作。`features` 从 `tools`、`vision`、`reasoning`、`json_schema` 选取，无附加特性时填 `[]`。两个数组分别去重。`presentation` 使用 `ModelPresentation`，设置 `max_output_tokens` 时必须大于零
+
+| 操作 | `ProviderOperation` | 用途 |
+| --- | --- | --- |
+| `generate` | `Generate` | 生成内容 |
+| `generate_image` | `GenerateImage` | 生成图像 |
+| `search` | `Search` | 搜索 |
+| `count_tokens` | `CountTokens` | 计算 token 数量 |
+
+### 计价
+
+`price` 可省略。请求中的 `ProviderRequest.price` 传递本次价目，按 `kind` 区分两种计价方式
+
+- `tokens` 指定每百万 token 的美元单价，使用十进制字符串。`cached_input_per_million` 省略时按输入价计。插件报告实际用量，由宿主结算
+- `plugin` 传入自定义 JSON，例如 `{"kind":"plugin","configuration":{"per_image":"0.01"}}`。插件在成功的 `Completed` 事件上填写 `ProviderEvent.cost_usd`，金额用美元十进制字符串，免费时明确填写 `"0"`
+
+管理员为实际型号设置的标准档覆盖价优先，倍率由宿主应用。省略价目时插件仍可上报金额，未上报表示未知。要求计价的 Key 须在请求前已有有效价目
+
+## 管理账号和目录
+
+账号表单、授权选择与目录发布放在插件的[管理页面](capabilities.md#管理页面公开入口与-cli)。平台登记后，插件可在处理器中通过 `call.host` 操作，宿主按父调用确定实例。这些回调没有额外的阶段白名单。下表类型均在 `call::provider`
+
+| 入口 | 成功结果 |
+| --- | --- |
+| `accounts().list_provider_accounts()` | `Vec<ProviderAccount>`，不含凭据 |
+| `accounts().save_provider_account(SaveProviderAccount)` | 保存后的 `ProviderAccount` |
+| `accounts().delete_provider_account(DeleteProviderAccount)` | `()` |
+| `credentials().provider_credential(ProviderCredentialRequest)` | `ProviderCredential` |
+| `groups().list_provider_groups()` | `Vec<ProviderGroup>`，含名称、启用状态和关联 Key 数量 |
+| `groups().change_provider_groups(ChangeProviderGroups)` | 替换分组后的 `ProviderAccount` |
+| `models().provider_models()` | `ProviderCatalog` |
+| `models().publish_provider_models(PublishProviderModels)` | 替换后的 `ProviderCatalog` |
+
+1. **创建账号**　使用实例内稳定的 `resource_key`，首字符为小写英文字母或数字，后续可再用 `_.-`，总长不超过 64 字节。设置 `expected_revision: None`，提交账号属性和凭据，保存宿主分配的 `account_id`
+2. **授权**　用 `account_id` 和当前账号 `revision` 设置 `expected_revision`，传入管理员选择的全部 `group_ids`。提交空列表撤销该账号所有分组授权。更新或删除也要校验账号版本
+3. **维护凭据**　`authentication_kind` 取自注册的认证方式。插件定义 `ProviderCredential.schema_version` 和 `material` 的 JSON 格式。读取时同时提交 `account_id` 和 `credential_revision`。用原资源键和当前账号版本保存更新，省略 `credential` 保留原值。凭据禁止写入清单、页面回显、日志或错误
+4. **更新目录**　先读 `provider_models()`，以返回的 `revision` 为 `expected_revision` 完整发布。版本 `0` 表示尚未发布，宿主使用注册目录。正版本的 `models: []` 表示已撤下全部模型。账号和目录版本冲突时，重读后核对差异再决定是否提交
+
+底层 RPC 名由 `call::provider` 常量提供，例如 `SAVE_PROVIDER_ACCOUNT` 对应 `host.accounts.save_provider_account`。参数控制对象为 `{}`，请求与结果的 JSON 放在二进制载荷中。无参请求传 `{}` 载荷，成功删除返回 `null`
+
+## 执行请求
+
+`call.request` 包含平台、操作、上游模型、价目、客户端 Key ID、所选账号 ID、认证方式、凭据及其版本、协议、客户端传输、Fast 策略、已耗毫秒和有序请求头。`call.payload` 是原始正文字节。按 `operation` 和 `upstream_model` 编码本次请求，用 `authentication_kind` 和 `credential` 构造上游认证，按 `request_elapsed_ms` 对齐耗时
+
+- **自行执行**　省略 `upstream` 时，插件可用自己的客户端、`call.host.http().send` 或其他普通宿主服务。此时未创建 `call.host.upstream()` 所需的托管通道
+- **托管出站**　`ProviderUpstream.base_url` 接受 HTTP(S)，`transport` 选择 `http_json`、`http_sse` 或 `websocket`。可选的 `paths` 按请求路径标记 `inference` 或 `auxiliary` 用途，未列明时按 `inference` 处理。HTTP 用 `call.host.upstream().http(request, body)`，WebSocket 用 `call.host.upstream().websocket(request)`。复用[托管传输接口](upstream-adapters.md#执行与受管出站)，独立平台自行提供认证头
+- 成功返回 `TypedReply::new(Empty {}).with_stream(stream)`。使用 `ResponseStream::pull` 按需读取上游，每块由 `ProviderEvent::new(event).encode()` 编码一个完整的 `ExecutionEvent`。同步响应也按标准事件返回。按序报告实际内容、工具、用量与唯一结束，按[计价](#计价)规则填报费用
+- 失败如实报告错误和已知发送状态，取消时停止读取并释放资源。是否重试由宿主裁决
+
+自定义协议实现可用 `ProviderRequest::encode(body)` 和 `ProviderRequest::decode(bytes)` 处理执行载荷。重复头的顺序和非 UTF-8 字节会保留。`provider.execute` 的请求与结果控制对象均为 `{}`，首结果不附带正文

@@ -209,6 +209,10 @@ fn package_maps_generated_resources_and_preserves_themed_icon_bytes_and_digests(
         manifest.contributes[&Capability::Management].stages,
         [Stage::Management]
     );
+    let provider = &manifest.contributes[&Capability::Provider];
+    assert_eq!(provider.version, 1);
+    assert_eq!(provider.stages, [Stage::Registration]);
+    assert_eq!(provider.id, "codex-proxy.request-workbench.provider");
     assert_eq!(
         manifest.icon,
         Some(PluginIcon::Themed(PluginIconVariants {
@@ -244,6 +248,7 @@ fn source_manifest() -> &'static [u8] {
       "main":"bin/plugin",
       "runtime":"trustedProcess",
       "contributes":{
+        "provider":{},
         "middleware":{"version":7,"stages":["request","http"],"httpPaths":["/v1/compress/*"],"inputFormats":["openai","http"],"outputFormats":["openai","http"]},
         "management":{"version":2}
       },

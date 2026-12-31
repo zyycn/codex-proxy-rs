@@ -379,7 +379,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
     async fn update_provider_account(&self, account: UpdateProviderAccount) -> StoreResult<bool> {
         require_nonempty(ENTITY, "id", &account.id)?;
         let result = sqlx::query(
-            "update provider_accounts
+            "update builtin_provider_accounts
              set name = $2, email = $3, plan_type = $4, updated_at = greatest(now(), updated_at)
              where id = $1",
         )
@@ -407,8 +407,8 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
             return Err(invalid("next_refresh_at requires a refresh token"));
         }
         let next = sqlx::query_scalar::<_, i64>(
-            "update provider_accounts
-             set quota_warmup_state = case when $7 then quota_warmup_state else '{}'::jsonb end, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1, provider_quota_json = case when $7 then provider_quota_json else null end, quota_paused = case when $7 then quota_paused else false end,
+            "update builtin_provider_accounts
+             set quota_warmup_state = case when $7 then quota_warmup_state else '{}'::jsonb end, quota_warmup_revision = builtin_provider_accounts.quota_warmup_revision + 1, provider_quota_json = case when $7 then provider_quota_json else null end, quota_paused = case when $7 then quota_paused else false end,
                  quota_observed_at = case when $7 then quota_observed_at else null end,
                  quota_group_limited_until = case when $7 then quota_group_limited_until else null end,
                  provider_credentials_json = $3,
@@ -449,7 +449,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
     ) -> StoreResult<bool> {
         update.validate()?;
         let result = sqlx::query(
-            "update provider_accounts
+            "update builtin_provider_accounts
              set credential_state = $3,
                  credential_observed_at = $4,
                  last_error_reason = $5,
@@ -473,7 +473,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
     async fn set_provider_account_enabled(&self, id: &str, enabled: bool) -> StoreResult<bool> {
         require_nonempty(ENTITY, "id", id)?;
         let result = sqlx::query(
-            "update provider_accounts set enabled = $2, updated_at = greatest(now(), updated_at) where id = $1",
+            "update builtin_provider_accounts set enabled = $2, updated_at = greatest(now(), updated_at) where id = $1",
         )
         .bind(id)
         .bind(enabled)
@@ -500,7 +500,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
     ) -> StoreResult<bool> {
         require_nonempty(ENTITY, "account_id", account_id)?;
         let result = sqlx::query(
-            "update provider_accounts
+            "update builtin_provider_accounts
              set quota_observed_at = $3, updated_at = greatest(now(), updated_at, $3)
              where id = $1 and credential_revision = $2
                and provider_quota_json is not null
@@ -517,11 +517,14 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
 
     async fn delete_provider_account(&self, id: &str) -> StoreResult<bool> {
         require_nonempty(ENTITY, "id", id)?;
-        let result = sqlx::query("delete from provider_accounts where id = $1 and not enabled")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map_err(|source| postgres_unavailable("delete disabled provider account", source))?;
+        let result =
+            sqlx::query("delete from builtin_provider_accounts where id = $1 and not enabled")
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .map_err(|source| {
+                    postgres_unavailable("delete disabled provider account", source)
+                })?;
         Ok(result.rows_affected() == 1)
     }
 }
@@ -590,7 +593,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                     if pause.previous_settings != pause.settings {
                         changed.insert("quota_settings".to_owned());
                     }
-                    let updated = sqlx::query("update provider_accounts set quota_settings = $2, quota_paused = $3
+                    let updated = sqlx::query("update builtin_provider_accounts set quota_settings = $2, quota_paused = $3
                         where id = $1 and credential_revision = $4 and quota_settings = $6
                           and ($7 or (quota_observed_at is not distinct from $5
                                       and quota_access_observed_at is not distinct from $8))")
@@ -618,7 +621,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
             )
             .await?);
             if let Some(enabled) = command.auto_use_quota_credits {
-                let update = sqlx::query("update provider_accounts set auto_use_quota_credits = $2 where id = any($1) and auto_use_quota_credits <> $2")
+                let update = sqlx::query("update builtin_provider_accounts set auto_use_quota_credits = $2 where id = any($1) and auto_use_quota_credits <> $2")
                     .bind(&command.account_ids).bind(enabled).execute(&mut *transaction).await
                     .map_err(|source| postgres_unavailable("set account quota credits policy", source))?;
                 if update.rows_affected() > 0 {
@@ -663,7 +666,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         let result = async {
             let revision = bump_config_revision_in_transaction(&mut transaction).await?;
             let recovered = sqlx::query_scalar::<_, String>(
-                "update provider_accounts
+                "update builtin_provider_accounts
                  set enabled = true,
                      credential_state = case when credential_state = 'unknown' then 'unknown' else 'ready' end,
                      credential_observed_at = now(),
@@ -671,7 +674,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                          when access_token_expires_at <= now() then null
                          else access_token_expires_at
                      end,
-                     provider_quota_json = null, quota_group_limited_until = null, quota_paused = false, quota_warmup_state = '{}'::jsonb, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
+                     provider_quota_json = null, quota_group_limited_until = null, quota_paused = false, quota_warmup_state = '{}'::jsonb, quota_warmup_revision = builtin_provider_accounts.quota_warmup_revision + 1,
                      quota_observed_at = null,
                      quota_access_state = 'allowed',
                      quota_evidence = null,
@@ -736,7 +739,7 @@ async fn update_provider_account_name_in_transaction(
     name: &str,
 ) -> StoreResult<bool> {
     let result = sqlx::query(
-        "update provider_accounts set name = $2
+        "update builtin_provider_accounts set name = $2
          where id = any($1::text[]) and name is distinct from $2",
     )
     .bind(account_ids)
@@ -754,7 +757,7 @@ async fn set_platform_icon(
 ) -> StoreResult<bool> {
     let Some(icon) = icon else { return Ok(false) };
     let result = sqlx::query(
-        "update provider_accounts set platform_icon = nullif($2, '')
+        "update builtin_provider_accounts set platform_icon = nullif($2, '')
          where id = any($1) and platform_icon is distinct from nullif($2, '')",
     )
     .bind(ids)
@@ -771,7 +774,7 @@ async fn update_provider_account_notes_in_transaction(
     notes: &str,
 ) -> StoreResult<bool> {
     let result = sqlx::query(
-        "update provider_accounts set notes = nullif($2, '')
+        "update builtin_provider_accounts set notes = nullif($2, '')
          where id = any($1::text[]) and notes is distinct from nullif($2, '')",
     )
     .bind(account_ids)
@@ -953,7 +956,7 @@ pub(crate) async fn upsert_provider_account_in_transaction(
         };
         // 目录无法续接时，一并清除依赖旧模型和套餐的额度观测
         if !carried {
-            sqlx::query("update provider_accounts set
+            sqlx::query("update builtin_provider_accounts set
                 plan_type = $2,
                 provider_quota_json = null, quota_group_limited_until = null, quota_paused = false, quota_warmup_state = '{}'::jsonb,
                 quota_access_state = 'unknown', quota_evidence = null, quota_access_observed_at = null,
@@ -986,12 +989,12 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     // 事务时间可能早于应用写入的额度观测，保留既有时间下界，避免轮换破坏时间约束
     let previous = to_i64(update.expected_revision.get())?;
     let next = sqlx::query_scalar::<_, i64>(
-        "update provider_accounts
+        "update builtin_provider_accounts
          set name = case when $14 or $16 then name else $4 end,
              email = case when $14 then email else $5 end,
              plan_type = case when $14 then plan_type else $6 end,
              quota_warmup_state = case when $18 then quota_warmup_state else '{}'::jsonb end,
-             quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
+             quota_warmup_revision = builtin_provider_accounts.quota_warmup_revision + 1,
              provider_quota_json = case when $18 then provider_quota_json else null end,
              quota_paused = case when $18 then quota_paused else false end,
              quota_observed_at = case when $18 then quota_observed_at else null end,
@@ -1112,7 +1115,7 @@ async fn update_provider_accounts_scheduling_in_transaction(
     };
     // 只把发生变化的列名交给审计，代理地址在数据库内比较
     let (updated, changed) = sqlx::query_as::<_, (i64, Vec<String>)>(
-        "with saved as (update provider_accounts
+        "with saved as (update builtin_provider_accounts
          set enabled = coalesce($2, enabled), concurrency_limit = case when $9 then $3 else concurrency_limit end,
              rpm_limit = case when $10 then $11 else rpm_limit end, weight = coalesce($4, weight), updated_at = greatest(now(), updated_at),
              (provider_quota_json, quota_observed_at, quota_group_limited_until) = (
@@ -1133,7 +1136,7 @@ async fn update_provider_accounts_scheduling_in_transaction(
              case when bool_or(a.outbound_proxy_id is distinct from s.outbound_proxy_id
                      or a.outbound_proxy_url is distinct from s.outbound_proxy_url) then 'outbound_proxy' end
          ], null)
-         from saved s join provider_accounts a using (id)",
+         from saved s join builtin_provider_accounts a using (id)",
     )
     .bind(account_ids)
     .bind(enabled)
@@ -1167,7 +1170,7 @@ pub(crate) async fn delete_provider_accounts_in_transaction(
     account_ids: &[String],
 ) -> StoreResult<()> {
     let deleted = sqlx::query_scalar::<_, String>(
-        "delete from provider_accounts
+        "delete from builtin_provider_accounts
          where id = any($1::text[]) and provider_kind = $2
          returning id",
     )
@@ -1462,7 +1465,7 @@ where
         .map(DateTime::<Utc>::from)
         .ok_or_else(|| invalid("quota access change requires observed_at"))?;
     let result = sqlx::query(
-        "update provider_accounts
+        "update builtin_provider_accounts
              set quota_access_observed_at = $3, quota_access_state = $4,
                  quota_evidence = $5, quota_reset_at = $6, quota_limit_window_minutes = $7, quota_exhaustion_deadline = $8,
                  updated_at = greatest(now(), updated_at, $3)
@@ -1505,7 +1508,7 @@ where
         .as_ref()
         .and_then(|d| d.expected_access_observed_at);
     let result = sqlx::query(
-        "update provider_accounts
+        "update builtin_provider_accounts
              set provider_quota_json = $3, quota_observed_at = $4, quota_group_limited_until = $16,
                  quota_paused = $10,
                  plan_type = coalesce($9, plan_type),

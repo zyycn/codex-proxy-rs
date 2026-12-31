@@ -84,6 +84,8 @@
       "disable": "確定禁用“{name}”嗎？",
       "affectedApiKeys": "將影響 {count} 個 API密鑰：{value}",
       "affectedKeys": "將影響 {count} 個 API密鑰",
+      "affectedPluginAccounts": "此分組包含 {count} 個未在賬號列表中顯示的插件賬號",
+      "affectedPluginMemberships": "將解除插件賬號與所選分組的 {count} 筆關聯",
       "deleteAccountGroup": "刪除賬號分組",
       "deleteWarning": "刪除後該分組將立即失效，此操作不可撤銷",
       "unnamedGroup": "該分組",

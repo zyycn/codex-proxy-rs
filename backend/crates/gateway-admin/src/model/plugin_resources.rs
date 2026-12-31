@@ -40,3 +40,16 @@ pub struct ManagedKeyConfig {
     pub limits: gateway_core::policy::RateLimits,
     pub budget: gateway_core::engine::budget::ClientBudgetLimits,
 }
+
+/// 插件自有资源共用的实例内稳定键
+#[must_use]
+pub fn valid_resource_key(key: &str) -> bool {
+    key.len() <= 64
+        && key
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c))
+}

@@ -19,6 +19,7 @@ mod model;
 pub(crate) mod outbound;
 mod ports;
 pub(crate) mod private_state;
+mod provider;
 mod proxies;
 mod replay;
 pub(crate) mod request_limits;
@@ -40,6 +41,7 @@ pub(crate) use middleware::{
     MiddlewareInvocation,
 };
 pub(crate) use model::PluginModelPortSlot;
+pub(crate) use provider::model_from_admin;
 pub(crate) use proxies::PluginProxyPortSlot;
 pub(crate) use resources::PluginResourcePorts;
 pub(crate) use scope::{CallbackScope, InvocationContext};

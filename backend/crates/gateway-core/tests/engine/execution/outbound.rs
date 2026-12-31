@@ -151,7 +151,7 @@ fn fixture(catch_error: bool) -> Fixture {
                     catch_error,
                     caught: Arc::clone(&caught),
                 })),
-                upstream_adapters: None,
+                ..Default::default()
             }),
         )
         .unwrap();

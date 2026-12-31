@@ -422,6 +422,37 @@ async fn acceptance_creates_one_stable_default_instance_with_defaults_and_bindin
 }
 
 #[tokio::test]
+async fn provider_install_registers_with_the_instance_without_a_request_binding() {
+    let mut metadata = metadata(true);
+    metadata.contributes = BTreeMap::from([
+        (
+            "provider".into(),
+            contribution("test.example.provider", &["registration"]),
+        ),
+        (
+            "management".into(),
+            contribution("test.example.management", &["management"]),
+        ),
+    ]);
+    metadata.configuration_schema["properties"]["provider_id"] = json!({"default":"p-team-a"});
+    let defaults = PluginsService::configuration_defaults(&metadata);
+    assert!(defaults.get("token").is_none());
+    let fixture = Fixture::new(metadata, None);
+    fixture
+        .service()
+        .accept_artifact(DIGEST, &context())
+        .await
+        .unwrap();
+    let data = fixture.data.lock().unwrap();
+    let instance = &data.snapshot.instances[0];
+    assert!(instance.enabled);
+    assert_eq!(instance.configuration, defaults);
+    assert_eq!(instance.configuration["provider_id"], "p-team-a");
+    assert!(instance.configuration.get("base_url").is_none());
+    assert!(instance.bindings.is_empty());
+}
+
+#[tokio::test]
 async fn nested_defaults_only_fill_explicit_or_required_objects_on_install() {
     let mut metadata = metadata(true);
     metadata.configuration_schema["required"] = json!(["requiredName", "requiredObject"]);

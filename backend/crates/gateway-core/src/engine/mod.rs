@@ -614,7 +614,7 @@ impl RequestAttemptContext {
 #[derive(Debug, Clone)]
 pub struct AttemptContext {
     request: RequestAttemptContext,
-    journal: Option<Arc<dyn budget::ClientChargeJournal>>,
+    budget: budget::ClientBudgetRegistration,
     attempt_index: NonZeroU32,
     deadline: Deadline,
     account_selection_policy: AccountSelectionPolicy,
@@ -629,9 +629,15 @@ pub struct AttemptContext {
 }
 
 impl AttemptContext {
+    /// 预算受限的 Key 须在发送前确认模型可计价
+    #[must_use]
+    pub const fn requires_pricing(&self) -> bool {
+        self.budget.requires_pricing
+    }
+
     /// 账号队首在申请容量前复核登记时冻结的准入版本
     pub async fn verify_admission_revision(&self) -> Result<(), ProviderError> {
-        if let Some(journal) = &self.journal {
+        if let Some(journal) = &self.budget.journal {
             journal
                 .verify_revision()
                 .await
@@ -809,7 +815,7 @@ impl AttemptContext {
         };
         Self {
             request,
-            journal: None,
+            budget: budget::ClientBudgetRegistration::default(),
             attempt_index,
             deadline: deadline.into(),
             account_selection_policy,
@@ -1517,8 +1523,8 @@ pub enum EngineError {
 /// Engine 只组合 Store 与 Provider Registry；重试算法完全位于 coordinator
 pub struct GatewayEngine<S: ?Sized> {
     store: Arc<S>,
-    journal: Option<Arc<dyn budget::ClientChargeJournal>>,
-    providers: provider::ProviderRegistry,
+    budget: budget::ClientBudgetRegistration,
+    providers: extensions::FrozenProviders,
     client_retry: Option<Arc<dyn client_retry::ClientRetryStore>>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
 }
@@ -1526,9 +1532,16 @@ pub struct GatewayEngine<S: ?Sized> {
 impl<S: ?Sized> GatewayEngine<S> {
     #[must_use]
     pub const fn new(store: Arc<S>, providers: provider::ProviderRegistry) -> Self {
+        Self::from_frozen(store, extensions::FrozenProviders::builtins(providers))
+    }
+
+    const fn from_frozen(store: Arc<S>, providers: extensions::FrozenProviders) -> Self {
         Self {
             store,
-            journal: None,
+            budget: budget::ClientBudgetRegistration {
+                journal: None,
+                requires_pricing: false,
+            },
             providers,
             client_retry: None,
             account_error_protection: None,
@@ -1556,11 +1569,6 @@ impl<S: ?Sized> GatewayEngine<S> {
     #[must_use]
     pub const fn store(&self) -> &Arc<S> {
         &self.store
-    }
-
-    #[must_use]
-    pub const fn providers(&self) -> &provider::ProviderRegistry {
-        &self.providers
     }
 }
 

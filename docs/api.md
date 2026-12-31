@@ -36,7 +36,7 @@ Authorization: Bearer sk_...
 
 - [入口认证插件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#数据面入口认证)可校验 `Authorization`，宿主按绑定映射外部身份。账号、模型、并发与预算仍由 Key 决定。管理员及 Key 自助登录不受影响
 - Codex 原生生图的 `X-OpenAI-Actor-Authorization: proxy-managed` 仅标记托管认证。网关与 OpenAI Provider 均过滤此头，不能替代 Key，勿填真实 token
-- 未绑分组可用全部账号。已绑定时，账号须属于至少一个同时允许模型及[请求功能](#分组功能权限)的已启用绑定组。分组可跨 Provider，切换须支持目标模型和操作且可安全重放
+- 未绑分组可用全部内置账号。独立 Provider 必须显式授权。已绑定时，账号须属于至少一个同时允许模型及[请求功能](#分组功能权限)的已启用绑定组。分组可跨 Provider，切换须支持目标模型和操作且可安全重放
 
 #### Codex 客户端版本检查
 
@@ -2776,7 +2776,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 创建字段为 `name`、可选 `label`、`groupIds`、`maxConcurrency`、`requestsPerMinute`、可选
 `dailyLimitUsd`、`weeklyLimitUsd`、`customKey`、`providerRequestProfileOverrides`、`peerSharing` 和 `validity`。更新请求携带 `id`，不接受 `customKey`。
 `groupIds` 必须显式提交：空数组派生 `routingScope: "all"`，非空数组派生
-`routingScope: "groups"`。列表项返回分组引用 `groups`，以及从当前有效账号池派生、仅供展示的 `providerKinds`
+`routingScope: "groups"`。`all` 只覆盖内置平台。独立 Provider 账号须由管理员在插件页加入 Key 绑定的启用分组。列表项返回分组引用 `groups`，以及从当前有效账号池派生、仅供展示的 `providerKinds`
 
 创建成功返回 `201`，`data` 为 `{ id, prefix, plaintextKey }`；reveal 返回 `{ id, plaintextKey }`。
 这两个响应包含完整明文 Key，调用方须安全保存。单个 Key 的更新、启用、禁用和删除返回 `{ id }`，完整配置通过列表查询读取
@@ -2789,7 +2789,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 
 批量更新只提交要修改的字段，各密钥保留其余配置。任一密钥或分组不存在、任一密钥的最终配置无效时，整批回滚
 
-- `enabled` 设置启用状态。`groupIds` 替换全部分组，显式传空数组授权全部当前及未来账号
+- `enabled` 设置启用状态。`groupIds` 替换全部分组，显式传空数组授权全部当前及未来内置账号，并移除对独立 Provider 的授权
 - `dailyLimitUsd`、`weeklyLimitUsd`、`maxConcurrency`、`requestsPerMinute` 可独立修改，零表示不限。修改限额保留已用金额及重置时间
 - `peerSharing` 可单独修改 `enabled`、`sharePool`、`shareQuota`、`sharePlans`。开启互联需要绑定分组，共享套餐构成需要开启账号池概览
 - `providerRequestProfileOverrides` 按 Provider 更新，显式传入某个 Provider 为 `null` 时恢复其全局配置。`installationSeed` 单独接受 UUID；仅修改身份配置时保留各密钥原有种子，仅修改种子时保留各自的身份配置
@@ -2977,7 +2977,9 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 
 `modelMappings` 是客户端模型名到上游模型名的精确映射，例如 `{"team-model":"gpt-5.4"}`。最多 512 项，名称须非空、最多 256 字节且不能包含 ASCII 控制字符。全局映射可串联，遇到循环或到达 20 次映射上限时使用原始模型名。未命中的模型原样参与选路
 
-插件发布的别名优先于同名全局映射，直接使用其声明的 Provider 与目标，不再展开目标的别名或全局映射。同名插件别名以发布顺序中的第一项为准。目录和请求使用同一目标，仍受[账号模型限制](#账号模型限制)约束
+独立 Provider 的限定名保留给所属实例。管理员可将短名指向限定名，例如 `{"team-chat":"p-team-b/chat"}`。请求级设置也可以调整映射，目标须符合该请求的账号、模型和功能权限。停用或删除平台后，限定名和仍指向它的别名不会转给内置平台
+
+普通扩展目录中的别名直接使用其声明的 Provider 与目标，不再展开目标的别名或全局映射。别名不能占用独立平台的命名空间或劫持指向它的管理员映射。目录和请求使用同一目标，仍受[账号模型限制](#账号模型限制)约束
 
 ### 历史保留
 
@@ -4526,13 +4528,16 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 放入 `secrets`，按字段更新：字符串设置对应值，`null` 清除对应字段，未出现的字段保留。省略 `secrets` 或传空对象均不修改密钥
 同版本编辑以当前值为基础；跨版本编辑优先以目标版本快照的密钥为基础，没有快照则使用当前值。创建以空集合为基础，密钥值不会返回给管理端
 
+声明 `provider` 的制品还在 `metadata` 同级返回 `configurationDefaults`，仅包含可公开的 schema 默认值。创建新实例时以此为起点，不复制其他实例的地址、密钥或资源。启用、更换版本或回退前，宿主会验证已有账号材料能否解密、目标版本是否支持原认证方式。校验失败时保留已发布的版本
+
 创建可传 `creationId`（标准小写 UUID），同一草稿重试复用该 ID，已保存且内容不同则返回 409，不创建副本或覆盖旧配置。
 相同内容的重试仍会重新准备并发布，不保证配置 revision 不变。更新可传 `expectedRevision`，与实例列表的 `revision`
 不一致时返回 409，管理员应重新加载后确认。创建不能传 `expectedRevision`，更新不能传 `creationId`。
 删除实例会一并删除其 secret、私有状态与版本配置快照，停用则保留这些数据
 
 保存启用配置时，可传 `replaceInstances: [{ "id": "<旧配置 ID>", "expectedRevision": 1 }]`，
-明确确认同时停用的同插件配置（最多 256 项，不得包含当前配置或重复 ID）。同一插件最多启用一个实例，省略且已有其他启用配置时返回 409。
+明确确认同时停用的同插件配置（最多 256 项，不得包含当前配置或重复 ID）。同一插件默认最多启用一个实例，省略且有互斥的启用配置时返回 409。
+双方制品都声明 `provider` 且使用不同的有效 `configuration.provider_id` 时允许同时启用。已有实例独占平台名，显式停用也不转移所有权。
 不能将已有实例切换成另一个插件。
 目标配置准备通过后，停用旧配置与保存目标在同一事务提交，旧配置及其密钥、私有状态保留。
 待停用配置必须仍启用且 revision 与确认时一致，否则返回 409，重新读取并确认后再提交
@@ -4542,6 +4547,8 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 `compatibilityWarning` 表示宿主范围或已声明能力版本不匹配，不自动启动；手动确认后可尝试本次启动，成功运行后仍保留提醒。
 `loadError` 表示包结构、清单、RPC 或平台等加载检查失败，非空时拒绝启用且不能通过确认覆盖；两项无对应问题时为 `null`，停用实例也返回检查结果。运行故障通过 `runtime.failure` 返回，不改写 `enabled`。
 未通过启动准入的实例没有执行贡献或故障占位。恢复诊断使用 `runtime.failure.code=version_incompatible`（可确认尝试）或 `package_unloadable`（不能加载），`running=false`，不改写 `enabled`
+
+已登记的平台在实例列表和插件详情的配置项中额外返回 `providerImpact`，停用后仍可读取。`accountCount` 统计所属账号，`groupMembershipCount` 统计账号与分组的关联条数，`aliases` 列出直接或间接指向该平台的管理员模型映射名称。`activeRequestCount` 统计所有节点已登记到该平台、租约有效且未结束的模型请求。删除前还应核对本节点的 `runtime.load.activeCalls`、`runtime.drainingRevisions` 和运行状态。实例仍启用、正在排空或仍有共享请求租约时，删除返回 409
 
 手动启动软不兼容实例时，先读取该实例及目标包的 `version-plan`，向管理员展示 `compatibilityWarning`。
 确认后通过 `instances/update` 提交 `enabled=true` 和原样返回的 `compatibilityConfirmation`，其中包含 `hostFingerprint`、`instanceId`、`instanceRevision` 和 `artifactSha256`。
@@ -4586,7 +4593,7 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 首次安装生成的默认实例会为适用贡献项的每个声明阶段创建 binding；`observer` 分别创建完成与 WebSocket 两类事件绑定。
 默认 `order=0`、所有范围数组为空。观察固定使用 `observe`。路由、账号调度、重试、中间件和上游适配器固定使用 `reject`。不合规的 `failurePolicy` 无法通过校验。
 命中插件后，路由失败终止选路，重试策略失败终止恢复并保留原始上游错误，中间件故障不会代调下游。继续执行需要插件明确返回未处理、委托或调用 `next`。
-`model_catalog`、`management`、`command_line` 和 `maintenance` 按清单声明注册，不接受 binding；
+`provider`、`model_catalog`、`management`、`command_line` 和 `maintenance` 按清单声明注册，不接受 binding；
 `frontend_authentication` 必须由管理员显式配置身份映射，也不自动创建
 
 `middleware` v7 分别配置 `http`、`websocket`、`service`、`request`、`attempt`、`outbound`。选号前 `request` 的 [`account_relation`](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#模型请求与-attempt) 为 `unknown`，选号后 `attempt` 与 `outbound` 共享只读值 `same`、`different` 或 `unknown`
@@ -4674,6 +4681,10 @@ CLI 插件也须在具体调用中选择当前 Key。管理员身份本身不提
 | `activeStreams` | 已交付首结果、尚未收到 End 的流；End 后仍待消费的缓冲继续计入 `activeCalls` |
 
 ### 12.2 管理扩展页面与原始 API
+
+独立平台复用这些实例级入口。插件自行定义管理路由，通过 [provider v1](../backend/crates/gateway-plugin/sdk/docs/providers.md) 的领域方法读写自己的账号、凭据版本和模型目录。普通账号列表、详情、批量操作及导出只操作内置账号。分组列表中的 `pluginMemberCount` 单列插件成员数量，编辑内置成员保留插件授权。停用或删除整个分组会使对应授权失效
+
+客户端按接口协议和操作使用独立平台。例如，通过 `GET /v1/models` 获取可用的限定名 `p-team-a/chat`，并将完整名称传给 `POST /v1/responses`。注册协议或模型操作不会自动新增 HTTP 端点。账号范围和费用按解析出的平台与实际型号计算。模型可声明按 Token 计价或由插件自行计算总价。实例不可用时，限定名不会透传给其他平台
 
 `GET /api/admin/plugins/extensions` 需要管理身份，返回统一信封，`data` 为当前已发布的扩展数组。
 每项包含 `target: { instanceId, artifactSha256, revision }`、`name`、`configurationSchema`、

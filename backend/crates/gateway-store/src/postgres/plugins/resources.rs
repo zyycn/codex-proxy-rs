@@ -5,7 +5,7 @@ use super::super::{
     append_admin_audit_event_in_transaction, bump_config_revision_in_transaction,
     client_keys::{NewClientApiKey, insert_client_api_key_in_transaction},
 };
-use super::PgPluginStore;
+use super::{PgPluginStore, provider};
 use crate::{admin_revision, admin_store_error, mutation_audit};
 use async_trait::async_trait;
 use gateway_admin::model::audit::MutationAuditOperation;
@@ -14,9 +14,14 @@ use gateway_admin::{
         MutationContext,
         account_groups::NewAccountGroup,
         client_keys::NewClientKey,
+        plugin_provider::{
+            ChangeProviderGroups, DeleteProviderAccount, ProviderAccount, ProviderCatalog,
+            ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck, ProviderGroup,
+            PublishProviderModels, SaveProviderAccount,
+        },
         plugin_resources::{
             GroupMembersChange, GroupMembersChanged, ManagedResource, PluginResourceOwner,
-            ResourceMutation,
+            ResourceMutation, valid_resource_key,
         },
     },
     ports::{
@@ -51,13 +56,7 @@ fn invalid() -> AdminStoreError {
 }
 
 fn validate_resource_key(key: &str) -> AdminStoreResult<()> {
-    if key.is_empty()
-        || key.len() > 64
-        || !key.as_bytes()[0].is_ascii_alphanumeric()
-        || !key
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c))
-    {
+    if !valid_resource_key(key) {
         return Err(invalid());
     }
     Ok(())
@@ -97,6 +96,121 @@ fn resource(row: &sqlx::postgres::PgRow) -> AdminStoreResult<ManagedResource> {
 
 #[async_trait]
 impl PluginResourceStore for PgPluginStore {
+    async fn list_provider_accounts(
+        &self,
+        owner: &PluginResourceOwner,
+    ) -> AdminStoreResult<Vec<ProviderAccount>> {
+        provider::list_accounts(&self.pool, owner).await
+    }
+
+    async fn save_provider_account(
+        &self,
+        owner: &PluginResourceOwner,
+        command: SaveProviderAccount,
+        context: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<ProviderAccount>> {
+        validate_resource_key(&command.resource_key)?;
+        let mut tx = super::begin_plugin_mutation(&self.pool, owner).await?;
+        let (account, changed) = provider::save(&mut tx, owner, command).await?;
+        let id = account.account_id.clone();
+        finish(
+            tx,
+            context,
+            MutationAuditOperation::ProviderAccountUpdate,
+            &id,
+            changed,
+            account,
+        )
+        .await
+    }
+
+    async fn delete_provider_account(
+        &self,
+        owner: &PluginResourceOwner,
+        command: DeleteProviderAccount,
+        context: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<()>> {
+        let mut tx = super::begin_plugin_mutation(&self.pool, owner).await?;
+        provider::delete(&mut tx, owner, &command).await?;
+        finish(
+            tx,
+            context,
+            MutationAuditOperation::ProviderAccountDelete,
+            &command.account_id,
+            true,
+            (),
+        )
+        .await
+    }
+
+    async fn provider_credential(
+        &self,
+        owner: &PluginResourceOwner,
+        request: ProviderCredentialRequest,
+    ) -> AdminStoreResult<ProviderCredential> {
+        provider::read_credential(&self.pool, owner, request).await
+    }
+
+    async fn list_provider_groups(
+        &self,
+        owner: &PluginResourceOwner,
+    ) -> AdminStoreResult<Vec<ProviderGroup>> {
+        provider::list_groups(&self.pool, owner).await
+    }
+
+    async fn change_provider_groups(
+        &self,
+        owner: &PluginResourceOwner,
+        command: ChangeProviderGroups,
+        context: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<ProviderAccount>> {
+        let mut tx = super::begin_plugin_mutation(&self.pool, owner).await?;
+        let (account, changed) = provider::change_groups(&mut tx, owner, &command).await?;
+        finish(
+            tx,
+            context,
+            MutationAuditOperation::PluginProviderAccountAuthorize,
+            &command.account_id,
+            changed,
+            account,
+        )
+        .await
+    }
+
+    async fn authorize_provider_execution(
+        &self,
+        owner: &PluginResourceOwner,
+        check: &ProviderExecutionCheck,
+    ) -> AdminStoreResult<()> {
+        provider::authorize(&self.pool, owner, check).await
+    }
+
+    async fn provider_models(
+        &self,
+        owner: &PluginResourceOwner,
+    ) -> AdminStoreResult<ProviderCatalog> {
+        provider::catalog(&self.pool, owner).await
+    }
+
+    async fn publish_provider_models(
+        &self,
+        owner: &PluginResourceOwner,
+        command: PublishProviderModels,
+        context: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<ProviderCatalog>> {
+        let mut tx = super::begin_plugin_mutation(&self.pool, owner).await?;
+        let (catalog, changed) = provider::publish(&mut tx, owner, command).await?;
+        finish(
+            tx,
+            context,
+            MutationAuditOperation::PluginProviderCatalogPublish,
+            &owner.instance_id,
+            changed,
+            catalog,
+        )
+        .await
+    }
+
     async fn ensure_group(
         &self,
         owner: &PluginResourceOwner,
@@ -262,10 +376,14 @@ impl PluginResourceStore for PgPluginStore {
         let mut tx = super::begin_plugin_mutation(&self.pool, owner).await?;
         let instance = uuid::Uuid::parse_str(&owner.instance_id).map_err(|_| denied())?;
         let group: String = sqlx::query_scalar(
-            "select group_id from plugin_account_group_resources where instance_id=$1 and resource_key=$2",
+            "select group_id from plugin_account_group_resources where instance_id=$1 and resource_key=$2
+             and not exists(select 1 from provider_accounts where plugin_instance_id is not null
+                            and (id=any($3::text[]) or id=any($4::text[])))",
         )
         .bind(instance)
         .bind(command.resource_key)
+        .bind(&command.add)
+        .bind(&command.remove)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|_| unavailable())?
@@ -273,7 +391,7 @@ impl PluginResourceStore for PgPluginStore {
         // 已删除账号自然不再需要加入；外键负责与并发账号删除保持一致
         let added = sqlx::query(
             "insert into account_group_accounts(account_group_id,provider_account_id,created_at)
-             select $1,id,now() from provider_accounts where id=any($2::text[])
+             select $1,id,now() from builtin_provider_accounts where id=any($2::text[])
              on conflict do nothing",
         )
         .bind(&group)

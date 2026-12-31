@@ -1,11 +1,7 @@
 //! 读取 Key 预算快照，并按 Key 幂等累计已取得的 USD 费用
 
 use gateway_admin::model::audit::MutationAuditOperation;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, LazyLock},
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
@@ -19,7 +15,7 @@ use gateway_core::{
         ModelRequestId,
         budget::{
             ClientBudgetCharge, ClientBudgetError, ClientBudgetLimits, ClientBudgetPort,
-            ClientBudgetStatus, ClientBudgetWindow, ClientChargeJournal,
+            ClientBudgetRegistration, ClientBudgetStatus, ClientBudgetWindow,
         },
     },
     error::{GatewayError, GatewayErrorKind},
@@ -209,7 +205,7 @@ impl PgClientBudgetStore {
         revision: ConfigRevision,
         timeout: Option<Duration>,
     ) -> Result<Option<ConfigRevision>, GatewayError> {
-        let row = self
+        let (row, _) = self
             .check_budget(&key_id, pending, revision, None, timeout)
             .await?;
         if self.journal.is_none() {
@@ -232,25 +228,30 @@ impl PgClientBudgetStore {
         request_id: ModelRequestId,
         revision: ConfigRevision,
         timeout: Option<Duration>,
-    ) -> Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError> {
+    ) -> Result<ClientBudgetRegistration, GatewayError> {
         let registration = self
             .journal
             .as_ref()
             .map(|registry| Registration::new(registry, request_id, revision))
             .transpose()?;
         // 分步登记时，预算复核与持久登记分别计时
-        let row = self
+        let (row, limits) = self
             .check_budget(&key_id, pending, revision, registration.as_ref(), timeout)
             .await?;
-        let Some(registration) = registration else {
-            return Ok(None);
+        let journal = match registration {
+            Some(registration) => Some(
+                wait_for_budget(
+                    timeout,
+                    registration.finish(&self.pool, &key_id, row.get("registered")),
+                )
+                .await?,
+            ),
+            None => None,
         };
-        wait_for_budget(
-            timeout,
-            registration.finish(&self.pool, &key_id, row.get("registered")),
-        )
-        .await
-        .map(Some)
+        Ok(ClientBudgetRegistration {
+            journal,
+            requires_pricing: limits.is_limited(),
+        })
     }
 
     async fn check_budget(
@@ -260,7 +261,7 @@ impl PgClientBudgetStore {
         revision: ConfigRevision,
         registration: Option<&Registration<'_>>,
         timeout: Option<Duration>,
-    ) -> Result<PgRow, GatewayError> {
+    ) -> Result<(PgRow, ClientBudgetLimits), GatewayError> {
         let started = tokio::time::Instant::now();
         // 终结事实和窗口事务之间可能失联，必须在同一快照中读取两者
         // 本机重试队列内的请求由下方按原 ID 去重，避免同一费用叠加两次
@@ -411,7 +412,7 @@ impl PgClientBudgetStore {
             let remaining = timeout.map(|limit| limit.saturating_sub(started.elapsed()));
             wait_for_budget(remaining, self.open_windows(key_id, revision, now)).await?;
         }
-        Ok(row)
+        Ok((row, limits))
     }
 
     async fn open_windows(
@@ -624,7 +625,7 @@ impl ClientBudgetPort for PgClientBudgetStore {
         key_id: ClientApiKeyId,
         request_id: ModelRequestId,
         revision: ConfigRevision,
-    ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
+    ) -> BoxFuture<'_, Result<ClientBudgetRegistration, GatewayError>> {
         Box::pin(self.register_with_pending(key_id, &[], request_id, revision, None))
     }
 

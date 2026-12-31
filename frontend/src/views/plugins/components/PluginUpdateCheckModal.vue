@@ -7,6 +7,7 @@ import { ArrowRight, Download, LoaderCircle } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { dialogBusyProps } from '@/utils/dialog'
+import { pluginInstanceLabel } from '../utils/catalog'
 import { isNewerPluginVersion } from '../utils/updates'
 import PluginHelpPopover from './PluginHelpPopover.vue'
 
@@ -18,6 +19,9 @@ const { t } = useI18n({ useScope: 'global' })
 
 const open = defineModel<boolean>({ required: true })
 const current = computed(() => props.plugin?.artifact.metadata)
+const description = computed(() => props.plugin && props.result?.instance && props.plugin.configurations.length > 1
+  ? pluginInstanceLabel(props.result.instance, props.plugin.configurations)
+  : current.value?.displayName)
 const candidate = computed(() => props.result?.artifact?.metadata)
 const newer = computed(() => Boolean(current.value && candidate.value && isNewerPluginVersion(current.value, candidate.value)))
 const canInstall = computed(() => props.result?.artifact || props.result?.release?.assets.some(asset => /\.(?:tar\.gz|tgz)$/i.test(asset.name)))
@@ -35,7 +39,7 @@ const status = computed(() => {
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="t('plugins.updates.pluginUpdate')" :description="plugin?.artifact.metadata.displayName" width="36rem" v-bind="dialogBusyProps(upgrading)">
+  <ZDialog v-model="open" :title="t('plugins.updates.pluginUpdate')" :description="description" width="36rem" v-bind="dialogBusyProps(upgrading)">
     <div v-if="checking" role="status" class="flex items-center gap-2 py-4 text-z-sm text-z-text-secondary">
       <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />
       {{ t('plugins.updates.checkingDescription') }}

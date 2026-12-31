@@ -1,14 +1,15 @@
 import type { InstalledPlugin } from '../utils/catalog'
-import { shallowRef } from 'vue'
+import { computed, shallowRef } from 'vue'
 import { deletePluginArtifact, deletePluginInstance, disablePluginInstance, getPluginArtifacts, getPluginDetail } from '@/api'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
-import { notifyPluginError } from '../utils/actions'
+import { checkProviderRemoval, notifyPluginError, providerRemovalBlocked } from '../utils/actions'
 
 export function usePluginUninstall(refresh: () => Promise<void>) {
   const open = shallowRef(false)
   const pending = shallowRef<InstalledPlugin | null>(null)
   const acknowledged = shallowRef(false)
+  const blockedInstance = computed(() => pending.value?.configurations.find(providerRemovalBlocked))
   const busy = shallowRef(false)
   const progress = shallowRef('')
 
@@ -26,7 +27,7 @@ export function usePluginUninstall(refresh: () => Promise<void>) {
 
   async function confirm() {
     const plugin = pending.value
-    if (!plugin || !acknowledged.value || busy.value)
+    if (!plugin || !acknowledged.value || busy.value || blockedInstance.value)
       return
     busy.value = true
     const options = { silent: true }
@@ -35,12 +36,16 @@ export function usePluginUninstall(refresh: () => Promise<void>) {
       const ids = new Set(plugin.configurations.map(instance => instance.id))
       if (current.some(instance => !ids.has(instance.id)))
         throw new Error(t('plugins.uninstall.newConfiguration'))
+      // 所有实例都复核后再开始停用，避免先删除其他实例才发现仍有在途请求。
       for (const configured of plugin.configurations) {
         const instance = current.find(value => value.id === configured.id)
         if (!instance)
           continue
         if (instance.artifactSha256 !== configured.artifactSha256)
           throw new Error(t('plugins.uninstall.versionChanged', { name: instance.name }))
+        checkProviderRemoval(configured, instance)
+      }
+      for (const instance of current) {
         progress.value = t('plugins.uninstall.removingConfiguration', { name: instance.name })
         if (instance.enabled)
           await disablePluginInstance({ id: instance.id }, options)
@@ -76,6 +81,7 @@ export function usePluginUninstall(refresh: () => Promise<void>) {
     open,
     pending,
     acknowledged,
+    blockedInstance,
     busy,
     progress,
     request,

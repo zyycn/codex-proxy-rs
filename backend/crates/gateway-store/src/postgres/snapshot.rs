@@ -488,7 +488,7 @@ async fn load_provider_accounts(
             String,
             sqlx::types::Json<gateway_core::account::AccountModelAccess>,
         ),
-    >("select id, provider_kind, authentication_kind, model_access_json from provider_accounts order by id")
+    >("select id, provider_kind, authentication_kind, model_access_json from routing_provider_accounts order by id")
     .fetch_all(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("load snapshot provider accounts", source))
@@ -511,7 +511,8 @@ async fn load_group_memberships(
 ) -> StoreResult<Vec<SnapshotGroupMembershipData>> {
     let rows = sqlx::query_as::<_, (String, String)>(
         "select account_group_id, provider_account_id
-         from account_group_accounts order by account_group_id, provider_account_id",
+         from account_group_accounts m join routing_provider_accounts a on a.id=m.provider_account_id
+         order by account_group_id, provider_account_id",
     )
     .fetch_all(&mut **transaction)
     .await

@@ -131,7 +131,7 @@
     },
     "fields": {
       "copyFullKey": "複製完整密鑰",
-      "allAccounts": "全部賬號",
+      "allAccounts": "全部內置賬號",
       "keyPrefix": "密鑰前綴",
       "quotaUsage": "額度使用",
       "requestLimits": "請求限制",
@@ -153,9 +153,9 @@
     },
     "scope": {
       "allAccounts": {
-        "title": "允許訪問全部賬號",
+        "title": "允許訪問全部內置賬號",
         "confirm": "允許訪問",
-        "description": "保存後也可訪問未分組和以後新增的賬號"
+        "description": "不選分組時，可訪問全部內置賬號，包括未分組和以後新增的賬號。要訪問插件賬號，請選擇其所在的已啟用分組"
       }
     },
     "batch": {

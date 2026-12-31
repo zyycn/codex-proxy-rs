@@ -21,6 +21,7 @@ export const PLUGIN_CAPABILITY_LABELS = computed<Record<string, string>>(() => (
   scheduler: t('plugins.fields.requestScheduling'),
   model_router: t('plugins.fields.modelRouting'),
   model_catalog: t('plugins.fields.modelCatalog'),
+  provider: t('plugins.fields.provider'),
   retry_policy: t('plugins.fields.retryStrategy'),
   middleware: t('plugins.fields.requestMiddleware'),
   upstream_adapter: t('plugins.fields.upstreamAdapter'),

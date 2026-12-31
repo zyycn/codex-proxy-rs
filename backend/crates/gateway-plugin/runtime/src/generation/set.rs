@@ -29,6 +29,7 @@ pub(super) struct PreparedSet {
     pub(super) shutting_down: CancellationToken,
     pub(super) commands: Vec<Arc<crate::adapter::command_line::PluginCommand>>,
     pub(super) management: Vec<crate::adapter::management::ManagementEntry>,
+    pub(super) providers: Vec<gateway_core::routing::ContributedProvider>,
     pub(super) model_aliases: Vec<gateway_core::routing::ContributedModelAlias>,
     pub(super) models: Vec<gateway_core::routing::ContributedModel>,
 }
@@ -69,6 +70,7 @@ pub(super) struct PreparedInstance {
     pub(super) session: Arc<RpcSession>,
     pub(super) private_state: Arc<PluginPrivateState>,
     pub(super) maintenance: bool,
+    pub(super) provider: Option<crate::adapter::provider::RegisteredProvider>,
     pub(super) contributions: PreparedContributions,
 }
 
@@ -91,6 +93,10 @@ impl ExtensionSetLease for PreparedSet {
 
     fn models(&self) -> &[gateway_core::routing::ContributedModel] {
         &self.models
+    }
+
+    fn providers(&self) -> &[gateway_core::routing::ContributedProvider] {
+        &self.providers
     }
 
     fn failed_owners(&self) -> std::collections::BTreeSet<&str> {
@@ -124,6 +130,13 @@ pub(super) fn fingerprint(snapshot: &PluginInstanceSnapshot) -> Result<String, A
         .collect();
     instances.sort_by(|left, right| left.id.cmp(&right.id));
     let mut hash = Sha256::new();
+    // 平台账号及目录独立于进程配置发布，不能沿用上一配置版本的账号范围
+    if instances
+        .iter()
+        .any(|instance| instance.configuration.get("provider_id").is_some())
+    {
+        hash.update(snapshot.config_revision.get().to_be_bytes());
+    }
     for instance in instances {
         hash.update(instance_fingerprint(instance)?.as_bytes());
     }

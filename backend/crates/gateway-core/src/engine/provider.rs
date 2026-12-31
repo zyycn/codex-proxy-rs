@@ -1436,7 +1436,7 @@ impl ProviderRegistryBuilder {
     }
 }
 
-/// 固定内置 Provider 的不可变注册表
+/// 组合根或单个扩展代次内的不可变 Provider 注册表
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     pub(super) providers: Arc<BTreeMap<ProviderKind, Arc<dyn Provider>>>,
@@ -1475,20 +1475,6 @@ impl ProviderRegistry {
     #[must_use]
     pub fn get(&self, provider: &ProviderKind) -> Option<&Arc<dyn Provider>> {
         self.providers.get(provider)
-    }
-
-    #[must_use]
-    pub fn request_observation(
-        &self,
-        provider: &ProviderKind,
-        operation: &Operation,
-        client_api_key_id: &ClientApiKeyId,
-    ) -> ProviderRequestObservation {
-        self.providers
-            .get(provider)
-            .map_or_else(ProviderRequestObservation::default, |registered| {
-                registered.request_observation(operation, client_api_key_id)
-            })
     }
 
     /// 判断 Provider 是否已注册

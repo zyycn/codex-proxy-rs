@@ -34,6 +34,7 @@ async fn list_route_should_keep_camel_case_group_and_page_wire() {
     assert_eq!(value["data"]["configRevision"], 7);
     assert_eq!(value["data"]["items"][0]["id"], PRIMARY_GROUP_ID);
     assert_eq!(value["data"]["items"][0]["memberCount"], 2);
+    assert_eq!(value["data"]["items"][0]["pluginMemberCount"], 3);
     assert_eq!(value["data"]["items"][0]["providerCounts"]["openai"], 1);
     assert_eq!(value["data"]["items"][0]["clientKeyCount"], 2);
     assert_eq!(value["data"]["items"][0]["accountSummary"]["available"], 1);
@@ -155,6 +156,7 @@ async fn create_route_should_create_an_empty_group() {
     );
     assert_eq!(value["data"]["record"]["name"], "Gamma routing");
     assert_eq!(value["data"]["record"]["memberCount"], 0);
+    assert_eq!(value["data"]["record"]["pluginMemberCount"], 0);
     assert_eq!(value["data"]["record"]["color"], "#A855F780");
     assert_eq!(value["data"]["record"]["fastMode"], "default");
     assert_eq!(value["data"]["record"]["allowImageGeneration"], true);

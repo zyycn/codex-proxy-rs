@@ -131,7 +131,7 @@
     },
     "fields": {
       "copyFullKey": "Copy full key",
-      "allAccounts": "All accounts",
+      "allAccounts": "All built-ins",
       "keyPrefix": "Prefix",
       "quotaUsage": "Quota",
       "requestLimits": "Limits",
@@ -153,9 +153,9 @@
     },
     "scope": {
       "allAccounts": {
-        "title": "Allow access to all accounts",
+        "title": "Allow access to all built-in accounts",
         "confirm": "Allow access",
-        "description": "After saving, this includes ungrouped and future accounts"
+        "description": "With no groups selected, the key can access all built-in accounts, including ungrouped ones and those added later. To use a plugin account, select an enabled group that includes it"
       }
     },
     "batch": {

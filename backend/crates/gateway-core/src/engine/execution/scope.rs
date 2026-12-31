@@ -73,7 +73,7 @@ pub(super) struct AuthorizedExecution {
 
 pub(super) struct ExecutionStartGuard {
     pub(super) admission: ExecutionAdmission,
-    pub(super) journal: Option<Arc<dyn crate::engine::budget::ClientChargeJournal>>,
+    pub(super) budget: crate::engine::budget::ClientBudgetRegistration,
     pub(super) active_request: Option<ActiveRequestLease>,
     pub(super) admission_decision_ms: Option<u64>,
 }
@@ -82,6 +82,7 @@ pub(super) struct PreparedExecutionStart {
     pub(super) request_id: ModelRequestId,
     pub(super) started_at: SystemTime,
     pub(super) plan: crate::routing::RoutingPlan,
+    pub(super) providers: crate::engine::extensions::FrozenProviders,
     pub(super) extensions: CoordinationExtensions,
     pub(super) authorization: AuthorizedExecution,
     pub(super) guard: ExecutionStartGuard,

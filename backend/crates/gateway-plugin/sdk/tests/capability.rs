@@ -10,6 +10,7 @@ fn every_capability_has_one_binding_kind_and_the_same_wire_identifier() {
         (Capability::Scheduler, Request),
         (Capability::ModelRouter, Request),
         (Capability::ModelCatalog, Registration),
+        (Capability::Provider, Registration),
         (Capability::RetryPolicy, Request),
         (Capability::Middleware, Request),
         (Capability::UpstreamAdapter, Request),

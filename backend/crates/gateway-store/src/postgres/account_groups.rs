@@ -250,7 +250,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                     account.created_at, account.updated_at,
                     settings.max_concurrent_per_account
                from account_group_accounts membership
-               join provider_accounts account on account.id = membership.provider_account_id
+               join builtin_provider_accounts account on account.id = membership.provider_account_id
                left join outbound_proxies proxy on proxy.id = account.outbound_proxy_id
                cross join runtime_settings settings
               where settings.id = 1
@@ -489,19 +489,21 @@ fn group_select() -> QueryBuilder<Postgres> {
     QueryBuilder::new(
         "select g.id, g.name, g.description, g.color, g.enabled, g.fast_mode, g.permissions_json, g.model_access_json, g.created_at, g.updated_at,
                 coalesce(members.member_count, 0)::bigint as member_count,
+                coalesce(members.plugin_member_count, 0)::bigint as plugin_member_count,
                 coalesce(keys.client_key_count, 0)::bigint as client_key_count,
                 coalesce(members.provider_counts, '{}'::jsonb) as provider_counts
          from account_groups g
          left join lateral (
-           select coalesce(sum(counts.provider_count), 0)::bigint as member_count,
+           select sum(counts.provider_count) filter (where not counts.plugin_owned) as member_count,
+                  sum(counts.provider_count) filter (where counts.plugin_owned) as plugin_member_count,
                   jsonb_object_agg(counts.provider_kind, counts.provider_count)
-                    as provider_counts
+                    filter (where not counts.plugin_owned) as provider_counts
            from (
-             select a.provider_kind, count(*)::bigint as provider_count
+             select a.provider_kind, a.plugin_instance_id is not null as plugin_owned, count(*)::bigint as provider_count
              from account_group_accounts gm
              join provider_accounts a on a.id = gm.provider_account_id
              where gm.account_group_id = g.id
-             group by a.provider_kind
+             group by a.provider_kind, plugin_owned
            ) counts
          ) members on true
          left join lateral (
@@ -599,6 +601,7 @@ fn group_record(row: &sqlx::postgres::PgRow) -> StoreResult<AccountGroupRecord> 
             .try_get("enabled")
             .map_err(|source| invalid("invalid enabled").with_source(source))?,
         member_count: count_value(row, "member_count")?,
+        plugin_member_count: count_value(row, "plugin_member_count")?,
         provider_counts,
         client_key_count: count_value(row, "client_key_count")?,
         account_summary: AccountGroupAccountSummary {

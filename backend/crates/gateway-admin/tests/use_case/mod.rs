@@ -11,6 +11,7 @@ mod freeze_recovery;
 mod import_tasks;
 mod observability;
 mod peer_link;
+mod plugin_resources;
 mod plugins;
 mod proxies;
 mod settings;

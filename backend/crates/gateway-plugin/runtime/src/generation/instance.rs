@@ -269,6 +269,7 @@ impl PluginRuntime {
             session: Arc::new(session),
             private_state: private_state.clone(),
             maintenance,
+            provider: None,
             contributions: PreparedContributions::default(),
         };
         Ok(StartedInstance {
@@ -369,6 +370,8 @@ impl PluginRuntime {
             session.clone(),
             callbacks.clone(),
         )?;
+        prepared.provider =
+            crate::adapter::provider::prepare(manifest, &instance, session, &callbacks).await?;
         let upstream_entries = crate::adapter::upstream_adapter::prepare(
             manifest,
             instance_id,

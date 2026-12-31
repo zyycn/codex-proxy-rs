@@ -3,6 +3,7 @@
 mod identity;
 mod journal;
 mod outbound;
+mod providers;
 use gateway_core::engine::extensions::{ExecutionExtensionIndex, ExecutionExtensionPlans};
 use gateway_core::engine::probe::AccountProbeTarget;
 use gateway_core::engine::upstream_adapter::{UpstreamAdapterPlan, UpstreamAdapterSelection};

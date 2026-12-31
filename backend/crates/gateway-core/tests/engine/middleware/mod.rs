@@ -367,7 +367,7 @@ fn attempt_middleware_consumes_owned_next_once_and_preserves_host_envelopes() {
                     middleware: Some(Arc::new(RewritingPlan {
                         calls: Arc::clone(&plan_calls),
                     })),
-                    upstream_adapters: None,
+                    ..Default::default()
                 }),
             )
             .unwrap();
@@ -379,7 +379,7 @@ fn attempt_middleware_consumes_owned_next_once_and_preserves_host_envelopes() {
                         middleware: Some(Arc::new(RewritingPlan {
                             calls: Arc::new(AtomicUsize::new(0)),
                         })),
-                        upstream_adapters: None
+                        ..Default::default()
                     }),
                 )
                 .is_err(),

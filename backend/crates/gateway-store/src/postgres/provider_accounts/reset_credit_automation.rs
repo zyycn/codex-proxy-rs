@@ -46,7 +46,7 @@ impl PgProviderAccountRepository {
             .collect::<Vec<_>>();
         let rows = sqlx::query_as::<_, (String, sqlx::types::Json<ResetCreditAutomationState>, i32)>(
             "select a.id, a.reset_credit_automation_json -> 'state', r.reset_credit_lead_minutes
-             from provider_accounts a cross join runtime_settings r
+             from builtin_provider_accounts a cross join runtime_settings r
              where a.id = any($1) and a.enabled
                and a.reset_credit_automation_json ->> 'enabled' = 'true'
                and (r.reset_credit_also_on_expiry
@@ -108,7 +108,7 @@ impl ResetCreditAutomationStore for PgAdminAccountStore {
         &self,
         account_id: &str,
     ) -> AdminStoreResult<Option<ResetCreditAutomation>> {
-        let row = sqlx::query("select reset_credit_automation_json, reset_credit_next_run_at from provider_accounts where id = $1")
+        let row = sqlx::query("select reset_credit_automation_json, reset_credit_next_run_at from builtin_provider_accounts where id = $1")
             .bind(account_id).fetch_optional(&self.pool).await
             .map_err(|source| automation_error("load reset-credit automation", source))?;
         let Some(row) = row else {
@@ -137,7 +137,7 @@ impl ResetCreditAutomationStore for PgAdminAccountStore {
         now: DateTime<Utc>,
         limit: u32,
     ) -> AdminStoreResult<Vec<String>> {
-        sqlx::query_scalar("select id from provider_accounts where enabled and reset_credit_automation_json ->> 'enabled' = 'true' and reset_credit_next_run_at <= $1 order by reset_credit_next_run_at, id limit $2")
+        sqlx::query_scalar("select id from builtin_provider_accounts where enabled and reset_credit_automation_json ->> 'enabled' = 'true' and reset_credit_next_run_at <= $1 order by reset_credit_next_run_at, id limit $2")
             .bind(now).bind(i64::from(limit)).fetch_all(&self.pool).await
             .map_err(|source| automation_error("list due reset-credit automation", source))
     }
@@ -172,7 +172,7 @@ impl ResetCreditAutomationStore for PgAdminAccountStore {
             revision: next,
             state: record.state.clone(),
         };
-        let saved = sqlx::query("update provider_accounts set reset_credit_automation_json = $2, reset_credit_next_run_at = $3 where id = $1 and coalesce((reset_credit_automation_json ->> 'revision')::bigint, 0) = $4")
+        let saved = sqlx::query("update builtin_provider_accounts set reset_credit_automation_json = $2, reset_credit_next_run_at = $3 where id = $1 and coalesce((reset_credit_automation_json ->> 'revision')::bigint, 0) = $4")
             .bind(&record.account_id).bind(sqlx::types::Json(stored)).bind(record.next_run_at).bind(expected)
             .execute(&mut *tx).await
             .map_err(|source| automation_error("save reset-credit automation", source))?;

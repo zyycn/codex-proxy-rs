@@ -1259,7 +1259,7 @@ where
         }
         let provider = self
             .engine
-            .providers()
+            .providers
             .get(candidate.provider())
             .cloned()
             .ok_or_else(|| EngineError::ProviderNotRegistered {
@@ -1414,7 +1414,7 @@ where
         .with_continuation_retry_after_limit(self.continuation_retry_after_limit())
         .with_transport(attempt_transport);
         context.history_unavailable = self.history_unavailable;
-        context.journal = self.engine.journal.clone();
+        context.budget = self.engine.budget.clone();
         let trigger = if self.attempts == 0 {
             AttemptTrigger::Initial
         } else {
@@ -1813,7 +1813,7 @@ where
         if matches!(
             event,
             GatewayEvent::CalculatedCost(_) | GatewayEvent::ProviderCost(_)
-        ) && let Some(journal) = &self.engine.journal
+        ) && let Some(journal) = &self.engine.budget.journal
             && let Some(index) = self.current.as_ref().map(|current| current.index)
             && let Some(amount) = super::budget::cost_usd(&self.observation.cost)
             && let Err(error) = journal.record_amount(index, amount).await
@@ -2046,7 +2046,7 @@ where
         let store = Arc::clone(self.engine.store());
         let request_id = self.request_id.clone();
         let persisted = self.request_persisted;
-        let journal = self.engine.journal.clone();
+        let journal = self.engine.budget.journal.clone();
         let amount = super::budget::cost_usd(&self.observation.cost);
         let index = current.index;
         // 错误、尝试记录与决策 future 都跨 next_event 的取消保留
@@ -2398,7 +2398,7 @@ where
             let provider = current.metadata.provider();
             let failed_transport = self
                 .engine
-                .providers()
+                .providers
                 .get(provider)?
                 .recovered_session_transport(current.upstream_transport())?;
             Some(SessionTransportRecovery {
@@ -2912,7 +2912,7 @@ async fn poll_provider(
         return ProviderBoundary::Deadline;
     }
     let execution = async move {
-        if let Some(journal) = &context.journal {
+        if let Some(journal) = &context.budget.journal {
             journal
                 .begin_attempt(context.attempt_index)
                 .await

@@ -12,6 +12,12 @@ use gateway_admin::model::plugins::distribution::{PluginSourceBinding, PluginUpd
 use gateway_admin::{
     model::{
         AdminError, MutationContext, Revision,
+        plugin_provider::{
+            ChangeProviderGroups, DeleteProviderAccount, ProviderAccount, ProviderCatalog,
+            ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck, ProviderGroup,
+            PublishProviderModels, SaveProviderAccount,
+        },
+        plugin_resources::{PluginResourceOwner, ResourceMutation},
         plugins::{
             InspectedPluginArtifact, InstalledPluginArtifact, PluginArtifactIcon,
             PluginArtifactIconResource, PluginArtifactMetadata, PluginArtifactMutation,
@@ -940,6 +946,7 @@ impl PluginStore for TestPluginPorts {
                 .any(|a| a.metadata.sha256 == i.artifact_sha256)
         });
         Ok(PluginInventory {
+            provider_impacts: Default::default(),
             snapshot,
             groups,
             artifacts: artifacts
@@ -954,6 +961,30 @@ impl PluginStore for TestPluginPorts {
         digests: Option<&[String]>,
     ) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
         let mut artifacts = vec![accepted_artifact()];
+        let mut platform = accepted_artifact();
+        platform.metadata.plugin_id = "test.platform".into();
+        platform.metadata.name = "platform".into();
+        platform.metadata.display_name = "Platform fixture".into();
+        platform.metadata.sha256 = "c".repeat(64);
+        platform.metadata.contributes.insert(
+            "provider".into(),
+            gateway_admin::model::plugins::PluginContribution {
+                id: "test.platform.provider".into(),
+                version: 1,
+                stages: vec!["registration".into()],
+                input_formats: vec![],
+                output_formats: vec![],
+                omit_body_at: Default::default(),
+                http_paths: Default::default(),
+                websocket_error_codes: Default::default(),
+            },
+        );
+        platform.metadata.secret_fields = vec!["token".into()];
+        platform.metadata.configuration_schema = serde_json::json!({
+            "default":{"token":"fixture"},
+            "properties":{"region":{"default":"lab"}}
+        });
+        artifacts.push(platform);
         artifacts.retain(|a| {
             plugin_id.is_none_or(|id| id == a.metadata.plugin_id)
                 && digests.is_none_or(|d| d.contains(&a.metadata.sha256))
@@ -1103,6 +1134,76 @@ async fn version_plan_requires_admin_and_an_explicit_target() {
 
 #[async_trait::async_trait]
 impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginPorts {
+    async fn list_provider_accounts(
+        &self,
+        _: &PluginResourceOwner,
+    ) -> AdminStoreResult<Vec<ProviderAccount>> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn save_provider_account(
+        &self,
+        _: &PluginResourceOwner,
+        _: SaveProviderAccount,
+        _: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<ProviderAccount>> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn delete_provider_account(
+        &self,
+        _: &PluginResourceOwner,
+        _: DeleteProviderAccount,
+        _: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<()>> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn provider_credential(
+        &self,
+        _: &PluginResourceOwner,
+        _: ProviderCredentialRequest,
+    ) -> AdminStoreResult<ProviderCredential> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn list_provider_groups(
+        &self,
+        _: &PluginResourceOwner,
+    ) -> AdminStoreResult<Vec<ProviderGroup>> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn change_provider_groups(
+        &self,
+        _: &PluginResourceOwner,
+        _: ChangeProviderGroups,
+        _: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<ProviderAccount>> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn authorize_provider_execution(
+        &self,
+        _: &PluginResourceOwner,
+        _: &ProviderExecutionCheck,
+    ) -> AdminStoreResult<()> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn provider_models(&self, _: &PluginResourceOwner) -> AdminStoreResult<ProviderCatalog> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn publish_provider_models(
+        &self,
+        _: &PluginResourceOwner,
+        _: PublishProviderModels,
+        _: &MutationContext,
+    ) -> AdminStoreResult<ResourceMutation<ProviderCatalog>> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
     async fn ensure_group(
         &self,
         _: &gateway_admin::model::plugin_resources::PluginResourceOwner,

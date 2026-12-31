@@ -33,8 +33,13 @@ fn validate_account_notes(notes: Option<&str>) -> Result<(), WireValidationError
     Ok(())
 }
 
-fn parse_provider(value: &str) -> Result<ProviderKind, WireValidationError> {
-    ProviderKind::new(value.trim().to_owned()).map_err(|_| WireValidationError::new("provider"))
+pub(super) fn parse_native_provider(value: &str) -> Result<ProviderKind, WireValidationError> {
+    let provider =
+        ProviderKind::new(value.trim()).map_err(|_| WireValidationError::new("provider"))?;
+    if provider.is_plugin() {
+        return Err(WireValidationError::new("provider"));
+    }
+    Ok(provider)
 }
 
 /// 导入设置复用编辑账号的名称、备注、调度和分组约束
@@ -108,7 +113,7 @@ impl AccountImportRequest {
         if let Some(settings) = &self.settings {
             settings.validate()?;
         }
-        parse_provider(&self.provider)?;
+        parse_native_provider(&self.provider)?;
         if !self.data.is_object()
             || serde_json::to_vec(&self.data)
                 .map_or(true, |encoded| encoded.len() > MAX_IMPORT_DATA_BYTES)
@@ -123,7 +128,7 @@ impl AccountImportRequest {
         context: gateway_admin::model::MutationContext,
     ) -> Result<(ProviderKind, ImportCredentials), WireValidationError> {
         self.validate()?;
-        let provider = parse_provider(&self.provider)?;
+        let provider = parse_native_provider(&self.provider)?;
         Ok((
             provider,
             ImportCredentials {
@@ -150,7 +155,7 @@ pub struct StartAccountAuthorizationRequest {
 
 impl StartAccountAuthorizationRequest {
     pub fn validate(&self) -> Result<(), WireValidationError> {
-        parse_provider(&self.provider)?;
+        parse_native_provider(&self.provider)?;
         validate_account_name(&self.name)?;
         if let Some(account_id) = self.account_id.as_deref() {
             require_account_id(account_id, "accountId")?;
@@ -163,7 +168,7 @@ impl StartAccountAuthorizationRequest {
         context: gateway_admin::model::MutationContext,
     ) -> Result<(ProviderKind, StartAuthorization), WireValidationError> {
         self.validate()?;
-        let provider = parse_provider(&self.provider)?;
+        let provider = parse_native_provider(&self.provider)?;
         let reauthorization = self
             .account_id
             .map(ProviderAccountId::new)
@@ -195,7 +200,7 @@ impl CompleteAccountAuthorizationRequest {
         if let Some(settings) = &self.settings {
             settings.validate()?;
         }
-        parse_provider(&self.provider)?;
+        parse_native_provider(&self.provider)?;
         require_text(&self.callback_url, MAX_CALLBACK_URL_BYTES, "callbackUrl")
     }
 
@@ -204,7 +209,7 @@ impl CompleteAccountAuthorizationRequest {
         context: gateway_admin::model::MutationContext,
     ) -> Result<(ProviderKind, CompleteAuthorization), WireValidationError> {
         self.validate()?;
-        let provider = parse_provider(&self.provider)?;
+        let provider = parse_native_provider(&self.provider)?;
         Ok((
             provider,
             CompleteAuthorization {
@@ -364,7 +369,7 @@ pub struct AccountDeletionRequest {
 
 impl AccountDeletionRequest {
     pub fn validate(&self) -> Result<(), WireValidationError> {
-        parse_provider(&self.provider)?;
+        parse_native_provider(&self.provider)?;
         if self.account_ids.is_empty() || self.account_ids.len() > MAX_ACCOUNT_DELETE_BATCH {
             return Err(WireValidationError::new("accountIds"));
         }
@@ -383,7 +388,7 @@ impl AccountDeletionRequest {
         context: gateway_admin::model::MutationContext,
     ) -> Result<(ProviderKind, CredentialDeletion), WireValidationError> {
         self.validate()?;
-        let provider = parse_provider(&self.provider)?;
+        let provider = parse_native_provider(&self.provider)?;
         Ok((
             provider,
             CredentialDeletion {
@@ -554,7 +559,7 @@ fn require_wire_id(value: &str, field: &'static str) -> Result<(), WireValidatio
 }
 
 fn validate_account_name(value: &str) -> Result<(), WireValidationError> {
-    if value.len() > MAX_NAME_BYTES || value.chars().any(char::is_control) {
+    if !gateway_admin::model::accounts::valid_account_name(value) {
         return Err(WireValidationError::new("name"));
     }
     Ok(())

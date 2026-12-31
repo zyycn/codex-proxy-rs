@@ -291,6 +291,20 @@ pub struct PluginArtifactMetadata {
     pub state_namespaces: Vec<state::PluginStateSchema>,
 }
 
+impl PluginArtifactMetadata {
+    /// 仅声明平台能力的制品可用合法的平台标识区分并行实例
+    #[must_use]
+    pub fn provider_id<'a>(&self, configuration: &'a serde_json::Value) -> Option<&'a str> {
+        if !self.contributes.contains_key("provider") {
+            return None;
+        }
+        configuration
+            .get("provider_id")?
+            .as_str()
+            .filter(|id| super::plugin_provider::valid_provider_id(id))
+    }
+}
+
 fn empty_configuration_schema() -> serde_json::Value {
     serde_json::json!({})
 }

@@ -27,17 +27,99 @@ use gateway_plugin_runtime::{
     PackageInspector, PackageLimits, PluginRestartCircuitConfig, PluginRuntime,
     PluginRuntimeConfig, RpcLimits,
 };
-use gateway_plugin_sdk::Contributions;
+use gateway_plugin_sdk::{Capability, Contributions, Stage};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use crate::support::store::Store;
+use crate::support::{contribution, provider::ProviderPorts, store::Store};
 
 async fn setup() -> (tempfile::TempDir, Arc<Store>, PluginRuntime) {
     setup_with_contributions(Contributions::new()).await
+}
+
+pub(crate) fn provider_config(base_url: &str) -> Value {
+    json!({
+        "provider_id": "p-team-a",
+        "provider_registration": {
+            "provider_id": "p-team-a",
+            "display_name": "Team A",
+            "upstream": {
+                "base_url": base_url,
+                "paths": [{"path": "/generate", "purpose": "inference"}],
+                "transport": "http_json"
+            },
+            "authentication_kinds": ["bearer"],
+            "protocol": "openai",
+            "models": [{
+                "id": "chat",
+                "upstream_model": "chat-v2",
+                "account_ids": [],
+                "operations": ["generate"],
+                "features": ["tools"],
+                "presentation": {"display_name":"Team Chat"},
+                "price": {"kind":"tokens", "input_per_million": "1", "output_per_million": "2"}
+            }]
+        },
+        "management_registration": {"routes":[{
+            "method":"GET","path":"facts","request_content_types":[],
+            "response_content_types":["application/json"]
+        }]}
+    })
+}
+
+pub(crate) async fn setup_provider(
+    configuration: Value,
+) -> (
+    tempfile::TempDir,
+    Arc<Store>,
+    PluginRuntime,
+    Arc<ProviderPorts>,
+) {
+    setup_provider_pool(configuration, 1).await
+}
+
+pub(crate) async fn setup_provider_pool(
+    mut configuration: Value,
+    size: usize,
+) -> (
+    tempfile::TempDir,
+    Arc<Store>,
+    PluginRuntime,
+    Arc<ProviderPorts>,
+) {
+    let (cache, store, runtime) = setup_with_contributions(Contributions::from([
+        contribution(
+            Capability::Provider,
+            vec![Stage::Registration],
+            vec![],
+            vec![],
+        ),
+        contribution(
+            Capability::Management,
+            vec![Stage::Management],
+            vec![],
+            vec![],
+        ),
+    ]))
+    .await;
+    let ports = Arc::new(ProviderPorts::new(size, Arc::clone(&store)));
+    configuration["provider_account_ids"] = ports
+        .accounts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|account| Value::String(account.account_id.clone()))
+        .collect();
+    store.snapshot.lock().unwrap().instances[0].configuration = configuration;
+    let runtime = runtime.with_provider_ports(ports.clone(), ports.clone(), ports.clone());
+    let resources: Arc<dyn gateway_admin::ports::plugin_resources::PluginResourceAccess> =
+        ports.clone();
+    runtime.bind_resource_ports(&resources).unwrap();
+    (cache, store, runtime, ports)
 }
 
 pub(crate) async fn setup_with_contributions(

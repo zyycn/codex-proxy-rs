@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import type { FastMode } from '@/api'
+import type { TableInstance } from '@codex-proxy/ui'
+import type { AccountGroup, FastMode } from '@/api'
 import { ZCard, ZConfirmDialog, ZPageHeader, ZPagination, ZTable } from '@codex-proxy/ui'
 
 import { ImageOff, Zap, ZapOff } from '@lucide/vue'
+import { useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTableSelection } from '@/composables/useTableSelection'
 import AccountGroupActions from './components/AccountGroupActions.vue'
@@ -14,6 +16,7 @@ import { useAccountGroups } from './composables/useAccountGroups'
 import { accountGroupColumns } from './constants'
 
 const { t } = useI18n({ useScope: 'global' })
+const table = useTemplateRef<TableInstance<AccountGroup>>('table')
 
 function fastModeLabel(mode: FastMode) {
   if (mode === 'disabled')
@@ -36,7 +39,7 @@ const {
   editingGroup,
   pendingDeleteGroup,
   pendingDisableGroup,
-  deleteCount,
+  deleteImpact,
   form,
   saving,
   deleting,
@@ -53,7 +56,7 @@ const {
   confirmBatchDelete,
   handlePageChange,
   handlePageSizeChange,
-} = useAccountGroups()
+} = useAccountGroups(() => table.value?.getSelectionRows() ?? [])
 
 const { selectedRowKeys } = useTableSelection(selectedIds)
 </script>
@@ -81,6 +84,7 @@ const { selectedRowKeys } = useTableSelection(selectedIds)
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
           <ZTable
+            ref="table"
             v-model:selected-row-keys="selectedRowKeys"
             class="min-h-0 flex-1"
             :columns="accountGroupColumns"
@@ -192,7 +196,10 @@ const { selectedRowKeys } = useTableSelection(selectedIds)
       @confirm="confirmBatchDelete"
     >
       <p class="m-0">
-        {{ t('groups.page.batchDeleteDescription', { count: deleteCount }) }}
+        {{ t('groups.page.batchDeleteDescription', { count: deleteImpact.groups }) }}
+      </p>
+      <p v-if="deleteImpact.pluginMemberships" class="mt-2 mb-0 text-z-warning-text">
+        {{ t('groups.page.affectedPluginMemberships', { count: deleteImpact.pluginMemberships }) }}
       </p>
     </ZConfirmDialog>
 
@@ -214,6 +221,9 @@ const { selectedRowKeys } = useTableSelection(selectedIds)
     >
       <p class="m-0">
         {{ t('groups.page.deleteAccountsWillBeKept', { name: pendingDeleteGroup?.name || t('groups.page.unnamedGroup') }) }}
+      </p>
+      <p v-if="pendingDeleteGroup?.pluginMemberCount" class="mt-2 mb-0 text-z-warning-text">
+        {{ t('groups.page.affectedPluginAccounts', { count: pendingDeleteGroup.pluginMemberCount }) }}
       </p>
     </ZConfirmDialog>
   </div>

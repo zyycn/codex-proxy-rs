@@ -2,7 +2,7 @@
 
 [返回 SDK](../README.md) · [清单声明](manifest.md#扩展项简写) · [能力与回调](capabilities.md)
 
-`upstream_adapter` v5 仅处理内置 `openai` / `xai` 生成请求，独立图像和压缩走原生实现。插件管 Base URL、路径、编解码，宿主管身份、ACL、选号、租约、凭据、代理、重试及账本。仅改报文用[中间件](capabilities.md#洋葱中间件)
+`upstream_adapter` v5 仅处理内置 `openai` / `xai` 生成请求，独立图像和压缩走原生实现。插件管 Base URL、路径、编解码，宿主管身份、ACL、选号、租约、凭据、代理、重试及账本。仅改报文用[中间件](capabilities.md#洋葱中间件)。需要独立的平台身份、账号和目录时使用 [Provider v1](providers.md)
 
 ## 声明与绑定
 

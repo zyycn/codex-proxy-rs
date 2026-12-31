@@ -155,6 +155,13 @@ pub trait ClientChargeJournal: Send + Sync + std::fmt::Debug {
     fn verify_revision(&self) -> BoxFuture<'_, Result<(), ClientBudgetError>>;
 }
 
+/// 预算准入时一并冻结限额约束，单机不持有共享账本也可能需要计价
+#[derive(Debug, Clone, Default)]
+pub struct ClientBudgetRegistration {
+    pub journal: Option<Arc<dyn ClientChargeJournal>>,
+    pub requires_pricing: bool,
+}
+
 pub trait ClientBudgetPort: Send + Sync {
     /// 检查当前限额、已用金额与已接管的费用，不预占未来费用
     /// 账本开窗前须确认冻结版本仍然有效
@@ -171,10 +178,10 @@ pub trait ClientBudgetPort: Send + Sync {
         key_id: ClientApiKeyId,
         _request_id: ModelRequestId,
         revision: ConfigRevision,
-    ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
+    ) -> BoxFuture<'_, Result<ClientBudgetRegistration, GatewayError>> {
         Box::pin(async move {
             self.admit(key_id, revision).await?;
-            Ok(None)
+            Ok(ClientBudgetRegistration::default())
         })
     }
 

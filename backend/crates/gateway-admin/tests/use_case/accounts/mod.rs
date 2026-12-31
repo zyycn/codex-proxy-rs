@@ -4537,3 +4537,70 @@ impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore
         Ok(revision)
     }
 }
+
+#[test]
+fn native_registration_cannot_claim_the_plugin_provider_namespace() {
+    for kind in ["p-team-a", "P-team-a"] {
+        let provider = FakeProviderAdmin::new(kind, events());
+        assert!(matches!(
+            ProviderAdminRegistry::new([provider as Arc<dyn ProviderAdmin>]),
+            Err(error) if error.kind() == ProviderAdminErrorKind::Conflict
+        ));
+    }
+}
+
+#[tokio::test]
+async fn plugin_owned_accounts_are_hidden_from_native_credentials_and_account_operations() {
+    use gateway_admin::model::AdminErrorKind;
+    let events = events();
+    let store = FakeAccountStore::new("p-team-a", events.clone());
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    let access = gateway_admin::initialize_plugin_accounts(
+        ProviderAdminRegistry::new([provider.clone() as Arc<dyn ProviderAdmin>]).unwrap(),
+        store.clone(),
+        Arc::new(RecordingAccountPublication(events.clone())),
+        None,
+    );
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    assert_eq!(
+        access.get_runtime(&id).await.unwrap_err().kind(),
+        AdminErrorKind::NotFound
+    );
+    assert_eq!(
+        access.get_credential(&id).await.unwrap_err().kind(),
+        AdminErrorKind::NotFound
+    );
+    let mut query = account_list_query(20);
+    query.provider_kind = Some(ProviderKind::new("p-team-a").unwrap());
+    let account_query = gateway_admin::model::provider_credentials::PluginAccountListQuery {
+        provider_kind: query.provider_kind.clone(),
+        cursor: None,
+        limit: query.page_size,
+    };
+    assert_eq!(
+        access.list(account_query).await.unwrap_err().kind(),
+        AdminErrorKind::Invalid
+    );
+    let services = accounts_service(provider, store.clone()).await;
+    assert!(
+        matches!(services.accounts().list(query).await,Err(error) if error.kind()==AdminErrorKind::Invalid)
+    );
+    assert_eq!(
+        services
+            .accounts()
+            .refresh(&context("refresh"), id.clone())
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminErrorKind::NotFound
+    );
+    assert!(
+        services
+            .accounts()
+            .export(&context("export"), vec![id])
+            .await
+            .is_err()
+    );
+    assert!(!recorded(&events).contains(&"store.load_credentials_for_export"));
+    assert!(store.audit_requests().is_empty());
+}

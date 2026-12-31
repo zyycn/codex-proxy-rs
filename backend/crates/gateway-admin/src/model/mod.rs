@@ -19,6 +19,7 @@ pub mod key_usage;
 pub mod observability;
 pub mod peer_link;
 pub mod plugin_client_keys;
+pub mod plugin_provider;
 pub mod plugin_resources;
 pub mod plugins;
 pub mod pricing;

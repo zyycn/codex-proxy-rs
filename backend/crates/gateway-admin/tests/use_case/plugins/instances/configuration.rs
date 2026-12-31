@@ -113,3 +113,152 @@ async fn failed_secret_changes_leave_saved_values_unchanged() {
         assert!(fixture.data.lock().unwrap().saves.is_empty());
     }
 }
+
+fn enable_platform(artifact: &mut InstalledPluginArtifact) {
+    let mut declaration = artifact.metadata.contributes.remove("middleware").unwrap();
+    declaration.id = format!("{}.provider", artifact.metadata.plugin_id);
+    declaration.stages = vec!["registration".into()];
+    artifact
+        .metadata
+        .contributes
+        .insert("provider".into(), declaration);
+}
+
+fn platform_fixture() -> Arc<LifecycleFixture> {
+    let fixture = LifecycleFixture::new(MigrationBehavior::Succeed);
+    {
+        let mut data = fixture.data.lock().unwrap();
+        data.artifacts.iter_mut().for_each(enable_platform);
+        data.snapshot.instances[0].configuration = json!({"provider_id":"p-team-a"});
+    }
+    fixture
+}
+
+fn platform_request(id: &str) -> ConfigurePluginInstance {
+    ConfigurePluginInstance {
+        artifact_sha256: OLD_ARTIFACT.into(),
+        configuration: json!({"provider_id":id}),
+        ..input()
+    }
+}
+
+#[tokio::test]
+async fn provider_instances_coexist_across_upgrades_and_only_explicit_replacements_stop() {
+    use gateway_admin::model::{PageSize, plugins::catalog::PluginCatalogStatus as Status};
+    let fixture = platform_fixture();
+    let old = fixture.snapshot().instances[0].clone();
+    let service = service(fixture.clone(), Arc::new(Published::default()));
+    let second = service
+        .configure_instance(None, platform_request("p-team-b"), &context())
+        .await
+        .unwrap()
+        .instance;
+    let mut version = platform_request("p-team-b");
+    version.expected_revision = Some(second.revision.get());
+    version.artifact_sha256 = NEW_ARTIFACT.into();
+    service
+        .configure_instance(Some(&second.id), version, &context())
+        .await
+        .unwrap();
+    let page = service
+        .catalog(1, PageSize::new(10).unwrap(), "", None)
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert!(!page.items[0].multiple_enabled);
+    assert!(page.items[0].status != Status::Failed);
+    let detail = service
+        .plugin_detail("test.lifecycle")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.configurations.len(), 2);
+    assert!(
+        detail
+            .configurations
+            .iter()
+            .all(|view| view.instance.enabled)
+    );
+
+    let mut replacement = platform_request("p-team-c");
+    replacement
+        .replace_instances
+        .push(PluginInstanceReplacement {
+            id: old.id.clone(),
+            expected_revision: old.revision.get(),
+        });
+    let third = service
+        .configure_instance(None, replacement, &context())
+        .await
+        .unwrap()
+        .instance;
+    let data = fixture.data.lock().unwrap();
+    for snapshot in [data.prepared_snapshots.last().unwrap(), &data.snapshot] {
+        let enabled = |id: &str| {
+            snapshot
+                .instances
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap()
+                .enabled
+        };
+        assert!(!enabled(&old.id));
+        assert!(enabled(&second.id));
+        assert!(enabled(&third.id));
+    }
+}
+
+#[tokio::test]
+async fn platform_identity_cannot_be_claimed_by_replacement_or_renamed_in_place() {
+    let fixture = platform_fixture();
+    let service = service(fixture.clone(), Arc::new(Published::default()));
+    let current = fixture.snapshot().instances[0].clone();
+    let mut replacement = platform_request("p-team-a");
+    replacement
+        .replace_instances
+        .push(PluginInstanceReplacement {
+            id: current.id.clone(),
+            expected_revision: 10,
+        });
+    for (target, request, kind) in [
+        (None, platform_request("p-team-a"), AdminErrorKind::Conflict),
+        (None, replacement, AdminErrorKind::Conflict),
+        (
+            Some(current.id.as_str()),
+            platform_request("p-team-b"),
+            AdminErrorKind::Conflict,
+        ),
+        (None, platform_request("openai"), AdminErrorKind::Invalid),
+    ] {
+        let result = service
+            .configure_instance(target, request, &context())
+            .await;
+        assert!(matches!(result, Err(error) if error.kind()==kind));
+    }
+    let data = fixture.data.lock().unwrap();
+    assert!(data.saves.is_empty());
+    assert!(data.prepared_snapshots.is_empty());
+}
+
+#[tokio::test]
+async fn arbitrary_configuration_cannot_bypass_single_instance_for_non_provider_artifacts() {
+    for (previous, target) in [(false, false), (true, false), (false, true)] {
+        let fixture = LifecycleFixture::new(MigrationBehavior::Succeed);
+        {
+            let mut data = fixture.data.lock().unwrap();
+            data.snapshot.instances[0].configuration = json!({"provider_id":"p-team-a"});
+            if previous {
+                enable_platform(&mut data.artifacts[0]);
+            }
+            if target {
+                enable_platform(&mut data.artifacts[1]);
+            }
+        }
+        let service = service(fixture.clone(), Arc::new(Published::default()));
+        let mut request = platform_request("p-team-b");
+        request.artifact_sha256 = NEW_ARTIFACT.into();
+        let result = service.configure_instance(None, request, &context()).await;
+        assert!(matches!(result,Err(error) if error.kind()==AdminErrorKind::Conflict));
+        assert!(fixture.data.lock().unwrap().saves.is_empty());
+    }
+}

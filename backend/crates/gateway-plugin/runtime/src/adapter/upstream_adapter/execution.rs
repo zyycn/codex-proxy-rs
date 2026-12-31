@@ -11,15 +11,13 @@ use gateway_core::{
 };
 use gateway_plugin_sdk::{
     CallContext, Stage,
-    call::upstream_adapter::{
-        ContinuationScope, EXECUTE_METHOD, UpstreamAdapterRequest, UpstreamContinuation,
-        UpstreamTransport,
-    },
+    call::upstream_adapter::{ContinuationScope, UpstreamContinuation, UpstreamTransport},
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
     PluginUpstreamAdapter,
+    endpoint::{ManagedExecution, Origin},
     event::{DecodedEvent, EventDecoder},
     failure::{fault_error, invalid, rpc_error},
 };
@@ -42,7 +40,7 @@ struct StoredContinuation {
 }
 
 struct Execution {
-    adapter: Arc<PluginUpstreamAdapter>,
+    source: Arc<dyn ManagedExecution>,
     invocation: UpstreamAdapterInvocation,
     active: Option<ActiveCall>,
     decoder: EventDecoder,
@@ -52,16 +50,23 @@ struct Execution {
 struct ActiveCall {
     context: CallContext,
     stream: RpcStream,
-    managed: Arc<ManagedUpstream>,
+    managed: Option<Arc<ManagedUpstream>>,
     _scope: Arc<CallbackScope>,
 }
 
-pub(super) fn execute(
-    adapter: Arc<PluginUpstreamAdapter>,
+// 自行执行的插件一旦收到 RPC，宿主无法判断其是否已访问上游
+fn send_state(managed: Option<&ManagedUpstream>) -> UpstreamSendState {
+    managed.map_or(UpstreamSendState::Ambiguous, |upstream| {
+        upstream.send_state.get()
+    })
+}
+
+pub(crate) fn execute(
+    source: Arc<dyn ManagedExecution>,
     invocation: UpstreamAdapterInvocation,
 ) -> EventStream {
     let state = Execution {
-        adapter,
+        source,
         invocation,
         active: None,
         decoder: EventDecoder::default(),
@@ -86,10 +91,11 @@ pub(super) fn execute(
 impl Execution {
     fn finish_error(&mut self, mut error: ProviderError) -> ProviderError {
         if let Some(active) = self.active.take() {
-            let managed = Arc::clone(&active.managed);
+            let managed = active.managed.clone();
             // RpcStream 析构同步撤销回调并封存未完成发送，证明不能早于这一步
             drop(active);
-            if error.kind() == ProviderErrorKind::RateLimited
+            if let Some(managed) = managed
+                && error.kind() == ProviderErrorKind::RateLimited
                 && error.upstream_status() == Some(429)
                 && error.send_state() == UpstreamSendState::Sent
                 && managed.send_state.get() == UpstreamSendState::Sent
@@ -112,17 +118,19 @@ impl Execution {
             .as_mut()
             .ok_or_else(|| invalid(UpstreamSendState::NotSent))?;
         let cancellation = self.invocation.context.cancellation();
+        let managed = active.managed.clone();
+        let sent = || send_state(managed.as_deref());
         let chunk = tokio::select! {
             biased;
-            () = cancellation.cancelled() => return Err(ProviderError::new(ProviderErrorKind::Cancelled, active.managed.send_state.get())),
-            result = active.stream.next() => result.map_err(|error| rpc_error(error, active.managed.send_state.get()))?,
-        }.ok_or_else(|| invalid(active.managed.send_state.get()))?;
+            () = cancellation.cancelled() => return Err(ProviderError::new(ProviderErrorKind::Cancelled, sent())),
+            result = active.stream.next() => result.map_err(|error| rpc_error(error, sent()))?,
+        }.ok_or_else(|| invalid(sent()))?;
+        let endpoint = self.source.endpoint();
         let mut decoded = self.decoder.decode(
             &chunk,
-            &self.adapter.declaration.protocol,
-            self.adapter.declaration.transport.as_str(),
+            &endpoint,
             self.invocation.account.as_ref(),
-            active.managed.send_state.get(),
+            sent(),
             self.invocation.context.timing_started_at(),
         )?;
         if self.decoder.completed {
@@ -130,14 +138,18 @@ impl Execution {
             let terminal = async {
                 let tail = tokio::select! {
                     biased;
-                    () = cancellation.cancelled() => return Err(ProviderError::new(ProviderErrorKind::Cancelled, active.managed.send_state.get())),
-                    result = active.stream.next() => result.map_err(|error| rpc_error(error, active.managed.send_state.get()))?,
+                    () = cancellation.cancelled() => return Err(ProviderError::new(ProviderErrorKind::Cancelled, sent())),
+                    result = active.stream.next() => result.map_err(|error| rpc_error(error, sent()))?,
                 };
                 if tail.is_some() {
-                    return Err(invalid(active.managed.send_state.get()));
+                    return Err(invalid(sent()));
                 }
-                self.decoder.finish(active.managed.send_state.get())?;
-                attach_continuation(&self.adapter, &self.invocation, active, &mut decoded).await
+                self.decoder.finish(sent())?;
+                match endpoint.origin {
+                    Origin::Adapter(adapter) => attach_continuation(adapter, &self.invocation, active, &mut decoded).await,
+                    Origin::Provider(_) if decoded.continuation.is_some() => Err(invalid(sent())),
+                    Origin::Provider(_) => Ok(()),
+                }
             }.await;
             if let Err(error) = terminal {
                 // 尾部故障不得交付成功 wire，但已经解析的计量事实仍归 Core 结算
@@ -169,34 +181,20 @@ impl Execution {
 
     async fn begin(&self) -> Result<ActiveCall, ProviderError> {
         let invalid = || invalid(UpstreamSendState::NotSent);
-        let declaration = &self.adapter.declaration;
+        let endpoint = self.source.endpoint();
         let invocation = &self.invocation;
-        if invocation.operation.protocol() != declaration.protocol
-            || invocation.metadata.provider().as_str() != declaration.provider.as_str()
-            || invocation.metadata.provider_account_id() != invocation.account.account_id()
-            || (!declaration.account_ids.is_empty()
-                && !declaration
-                    .account_ids
-                    .iter()
-                    .any(|id| id == invocation.account.account_id().as_str()))
-            || !declaration
-                .authentication_kinds
-                .iter()
-                .any(|kind| kind == invocation.account.authentication_kind())
-        {
-            return Err(invalid());
-        }
+        endpoint.validate(invocation).await?;
         let timeout = invocation
             .context
             .deadline()
-            .bounded(self.adapter.session.budget(Stage::Upstream));
+            .bounded(endpoint.session.budget(Stage::Upstream));
         if timeout.is_zero() || invocation.context.cancellation().is_cancelled() {
             return Err(ProviderError::new(
                 ProviderErrorKind::Cancelled,
                 UpstreamSendState::NotSent,
             ));
         }
-        let mut context = self.adapter.session.context(Stage::Upstream, timeout);
+        let mut context = endpoint.session.context(Stage::Upstream, timeout);
         // 初始回复后由模型执行持有流的期限与取消，RPC 预算只约束建立阶段
         context.resource_stream = true;
         context.request =
@@ -214,84 +212,60 @@ impl Execution {
             account_id: invocation.account.account_id().as_str().to_owned(),
             credential_revision: invocation.account.credential_revision().get(),
         };
-        let previous = previous_continuation(&self.adapter, invocation, &context, &owner)?;
-        let managed = ManagedUpstream::new(
-            Arc::clone(&invocation.account),
-            Arc::clone(&self.adapter.target),
-            invocation.context.execution_effects(),
-            Arc::clone(&self.adapter.connections),
-            owner,
-            previous
-                .as_ref()
-                .and_then(|state| state.connection.as_deref()),
-            declaration.transport == UpstreamTransport::WebSocket,
-        )
-        .map_err(|error| fault_error(error, UpstreamSendState::NotSent))?;
+        let previous = match endpoint.origin {
+            Origin::Adapter(adapter) => {
+                previous_continuation(adapter, invocation, &context, &owner)?
+            }
+            Origin::Provider(_) => None,
+        };
+        let managed = endpoint
+            .target
+            .map(|target| {
+                ManagedUpstream::new(
+                    Arc::clone(&invocation.account),
+                    Arc::clone(target),
+                    Arc::clone(endpoint.connections),
+                    owner,
+                    previous
+                        .as_ref()
+                        .and_then(|state| state.connection.as_deref()),
+                    endpoint.transport == Some(UpstreamTransport::WebSocket),
+                )
+            })
+            .transpose()
+            .map_err(|error| fault_error(error, UpstreamSendState::NotSent))?;
         let extension_scope = invocation
             .context
             .extension_scope()
-            .extending(self.adapter.instance_id.clone())
+            .extending(endpoint.instance_id.to_owned())
             .ok_or_else(invalid)?;
         let request_body_limit = invocation
             .context
             .request_body_limit()
             .map(Ok)
-            .unwrap_or_else(|| self.adapter.callbacks.request_body_limit())
+            .unwrap_or_else(|| endpoint.callbacks.request_body_limit())
             .map_err(|error| fault_error(error, UpstreamSendState::NotSent))?;
-        let scope = self
-            .adapter
+        let scope = endpoint
             .callbacks
             .prepare_upstream(
                 &context,
-                Arc::clone(&managed),
+                managed.clone(),
                 extension_scope,
                 request_body_limit,
+                invocation.account.as_ref(),
+                invocation.context.execution_effects(),
             )
             .map_err(|error| fault_error(error, UpstreamSendState::NotSent))?;
-        let upstream_model = invocation.metadata.upstream_model().ok_or_else(invalid)?;
-        let request = UpstreamAdapterRequest {
-            adapter_id: declaration.id.clone(),
-            provider: declaration.provider,
-            upstream_model: upstream_model.as_str().to_owned(),
-            client_key_id: invocation.context.client_api_key_ref().as_str().to_owned(),
-            account_id: invocation.account.account_id().as_str().to_owned(),
-            credential_revision: invocation.account.credential_revision().get(),
-            protocol: invocation.operation.protocol().to_owned(),
-            client_transport: invocation.context.client_transport().as_str().to_owned(),
-            fast_mode: invocation
-                .context
-                .fast_mode_for_account(invocation.account.account_id(), upstream_model.as_str())
-                .as_str()
-                .to_owned(),
-            request_elapsed_ms: u64::try_from(
-                invocation.context.timing_started_at().elapsed().as_millis(),
-            )
-            .unwrap_or(u64::MAX),
-            headers: invocation
-                .headers
-                .iter()
-                .map(|header| (header.name().to_owned(), header.value().to_vec()))
-                .collect(),
-            continuation: previous.map(|state| state.continuation),
-        };
-        let body = invocation
-            .operation
-            .middleware_body()
-            .map_err(|source| invalid().with_source(source))?;
-        if body.len() > gateway_plugin_sdk::call::model::request_payload_limit(request_body_limit) {
-            return Err(fault_error(
-                crate::callback::request_limits::too_large(),
-                UpstreamSendState::NotSent,
-            ));
-        }
-        let payload = request
-            .encode(body.to_vec())
-            .map_err(|source| invalid().with_source(source))?;
-        invocation.context.trace().record("plugin.upstream", serde_json::json!({ "instanceId": self.adapter.instance_id, "adapterId": declaration.id, "generation": context.generation, "transport": declaration.transport.as_str() }));
+        let (method, payload) = endpoint.request(
+            invocation,
+            &context,
+            request_body_limit,
+            previous.map(|state| state.continuation),
+        )?;
         let mut stream = tokio::select! {
             biased;
-            () = invocation.context.cancellation().cancelled() => return Err(ProviderError::new(ProviderErrorKind::Cancelled, managed.send_state.get())),
-            result = self.adapter.session.call_stream(EXECUTE_METHOD, context.clone(), serde_json::json!({}), payload) => result.map_err(|error| rpc_error(error, managed.send_state.get()))?,
+            () = invocation.context.cancellation().cancelled() => return Err(ProviderError::new(ProviderErrorKind::Cancelled, send_state(managed.as_deref()))),
+            result = endpoint.session.call_stream(method, context.clone(), serde_json::json!({}), payload) => result.map_err(|error| rpc_error(error, send_state(managed.as_deref())))?,
         };
         // 后续只消费事件流，初始附带数据不应随长连接保留
         stream.initial.result = serde_json::Value::Null;
@@ -353,7 +327,7 @@ async fn attach_continuation(
     active: &ActiveCall,
     decoded: &mut DecodedEvent,
 ) -> Result<(), ProviderError> {
-    let invalid = || invalid(active.managed.send_state.get());
+    let invalid = || invalid(send_state(active.managed.as_deref()));
     let Some(continuation) = decoded.continuation.take() else {
         if invocation
             .operation
@@ -378,9 +352,11 @@ async fn attach_continuation(
         Some(
             active
                 .managed
+                .as_ref()
+                .ok_or_else(invalid)?
                 .retain_connection()
                 .await
-                .map_err(|error| fault_error(error, active.managed.send_state.get()))?,
+                .map_err(|error| fault_error(error, send_state(active.managed.as_deref())))?,
         )
     } else {
         None

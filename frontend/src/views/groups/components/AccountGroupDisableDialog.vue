@@ -41,5 +41,8 @@ watch(() => open.value ? props.group : null, (group) => {
     <p v-else-if="group?.clientKeyCount" class="mt-2 mb-0 text-z-warning-text">
       {{ t('groups.page.affectedKeys', { count: group.clientKeyCount }) }}
     </p>
+    <p v-if="group?.pluginMemberCount" class="mt-2 mb-0 text-z-warning-text">
+      {{ t('groups.page.affectedPluginAccounts', { count: group.pluginMemberCount }) }}
+    </p>
   </ZConfirmDialog>
 </template>

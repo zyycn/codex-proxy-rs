@@ -3,5 +3,6 @@
 pub(super) mod artifacts;
 mod credentials;
 mod instances;
+mod provider;
 mod sources;
 mod state;

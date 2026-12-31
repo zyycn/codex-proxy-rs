@@ -119,7 +119,10 @@ pub struct AccountGroupRecord {
     pub description: Option<String>,
     pub color: AccountGroupColor,
     pub enabled: bool,
+    /// 内置账号数，与下方平台明细及账号选择器一致
     pub member_count: u64,
+    /// 停用或删除分组将影响的插件成员数，不暴露所属平台与账号
+    pub plugin_member_count: u64,
     pub provider_counts: BTreeMap<String, u64>,
     pub client_key_count: u64,
     pub account_summary: AccountGroupAccountSummary,

@@ -57,6 +57,13 @@ use super::{
 
 const CONNECTION_TEST_INPUT: &str = "Reply with exactly OK.";
 
+pub(super) fn validate_native_filter(provider: Option<&ProviderKind>) -> Result<(), AdminError> {
+    if provider.is_some_and(ProviderKind::is_plugin) {
+        return Err(AdminError::invalid("请通过插件平台的账号接口查询"));
+    }
+    Ok(())
+}
+
 // 即使所选窗口内还没有请求，也需要把统计周期传给账号目录
 type SelectedUsage = (Option<AccountUsage>, AccountUsagePeriod);
 
@@ -399,6 +406,7 @@ impl DefaultAccountsService {
             .load_account(account_id.as_str(), runtime)
             .await
             .map_err(|error| map_store_error(error, "provider account"))?
+            .filter(|item| !item.account.provider_kind.is_plugin())
             .ok_or_else(|| AdminError::not_found("服务商账号不存在"))
     }
 
@@ -690,6 +698,7 @@ impl AccountsService for DefaultAccountsService {
     }
 
     async fn list(&self, query: AccountListQuery) -> Result<AccountDirectoryPage, AdminError> {
+        validate_native_filter(query.provider_kind.as_ref())?;
         let providers = &self.providers;
         let runtime = self
             .account_runtime

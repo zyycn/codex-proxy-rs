@@ -8,7 +8,10 @@ use std::{
 
 use futures::future::BoxFuture;
 
-use crate::routing::{ConfigRevision, ContributedModel, ContributedModelAlias};
+use crate::routing::{
+    ConfigRevision, ContributedModel, ContributedModelAlias, ContributedProvider, ProviderKind,
+    UpstreamModelId,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExtensionSetId(Arc<str>);
@@ -45,6 +48,10 @@ pub trait ExtensionSetLease: Send + Sync {
         &[]
     }
 
+    fn providers(&self) -> &[ContributedProvider] {
+        &[]
+    }
+
     /// 本次仍启用但准备失败的实例，用于隔离上次发布的目录名称
     fn failed_owners(&self) -> BTreeSet<&str> {
         BTreeSet::new()
@@ -61,6 +68,26 @@ pub struct ExtensionSetReference {
     id: ExtensionSetId,
     lease: Arc<dyn ExtensionSetLease>,
     alias_positions: Arc<HashMap<String, usize>>,
+    provider_models: Arc<HashMap<String, ProviderModelPositions>>,
+}
+
+/// 只索引本代声明，避免列举每个模型时反复遍历全部协议及账号
+struct ProviderModelPositions {
+    provider: usize,
+    sources: Vec<usize>,
+}
+
+pub(super) struct QualifiedModel<'a> {
+    pub provider: &'a ProviderKind,
+    pub target: &'a UpstreamModelId,
+    models: &'a [ContributedModel],
+    positions: &'a [usize],
+}
+
+impl QualifiedModel<'_> {
+    pub fn sources(&self) -> impl Iterator<Item = &ContributedModel> {
+        self.positions.iter().map(|&i| &self.models[i])
+    }
 }
 
 impl ExtensionSetReference {
@@ -73,10 +100,38 @@ impl ExtensionSetReference {
                 .entry(alias.id.as_str().to_owned())
                 .or_insert(position);
         }
+        let mut provider_models = HashMap::new();
+        for (position, entry) in lease.providers().iter().enumerate() {
+            for id in entry.models.keys() {
+                if id.as_str().split_once('/').is_some_and(|(prefix, name)| {
+                    prefix == entry.provider.as_str()
+                        && entry.provider.is_plugin()
+                        && !name.is_empty()
+                }) {
+                    provider_models.insert(
+                        id.as_str().to_owned(),
+                        ProviderModelPositions {
+                            provider: position,
+                            sources: Vec::new(),
+                        },
+                    );
+                }
+            }
+        }
+        for (position, model) in lease.models().iter().enumerate() {
+            if let Some(entry) = provider_models.get_mut(model.id.as_str()) {
+                let platform = &lease.providers()[entry.provider];
+                if platform.owner == model.owner && platform.provider == model.provider {
+                    entry.sources.push(position);
+                }
+            }
+        }
+        provider_models.retain(|_, entry| !entry.sources.is_empty());
         Self {
             id,
             lease,
             alias_positions: Arc::new(alias_positions),
+            provider_models: Arc::new(provider_models),
         }
     }
     #[must_use]
@@ -117,6 +172,22 @@ impl ExtensionSetReference {
     #[must_use]
     pub fn models(&self) -> &[ContributedModel] {
         self.lease.models()
+    }
+
+    #[must_use]
+    pub fn providers(&self) -> &[ContributedProvider] {
+        self.lease.providers()
+    }
+
+    pub(super) fn qualified_model(&self, id: &str) -> Option<QualifiedModel<'_>> {
+        let positions = self.provider_models.get(id)?;
+        let platform = &self.providers()[positions.provider];
+        Some(QualifiedModel {
+            provider: &platform.provider,
+            target: platform.models.get(id)?,
+            models: self.models(),
+            positions: &positions.sources,
+        })
     }
 }
 

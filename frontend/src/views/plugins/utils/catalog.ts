@@ -1,8 +1,10 @@
 import type { PluginArtifact, PluginCatalogStatus, PluginDetail, PluginInstance, PluginInstanceSummary, PluginUpdateSourceBinding } from '@/api'
+import { shortPluginInstanceId } from '@/router/plugin'
 import { pluginRequestBindingEntries } from './model'
 
 export interface InstalledPlugin extends PluginDetail {
   id: string
+  versionInstanceId?: string
   artifact: PluginArtifact
   source?: PluginUpdateSourceBinding
 }
@@ -35,8 +37,16 @@ export function pluginStatusType(status: PluginCatalogStatus) {
   return 'default' as const
 }
 
-export function currentPluginInstance(plugin: PluginDetail): PluginInstance | undefined {
-  return plugin.configurations[0]
+export function currentPluginInstance(plugin: Pick<InstalledPlugin, 'configurations' | 'versionInstanceId'>): PluginInstance | undefined {
+  return plugin.versionInstanceId
+    ? plugin.configurations.find(instance => instance.id === plugin.versionInstanceId)
+    : plugin.configurations[0]
+}
+
+export function pluginInstanceLabel(instance: PluginInstance, configurations: PluginInstance[]) {
+  return configurations.some(value => value.id !== instance.id && value.name === instance.name)
+    ? `${instance.name} · ${shortPluginInstanceId(instance.id)}`
+    : instance.name
 }
 
 export function hasPluginParameters(artifact: PluginArtifact): boolean {

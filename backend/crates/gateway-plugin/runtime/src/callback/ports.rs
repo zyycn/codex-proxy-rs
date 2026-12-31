@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use gateway_admin::model::AdminError;
@@ -39,6 +39,7 @@ pub(crate) struct PluginCallbacks {
     pub(super) accounts: accounts::PluginAccounts,
     pub(super) proxies: Arc<PluginProxyPortSlot>,
     pub(super) resources: resources::PluginResources,
+    pub(super) provider: OnceLock<super::provider::ProviderScope>,
     pub(super) data: data::PluginData,
     pub(super) keys: keys::PluginClientKeys,
     pub(super) affinity: affinity::PluginAffinity,
@@ -76,6 +77,7 @@ impl PluginCallbacks {
                 instance_id: instance.id.clone(),
             },
             resources: resources::PluginResources::new(instance, ports.resources),
+            provider: OnceLock::new(),
             data: data::PluginData::new(ports.accounts.clone(), ports.keys.clone()),
             accounts: accounts::PluginAccounts::new(ports.accounts),
             proxies: ports.proxies,

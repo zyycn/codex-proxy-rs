@@ -38,6 +38,48 @@ pub(super) struct Candidate<'a> {
 }
 
 impl PluginRuntime {
+    async fn freeze_provider(
+        &self,
+        instance: &super::set::PreparedInstance,
+        check_authentication: bool,
+    ) -> Result<
+        Option<(
+            gateway_core::routing::ContributedProvider,
+            crate::adapter::provider::PluginProvider,
+        )>,
+        AdminError,
+    > {
+        let Some(entry) = &instance.provider else {
+            return Ok(None);
+        };
+        let capacity = self
+            .provider_capacity
+            .as_ref()
+            .ok_or_else(|| AdminError::unavailable("Provider 调度服务不可用"))?;
+        let snapshot = self
+            .store
+            .provider_snapshot(&instance.instance_id)
+            .await
+            .map_err(|_| AdminError::unavailable("Provider 账号和模型目录读取失败"))?;
+        if check_authentication && !snapshot.account_ids.is_empty() {
+            let kinds = self
+                .store
+                .provider_authentication_kinds(&instance.instance_id)
+                .await
+                .map_err(|_| AdminError::unavailable("读取已有账号的认证方式失败"))?;
+            entry.check_authentication(&kinds)?;
+        }
+        entry
+            .freeze(
+                snapshot,
+                capacity.leases.clone(),
+                capacity.queue.clone(),
+                capacity.affinity.clone(),
+                capacity.cooldowns.clone(),
+            )
+            .map(Some)
+    }
+
     pub(super) async fn prepare_snapshot(
         &self,
         snapshot: PluginInstanceSnapshot,
@@ -129,6 +171,8 @@ impl PluginRuntime {
             .retain(|_, instance| instance.strong_count() > 0);
         let mut contributions = PreparedContributions::default();
         let mut sessions = Vec::new();
+        let mut providers = Vec::new();
+        let mut executors = Vec::<Arc<dyn gateway_core::engine::provider::Provider>>::new();
         let mut failures = BTreeMap::new();
         let mut identities = BTreeSet::new();
         let mut instances = Vec::new();
@@ -154,6 +198,8 @@ impl PluginRuntime {
                         .and_then(Weak::upgrade)
                         .filter(|instance| instance.session.is_ready())
                 };
+                // 新启动的进程须验证当前节点的部署密钥，复用同一实例刷新目录时不重复解密全池
+                let starting = reusable.is_none();
                 let mut middleware = None;
                 let result = if let Some(instance) = reusable {
                     Ok(instance)
@@ -174,9 +220,17 @@ impl PluginRuntime {
                     )
                     .await
                 };
-                if (required_revision == Some(instance.revision) || confirmed)
-                    && let Err(error) = result
-                {
+                // 冻结可变目录与账号的失败只影响所属实例，恢复时沿用现有隔离语义
+                let required = required_revision == Some(instance.revision) || confirmed;
+                let result = match result {
+                    Ok(prepared) => self
+                        .freeze_provider(&prepared, required || starting)
+                        .await
+                        .map(|provider| (prepared, provider))
+                        .map_err(InstancePreparationError::Failed),
+                    Err(error) => Err(error),
+                };
+                if required && let Err(error) = result {
                     return Err(error.into_admin_error());
                 }
                 Ok((index, (instance, identity, middleware, result)))
@@ -187,7 +241,12 @@ impl PluginRuntime {
         .await?;
         for (instance, identity, middleware, result) in prepared.into_values() {
             match result {
-                Ok(candidate) => {
+                Ok((candidate, provider)) => {
+                    if let Some((declaration, executor)) = provider {
+                        contributions.models.extend(executor.models.iter().cloned());
+                        providers.push(declaration);
+                        executors.push(Arc::new(executor));
+                    }
                     self.prepared_instances
                         .lock()
                         .await
@@ -284,21 +343,25 @@ impl PluginRuntime {
                 .map(|plan| plan as Arc<dyn gateway_core::engine::middleware::MiddlewarePlan>);
         let upstream_adapters =
             crate::adapter::upstream_adapter::PluginUpstreamAdapterPlan::compile(upstream_entries);
-        let execution = if middleware.is_some() || upstream_adapters.is_some() {
-            Some(
-                self.execution
-                    .register(
-                        id.clone(),
-                        Arc::new(gateway_core::engine::extensions::ExecutionExtensionPlans {
-                            middleware,
-                            upstream_adapters,
-                        }),
-                    )
-                    .map_err(|_| AdminError::invalid("插件执行计划注册冲突"))?,
-            )
-        } else {
-            None
-        };
+        let execution =
+            if middleware.is_some() || upstream_adapters.is_some() || !executors.is_empty() {
+                let registry = gateway_core::engine::provider::ProviderRegistry::new(executors)
+                    .map_err(|_| AdminError::invalid("Provider 平台标识重复"))?;
+                Some(
+                    self.execution
+                        .register(
+                            id.clone(),
+                            Arc::new(gateway_core::engine::extensions::ExecutionExtensionPlans {
+                                middleware,
+                                upstream_adapters,
+                                providers: registry,
+                            }),
+                        )
+                        .map_err(|_| AdminError::invalid("插件执行计划注册冲突"))?,
+                )
+            } else {
+                None
+            };
         let authentication =
             crate::adapter::frontend_authentication::PluginFrontendAuthenticationPlan::compile(
                 authentication_entries,
@@ -319,6 +382,7 @@ impl PluginRuntime {
             commands,
             management,
             failures,
+            providers,
             model_aliases,
             models,
             shutting_down: self.shutting_down.clone(),

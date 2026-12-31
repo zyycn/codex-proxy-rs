@@ -1,6 +1,9 @@
 //! 校验插件流式事件，生成领域事件并保持序列约束
 
-use super::failure::{failure_error, invalid};
+use super::{
+    endpoint::{Endpoint, Origin, ProviderCall},
+    failure::{failure_error, invalid},
+};
 
 use bytes::Bytes;
 use gateway_core::{
@@ -11,11 +14,12 @@ use gateway_core::{
         ProtocolWireEvent, ProviderEvent, ProviderResponseObservation, ReasoningDelta,
         ResponseMeta, TextDelta, ToolCallDelta,
     },
-    metering::Usage,
+    metering::{CalculatedCost, Decimal, Usage},
     upstream::{UpstreamSendState, UpstreamTransport},
 };
 use gateway_plugin_sdk::call::{
     model::{CanonicalEvent, WireEvent, WirePayload},
+    provider::ProviderPrice,
     upstream_adapter::{UpstreamAdapterEvent, UpstreamContinuation},
 };
 use gateway_protocol::openai::sse::SseEventDecoder;
@@ -36,19 +40,57 @@ pub(super) struct DecodedEvent {
     pub(super) continuation: Option<UpstreamContinuation>,
 }
 
+impl ProviderCall {
+    fn reported_cost(
+        &self,
+        amount: Option<&str>,
+        sent: UpstreamSendState,
+    ) -> Result<Option<CalculatedCost>, ProviderError> {
+        // 已冻结的按量价目（含宿主覆盖）优先，不能再累加插件自报金额
+        if matches!(self.price, Some(ProviderPrice::Tokens { .. })) {
+            return Ok(None);
+        }
+        let Some(amount) = amount else {
+            if self.price.is_some() {
+                return Err(invalid(sent));
+            }
+            return Ok(None);
+        };
+        let ticks = amount
+            .parse::<Decimal>()
+            .map_err(|_| invalid(sent))?
+            .scaled()
+            .checked_mul(u128::from(self.multiplier_bps))
+            .and_then(|total| total.checked_add(5_000))
+            .ok_or_else(|| invalid(sent))?
+            / 10_000;
+        CalculatedCost::from_usd_ticks(ticks)
+            .map(Some)
+            .map_err(|_| invalid(sent))
+    }
+}
+
 impl EventDecoder {
     pub(super) fn decode(
         &mut self,
         payload: &[u8],
-        protocol: &str,
-        transport: &str,
+        endpoint: &Endpoint<'_>,
         account: &dyn UpstreamAccountConnection,
         sent: UpstreamSendState,
         started_at: std::time::Instant,
     ) -> Result<DecodedEvent, ProviderError> {
         let message = UpstreamAdapterEvent::decode(payload)
             .map_err(|source| invalid(sent).with_source(source))?;
-        if self.completed || message.event.facts.len() > 64 {
+        if self.completed
+            || message.event.facts.len() > 64
+            || (message.cost_usd.is_some()
+                && (!matches!(endpoint.origin, Origin::Provider(_))
+                    || !message
+                        .event
+                        .facts
+                        .iter()
+                        .any(|fact| matches!(fact, CanonicalEvent::Completed { .. }))))
+        {
             return Err(invalid(sent));
         }
         // 即使与失败同批携带，也不能把 wire、工具或其他业务事实丢弃后重放
@@ -58,13 +100,13 @@ impl EventDecoder {
         let wire = message
             .event
             .wire
-            .map(|wire| decode_wire(wire, protocol, sent))
+            .map(|wire| decode_wire(wire, endpoint.protocol, sent))
             .transpose()?;
         let has_observation = self.observation.is_some() || message.observation.is_some();
         let mut observation = match self.observation.take() {
             Some(observation) => observation,
             None => ProviderResponseObservation::new(
-                UpstreamTransport::new(transport)
+                UpstreamTransport::new(endpoint.transport_name())
                     .map_err(|source| invalid(sent).with_source(source))?,
             ),
         };
@@ -182,8 +224,14 @@ impl EventDecoder {
                     if self.response_id.as_deref() != Some(id.as_str()) {
                         return Err(invalid(sent));
                     }
-                    if let Some(cost) =
-                        account.calculate_cost(observation.service_tier(), &self.usage)
+                    let reported = match endpoint.origin {
+                        Origin::Provider(call) => {
+                            call.reported_cost(message.cost_usd.as_deref(), sent)?
+                        }
+                        Origin::Adapter(_) => None,
+                    };
+                    if let Some(cost) = reported
+                        .or_else(|| account.calculate_cost(observation.service_tier(), &self.usage))
                     {
                         let cost = GatewayEvent::CalculatedCost(cost);
                         self.sequence
