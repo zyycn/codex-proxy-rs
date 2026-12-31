@@ -9,8 +9,6 @@
 
 基于 Rust 的自托管 AI 网关与反向代理，支持多账号调度、模型权限管理和用量统计
 
-A self-hosted AI gateway for Codex CLI, Claude Code, Grok Build, and Antigravity.
-
 [![CI](https://github.com/zyycn/codex-proxy-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/zyycn/codex-proxy-rs/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/zyycn/codex-proxy-rs?display_name=tag&style=flat-square)](https://github.com/zyycn/codex-proxy-rs/releases)
 [![GHCR](https://img.shields.io/badge/GHCR-codex--proxy--rs-2496ED?logo=docker&logoColor=white&style=flat-square)](https://github.com/zyycn/codex-proxy-rs/pkgs/container/codex-proxy-rs)
@@ -22,11 +20,14 @@ A self-hosted AI gateway for Codex CLI, Claude Code, Grok Build, and Antigravity
 
 ## 核心功能
 
-- **[账号接入](docs/api.md#账号能力导入与-oauth)**　集中管理 OpenAI（Codex）、xAI（Grok）和 Google Antigravity 账号。通过 [API Key](docs/api.md#api-key-账号) 接入时，可用协议取决于所选平台
-- **[模型接口](docs/api.md#3-模型数据面与模型目录)**　OpenAI Responses、Anthropic Messages 和 Google GenAI（Gemini）请求发往使用相同协议的上游。也可通过 OpenAI API 的 [Chat Completions](docs/api.md#chat-completions-请求) 接口访问这三类上游，网关会转换请求和响应
-- **[多账号调度](docs/api.md#智能调度)**　根据负载、剩余额度和健康状态选择可用账号，也可轮询分配请求
-- **[访问控制](docs/api.md#限额与调度)**　通过[账号分组](docs/api.md#6-账号分组)限定可用模型和功能，为每个 Client Key 设置并发上限、每分钟请求数和消费限额
-- **[用量查询](docs/api.md#key-用量与客户端配置)**　使用 Client Key 登录，查看该密钥的用量趋势、剩余额度和请求记录
+- **[高匿反代](docs/architecture.md#连接与上游身份)**　仿真官方客户端，支持会话防关联、隐私脱敏与独立代理
+- **[极速响应](docs/architecture.md#4-数据面请求生命周期)**　Rust 异步流式透传与长连接复用，超低首字延迟（TTFT）
+- **[访问控制](docs/api.md#限额与调度)**　分组级模型授权，支持 Key 级并发、限流与预算配额
+- **[账号接入](docs/api.md#账号能力导入与-oauth)**　纳管 OpenAI（Codex）、xAI（Grok）、Google Antigravity 号池与 API Key
+- **[模型接口](docs/api.md#3-模型数据面与模型目录)**　原生透传 Responses / Messages / GenAI，兼容 Chat Completions
+- **[账号调度](docs/api.md#智能调度)**　按负载、余量与健康度智能选路，支持故障转移与轮询
+- **[用量查询](docs/api.md#key-用量与客户端配置)**　Key 级自助看板，实时追踪用量趋势、余量与调用明细
+- **[设计美学](docs/theme.md)**　现代设计语言，支持深浅模式与实时换肤
 
 ## 快速预览
 
