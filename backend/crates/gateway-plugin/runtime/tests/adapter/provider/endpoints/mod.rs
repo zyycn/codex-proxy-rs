@@ -1,5 +1,7 @@
 //! 独立端点从已发布注册表到真实插件进程的流、计费及任务归属
 
+mod bindings;
+
 use std::sync::{Arc, atomic::Ordering};
 
 use bytes::Bytes;
@@ -22,7 +24,10 @@ use serde_json::{Value, json};
 
 use crate::{
     generation::{provider_config, setup_provider_pool},
-    support::provider::ProviderPorts,
+    support::provider::{
+        BindingCall::{Bind, Lookup},
+        ProviderPorts,
+    },
 };
 
 struct Call<'a> {
@@ -275,6 +280,7 @@ async fn custom_operation_prices_a_binary_upload_without_model_or_account() {
     assert_eq!(call["test_headers"], json!([b"one", [255, 128]]));
     assert_eq!(call["price"], price);
     assert_eq!(call["streaming"], true);
+    assert!(fixture.ports.binding_calls().is_empty());
     assert!(
         call["account"].is_null()
             && call["model"].is_null()
@@ -359,7 +365,10 @@ async fn task_poll_requires_the_creating_key_and_its_original_enabled_account() 
             {"method":"POST","path":"/tasks","operation":"videos.create","account":"schedule"},
             {"method":"GET","path":"/tasks/{task}","operation":"videos.get","account":{"bound":{"parameter":"task"}}}
         ]),
-        json!({"videos.create":{"binding":"job-1"},"videos.get":{"body":"ready","cost_usd":"0"}}),
+        json!({
+            "videos.create":{"binding":{"kind":"bind","task_id":"job-1","ttl_seconds":37}},
+            "videos.get":{"body":"ready","cost_usd":"0"}
+        }),
     );
     let fixture = Fixture::new(config, 2).await;
     fixture.ports.accounts.lock().unwrap()[0].enabled = false;
@@ -409,6 +418,10 @@ async fn task_poll_requires_the_creating_key_and_its_original_enabled_account() 
         panic!("expected an explicitly free query")
     };
     assert_eq!(cost.total().amount().scaled(), 0);
+    assert_eq!(
+        fixture.ports.binding_calls(),
+        [Bind(37), Lookup, Lookup, Lookup]
+    );
     assert_eq!(fixture.ports.binding_count(), 1);
     assert_eq!(fixture.ports.active_leases(), 0);
     let calls = fixture.calls();
@@ -472,7 +485,10 @@ async fn worker_exit_after_first_download_chunk_releases_lease_and_cannot_replay
 async fn trailing_chunk_keeps_the_charge_but_rejects_completion_and_binding() {
     let config = config(
         json!([{"method":"POST","path":"/tasks","operation":"tasks.start","account":"schedule","price":{"kind":"plugin","configuration":{}}}]),
-        json!({"tasks.start":{"cost_usd":"0.125","binding":"never","after_complete":true,"provider_data":{"attempt":1}}}),
+        json!({"tasks.start":{
+            "cost_usd":"0.125","binding":{"kind":"bind","task_id":"never","ttl_seconds":1},
+            "after_complete":true,"provider_data":{"attempt":1}
+        }}),
     );
     let fixture = Fixture::new(config, 1).await;
     let mut result = fixture
@@ -502,6 +518,7 @@ async fn trailing_chunk_keeps_the_charge_but_rejects_completion_and_binding() {
     );
     drop(result);
     assert_eq!(fixture.ports.binding_count(), 0);
+    assert!(fixture.ports.binding_calls().is_empty());
     assert_eq!(fixture.ports.active_leases(), 0);
     assert_eq!(fixture.calls().len(), 1);
     fixture.runtime.shutdown().await;

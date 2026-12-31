@@ -13,9 +13,9 @@ use gateway_admin::{
     model::{
         AdminError, MutationContext, Revision,
         plugin_provider::{
-            ChangeProviderGroups, DeleteProviderAccount, ProviderAccount, ProviderCatalog,
-            ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck, ProviderGroup,
-            PublishProviderModels, SaveProviderAccount,
+            ChangeProviderGroups, DeleteProviderAccount, EndpointAccountBinding, ProviderAccount,
+            ProviderCatalog, ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck,
+            ProviderGroup, PublishProviderModels, SaveProviderAccount,
         },
         plugin_resources::{PluginResourceOwner, ResourceMutation},
         plugins::{
@@ -1196,7 +1196,7 @@ impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginP
         _: &PluginResourceOwner,
         _: &str,
         _: &str,
-    ) -> AdminStoreResult<Option<String>> {
+    ) -> AdminStoreResult<Option<EndpointAccountBinding>> {
         unreachable!("resource port is not used by this fixture")
     }
 
@@ -1206,6 +1206,17 @@ impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginP
         _: &str,
         _: &str,
         _: &str,
+        _: u64,
+    ) -> AdminStoreResult<()> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn release_endpoint_account(
+        &self,
+        _: &PluginResourceOwner,
+        _: &str,
+        _: &str,
+        _: &EndpointAccountBinding,
     ) -> AdminStoreResult<()> {
         unreachable!("resource port is not used by this fixture")
     }

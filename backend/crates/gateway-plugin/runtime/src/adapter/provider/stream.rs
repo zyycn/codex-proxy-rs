@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use futures::{TryStreamExt, future::BoxFuture, stream};
-use gateway_admin::model::plugin_provider::ProviderExecutionCheck;
+use gateway_admin::model::plugin_provider::{EndpointAccountBinding, ProviderExecutionCheck};
 use gateway_core::{
     engine::{AttemptContext, provider::EventStream, upstream_adapter::UpstreamAccountConnection},
     error::{ProviderError, ProviderErrorKind},
@@ -18,7 +18,7 @@ use gateway_core::{
 use gateway_plugin_sdk::{
     Stage,
     call::{
-        provider::{EndpointChunk, EndpointEvent, EndpointRequest, SERVE_METHOD},
+        provider::{EndpointBinding, EndpointChunk, EndpointEvent, EndpointRequest, SERVE_METHOD},
         upstream_adapter::UpstreamTransport,
     },
 };
@@ -37,6 +37,24 @@ use crate::{
     },
 };
 
+pub(super) struct BoundTask {
+    pub(super) task_id: String,
+    pub(super) version: i64,
+}
+
+pub(super) struct EndpointAuthorization {
+    pub(super) check: ProviderExecutionCheck,
+    pub(super) bound: Option<BoundTask>,
+}
+
+enum TaskAccount {
+    Scheduled(String),
+    Bound {
+        task_id: String,
+        binding: EndpointAccountBinding,
+    },
+}
+
 struct ActiveCall {
     stream: RpcStream,
     _scope: Arc<CallbackScope>,
@@ -44,7 +62,7 @@ struct ActiveCall {
     callbacks: Arc<PluginCallbacks>,
     context: AttemptContext,
     deadline: BoxFuture<'static, ()>,
-    account_id: Option<String>,
+    task_account: Option<TaskAccount>,
     pricing: Pricing,
     transport: &'static str,
     websocket: bool,
@@ -56,13 +74,19 @@ pub(super) fn serve(
     context: AttemptContext,
     request: EndpointRequest,
     payload: RawHttpPayload,
-    check: Option<ProviderExecutionCheck>,
+    authorization: Option<EndpointAuthorization>,
     pricing: Pricing,
     connection: Option<Arc<dyn UpstreamAccountConnection>>,
 ) -> EventStream {
     // Core 首次轮询时才允许复核授权、接管上传并把凭据交给子进程
     let start = begin(
-        provider, context, request, payload, check, pricing, connection,
+        provider,
+        context,
+        request,
+        payload,
+        authorization,
+        pricing,
+        connection,
     );
     let events = stream::once(start)
         .map_ok(|call| {
@@ -84,13 +108,14 @@ async fn begin(
     context: AttemptContext,
     request: EndpointRequest,
     payload: RawHttpPayload,
-    check: Option<ProviderExecutionCheck>,
+    authorization: Option<EndpointAuthorization>,
     pricing: Pricing,
     connection: Option<Arc<dyn UpstreamAccountConnection>>,
 ) -> Result<ActiveCall, ProviderError> {
     let bad_request = || invalid(UpstreamSendState::NotSent);
     let local_failure = |error| fault_error(error, UpstreamSendState::NotSent);
-    match (&request.account, &check, &connection) {
+    let check = authorization.as_ref().map(|auth| &auth.check);
+    match (&request.account, check, &connection) {
         (None, None, None) => {}
         (Some(account), Some(check), Some(connection))
             if account.account_id == check.account_id
@@ -197,7 +222,16 @@ async fn begin(
         callbacks: Arc::clone(&provider.callbacks),
         context,
         deadline,
-        account_id: check.map(|check| check.account_id),
+        task_account: authorization.map(|auth| match auth.bound {
+            Some(task) => TaskAccount::Bound {
+                task_id: task.task_id,
+                binding: EndpointAccountBinding {
+                    account_id: auth.check.account_id,
+                    version: task.version,
+                },
+            },
+            None => TaskAccount::Scheduled(auth.check.account_id),
+        }),
         pricing,
         transport,
         websocket,
@@ -284,7 +318,7 @@ impl ActiveCall {
                 self.complete(
                     usage,
                     cost_usd.as_deref(),
-                    binding.as_deref(),
+                    binding.as_ref(),
                     provider_data.as_deref(),
                 )
                 .await?
@@ -303,7 +337,7 @@ impl ActiveCall {
         &mut self,
         usage: Option<Usage>,
         cost_usd: Option<&str>,
-        binding: Option<&str>,
+        binding: Option<&EndpointBinding>,
         provider_data: Option<&serde_json::Value>,
     ) -> Result<ProviderEvent, ProviderError> {
         // 与标准模型操作共用观测边界，无法存储的附加数据不影响已取得的计量事实
@@ -330,8 +364,8 @@ impl ActiveCall {
             if self.read().await?.is_some() {
                 return Err(invalid(send_state(self.managed.as_deref())));
             }
-            if let Some(task) = binding {
-                self.bind(task).await?;
+            if let Some(change) = binding {
+                self.apply_binding(change).await?;
             }
             Ok(())
         }
@@ -362,15 +396,35 @@ impl ActiveCall {
         Ok(event)
     }
 
-    async fn bind(&mut self, task: &str) -> Result<(), ProviderError> {
+    async fn apply_binding(&mut self, change: &EndpointBinding) -> Result<(), ProviderError> {
         let sent = send_state(self.managed.as_deref());
-        let account_id = self.account_id.as_deref().ok_or_else(|| invalid(sent))?;
         let key = self.context.client_api_key_ref().as_str();
+        let update = async {
+            match (&self.task_account, change) {
+                (
+                    Some(TaskAccount::Scheduled(account)),
+                    EndpointBinding::Bind {
+                        task_id,
+                        ttl_seconds,
+                    },
+                ) => {
+                    self.callbacks
+                        .bind_endpoint_account(key, task_id, account, *ttl_seconds)
+                        .await
+                }
+                (Some(TaskAccount::Bound { task_id, binding }), EndpointBinding::Release) => {
+                    self.callbacks
+                        .release_endpoint_account(key, task_id, binding)
+                        .await
+                }
+                _ => Err(invalid(sent)),
+            }
+        };
         tokio::select! {
             biased;
             () = self.context.cancellation().cancelled() => Err(ProviderError::new(ProviderErrorKind::Cancelled, sent)),
             () = &mut self.deadline => Err(ProviderError::new(ProviderErrorKind::Timeout, sent)),
-            result = self.callbacks.bind_endpoint_account(key, task, account_id) => result,
+            result = update => result,
         }
     }
 }

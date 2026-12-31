@@ -117,7 +117,34 @@
 | `"schedule"` | 宿主按当前授权、模型和账号状态调度账号并获取租约 |
 | `{"bound":{"parameter":"task"}}` | 从路径参数 `task` 取得任务 ID，只能使用同一实例、同一客户端 Key 下该任务绑定的原账号，调用时重新检查授权 |
 
-例如，创建任务的 `POST /v1/team/jobs` 使用 `"schedule"`。插件将任务 ID 写入响应正文供客户端保存，同时在完成事件的 `binding` 中填写同一 ID。宿主确认正常结束后记录绑定。后续查询的 `GET /v1/team/jobs/{task}` 使用上表的 `bound` 声明，绑定失效时不会另选账号
+### 任务账号绑定
+
+创建任务的 `POST /v1/team/jobs` 使用 `"schedule"`。插件把任务 ID 写入响应正文供客户端保存，并用同一 ID 和有效期构造完成事件。下例绑定 24 小时
+
+```rust
+use std::time::Duration;
+use gateway_plugin_sdk::call::{model::ExecutionEncodingError, provider::EndpointEvent};
+
+fn created(task_id: &str) -> Result<EndpointEvent, ExecutionEncodingError> {
+    EndpointEvent::complete()
+        .bind_account(task_id, Duration::from_hours(24))?
+        .report_cost_usd("0.052")
+}
+```
+
+查询和删除端点使用 `{"bound":{"parameter":"task"}}`，例如 `GET /v1/team/jobs/{task}` 和 `DELETE /v1/team/jobs/{task}`。查询时省略绑定操作。确认任务已删除后，可用 `EndpointEvent::complete().release_binding()?` 释放本次调用使用的绑定，释放时不能指定任务 ID 或有效期
+
+`EndpointEvent::Complete.binding` 的类型为 `Option<EndpointBinding>`。每个完成事件最多携带一个操作，宿主确认流正常结束后才提交。自定义 RPC 客户端按下表编码该字段，字符串值无效
+
+| 操作 | 适用端点 | `binding` 的 JSON 值 |
+| --- | --- | --- |
+| `None` | 全部 | 省略该字段，保留现状 |
+| `Some(EndpointBinding::Bind { task_id, ttl_seconds })` | 仅 `schedule` | `{"kind":"bind","task_id":"job-42","ttl_seconds":86400}` |
+| `Some(EndpointBinding::Release)` | 仅 `bound` | `{"kind":"release"}` |
+
+- 任务 ID 不能为空、全为空白或含控制字符。插件自行指定有效期，`ttl_seconds` 为 `u64`，范围 1～4,294,967,295 秒。`bind_account` 只接受整秒时长，传入 1.5 秒会报错
+- 同一实例和客户端 Key 下，有效绑定只能使用原账号。重复绑定同一账号或查询任务均不续期。到期或释放后，新的 `bound` 调用立即失去该绑定，宿主不会另选账号。插件可重新使用任务 ID 创建绑定
+- 并发调用取得同一绑定时，重复释放保持幂等。迟到的释放不会删除同一任务 ID 后来创建的绑定
 
 ### 收发端点数据
 
@@ -156,7 +183,7 @@ async fn serve(call: TypedCall<EndpointRequest>) -> Result<TypedReply<Empty>, Pl
 
 1. `Head { status, headers }` 可省略，若发送必须排在最前且只发一次。HTTP 默认 200，可设为 200～599。WebSocket 省略或填写 101
 2. `Chunk(EndpointChunk)` 可发多次。HTTP 使用 `Data(Vec<u8>)`，WebSocket 使用 `Text(String)` 或 `Binary(Vec<u8>)`。收发共用 `EndpointChunk::MAX_BYTES` 的单块净荷限制，较大的 HTTP 正文分块处理
-3. `Complete { cost_usd, binding, usage, provider_data }` 必须唯一且在最后。按[计价](#计价)上报费用或用量，需要保留任务与账号的对应关系时填写 `binding`，可选填[业务数据](#上报业务数据)
+3. `Complete { cost_usd, binding, usage, provider_data }` 必须唯一且在最后。按[计价](#计价)上报费用或用量，可选填[任务账号绑定](#任务账号绑定)操作和[业务数据](#上报业务数据)
 
 自定义 RPC 客户端用 `EndpointRequest::encode(body)` 和 `EndpointRequest::decode(bytes)` 处理请求。`host.endpoints.read` 的请求和响应控制对象均为 `{}`，请求载荷为空。响应载荷有字节时用 `EndpointChunk::decode` 解码，编码后的空消息仍是 `Some(chunk)`。仅零字节载荷表示结束，对应 `None`。取消、超时、协议错误或插件退出时，宿主终止受影响的端点调用，不重放请求
 

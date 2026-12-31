@@ -7,9 +7,9 @@ use crate::{
         accounts::valid_account_name,
         client_keys::{NewClientKey, validate_group_ids},
         plugin_provider::{
-            ChangeProviderGroups, DeleteProviderAccount, ProviderAccount, ProviderCatalog,
-            ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck, ProviderGroup,
-            PublishProviderModels, SaveProviderAccount, valid_authentication_kind,
+            ChangeProviderGroups, DeleteProviderAccount, EndpointAccountBinding, ProviderAccount,
+            ProviderCatalog, ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck,
+            ProviderGroup, PublishProviderModels, SaveProviderAccount, valid_authentication_kind,
             valid_provider_id,
         },
         plugin_resources::{
@@ -160,7 +160,7 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
         owner: &PluginResourceOwner,
         key_id: &str,
         task: &str,
-    ) -> Result<Option<String>, AdminError> {
+    ) -> Result<Option<EndpointAccountBinding>, AdminError> {
         validate_binding(key_id, task)?;
         self.store
             .endpoint_account(owner, key_id, task)
@@ -174,11 +174,31 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
         key_id: &str,
         task: &str,
         account_id: &str,
+        ttl_seconds: u64,
     ) -> Result<(), AdminError> {
         validate_binding(key_id, task)?;
         ProviderAccountId::new(account_id).map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
+        if !(1..=u64::from(u32::MAX)).contains(&ttl_seconds) {
+            return Err(AdminError::invalid("任务绑定有效期不合法"));
+        }
         self.store
-            .bind_endpoint_account(owner, key_id, task, account_id)
+            .bind_endpoint_account(owner, key_id, task, account_id, ttl_seconds)
+            .await
+            .map_err(|error| super::map_store_error(error, "plugin provider task"))
+    }
+
+    async fn release_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        binding: &EndpointAccountBinding,
+    ) -> Result<(), AdminError> {
+        validate_binding(key_id, task)?;
+        ProviderAccountId::new(&binding.account_id)
+            .map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
+        self.store
+            .release_endpoint_account(owner, key_id, task, binding)
             .await
             .map_err(|error| super::map_store_error(error, "plugin provider task"))
     }

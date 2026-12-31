@@ -1,6 +1,13 @@
 //! 保留期任务的调度、单轮预算、取消与日志；删除事务由 Store 端口负责
 
-use std::{num::NonZeroU32, sync::Arc, time::Duration};
+use std::{
+    num::NonZeroU32,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use chrono::Utc;
 use gateway_admin::{model::retention::RetentionTarget, ports::retention::RetentionStore};
@@ -56,12 +63,17 @@ pub fn worker(store: Arc<dyn RetentionStore>) -> Result<WorkerContribution, Work
 pub struct RetentionTask {
     store: Arc<dyn RetentionStore>,
     budget: RetentionCycleBudget,
+    first_target: AtomicUsize,
 }
 
 impl RetentionTask {
     #[must_use]
     pub fn new(store: Arc<dyn RetentionStore>, budget: RetentionCycleBudget) -> Self {
-        Self { store, budget }
+        Self {
+            store,
+            budget,
+            first_target: AtomicUsize::new(0),
+        }
     }
 
     async fn cleanup(&self, context: &WorkerCycleContext) -> Result<(), WorkerTaskError> {
@@ -76,10 +88,14 @@ impl RetentionTask {
             (RetentionTarget::ModelRequests, 0_u64, false),
             (RetentionTarget::OpsEvents, 0, false),
             (RetentionTarget::AdminAuditEvents, 0, false),
+            (RetentionTarget::PluginEndpointAccounts, 0, false),
         ];
+        // 单轮预算不足以遍历全部目标，或某批反复失败时，后续目标仍有机会先执行
+        let first = self.first_target.fetch_add(1, Ordering::Relaxed) % targets.len();
         let mut batches = 0;
         'cycles: loop {
-            for (target, deleted, complete) in &mut targets {
+            let (before, after) = targets.split_at_mut(first);
+            for (target, deleted, complete) in after.iter_mut().chain(before) {
                 if *complete {
                     continue;
                 }
@@ -116,6 +132,7 @@ impl RetentionTask {
             model_requests = targets[0].1,
             ops_events = targets[1].1,
             admin_audit_events = targets[2].1,
+            plugin_endpoint_accounts = targets[3].1,
             batches,
             budget_exhausted = targets.iter().any(|(_, _, complete)| !complete),
             elapsed_milliseconds =

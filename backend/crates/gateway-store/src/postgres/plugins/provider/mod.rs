@@ -17,7 +17,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 pub(super) use accounts::{change_groups, delete, list_accounts, list_groups, save};
-pub(super) use bindings::{bind_endpoint_account, endpoint_account};
+pub(super) use bindings::{bind_endpoint_account, endpoint_account, release_endpoint_account};
 pub(super) use catalog::{catalog, publish, snapshot};
 pub(super) use credential::{authentication_kinds, read_credential};
 pub(super) use execution::authorize;

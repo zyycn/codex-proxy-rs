@@ -16,9 +16,9 @@ use gateway_admin::{
         AdminError, MutationContext,
         account_groups::CreateAccountGroup,
         plugin_provider::{
-            ChangeProviderGroups, DeleteProviderAccount, ProviderAccount, ProviderCatalog,
-            ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck, ProviderGroup,
-            PublishProviderModels, SaveProviderAccount,
+            ChangeProviderGroups, DeleteProviderAccount, EndpointAccountBinding, ProviderAccount,
+            ProviderCatalog, ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck,
+            ProviderGroup, PublishProviderModels, SaveProviderAccount,
         },
         plugin_resources::{
             GroupMembersChange, GroupMembersChanged, ManagedKeyConfig, ManagedResource,
@@ -43,7 +43,32 @@ use gateway_core::{
 pub const ACCOUNT_ID: &str = "acct_one";
 pub const GROUP_ID: &str = "grp_11111111111111111111111111111111";
 
-type TaskBindings = BTreeMap<(String, String, String), String>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingCall {
+    Lookup,
+    Bind(u64),
+    Release,
+}
+
+struct TaskBinding {
+    account: EndpointAccountBinding,
+    expires_at: u64,
+}
+
+#[derive(Default)]
+struct TaskBindings {
+    now: u64,
+    entries: BTreeMap<(String, String, String), TaskBinding>,
+    calls: Vec<BindingCall>,
+}
+
+fn task_key(owner: &PluginResourceOwner, key_id: &str, task: &str) -> (String, String, String) {
+    (
+        owner.instance_id.clone(),
+        key_id.to_owned(),
+        task.to_owned(),
+    )
+}
 
 pub struct ProviderPorts {
     store: Arc<super::store::Store>,
@@ -112,7 +137,15 @@ impl ProviderPorts {
     }
 
     pub fn binding_count(&self) -> usize {
-        self.bindings.lock().unwrap().len()
+        self.bindings.lock().unwrap().entries.len()
+    }
+
+    pub fn binding_calls(&self) -> Vec<BindingCall> {
+        self.bindings.lock().unwrap().calls.clone()
+    }
+
+    pub fn advance_binding_time(&self, seconds: u64) {
+        self.bindings.lock().unwrap().now += seconds;
     }
 
     async fn account_ids(&self, owner: &PluginResourceOwner) -> BTreeSet<String> {
@@ -133,13 +166,14 @@ impl PluginResourceAccess for ProviderPorts {
         owner: &PluginResourceOwner,
         key_id: &str,
         task: &str,
-    ) -> Result<Option<String>, AdminError> {
-        let key = (
-            owner.instance_id.clone(),
-            key_id.to_owned(),
-            task.to_owned(),
-        );
-        Ok(self.bindings.lock().unwrap().get(&key).cloned())
+    ) -> Result<Option<EndpointAccountBinding>, AdminError> {
+        let mut bindings = self.bindings.lock().unwrap();
+        bindings.calls.push(BindingCall::Lookup);
+        Ok(bindings
+            .entries
+            .get(&task_key(owner, key_id, task))
+            .filter(|entry| entry.expires_at > bindings.now)
+            .map(|entry| entry.account.clone()))
     }
 
     async fn bind_endpoint_account(
@@ -148,16 +182,54 @@ impl PluginResourceAccess for ProviderPorts {
         key_id: &str,
         task: &str,
         account_id: &str,
+        ttl_seconds: u64,
     ) -> Result<(), AdminError> {
         assert!(self.account_ids(owner).await.contains(account_id));
-        let key = (
-            owner.instance_id.clone(),
-            key_id.to_owned(),
-            task.to_owned(),
-        );
+        assert!((1..=u64::from(u32::MAX)).contains(&ttl_seconds));
+        let key = task_key(owner, key_id, task);
         let mut bindings = self.bindings.lock().unwrap();
-        if bindings.entry(key).or_insert_with(|| account_id.to_owned()) != account_id {
-            return Err(AdminError::conflict("task belongs to another account"));
+        bindings.calls.push(BindingCall::Bind(ttl_seconds));
+        if let Some(entry) = bindings
+            .entries
+            .get(&key)
+            .filter(|entry| entry.expires_at > bindings.now)
+        {
+            if entry.account.account_id != account_id {
+                return Err(AdminError::conflict("task belongs to another account"));
+            }
+            return Ok(());
+        }
+        let account = EndpointAccountBinding {
+            account_id: account_id.to_owned(),
+            version: i64::try_from(bindings.calls.len()).unwrap(),
+        };
+        let expires_at = bindings.now + ttl_seconds;
+        bindings.entries.insert(
+            key,
+            TaskBinding {
+                account,
+                expires_at,
+            },
+        );
+        Ok(())
+    }
+
+    async fn release_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        binding: &EndpointAccountBinding,
+    ) -> Result<(), AdminError> {
+        let key = task_key(owner, key_id, task);
+        let mut bindings = self.bindings.lock().unwrap();
+        bindings.calls.push(BindingCall::Release);
+        if bindings
+            .entries
+            .get(&key)
+            .is_some_and(|entry| entry.account == *binding)
+        {
+            bindings.entries.remove(&key);
         }
         Ok(())
     }

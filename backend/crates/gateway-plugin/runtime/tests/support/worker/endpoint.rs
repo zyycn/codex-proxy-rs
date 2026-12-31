@@ -1,7 +1,7 @@
 //! 用公开 SDK 接收独立端点调用，按宿主给出的流量额度逐块回传
 
 use gateway_plugin_sdk::{
-    Message, PluginFault,
+    ErrorCode, Message, PluginFault,
     call::provider::{ENDPOINT_READ, EndpointChunk, EndpointEvent, EndpointRequest},
 };
 use serde_json::json;
@@ -127,7 +127,9 @@ impl Peer {
         }
         let complete = EndpointEvent::Complete {
             cost_usd: response["cost_usd"].as_str().map(str::to_owned),
-            binding: response["binding"].as_str().map(str::to_owned),
+            binding: response
+                .get("binding")
+                .map(|binding| serde_json::from_value(binding.clone()).unwrap()),
             provider_data: response.get("provider_data").cloned().map(Box::new),
             usage: response
                 .get("usage")
@@ -142,7 +144,9 @@ impl Peer {
             )
             .await;
         }
-        self.send(Message::End { id, error: None }, vec![]).await;
+        let error = (response["tail_error"] == true)
+            .then(|| PluginFault::new(ErrorCode::Fault, "fixture terminal fault"));
+        self.send(Message::End { id, error }, vec![]).await;
         Ok(())
     }
 }

@@ -15,9 +15,9 @@ use gateway_admin::{
         account_groups::NewAccountGroup,
         client_keys::NewClientKey,
         plugin_provider::{
-            ChangeProviderGroups, DeleteProviderAccount, ProviderAccount, ProviderCatalog,
-            ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck, ProviderGroup,
-            PublishProviderModels, SaveProviderAccount,
+            ChangeProviderGroups, DeleteProviderAccount, EndpointAccountBinding, ProviderAccount,
+            ProviderCatalog, ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck,
+            ProviderGroup, PublishProviderModels, SaveProviderAccount,
         },
         plugin_resources::{
             GroupMembersChange, GroupMembersChanged, ManagedResource, PluginResourceOwner,
@@ -190,7 +190,7 @@ impl PluginResourceStore for PgPluginStore {
         owner: &PluginResourceOwner,
         key_id: &str,
         task: &str,
-    ) -> AdminStoreResult<Option<String>> {
+    ) -> AdminStoreResult<Option<EndpointAccountBinding>> {
         provider::endpoint_account(&self.pool, owner, key_id, task).await
     }
 
@@ -200,8 +200,20 @@ impl PluginResourceStore for PgPluginStore {
         key_id: &str,
         task: &str,
         account_id: &str,
+        ttl_seconds: u64,
     ) -> AdminStoreResult<()> {
-        provider::bind_endpoint_account(&self.pool, owner, key_id, task, account_id).await
+        provider::bind_endpoint_account(&self.pool, owner, key_id, task, account_id, ttl_seconds)
+            .await
+    }
+
+    async fn release_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        binding: &EndpointAccountBinding,
+    ) -> AdminStoreResult<()> {
+        provider::release_endpoint_account(&self.pool, owner, key_id, task, binding).await
     }
 
     async fn provider_models(

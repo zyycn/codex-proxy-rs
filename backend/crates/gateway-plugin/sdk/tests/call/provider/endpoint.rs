@@ -1,12 +1,12 @@
 //! 独立平台端点的二进制分段、空消息、响应元数据与结算合同
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use gateway_plugin_sdk::call::{
     model::{MAX_EXECUTION_PAYLOAD_BYTES, Usage},
     provider::{
-        EndpointChunk, EndpointCredential, EndpointEvent, EndpointRequest, OperationId,
-        ProviderCredential, ProviderPrice, ProviderRequest,
+        EndpointBinding, EndpointChunk, EndpointCredential, EndpointEvent, EndpointRequest,
+        OperationId, ProviderCredential, ProviderPrice, ProviderRequest,
     },
 };
 use serde_json::json;
@@ -127,18 +127,23 @@ fn response_preserves_duplicate_headers_binding_usage_and_explicit_zero_cost() {
     };
     let result = EndpointEvent::Complete {
         cost_usd: None,
-        binding: Some("job-42".into()),
+        binding: None,
         usage: Some(usage.clone()),
         provider_data: None,
     }
     .report_cost_usd("0.000000000000123")
     .unwrap()
     .with_provider_data(json!({"nested":[false, {"标签":"测试"}]}))
+    .unwrap()
+    .bind_account("job-42", Duration::from_hours(24))
     .unwrap();
     let decoded = EndpointEvent::decode(&result.encode().unwrap()).unwrap();
     let expected = EndpointEvent::Complete {
         cost_usd: Some("0.000000000000123".into()),
-        binding: Some("job-42".into()),
+        binding: Some(EndpointBinding::Bind {
+            task_id: "job-42".into(),
+            ttl_seconds: 86_400,
+        }),
         usage: Some(usage),
         provider_data: Some(Box::new(json!({"nested":[false, {"标签":"测试"}]}))),
     };
@@ -153,6 +158,107 @@ fn response_preserves_duplicate_headers_binding_usage_and_explicit_zero_cost() {
             provider_data: None,
         };
         assert!(EndpointEvent::decode(&event.encode().unwrap()).unwrap() == expected);
+    }
+}
+
+#[test]
+fn completion_carries_one_binding_action_and_keeps_the_task_id_verbatim() {
+    for ttl_seconds in [1, u64::from(u32::MAX)] {
+        let task_id = " 任务-42 ";
+        let event = EndpointEvent::complete()
+            .bind_account(task_id, Duration::from_secs(ttl_seconds))
+            .unwrap()
+            .report_cost_usd("0")
+            .unwrap();
+        let encoded = event.clone().encode().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&encoded[12..]).unwrap(),
+            json!({"kind":"complete","cost_usd":"0","binding":{
+                "kind":"bind","task_id":task_id,"ttl_seconds":ttl_seconds
+            }})
+        );
+        assert!(EndpointEvent::decode(&encoded).unwrap() == event);
+    }
+    let release = EndpointEvent::complete()
+        .report_cost_usd("0")
+        .unwrap()
+        .release_binding()
+        .unwrap();
+    let encoded = release.encode().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&encoded[12..]).unwrap(),
+        json!({"kind":"complete","cost_usd":"0","binding":{"kind":"release"}})
+    );
+    assert!(matches!(
+        EndpointEvent::decode(&encoded).unwrap(),
+        EndpointEvent::Complete {
+            binding: Some(EndpointBinding::Release),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn binding_requires_a_task_and_a_positive_whole_number_of_seconds_within_range() {
+    let second = Duration::from_secs(1);
+    for ttl in [Duration::from_nanos(1), second + Duration::from_nanos(1)] {
+        assert!(EndpointEvent::complete().bind_account("job", ttl).is_err());
+    }
+    for (task_id, ttl_seconds) in [
+        ("job", 0),
+        ("job", u64::from(u32::MAX) + 1),
+        ("job", u64::MAX),
+        ("", 1),
+        ("　", 1),
+        ("job\n", 1),
+    ] {
+        assert!(
+            EndpointEvent::complete()
+                .bind_account(task_id, Duration::from_secs(ttl_seconds))
+                .is_err()
+        );
+        let direct = EndpointEvent::Complete {
+            binding: Some(EndpointBinding::Bind {
+                task_id: task_id.into(),
+                ttl_seconds,
+            }),
+            cost_usd: None,
+            usage: None,
+            provider_data: None,
+        };
+        assert!(direct.encode().is_err());
+    }
+    for event in [
+        EndpointEvent::Head {
+            status: 200,
+            headers: vec![],
+        },
+        EndpointEvent::Chunk(EndpointChunk::Data(vec![])),
+    ] {
+        assert!(event.clone().bind_account("job", second).is_err());
+        assert!(event.release_binding().is_err());
+    }
+}
+
+#[test]
+fn decoder_rejects_malformed_bindings_and_release_with_a_supplied_target() {
+    for binding in [
+        json!("job-42"),
+        json!("release"),
+        json!({"kind":"bind","task_id":"job"}),
+        json!({"kind":"bind","task_id":"job","ttl_seconds":0}),
+        json!({"kind":"bind","task_id":"job","ttl_seconds":1.5}),
+        json!({"kind":"bind","task_id":"job","ttl_seconds":u64::from(u32::MAX) + 1}),
+        json!({"kind":"bind","task_id":"\u{7f}","ttl_seconds":1}),
+        json!({"kind":"release","task_id":"job"}),
+        json!({"kind":"release","ttl_seconds":1}),
+    ] {
+        let metadata = serde_json::to_vec(&json!({"kind":"complete","binding":binding})).unwrap();
+        let mut frame = Vec::from(*b"GPS1");
+        frame.extend_from_slice(&u32::try_from(metadata.len()).unwrap().to_be_bytes());
+        frame.extend_from_slice(&0u32.to_be_bytes());
+        frame.extend_from_slice(&metadata);
+        assert!(EndpointEvent::decode(&frame).is_err(), "{binding}");
     }
 }
 

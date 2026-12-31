@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 mod endpoint;
-pub use endpoint::{EndpointChunk, EndpointCredential, EndpointEvent, EndpointRequest};
+pub use endpoint::{
+    EndpointBinding, EndpointChunk, EndpointCredential, EndpointEvent, EndpointRequest,
+};
 
 use super::{
     catalog::ModelPresentation, middleware::RequestFeature, model::ExecutionEncodingError,

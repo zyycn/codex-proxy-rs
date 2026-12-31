@@ -44,7 +44,7 @@ impl PluginProvider {
         context: &AttemptContext,
         matched: &EndpointMatch,
         parameter: &str,
-    ) -> Result<ProviderAccountId, ProviderError> {
+    ) -> Result<(ProviderAccountId, stream::BoundTask), ProviderError> {
         let task = matched
             .parameters
             .get(parameter)
@@ -55,7 +55,15 @@ impl PluginProvider {
             () = context.deadline().wait() => return Err(reject(Kind::Timeout)),
             account = self.callbacks.endpoint_account(context.client_api_key_ref().as_str(),task) => account?,
         };
-        ProviderAccountId::new(account).map_err(|_| reject(Kind::NoEligibleAccount))
+        let id = ProviderAccountId::new(account.account_id)
+            .map_err(|_| reject(Kind::NoEligibleAccount))?;
+        Ok((
+            id,
+            stream::BoundTask {
+                task_id: task.clone(),
+                version: account.version,
+            },
+        ))
     }
 
     pub(super) async fn serve(
@@ -108,7 +116,7 @@ impl PluginProvider {
             price: pricing.price.clone(),
             streaming: http.payload().upload().is_some(),
         };
-        let (metadata, context, check, connection) = match &route.account {
+        let (metadata, context, authorization, connection) = match &route.account {
             EndpointAccount::None => {
                 if context.required_account().is_some() {
                     return Err(reject(Kind::NoEligibleAccount));
@@ -132,7 +140,7 @@ impl PluginProvider {
                         candidate.account_scope(),
                         model,
                         None,
-                        bound.as_ref(),
+                        bound.as_ref().map(|(account, _)| account),
                         None,
                     )
                     .await?;
@@ -147,7 +155,10 @@ impl PluginProvider {
                 (
                     selected.metadata,
                     context.with_account_relation(selected.relation),
-                    Some(selected.check),
+                    Some(stream::EndpointAuthorization {
+                        check: selected.check,
+                        bound: bound.map(|(_, task)| task),
+                    }),
                     Some(connection),
                 )
             }
@@ -157,7 +168,7 @@ impl PluginProvider {
             context,
             request,
             http.payload().clone(),
-            check,
+            authorization,
             pricing,
             connection.clone(),
         );

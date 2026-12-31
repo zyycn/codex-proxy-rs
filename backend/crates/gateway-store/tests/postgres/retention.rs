@@ -50,7 +50,7 @@ async fn long_retention_round_trips_and_cleans_only_expired_requests() {
             days
         );
         let policy = retention.load_policy().await.unwrap();
-        assert_eq!(policy.days(RetentionTarget::ModelRequests), days);
+        assert_eq!(policy.days(RetentionTarget::ModelRequests), Some(days));
         assert_eq!(
             retention
                 .purge_batch(
@@ -73,7 +73,7 @@ async fn long_retention_round_trips_and_cleans_only_expired_requests() {
             .await
             .unwrap()
             .days(RetentionTarget::ModelRequests),
-        1
+        Some(1)
     );
     let remaining: Vec<String> = sqlx::query_scalar("select id from model_requests order by id")
         .fetch_all(&database.pool)

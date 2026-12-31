@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use futures::{StreamExt as _, stream::BoxStream};
-use gateway_admin::model::{AdminError, AdminErrorKind};
+use gateway_admin::model::{AdminError, AdminErrorKind, plugin_provider::EndpointAccountBinding};
 use gateway_core::{
     error::{ProviderError, ProviderErrorKind as Kind},
     operation::{HttpUpload, HttpUploadError},
@@ -19,7 +19,7 @@ impl PluginCallbacks {
         &self,
         key_id: &str,
         task: &str,
-    ) -> Result<String, ProviderError> {
+    ) -> Result<EndpointAccountBinding, ProviderError> {
         let state = UpstreamSendState::NotSent;
         self.provider_access()
             .map_err(|_| binding_error(Kind::ProviderInfrastructureUnavailable, state))?
@@ -34,12 +34,27 @@ impl PluginCallbacks {
         key_id: &str,
         task: &str,
         account_id: &str,
+        ttl_seconds: u64,
     ) -> Result<(), ProviderError> {
         // 插件已经报告完成，无法再假设该业务未发出
         let state = UpstreamSendState::Ambiguous;
         self.provider_access()
             .map_err(|_| binding_error(Kind::ProviderInfrastructureUnavailable, state))?
-            .bind_endpoint_account(self.provider_owner(), key_id, task, account_id)
+            .bind_endpoint_account(self.provider_owner(), key_id, task, account_id, ttl_seconds)
+            .await
+            .map_err(|error| resource_error(error, state))
+    }
+
+    pub(crate) async fn release_endpoint_account(
+        &self,
+        key_id: &str,
+        task: &str,
+        binding: &EndpointAccountBinding,
+    ) -> Result<(), ProviderError> {
+        let state = UpstreamSendState::Ambiguous;
+        self.provider_access()
+            .map_err(|_| binding_error(Kind::ProviderInfrastructureUnavailable, state))?
+            .release_endpoint_account(self.provider_owner(), key_id, task, binding)
             .await
             .map_err(|error| resource_error(error, state))
     }

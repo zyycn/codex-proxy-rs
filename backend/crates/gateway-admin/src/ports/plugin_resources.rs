@@ -6,9 +6,9 @@ use crate::model::{
     account_groups::{CreateAccountGroup, NewAccountGroup},
     client_keys::NewClientKey,
     plugin_provider::{
-        ChangeProviderGroups, DeleteProviderAccount, ProviderAccount, ProviderCatalog,
-        ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck, ProviderGroup,
-        PublishProviderModels, SaveProviderAccount,
+        ChangeProviderGroups, DeleteProviderAccount, EndpointAccountBinding, ProviderAccount,
+        ProviderCatalog, ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck,
+        ProviderGroup, PublishProviderModels, SaveProviderAccount,
     },
     plugin_resources::{
         GroupMembersChange, GroupMembersChanged, ManagedKeyConfig, ManagedResource,
@@ -68,7 +68,7 @@ pub trait PluginResourceAccess: Send + Sync {
         owner: &PluginResourceOwner,
         key_id: &str,
         task: &str,
-    ) -> Result<Option<String>, AdminError>;
+    ) -> Result<Option<EndpointAccountBinding>, AdminError>;
 
     /// 同实例和客户端 Key 下的任务只允许原账号重复确认
     async fn bind_endpoint_account(
@@ -77,6 +77,16 @@ pub trait PluginResourceAccess: Send + Sync {
         key_id: &str,
         task: &str,
         account_id: &str,
+        ttl_seconds: u64,
+    ) -> Result<(), AdminError>;
+
+    /// 只解除查询时命中的那一条绑定，已消失或已被替换时不做修改
+    async fn release_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        binding: &EndpointAccountBinding,
     ) -> Result<(), AdminError>;
 
     async fn provider_models(
@@ -165,7 +175,7 @@ pub trait PluginResourceStore: Send + Sync {
         owner: &PluginResourceOwner,
         key_id: &str,
         task: &str,
-    ) -> AdminStoreResult<Option<String>>;
+    ) -> AdminStoreResult<Option<EndpointAccountBinding>>;
 
     /// 同实例和客户端 Key 下的任务只允许原账号重复确认
     async fn bind_endpoint_account(
@@ -174,6 +184,16 @@ pub trait PluginResourceStore: Send + Sync {
         key_id: &str,
         task: &str,
         account_id: &str,
+        ttl_seconds: u64,
+    ) -> AdminStoreResult<()>;
+
+    /// 只解除查询时命中的那一条绑定，已消失或已被替换时不做修改
+    async fn release_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        binding: &EndpointAccountBinding,
     ) -> AdminStoreResult<()>;
 
     async fn provider_models(

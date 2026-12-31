@@ -10,6 +10,13 @@ pub fn valid_authentication_kind(kind: &str) -> bool {
     kind.len() <= 128 && !kind.trim().is_empty() && !kind.chars().any(char::is_control)
 }
 
+/// 本次请求读到的原账号与绑定版本，仅用于匹配释放，不随请求发给插件
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointAccountBinding {
+    pub account_id: String,
+    pub version: i64,
+}
+
 /// 实例自有账号的公开事实，不携带凭据材料
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderAccount {

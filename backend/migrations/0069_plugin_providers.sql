@@ -67,9 +67,11 @@ create table plugin_endpoint_accounts (
     client_api_key_id text not null references client_api_keys(id) on delete cascade,
     task_digest bytea not null check (octet_length(task_digest) = 32),
     provider_account_id text not null references provider_accounts(id) on delete cascade,
+    expires_at timestamptz not null,
     primary key (instance_id, client_api_key_id, task_digest)
 );
 
+create index plugin_endpoint_accounts_expiry_idx on plugin_endpoint_accounts (expires_at);
 create index plugin_endpoint_accounts_key_idx on plugin_endpoint_accounts (client_api_key_id);
 create index plugin_endpoint_accounts_account_idx on plugin_endpoint_accounts (provider_account_id);
 

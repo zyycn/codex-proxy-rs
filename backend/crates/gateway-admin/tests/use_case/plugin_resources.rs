@@ -6,9 +6,9 @@ use gateway_admin::{
     model::{
         AdminErrorKind, MutationActor, MutationContext, Revision,
         plugin_provider::{
-            ChangeProviderGroups, DeleteProviderAccount, ProviderAccount, ProviderCatalog,
-            ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck, ProviderGroup,
-            ProviderModel, PublishProviderModels, SaveProviderAccount,
+            ChangeProviderGroups, DeleteProviderAccount, EndpointAccountBinding, ProviderAccount,
+            ProviderCatalog, ProviderCredential, ProviderCredentialRequest, ProviderExecutionCheck,
+            ProviderGroup, ProviderModel, PublishProviderModels, SaveProviderAccount,
         },
         plugin_resources::{PluginResourceOwner, ResourceMutation},
     },
@@ -113,10 +113,13 @@ impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginP
         owner: &PluginResourceOwner,
         key_id: &str,
         task: &str,
-    ) -> AdminStoreResult<Option<String>> {
+    ) -> AdminStoreResult<Option<EndpointAccountBinding>> {
         assert_eq!(owner.instance_id, "owned");
         assert_eq!((key_id, task), ("key_a", "task_a"));
-        Ok(Some("acct_sample".into()))
+        Ok(Some(EndpointAccountBinding {
+            account_id: "acct_sample".into(),
+            version: 11,
+        }))
     }
 
     async fn bind_endpoint_account(
@@ -125,12 +128,28 @@ impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginP
         key_id: &str,
         task: &str,
         account_id: &str,
+        ttl_seconds: u64,
     ) -> AdminStoreResult<()> {
+        assert_eq!(ttl_seconds, 300);
         assert_eq!(owner.instance_id, "owned");
         assert_eq!(
             (key_id, task, account_id),
             ("key_a", "task_a", "acct_sample")
         );
+        Ok(())
+    }
+
+    async fn release_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        binding: &EndpointAccountBinding,
+    ) -> AdminStoreResult<()> {
+        assert_eq!(owner.instance_id, "owned");
+        assert_eq!((key_id, task), ("key_a", "task_a"));
+        assert_eq!(binding.account_id, "acct_sample");
+        assert_eq!(binding.version, 11);
         Ok(())
     }
 
@@ -465,7 +484,7 @@ async fn endpoint_tasks_validate_identity_and_forward_the_original_binding() {
         );
         assert_eq!(
             access
-                .bind_endpoint_account(&id, key, task, "acct_sample")
+                .bind_endpoint_account(&id, key, task, "acct_sample", 300)
                 .await
                 .unwrap_err()
                 .kind(),
@@ -474,22 +493,33 @@ async fn endpoint_tasks_validate_identity_and_forward_the_original_binding() {
     }
     assert_eq!(
         access
-            .bind_endpoint_account(&id, "key_a", "task_a", "")
+            .bind_endpoint_account(&id, "key_a", "task_a", "", 300)
             .await
             .unwrap_err()
             .kind(),
         AdminErrorKind::Invalid
     );
+    for ttl in [0, u64::from(u32::MAX) + 1] {
+        assert_eq!(
+            access
+                .bind_endpoint_account(&id, "key_a", "task_a", "acct_sample", ttl)
+                .await
+                .unwrap_err()
+                .kind(),
+            AdminErrorKind::Invalid
+        );
+    }
     access
-        .bind_endpoint_account(&id, "key_a", "task_a", "acct_sample")
+        .bind_endpoint_account(&id, "key_a", "task_a", "acct_sample", 300)
         .await
         .unwrap();
-    assert_eq!(
-        access
-            .endpoint_account(&id, "key_a", "task_a")
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("acct_sample")
-    );
+    let binding = access
+        .endpoint_account(&id, "key_a", "task_a")
+        .await
+        .unwrap()
+        .unwrap();
+    access
+        .release_endpoint_account(&id, "key_a", "task_a", &binding)
+        .await
+        .unwrap();
 }

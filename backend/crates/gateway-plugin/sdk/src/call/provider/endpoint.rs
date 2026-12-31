@@ -1,6 +1,6 @@
 //! 独立平台服务端点的请求、输入分块和响应事件，原始字节不进入 JSON 元数据
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +138,59 @@ impl EndpointChunk {
     }
 }
 
+/// 宿主在端点流正常结束后执行的账号绑定操作
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", try_from = "BindingInput")]
+pub enum EndpointBinding {
+    /// 仅用于 schedule 端点，有效期为 1 到 u32::MAX 秒，重复绑定同一账号不续期
+    Bind { task_id: String, ttl_seconds: u64 },
+    /// 仅释放当前 bound 调用使用的绑定，由宿主确定绑定身份
+    Release,
+}
+
+// 空结构体让 serde 拒绝在释放操作中指定任务或有效期
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum BindingInput {
+    Bind { task_id: String, ttl_seconds: u64 },
+    Release {},
+}
+
+impl TryFrom<BindingInput> for EndpointBinding {
+    type Error = ExecutionEncodingError;
+
+    fn try_from(input: BindingInput) -> Result<Self, Self::Error> {
+        let action = match input {
+            BindingInput::Bind {
+                task_id,
+                ttl_seconds,
+            } => Self::Bind {
+                task_id,
+                ttl_seconds,
+            },
+            BindingInput::Release {} => Self::Release,
+        };
+        action.validate()?;
+        Ok(action)
+    }
+}
+
+impl EndpointBinding {
+    fn validate(&self) -> Result<(), ExecutionEncodingError> {
+        if let Self::Bind {
+            task_id,
+            ttl_seconds,
+        } = self
+            && (!(1..=u64::from(u32::MAX)).contains(ttl_seconds)
+                || task_id.trim().is_empty()
+                || task_id.chars().any(char::is_control))
+        {
+            return Err(ExecutionEncodingError);
+        }
+        Ok(())
+    }
+}
+
 /// 端点响应流，可省略响应头，完成事件携带本次调用的结算事实
 #[derive(Clone, PartialEq, Eq)]
 pub enum EndpointEvent {
@@ -148,7 +201,7 @@ pub enum EndpointEvent {
     Chunk(EndpointChunk),
     Complete {
         cost_usd: Option<String>,
-        binding: Option<String>,
+        binding: Option<EndpointBinding>,
         usage: Option<Usage>,
         /// 平台自行筛选的业务观测对象，不参与计价或任务绑定
         provider_data: Option<Box<serde_json::Value>>,
@@ -170,7 +223,7 @@ enum Metadata {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost_usd: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        binding: Option<String>,
+        binding: Option<EndpointBinding>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,6 +241,41 @@ impl EndpointEvent {
             usage: None,
             provider_data: None,
         }
+    }
+
+    /// 将任务绑定到本次 schedule 调用选定的账号，替换已有的绑定操作
+    ///
+    /// # Errors
+    /// 仅完成事件可绑定，任务 ID 不能全为空白或含控制字符，有效期须为 1 到 u32::MAX 的整秒数
+    pub fn bind_account(
+        self,
+        task_id: impl Into<String>,
+        ttl: Duration,
+    ) -> Result<Self, ExecutionEncodingError> {
+        if ttl.subsec_nanos() != 0 {
+            return Err(ExecutionEncodingError);
+        }
+        self.with_binding(EndpointBinding::Bind {
+            task_id: task_id.into(),
+            ttl_seconds: ttl.as_secs(),
+        })
+    }
+
+    /// 请求释放本次 bound 调用使用的绑定，替换已有的绑定操作
+    ///
+    /// # Errors
+    /// 仅完成事件可释放绑定
+    pub fn release_binding(self) -> Result<Self, ExecutionEncodingError> {
+        self.with_binding(EndpointBinding::Release)
+    }
+
+    fn with_binding(mut self, action: EndpointBinding) -> Result<Self, ExecutionEncodingError> {
+        let Self::Complete { binding, .. } = &mut self else {
+            return Err(ExecutionEncodingError);
+        };
+        action.validate()?;
+        *binding = Some(action);
+        Ok(self)
     }
 
     /// 为完成事件填写十进制美元金额，保留绑定与用量，免费时显式传入 "0"
@@ -224,7 +312,7 @@ impl EndpointEvent {
     /// 将事件元数据与原始字节分别写入同一个有界封套
     ///
     /// # Errors
-    /// 业务对象无效、元数据无法序列化、分块超过 [EndpointChunk::MAX_BYTES] 或事件超过执行载荷预算时返回错误
+    /// 绑定或业务对象无效、元数据无法序列化、分块超过 [EndpointChunk::MAX_BYTES] 或事件超过执行载荷预算时返回错误
     pub fn encode(self) -> Result<Vec<u8>, ExecutionEncodingError> {
         let (metadata, payload) = match self {
             Self::Head { status, headers } => (Metadata::Head { status, headers }, Vec::new()),
@@ -238,6 +326,9 @@ impl EndpointEvent {
                 usage,
                 provider_data,
             } => {
+                if let Some(action) = &binding {
+                    action.validate()?;
+                }
                 if let Some(data) = &provider_data {
                     validate_provider_data(data)?;
                 }

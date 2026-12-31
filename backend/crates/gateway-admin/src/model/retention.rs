@@ -1,4 +1,4 @@
-//! 历史数据保留规则；存储实现只接受已校验的窗口
+//! 历史数据保留窗口与按记录到期的清理目标
 
 use chrono::{DateTime, Days, Utc};
 
@@ -18,6 +18,7 @@ pub enum RetentionTarget {
     ModelRequests,
     OpsEvents,
     AdminAuditEvents,
+    PluginEndpointAccounts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,12 +60,14 @@ impl RetentionPolicy {
         })
     }
 
+    /// 端点绑定由插件逐条指定有效期，不使用历史保留窗口
     #[must_use]
-    pub const fn days(self, target: RetentionTarget) -> u32 {
+    pub const fn days(self, target: RetentionTarget) -> Option<u32> {
         match target {
-            RetentionTarget::ModelRequests => self.usage_days,
-            RetentionTarget::OpsEvents => self.ops_days,
-            RetentionTarget::AdminAuditEvents => self.audit_days,
+            RetentionTarget::ModelRequests => Some(self.usage_days),
+            RetentionTarget::OpsEvents => Some(self.ops_days),
+            RetentionTarget::AdminAuditEvents => Some(self.audit_days),
+            RetentionTarget::PluginEndpointAccounts => None,
         }
     }
 }
