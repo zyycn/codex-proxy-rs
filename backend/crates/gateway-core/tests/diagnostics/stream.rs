@@ -83,11 +83,15 @@ fn coalesced_sse_delta_stream_reuses_buffers_without_heap_allocations() {
     let trace = TraceContext::new("req_sse_zero_alloc");
     let mut capture = StreamCapture::new(trace.clone());
     let frame = b"event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"PRIVATE_TOKEN\"}\r\n\r\n";
+    let utf8_frame =
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"PRIVATE_中文\\n\\\"{\",\"logprobs\":[]}\n\n".as_bytes();
 
     capture.push(frame);
+    capture.push(utf8_frame);
     let allocations = allocation_counter::measure(|| {
         for _ in 0..200 {
             capture.push(frame);
+            capture.push(utf8_frame);
         }
     });
     assert_eq!(allocations.count_total, 0, "{allocations:?}");
@@ -95,7 +99,7 @@ fn coalesced_sse_delta_stream_reuses_buffers_without_heap_allocations() {
 
     capture.finish();
     let snapshot = trace.snapshot().unwrap();
-    assert_eq!(snapshot["events"][0]["count"], 201);
+    assert_eq!(snapshot["events"][0]["count"], 402);
     assert_eq!(
         snapshot["events"][0]["data"]["eventType"],
         "response.output_text.delta"

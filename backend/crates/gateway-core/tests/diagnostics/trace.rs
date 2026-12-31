@@ -549,6 +549,27 @@ fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing()
             Some("response.output_text.delta"),
         ),
         (
+            br#"{"type":"response.completed","type":"response.output_text.delta"}"#,
+            None,
+        ),
+        (
+            br#"{"type":null,"delta":"PRIVATE_TOKEN","logprobs":[]}"#,
+            Some("response.output_text.delta"),
+        ),
+        (
+            r#"{"delta":"PRIVATE_中文\n\"{","logprobs":[{"type":"response.completed"}],"type":"response.output_text.delta"}"#.as_bytes(),
+            None,
+        ),
+        (
+            br#"{"type":"response.output_text.delta","logprobs":[{"token":"\ud800"}]}"#,
+            None,
+        ),
+        (
+            br#"{"type":"response.output_text.delta","logprobs":[{"token":"\q"}]}"#,
+            Some("response.output_text.delta"),
+        ),
+        (br#"["response.output_text.delta"]"#, None),
+        (
             br#"{"\u0074ype":"response.output_text\u002edelta","delta":"PRIVATE_ESCAPED"}"#,
             None,
         ),
