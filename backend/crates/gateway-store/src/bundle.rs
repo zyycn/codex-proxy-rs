@@ -257,7 +257,7 @@ async fn connect(
         Arc::new(AuthStoreAdapter {
             keys: postgres::PgAdminClientKeyStore::new(pool.clone()),
             security: postgres::PgAdminSecurityAuditRepository::new(pool.clone()),
-            settings: postgres::PgRuntimeSettingsRepository::new(pool.clone()),
+            control_plane: postgres::PgControlPlaneRepository::new(pool.clone()),
             state: redis::RedisAuthStateRepository::new(redis_connection.clone(), redis_namespace)?,
         }),
         Arc::new(postgres::PgAdminClientKeyStore::new(pool.clone())),

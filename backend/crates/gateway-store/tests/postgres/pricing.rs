@@ -10,30 +10,9 @@ use serde_json::json;
 
 use super::TestDatabase;
 
-async fn pricing_store(name: &str) -> Option<(TestDatabase, gateway_store::StoreBundle)> {
-    let redis_url = crate::support::test_env("CPR_TEST_REDIS_URL")?;
-    let database = TestDatabase::create(name).await?;
-    let mut database_url = url::Url::parse(
-        &crate::support::test_env("CPR_TEST_DATABASE_URL").expect("test database URL"),
-    )
-    .unwrap();
-    database_url
-        .query_pairs_mut()
-        .append_pair("options", &format!("-csearch_path={}", database.schema));
-    let mut config: gateway_store::StoreConfig = serde_json::from_value(json!({
-        "database":crate::support::config_connection(database_url),
-        "redis":crate::support::config_connection(url::Url::parse(&redis_url).unwrap()),
-    }))
-    .unwrap();
-    let runtime = tempfile::tempdir().unwrap();
-    config.resolve_and_validate(runtime.path()).unwrap();
-    let bundle = gateway_store::initialize(config).await.unwrap();
-    Some((database, bundle))
-}
-
 #[tokio::test]
 async fn concurrent_price_edits_preserve_other_models_and_sync_preserves_manual_prices() {
-    let Some((database, bundle)) = pricing_store("pricing").await else {
+    let Some((database, bundle)) = TestDatabase::with_bundle("pricing").await else {
         return;
     };
     let settings = bundle.admin_ports().settings();
@@ -150,7 +129,7 @@ async fn concurrent_price_edits_preserve_other_models_and_sync_preserves_manual_
 
 #[tokio::test]
 async fn deleting_pricing_removes_both_layers_and_preserves_other_models_and_frozen_snapshots() {
-    let Some((database, bundle)) = pricing_store("pricing_delete").await else {
+    let Some((database, bundle)) = TestDatabase::with_bundle("pricing_delete").await else {
         return;
     };
     let settings = bundle.admin_ports().settings();
@@ -240,7 +219,7 @@ async fn deleting_pricing_removes_both_layers_and_preserves_other_models_and_fro
 
 #[tokio::test]
 async fn concurrent_pricing_syncs_merge_selected_changes_and_remove_only_selected_models() {
-    let Some((database, bundle)) = pricing_store("pricing_selection").await else {
+    let Some((database, bundle)) = TestDatabase::with_bundle("pricing_selection").await else {
         return;
     };
     let settings = bundle.admin_ports().settings();

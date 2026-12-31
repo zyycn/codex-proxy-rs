@@ -121,6 +121,29 @@ impl TestDatabase {
         })
     }
 
+    pub(super) async fn with_bundle(
+        name: &str,
+    ) -> Option<(TestDatabase, gateway_store::StoreBundle)> {
+        let redis_url = crate::support::test_env("CPR_TEST_REDIS_URL")?;
+        let database = Self::create(name).await?;
+        let mut database_url = url::Url::parse(
+            &crate::support::test_env("CPR_TEST_DATABASE_URL").expect("test database URL"),
+        )
+        .unwrap();
+        database_url
+            .query_pairs_mut()
+            .append_pair("options", &format!("-csearch_path={}", database.schema));
+        let mut config: gateway_store::StoreConfig = serde_json::from_value(serde_json::json!({
+            "database":crate::support::config_connection(database_url),
+            "redis":crate::support::config_connection(url::Url::parse(&redis_url).unwrap()),
+        }))
+        .unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        config.resolve_and_validate(runtime.path()).unwrap();
+        let bundle = gateway_store::initialize(config).await.unwrap();
+        Some((database, bundle))
+    }
+
     pub(super) async fn close(self) {
         self.pool.close().await;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

@@ -82,6 +82,18 @@ impl PgControlPlaneRepository {
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    pub(crate) async fn load_admin_api_key(&self) -> StoreResult<Option<String>> {
+        sqlx::query_scalar("select admin_api_key from runtime_settings where id = 1")
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|source| postgres_unavailable("load admin API key", source))?
+            .ok_or_else(|| StoreError::NotFound {
+                source: None,
+                entity: "runtime settings",
+                id: "1".to_owned(),
+            })
+    }
 }
 
 #[async_trait]

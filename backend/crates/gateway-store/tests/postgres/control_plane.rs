@@ -124,3 +124,35 @@ async fn control_plane_replacement_commits_one_writer_per_revision_and_preserves
     );
     database.close().await;
 }
+
+#[tokio::test]
+async fn admin_authentication_observes_key_rotation_and_revocation_immediately() {
+    use gateway_admin::model::{MutationActor, MutationContext, settings::AdminApiKey};
+
+    let Some((database, bundle)) = TestDatabase::with_bundle("admin_key").await else {
+        return;
+    };
+    let auth = bundle.admin_ports().auth();
+    let settings = bundle.admin_ports().settings();
+    let context = MutationContext {
+        actor: MutationActor::System,
+        request_id: "key-rotation".into(),
+    };
+    assert!(auth.load_admin_api_key().await.unwrap().is_none());
+    for value in ["first-test-key", "second-test-key"] {
+        settings
+            .replace_admin_api_key(AdminApiKey::new(value), &context)
+            .await
+            .unwrap();
+        assert!(settings.admin_api_key_exists().await.unwrap());
+        let key = auth.load_admin_api_key().await.unwrap().unwrap();
+        assert!(key.expose_for_auth() == value);
+    }
+    settings.delete_admin_api_key(&context).await.unwrap();
+    assert!(!settings.admin_api_key_exists().await.unwrap());
+    assert!(auth.load_admin_api_key().await.unwrap().is_none());
+    drop(auth);
+    drop(settings);
+    drop(bundle);
+    database.close().await;
+}
