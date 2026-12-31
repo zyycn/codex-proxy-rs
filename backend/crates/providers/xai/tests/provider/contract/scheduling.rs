@@ -1,29 +1,29 @@
-//! 验证 xAI 真实选择器将插件过滤传递到租约重试、等待与原生续写
+//! 验证 xAI 调度规则在租约争用、排队与原生续写时的实际效果
 
 use super::*;
 use futures::FutureExt;
 use gateway_core::account::ProviderAccountId;
 use gateway_core::concurrency::ConcurrencyQueuePolicy;
 use gateway_core::engine::policy::{
-    AccountScheduleDecision, AccountScheduleInput, ModelRouteDecision, ModelRouteInput,
-    RequestPolicyContext, RequestPolicyFault, RequestPolicyPlan,
+    AccountScheduleDecision, AccountScheduleInput, AccountScheduleRule, ModelRouteDecision,
+    ModelRouteInput, RequestPolicyContext, RequestPolicyFault, RequestPolicyPlan,
 };
 
 #[derive(Debug)]
-struct Filter {
-    all: bool,
+struct SchedulingRules {
+    rules: Vec<AccountScheduleRule>,
     seen: Arc<Mutex<Vec<AccountScheduleInput>>>,
 }
 
-fn filter_policy(
+fn scheduling_policy(
     id: &ModelRequestId,
     key: &ClientApiKeyId,
-    all: bool,
+    rules: Vec<AccountScheduleRule>,
     seen: &Arc<Mutex<Vec<AccountScheduleInput>>>,
 ) -> RequestPolicyContext {
     RequestPolicyContext::new(
-        Arc::new(Filter {
-            all,
+        Arc::new(SchedulingRules {
+            rules,
             seen: seen.clone(),
         }),
         ExtensionSetReference::new(
@@ -36,7 +36,7 @@ fn filter_policy(
     )
 }
 
-impl RequestPolicyPlan for Filter {
+impl RequestPolicyPlan for SchedulingRules {
     fn route_model(
         &self,
         _: ModelRouteInput,
@@ -48,14 +48,9 @@ impl RequestPolicyPlan for Filter {
         &self,
         input: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
-        let excluded = input
-            .candidates()
-            .iter()
-            .filter(|candidate| self.all || candidate.account_id() == &account_id("filter-a"))
-            .map(|candidate| candidate.account_id().clone())
-            .collect();
+        let rules = self.rules.clone();
         self.seen.lock().unwrap().push(input);
-        Box::pin(async move { Ok(AccountScheduleDecision::DelegateFiltered(excluded)) })
+        Box::pin(async move { Ok(AccountScheduleDecision::Delegate { rules }) })
     }
 }
 
@@ -75,14 +70,17 @@ impl RequestPolicyPlan for DelayTwice {
         input: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
         if self.0.fetch_add(1, Ordering::SeqCst) >= 2 {
-            return Box::pin(async { Ok(AccountScheduleDecision::Delegate) });
+            return Box::pin(async { Ok(AccountScheduleDecision::Delegate { rules: vec![] }) });
         }
-        let delays = input
+        let rules = input
             .candidates()
             .iter()
-            .map(|candidate| (candidate.account_id().clone(), NonZeroU32::new(30).unwrap()))
+            .map(|candidate| AccountScheduleRule::Delay {
+                account_id: candidate.account_id().clone(),
+                delay_ms: NonZeroU32::new(30).unwrap(),
+            })
             .collect();
-        Box::pin(async move { Ok(AccountScheduleDecision::DelegateDelayed(delays)) })
+        Box::pin(async move { Ok(AccountScheduleDecision::Delegate { rules }) })
     }
 }
 
@@ -109,7 +107,7 @@ impl RequestPolicyPlan for PreferAdapterAccount {
         {
             AccountScheduleDecision::Pick(preferred)
         } else {
-            AccountScheduleDecision::Delegate
+            AccountScheduleDecision::Delegate { rules: vec![] }
         };
         Box::pin(async move { Ok(decision) })
     }
@@ -189,7 +187,7 @@ impl gateway_core::engine::upstream_adapter::UpstreamAdapter for AccountAdapter 
 struct Leases {
     busy: Mutex<bool>,
     denied: Mutex<Option<ProviderAccountId>>,
-    acquired: Mutex<Vec<ProviderAccountId>>,
+    attempted: Mutex<Vec<ProviderAccountId>>,
 }
 
 impl ProviderLeasePort for Leases {
@@ -222,7 +220,7 @@ impl ProviderLeasePort for Leases {
             let ProviderLeaseRequest::Scheduling(request) = request else {
                 panic!("scheduling lease")
             };
-            self.acquired
+            self.attempted
                 .lock()
                 .unwrap()
                 .push(request.account_id().clone());
@@ -349,8 +347,9 @@ async fn delayed_accounts_must_wait_again_when_the_scheduler_repeats_the_delay()
         let fixture = SchedulingFixture::new(&["delay-a"], leases.clone(), transport.clone()).await;
         let id = ModelRequestId::new("req_xai_delay").unwrap();
         let key = ClientApiKeyId::new("key_xai_contract").unwrap();
+        let scheduler = Arc::new(DelayTwice(AtomicUsize::new(0)));
         let policy = RequestPolicyContext::new(
-            Arc::new(DelayTwice(AtomicUsize::new(0))),
+            scheduler.clone(),
             ExtensionSetReference::new(
                 ExtensionSetId::new("delay-test".into()).unwrap(),
                 Arc::new(TestExtensionLease),
@@ -383,12 +382,13 @@ async fn delayed_accounts_must_wait_again_when_the_scheduler_repeats_the_delay()
         if max_waiting == 0 {
             let error = pending.await.err().unwrap();
             assert_eq!(error.kind(), ProviderErrorKind::AccountCapacityUnavailable);
+            assert_eq!(scheduler.0.load(Ordering::SeqCst), 1);
             assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-            assert!(leases.acquired.lock().unwrap().is_empty());
+            assert!(leases.attempted.lock().unwrap().is_empty());
             assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
         } else {
             assert!(pending.as_mut().now_or_never().is_none());
-            assert!(leases.acquired.lock().unwrap().is_empty());
+            assert!(leases.attempted.lock().unwrap().is_empty());
             assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
             let stream = pending.await.unwrap();
             assert!(started.elapsed() >= Duration::from_millis(60));
@@ -396,8 +396,78 @@ async fn delayed_accounts_must_wait_again_when_the_scheduler_repeats_the_delay()
                 stream.metadata().provider_account_id(),
                 &account_id("delay-a")
             );
-            assert_eq!(leases.acquired.lock().unwrap().len(), 1);
+            assert_eq!(scheduler.0.load(Ordering::SeqCst), 3);
+            assert_eq!(leases.attempted.lock().unwrap().len(), 1);
+            assert!(stream.collect::<Vec<_>>().await.iter().all(Result::is_ok));
+            assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
         }
+    }
+}
+
+#[tokio::test]
+async fn mixed_rules_only_attempt_the_remaining_account_and_recheck_after_contention() {
+    for contend in [false, true] {
+        let chosen = account_id("mixed-c");
+        let leases = Arc::new(Leases {
+            denied: Mutex::new(contend.then(|| chosen.clone())),
+            ..Default::default()
+        });
+        let transport = StubInferenceTransport::success();
+        let fixture = SchedulingFixture::new(
+            &["mixed-a", "mixed-b", "mixed-c"],
+            leases.clone(),
+            transport.clone(),
+        )
+        .await;
+        let id = ModelRequestId::new("req_xai_mixed").unwrap();
+        let key = ClientApiKeyId::new("key_xai_contract").unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let rules = vec![
+            AccountScheduleRule::Exclude {
+                account_id: account_id("mixed-a"),
+            },
+            AccountScheduleRule::Delay {
+                account_id: account_id("mixed-b"),
+                delay_ms: NonZeroU32::new(250).unwrap(),
+            },
+        ];
+        let policy = scheduling_policy(&id, &key, rules, &seen);
+        let attempt = AttemptContext::new(
+            gateway_core::engine::RequestAttemptContext::new(id, key)
+                .with_request_policy(Some(policy)),
+            NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(5),
+            selection_policy().with_queue(ConcurrencyQueuePolicy {
+                max_waiting: 1,
+                timeout: Duration::from_secs(2),
+            }),
+            AccountAttemptContext::new(BTreeSet::new(), None, None)
+                .with_account_scope(fixture.scope.clone()),
+            None,
+            CancellationToken::new(),
+        );
+        let request = fixture.request(operation());
+        let mut pending = Box::pin(fixture.provider.execute(request, attempt));
+        if contend {
+            assert!(pending.as_mut().now_or_never().is_none());
+            assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                leases.attempted.lock().unwrap().as_slice(),
+                std::slice::from_ref(&chosen)
+            );
+            let observed = seen.lock().unwrap();
+            let recheck = observed.last().unwrap().candidates();
+            assert_eq!(recheck.len(), 3);
+            assert!(recheck.iter().all(|candidate| candidate.available()
+                == (candidate.account_id() == &account_id("mixed-a"))));
+            *leases.denied.lock().unwrap() = None;
+        }
+        let stream = pending.await.unwrap();
+        assert_eq!(stream.metadata().provider_account_id(), &chosen);
+        let attempts = if contend { 2 } else { 1 };
+        assert_eq!(*leases.attempted.lock().unwrap(), vec![chosen; attempts]);
+        assert!(stream.collect::<Vec<_>>().await.iter().all(Result::is_ok));
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
     }
 }
 
@@ -419,7 +489,18 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
         let id = ModelRequestId::new("req_xai_filter").unwrap();
         let key = ClientApiKeyId::new("key_xai_contract").unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let policy = filter_policy(&id, &key, mode == "all", &seen);
+        let excluded = if mode == "all" {
+            &["filter-a", "filter-b", "filter-c"][..]
+        } else {
+            &["filter-a"][..]
+        };
+        let rules = excluded
+            .iter()
+            .map(|id| AccountScheduleRule::Exclude {
+                account_id: account_id(id),
+            })
+            .collect();
+        let policy = scheduling_policy(&id, &key, rules, &seen);
         let continuation = (mode == "pin").then(|| {
             ContinuationBinding::Pinned(NativeContinuationPin::new(
                 PreviousResponseId::new("client_response"),
@@ -447,7 +528,7 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
         let mut pending = Box::pin(fixture.provider.execute(request, attempt));
         if mode == "wait" {
             assert!(pending.as_mut().now_or_never().is_none());
-            assert!(leases.acquired.lock().unwrap().is_empty());
+            assert!(leases.attempted.lock().unwrap().is_empty());
             *leases.busy.lock().unwrap() = false;
         }
         let result = pending.await;
@@ -459,7 +540,7 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
                 "{mode}"
             );
             assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-            assert!(leases.acquired.lock().unwrap().is_empty());
+            assert!(leases.attempted.lock().unwrap().is_empty());
             assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
             if mode == "pin" {
                 let seen = seen.lock().unwrap();
@@ -481,7 +562,7 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
             );
             assert!(
                 leases
-                    .acquired
+                    .attempted
                     .lock()
                     .unwrap()
                     .iter()
@@ -612,7 +693,7 @@ async fn account_scoped_adapter_filters_candidates_by_adapter_and_native_request
                     .kind(),
                 ProviderErrorKind::Unsupported
             );
-            assert!(leases.acquired.lock().unwrap().is_empty());
+            assert!(leases.attempted.lock().unwrap().is_empty());
             assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 0);
             continue;
         }
@@ -630,7 +711,7 @@ async fn account_scoped_adapter_filters_candidates_by_adapter_and_native_request
         assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(
             leases
-                .acquired
+                .attempted
                 .lock()
                 .unwrap()
                 .iter()
@@ -701,7 +782,7 @@ async fn assert_spillover(session: Option<&str>) {
         let id = ModelRequestId::new(format!("req_affinity_{index}")).unwrap();
         let key = ClientApiKeyId::new("key_xai_contract").unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let policy = filter_policy(&id, &key, false, &seen);
+        let policy = scheduling_policy(&id, &key, vec![], &seen);
         let attempt = AttemptContext::new(
             gateway_core::engine::RequestAttemptContext::new(id, key)
                 .with_request_policy(Some(policy))

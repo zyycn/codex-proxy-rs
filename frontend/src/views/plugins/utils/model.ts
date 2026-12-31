@@ -1,6 +1,7 @@
 import type {
   PluginArtifact,
   PluginArtifactMetadata,
+  PluginCapabilityBinding,
   PluginInstance,
   PluginObserverEvent,
   PluginSource,
@@ -47,6 +48,13 @@ export function pluginHttpPathScope(metadata: PluginArtifactMetadata | undefined
   }
 }
 
+export function hasInvalidFailurePolicy(binding: PluginCapabilityBinding) {
+  if (binding.stage === 'authentication')
+    return binding.failurePolicy !== 'reject' && binding.failurePolicy !== 'delegate'
+  const stage = PLUGIN_REQUEST_STAGES.value[binding.stage]
+  return Boolean(stage && binding.failurePolicy !== stage.fixedFailurePolicy)
+}
+
 export function pluginRequestBindingEntries(metadata: PluginArtifactMetadata) {
   return Object.entries(metadata.contributes).flatMap(([capability, contribution]) =>
     contribution.stages.flatMap((stage) => {
@@ -60,6 +68,7 @@ export function pluginRequestBindingEntries(metadata: PluginArtifactMetadata) {
           ]
       return events.map(({ event, label }) => ({
         ...description,
+        hasOrder: stage !== 'upstream' && stage !== 'observation',
         scopeLabel: pluginHttpPathScope(metadata, stage) ?? description.globalLabel,
         capability,
         contribution: contribution.id,

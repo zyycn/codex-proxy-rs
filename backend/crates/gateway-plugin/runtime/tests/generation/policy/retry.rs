@@ -129,6 +129,8 @@ async fn retry_callback_effects_survive_success_failure_and_cancellation() {
         "service_missing",
         "service_invalid",
         "service_unbound",
+        "policy_fault",
+        "policy_invalid",
     ] {
         let Some(environment) = Environment::create().await else {
             return;
@@ -145,7 +147,7 @@ async fn retry_callback_effects_survive_success_failure_and_cancellation() {
         let received = marker.clone();
         let service_marker = environment.directory.path().join("service-result.jsonl");
         let is_service = outcome.starts_with("service");
-        let is_http = outcome != "none" && !is_service;
+        let is_http = outcome != "none" && !is_service && !outcome.starts_with("policy_");
         let service_request = match outcome {
             "service_invalid" => serde_json::json!({"operation":123}),
             "service_missing" => serde_json::json!({"operation":"settings.missing", "input":null}),
@@ -175,9 +177,9 @@ async fn retry_callback_effects_survive_success_failure_and_cancellation() {
         });
         environment
             .install_plugin(serde_json::json!({
-                "retry_decision":{"decision":"retry"},
+                "retry_decision":{"decision":if outcome == "policy_invalid" { "invalid" } else { "retry" }},
                 "retry_http_url":is_http.then_some(url),
-                "retry_fault":outcome == "fault",
+                "retry_fault":matches!(outcome, "fault" | "policy_fault"),
                 "retry_http_return_marker":(outcome == "early_result").then_some(marker),
                 "retry_service_request":is_service.then_some(service_request),
                 "retry_service_marker":service_marker,

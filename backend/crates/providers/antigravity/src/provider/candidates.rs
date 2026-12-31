@@ -5,19 +5,26 @@ use crate::{credential::quota::CandidateQuota, transport::unsent};
 use gateway_core::{
     account::{
         AccountCandidate, AccountSelectionContext, AccountStatus, CredentialRevision,
-        ProviderAccountId,
+        ProviderAccount, ProviderAccountId, RotationStrategy,
     },
-    engine::AttemptContext,
+    engine::{
+        AttemptContext,
+        scheduling::{Ownership, Snapshot},
+    },
     error::{ProviderError, ProviderErrorKind as Kind},
-    provider_ports::{ProviderConcurrencyPool, ProviderCooldownScope, session_migration_blocked},
+    provider_ports::{
+        ProviderConcurrencyPool, ProviderCooldownScope, ProviderSessionAffinityState,
+        session_migration_blocked,
+    },
     routing::UpstreamModelId,
 };
 use std::{collections::BTreeMap, time::SystemTime};
 
-pub(super) struct CandidatePool {
-    pub(super) accounts: Vec<AccountCandidate>,
+pub(super) struct CandidateState<'a> {
+    pub(super) affinity: Option<ProviderSessionAffinityState<'a>>,
+    pub(super) binding_eligible: bool,
+    pub(super) assignment_cursor: Option<u64>,
     pub(super) quotas: BTreeMap<ProviderAccountId, CandidateQuota>,
-    pub(super) selection: AccountSelectionContext,
     pub(super) models: BTreeMap<ProviderAccountId, CatalogModel>,
 }
 
@@ -27,15 +34,33 @@ pub(super) struct CatalogModel {
     pub(super) reasoning_effort: Option<String>,
 }
 
+impl CatalogModel {
+    // 账号模型权限与代理可独立于目录和凭据版本变更，提交前按重读结果复核
+    pub(super) fn allows(
+        &self,
+        account: &ProviderAccount,
+        model: &UpstreamModelId,
+        ctx: &AttemptContext,
+    ) -> bool {
+        self.revision == account.revision()
+            && (ctx.is_diagnostic_required_account()
+                || account.model_access().allows(model.as_str()))
+            && !ctx.excludes_proxy(account.outbound_proxy())
+    }
+}
+
 impl AntigravityProvider {
-    pub(super) async fn load_candidates(
+    pub(super) async fn load_candidates<'a>(
         &self,
         model: &UpstreamModelId,
         ctx: &AttemptContext,
         search: bool,
         method: &'static str,
-        bound_account: Option<&ProviderAccountId>,
-    ) -> Result<CandidatePool, ProviderError> {
+        affinity: Option<ProviderSessionAffinityState<'a>>,
+    ) -> Result<Snapshot<CandidateState<'a>>, ProviderError> {
+        let bound_account = affinity
+            .as_ref()
+            .and_then(ProviderSessionAffinityState::bound_account);
         let required = ctx.required_account();
         let diagnostic = ctx.is_diagnostic_required_account();
         let (accounts, models) = if diagnostic {
@@ -141,9 +166,7 @@ impl AntigravityProvider {
         for account in accounts {
             if models
                 .get(account.id())
-                .is_none_or(|model| model.revision != account.revision())
-                || (!diagnostic && !account.model_access().allows(model.as_str()))
-                || ctx.excludes_proxy(account.outbound_proxy())
+                .is_none_or(|entry| !entry.allows(&account, model, ctx))
             {
                 continue;
             }
@@ -180,25 +203,50 @@ impl AntigravityProvider {
                 gateway_core::error::ProviderDiagnostic::new("网关可选账号对此模型的额度均已用完"),
             ));
         }
-        let selection = AccountSelectionContext {
-            policy: ctx.account_selection_policy(),
-            now,
-            excluded_accounts: excluded,
-            busy_accounts: Default::default(),
-            deferred_until: Default::default(),
-            preferred_account: required.cloned(),
-            bound_session_account: bound_account.cloned(),
-            preferred_account_overrides_weight: false,
-            round_robin_cursor: scheduling.round_robin_cursor(),
-            eligibility: ctx.account_eligibility(),
-            account_scope: ctx.account_scope().cloned(),
-            reserved_concurrency: 0,
-        };
-        Ok(CandidatePool {
-            accounts: candidates,
-            quotas,
-            selection,
-            models,
+        let mut context =
+            AccountSelectionContext::new(ctx.account_selection_policy(), ctx.account_eligibility());
+        context.now = now;
+        context.excluded_accounts = excluded;
+        context.preferred_account = required.cloned();
+        context.bound_session_account = bound_account.cloned();
+        context.account_scope = ctx.account_scope().cloned();
+        if let Some(affinity) = &affinity {
+            affinity.apply_preference(&mut context);
+        }
+        let binding_eligible = affinity
+            .as_ref()
+            .is_some_and(|affinity| affinity.binding_eligible(&candidates, &context));
+        // 排队重查只读游标，成功准入后才与会话绑定一起提交
+        let assignment_cursor =
+            if context.policy.strategy() == RotationStrategy::RoundRobin && required.is_none() {
+                Some(
+                    self.session_affinity
+                        .round_robin_cursor(&self.kind, ctx.client_api_key_ref())
+                        .await
+                        .map_err(super::unavailable)?,
+                )
+            } else {
+                None
+            };
+        context.round_robin_cursor =
+            assignment_cursor.unwrap_or_else(|| scheduling.round_robin_cursor());
+        Ok(Snapshot {
+            candidates,
+            context,
+            ownership: Ownership {
+                bound: bound_account.cloned(),
+                pinned: required.cloned(),
+                follow: None,
+            },
+            state: CandidateState {
+                affinity,
+                binding_eligible,
+                assignment_cursor,
+                quotas,
+                models,
+            },
+            queued_only: None,
+            projected: None,
         })
     }
 

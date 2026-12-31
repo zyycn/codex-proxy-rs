@@ -20,7 +20,10 @@
       "priorityHelp": "数値の小さい順に実行します",
       "whenPluginFails": "プラグインの処理に失敗した場合",
       "continueToNextHandler": "次の処理に進む",
-      "rejectRequest": "リクエストを拒否"
+      "rejectRequest": "リクエストを拒否",
+      "stopRetrying": "再試行を停止",
+      "recordFailure": "エラーの記録のみ",
+      "unsupportedPolicy": "{name} · 「{policy}」に変更してください"
     },
     "capabilities": {
       "moreCapabilities": "ほかに宣言済みの機能が{count}件あります"
@@ -167,8 +170,7 @@
       "loading": "拡張機能を読み込んでいます"
     },
     "frontendAuth": {
-      "exclusiveCertification": "プラグイン認証のみ",
-      "fallbackApiKeyIfNoMatch": "該当なしの場合は API キーで認証",
+      "fallbackApiKeyIfNoMatch": "API キーで認証",
       "disabled": "（無効）",
       "configuredUnavailable": "設定済みですが現在は利用できません",
       "invalidBinding": "クライアント認証には認証フェーズを指定し、ID が一致しない場合の処理には対応する方式を選んでください",
@@ -183,11 +185,10 @@
       "helpTitle": "クライアント認証について",
       "description": "ホストはプラグインがリクエストから識別した外部 ID を既存の API キーに紐付け、そのキーの利用上限、対象アカウント、同時実行ポリシーを適用します",
       "loginNotice": "クライアントの API リクエストにのみ適用され、管理画面へのログインには影響しません",
-      "unmatchedProcessing": "ID が一致しない場合",
+      "unmatchedProcessing": "プラグインが「該当なし」を返した場合",
       "unmatchedHandlingInstructions": "ID が一致しない場合の処理について",
-      "exclusiveHelp": "「プラグイン認証のみ」では、プラグインが ID を識別できない場合にリクエストを拒否します",
-      "fallbackToApiKeyWhenNoMatch": "「該当なしの場合は API キーで認証」では、プラグインが ID を識別できない場合にホストの通常の API キー認証を行います",
-      "rejectionHelp": "プラグインが明示的に拒否した場合や呼び出しに失敗した場合は、別の認証に切り替えず必ずリクエストを拒否します",
+      "fallbackToApiKeyWhenNoMatch": "プラグインが明示的に「該当なし」を返した場合に限り、ホストの API キー認証に切り替えられます",
+      "rejectionHelp": "プラグインによる拒否、呼び出しの失敗、無効な結果、または ID のマッピングがない場合、ホストはリクエストを拒否します",
       "unmatchedLabel": "クライアント認証で ID が一致しない場合の処理",
       "identityMapping": "ID マッピング",
       "identityMappingDescription": "ID マッピングについて",

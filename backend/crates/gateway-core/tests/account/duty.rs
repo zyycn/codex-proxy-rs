@@ -220,7 +220,8 @@ fn weekly_quota_and_empty_members_respect_off_shift_session_policy() {
         );
         assert_eq!(context.preferred_account_overrides_weight, retained);
         assert_eq!(AccountSelector.select(pool, &context).is_some(), expected);
-        context.busy_accounts.insert(managed.account.id().clone());
+        let mut context = context.clone();
+        context.mark_busy(managed.account.id().clone());
         assert_eq!(
             AccountSelector
                 .wait_candidates(pool, &context)
@@ -228,7 +229,6 @@ fn weekly_quota_and_empty_members_respect_off_shift_session_policy() {
             expected
         );
         assert!(AccountSelector.select(pool, &context).is_none());
-        context.busy_accounts.clear();
     }
 }
 
@@ -300,12 +300,12 @@ fn scheduled_daily_share_resets_at_local_midnight_without_carrying_unused_quota(
                 })
             );
             assert_eq!(AccountSelector.select(pool, &ctx).is_some(), allowed);
-            ctx.busy_accounts.insert(id.clone());
+            let mut ctx = ctx.clone();
+            ctx.mark_busy(id.clone());
             assert_eq!(
                 AccountSelector.wait_candidates(pool, &ctx).contains(&id),
                 allowed
             );
-            ctx.busy_accounts.clear();
         }
     }
     // 排班在零点恢复不解除账号栏的独立暂停

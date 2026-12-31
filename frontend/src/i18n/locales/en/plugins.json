@@ -20,7 +20,10 @@
       "priorityHelp": "Lower values run first",
       "whenPluginFails": "When the plugin fails",
       "continueToNextHandler": "Continue to the next handler",
-      "rejectRequest": "Reject request"
+      "rejectRequest": "Reject request",
+      "stopRetrying": "Stop retrying",
+      "recordFailure": "Log the error only",
+      "unsupportedPolicy": "{name} · Select “{policy}”"
     },
     "capabilities": {
       "moreCapabilities": "{count} more declared capabilities"
@@ -167,8 +170,7 @@
       "loading": "Loading extensions"
     },
     "frontendAuth": {
-      "exclusiveCertification": "Exclusive certification",
-      "fallbackApiKeyIfNoMatch": "Fallback API key if no match",
+      "fallbackApiKeyIfNoMatch": "Use API key",
       "disabled": "(disabled)",
       "configuredUnavailable": "Configured but unavailable",
       "invalidBinding": "Client authentication requires the authentication phase and a supported unmatched-identity policy",
@@ -183,11 +185,10 @@
       "helpTitle": "About client authentication",
       "description": "The plugin identifies external callers, the host maps each identity to an existing client API key and applies its limits, account scope, and concurrency policy",
       "loginNotice": "Applies to client API requests, independently of admin sign-in",
-      "unmatchedProcessing": "Unmatched processing",
+      "unmatchedProcessing": "When the plugin reports no match",
       "unmatchedHandlingInstructions": "Unmatched handling instructions",
-      "exclusiveHelp": "Exclusive authentication rejects requests when the plugin finds no identity",
-      "fallbackToApiKeyWhenNoMatch": "Fallback to API key when no match is found: When the plugin does not recognize the identity, it will continue to use the host’s original API key for authentication",
-      "rejectionHelp": "Explicit plugin rejection or a failed call always rejects the request, without fallback",
+      "fallbackToApiKeyWhenNoMatch": "The host can use API key authentication only when the plugin explicitly reports no match",
+      "rejectionHelp": "The host rejects the request if the plugin denies access, fails, returns an invalid result or identifies a user with no mapping",
       "unmatchedLabel": "Unmatched identity policy",
       "identityMapping": "Identity mapping",
       "identityMappingDescription": "Identity mapping description",

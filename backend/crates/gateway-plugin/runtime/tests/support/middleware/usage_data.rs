@@ -14,13 +14,15 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
         }],
     };
     call.host
-        .service::<WriteRecords>(write.clone())
+        .usage()
+        .write_records(write.clone())
         .await
         .unwrap();
-    call.host.service::<WriteRecords>(write).await.unwrap();
+    call.host.usage().write_records(write).await.unwrap();
     let row = call
         .host
-        .service::<GetRecord>(GetUsageRecord {
+        .usage()
+        .get_record(GetUsageRecord {
             id: "sdk-usage".into(),
         })
         .await
@@ -39,7 +41,8 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
     };
     assert_eq!(
         call.host
-            .service::<ListRecords>(ListUsageRecords {
+            .usage()
+            .list_records(ListUsageRecords {
                 filter: filter.clone(),
                 cursor: None,
                 limit: Some(10)
@@ -57,7 +60,7 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
         },
         batch_size: Some(1),
     };
-    let mut reader = call.host.scan_usage_records(scan_request.clone()).await?;
+    let mut reader = call.host.usage().scan_records(scan_request.clone()).await?;
     let first = reader.next_batch().await?.unwrap();
     let UsageReadItem::Record(fact) = &first.items[0] else {
         panic!("record expected");
@@ -68,15 +71,36 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
     assert!(!first.complete);
     assert!(reader.next_batch().await?.unwrap().complete);
     assert!(reader.next_batch().await?.is_none());
-    let mut reader = call.host.scan_usage_records(scan_request).await?;
+    let mut reader = call.host.usage().scan_records(scan_request).await?;
     reader.close().await?;
     assert!(reader.next_batch().await?.is_none());
-    let quote=call.host.service::<EvaluatePricing>(EvaluateUsagePricing{items:vec![UsagePricingInput{id:"quote".into(),provider:"openai".into(),model:"gpt-6-sol".into(),tokens:data.tokens,service_tier:None,price:UsagePriceSelection::Override{price:Box::new(serde_json::from_value(serde_json::json!({"multiplierBps":10000,"bands":{"standard":{"input":"2","output":"10","cacheRead":"0.5","cacheWrite":"2"}}})).unwrap())}}]}).await.unwrap();
+    let price = serde_json::json!({
+        "multiplierBps":10000,
+        "bands":{"standard":{"input":"2","output":"10","cacheRead":"0.5","cacheWrite":"2"}}
+    });
+    let quote = call
+        .host
+        .usage()
+        .evaluate_pricing(EvaluateUsagePricing {
+            items: vec![UsagePricingInput {
+                id: "quote".into(),
+                provider: "openai".into(),
+                model: "gpt-6-sol".into(),
+                tokens: data.tokens,
+                service_tier: None,
+                price: UsagePriceSelection::Override {
+                    price: Box::new(serde_json::from_value(price).unwrap()),
+                },
+            }],
+        })
+        .await
+        .unwrap();
     let UsagePricingResult::Estimated { cost, .. } = quote.items[0].clone() else {
         panic!("expected quote")
     };
     call.host
-        .service::<WriteRecords>(WriteUsageRecords {
+        .usage()
+        .write_records(WriteUsageRecords {
             changes: vec![UsageRecordChange::Update {
                 id: "sdk-usage".into(),
                 tokens: None,
@@ -91,7 +115,8 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
         key: "sdk-daily".into(),
     };
     call.host
-        .service::<WriteAggregates>(WriteUsageAggregates {
+        .usage()
+        .write_aggregates(WriteUsageAggregates {
             changes: vec![UsageAggregateChange::Put {
                 aggregate: UsageAggregate {
                     identity: identity.clone(),
@@ -107,7 +132,8 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
         .unwrap();
     let mut statistics = call
         .host
-        .query_usage_statistics(QueryUsageStatistics {
+        .usage()
+        .query_statistics(QueryUsageStatistics {
             filter: UsageReadFilter {
                 records: filter.clone(),
                 routing_group_ref: None,
@@ -134,7 +160,8 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
     assert!(statistics.next_batch().await?.is_none());
     assert_eq!(
         call.host
-            .service::<ListAggregates>(ListUsageAggregates {
+            .usage()
+            .list_aggregates(ListUsageAggregates {
                 filter,
                 cursor: None,
                 limit: None
@@ -146,13 +173,15 @@ pub(super) async fn exercise(call: ServiceCall) -> Result<ServiceResponse, Plugi
         1
     );
     call.host
-        .service::<WriteAggregates>(WriteUsageAggregates {
+        .usage()
+        .write_aggregates(WriteUsageAggregates {
             changes: vec![UsageAggregateChange::Delete { identity }],
         })
         .await
         .unwrap();
     call.host
-        .service::<WriteRecords>(WriteUsageRecords {
+        .usage()
+        .write_records(WriteUsageRecords {
             changes: vec![
                 UsageRecordChange::Put {
                     id: "sdk-delete".into(),
@@ -203,7 +232,8 @@ pub(super) async fn hold(
 ) -> Result<ServiceResponse, PluginFault> {
     let call = call.into_typed::<settings::ApiKeyExists>()?;
     call.host
-        .service::<WriteRecords>(WriteUsageRecords {
+        .usage()
+        .write_records(WriteUsageRecords {
             changes: vec![UsageRecordChange::Put {
                 id: "held-usage".into(),
                 data: Box::new(record_data()),
@@ -213,7 +243,8 @@ pub(super) async fn hold(
         .unwrap();
     let mut reader = call
         .host
-        .scan_usage_records(ScanUsageRecords {
+        .usage()
+        .scan_records(ScanUsageRecords {
             filter: UsageReadFilter {
                 records: UsageRecordFilter {
                     start_ms: 1780272000000,

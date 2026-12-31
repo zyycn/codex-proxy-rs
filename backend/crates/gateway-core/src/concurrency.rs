@@ -18,10 +18,38 @@ pub const MAX_TOTAL_WAITING: usize = 1_024;
 const CAPACITY_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
 const NON_HEAD_RECHECK_INTERVAL: Duration = Duration::from_millis(500);
 
-fn recheck_interval(interval: Duration, by: Option<Instant>) -> Duration {
-    by.map_or(interval, |at| {
-        interval.min(at.saturating_duration_since(Instant::now()))
-    })
+/// 账号延迟、队位复查和超时共用同一单调时钟
+pub(crate) fn wait_now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+#[derive(Clone, Copy)]
+struct WaitDeadline(Instant);
+
+impl WaitDeadline {
+    fn remaining(self) -> Result<Duration, QueueRejection> {
+        self.0
+            .checked_duration_since(wait_now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or(QueueRejection::Timeout)
+    }
+
+    fn recheck(self, interval: Duration, by: Option<Instant>) -> impl Future<Output = ()> {
+        let next = (wait_now() + interval).min(self.0);
+        Self(by.map_or(next, |at| next.min(at))).wait()
+    }
+
+    // 网关使用运行时的时钟和唤醒器，独立执行器没有 Tokio 时间驱动
+    async fn wait(self) {
+        let Ok(remaining) = self.remaining() else {
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::time::sleep_until(self.0.into()).await;
+        } else {
+            Delay::new(remaining).await;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -46,19 +74,19 @@ pub struct ConcurrencyWaitBudget {
 impl ConcurrencyWaitBudget {
     pub(crate) fn new(draining: Option<impl WaitCancellation + 'static>, revision: u64) -> Self {
         Self {
-            deadline: Arc::default(),
             draining: draining.map(|signal| Arc::new(signal) as Arc<dyn WaitCancellation>),
             revision: NonZeroU64::new(revision),
+            ..Self::default()
         }
     }
 
-    fn deadline(&self, timeout: Duration, request_deadline: Option<SystemTime>) -> Instant {
-        let now = Instant::now();
+    fn deadline(&self, timeout: Duration, request_deadline: Option<SystemTime>) -> WaitDeadline {
+        let now = wait_now();
         let remaining = request_deadline.map_or(timeout, |at| {
             at.duration_since(SystemTime::now()).unwrap_or_default()
         });
         let deadline = *self.deadline.get_or_init(|| now + timeout);
-        deadline.min(now + remaining)
+        WaitDeadline(deadline.min(now + remaining))
     }
 }
 
@@ -319,7 +347,7 @@ impl<K: Clone + Eq + Hash> ConcurrencyWaitQueue<K> {
         self.enqueue_ranked(
             keys,
             max_waiting,
-            deadline,
+            WaitDeadline(deadline),
             WaitPriority::Normal,
             None,
             priority,
@@ -331,14 +359,12 @@ impl<K: Clone + Eq + Hash> ConcurrencyWaitQueue<K> {
         &self,
         keys: &[K],
         max_waiting: u32,
-        deadline: Instant,
+        deadline: WaitDeadline,
         waiter_priority: WaitPriority,
         observed_releases: Option<u64>,
         mut priority: impl FnMut(&K, usize) -> f64,
     ) -> Result<WaitTicket<K>, QueueRejection> {
-        if Instant::now() >= deadline {
-            return Err(QueueRejection::Timeout);
-        }
+        deadline.remaining()?;
         // 同步接口只支持本地队列，共享队列须经 CapacityWait 在存储端取得队位
         if self.is_shared() {
             return Err(QueueRejection::Unavailable);
@@ -393,7 +419,7 @@ pub struct WaitTicket<K: Eq + Hash> {
     state: Arc<LocalQueue<K>>,
     key: K,
     waiter: Arc<Waiter>,
-    deadline: Instant,
+    deadline: WaitDeadline,
     departed: bool,
 }
 
@@ -425,11 +451,11 @@ impl<K: Eq + Hash> WaitTicket<K> {
             }
         })
         .fuse();
-        let timeout = Delay::new(self.deadline.saturating_duration_since(Instant::now())).fuse();
+        let timeout = self.deadline.wait().fuse();
         pin_mut!(ready, timeout);
         select_biased! {
             _ = timeout => Err(QueueRejection::Timeout),
-            () = ready => if Instant::now() < self.deadline { Ok(()) } else { Err(QueueRejection::Timeout) },
+            () = ready => self.deadline.remaining().map(|_| ()),
         }
     }
 
@@ -445,11 +471,7 @@ impl<K: Eq + Hash> WaitTicket<K> {
         })
         .fuse();
         // 未收到通知或租约自然到期时仍按原周期重查
-        let recheck = Delay::new(
-            recheck_interval(CAPACITY_RECHECK_INTERVAL, by)
-                .min(self.deadline.saturating_duration_since(Instant::now())),
-        )
-        .fuse();
+        let recheck = self.deadline.recheck(CAPACITY_RECHECK_INTERVAL, by).fuse();
         pin_mut!(changed, recheck);
         select_biased! {
             () = changed => (),
@@ -472,22 +494,18 @@ impl<K: Eq + Hash> WaitTicket<K> {
             }
             // 非队首由位置释放唤醒，低频重查覆盖外部调度状态变化
             let turn = self.turn().fuse();
-            let recheck = Delay::new(recheck_interval(NON_HEAD_RECHECK_INTERVAL, by)).fuse();
+            let recheck = self.deadline.recheck(NON_HEAD_RECHECK_INTERVAL, by).fuse();
             pin_mut!(turn, recheck);
             return select_biased! {
                 result = turn => result,
-                () = recheck => if Instant::now() < self.deadline { Ok(()) } else { Err(QueueRejection::Timeout) },
+                () = recheck => self.deadline.remaining().map(|_| ()),
             };
         }
         self.wait_for_capacity_change(by).await;
         if !periodic {
             return self.turn().await;
         }
-        if Instant::now() < self.deadline {
-            Ok(())
-        } else {
-            Err(QueueRejection::Timeout)
-        }
+        self.deadline.remaining().map(|_| ())
     }
 }
 
@@ -614,8 +632,13 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
         }
     }
 
-    /// 共享队位与运行名额在存储端原子交接，绑定冲突后重选须沿用原等待预算
+    /// 准入后立即退出原队位。共享队位由存储端原子交接，绑定冲突后重选沿用原预算
     pub fn acquired(&mut self, key: &K) {
+        if let Some(mut ticket) = self.ticket.take()
+            && ticket.leave()
+        {
+            self.observed_releases = self.observed_releases.map(|seen| seen.wrapping_add(1));
+        }
         if let Some(mut position) = self.position.take()
             && &position.key == key
         {
@@ -658,8 +681,9 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
 
     #[must_use]
     pub fn elapsed(&self) -> Duration {
-        self.started_at
-            .map_or(Duration::ZERO, |start| start.elapsed())
+        self.started_at.map_or(Duration::ZERO, |start| {
+            wait_now().saturating_duration_since(start)
+        })
     }
 
     pub async fn wait(&mut self, keys: &[K]) -> Result<(), QueueRejection> {
@@ -690,7 +714,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
         keys: &[K],
         priority: impl FnMut(&K, usize) -> f64,
     ) -> Result<(), QueueRejection> {
-        self.started_at.get_or_insert_with(Instant::now);
+        self.started_at.get_or_insert_with(wait_now);
         let recheck_at = self.recheck_at.take();
         let deadline = self
             .budget
@@ -699,7 +723,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
             let remote = self
                 .wait_shared(queue.as_ref(), keys, deadline, priority, recheck_at)
                 .fuse();
-            let timeout = Delay::new(deadline.saturating_duration_since(Instant::now())).fuse();
+            let timeout = deadline.wait().fuse();
             pin_mut!(remote, timeout);
             return select_biased! {
                 () = timeout => Err(QueueRejection::Timeout),
@@ -735,16 +759,10 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
         &mut self,
         queue: &dyn SharedWaitQueue<K>,
         keys: &[K],
-        deadline: Instant,
+        deadline: WaitDeadline,
         mut score: impl FnMut(&K, usize) -> f64,
         recheck_at: Option<Instant>,
     ) -> Result<(), QueueRejection> {
-        let remaining = || {
-            deadline
-                .checked_duration_since(Instant::now())
-                .filter(|duration| !duration.is_zero())
-                .ok_or(QueueRejection::Timeout)
-        };
         if self
             .position
             .as_ref()
@@ -753,7 +771,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
             self.position = None;
         }
         if self.position.is_none() {
-            remaining()?;
+            deadline.remaining()?;
             if self.policy.max_waiting == 0 {
                 return Err(QueueRejection::Full);
             }
@@ -777,7 +795,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
                         self.budget.revision,
                         self.policy.max_waiting,
                         MAX_TOTAL_WAITING,
-                        remaining()?,
+                        deadline.remaining()?,
                     )
                     .await?
                 else {
@@ -786,7 +804,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
                 let eligible = position.eligible;
                 self.position = Some(position);
                 if eligible {
-                    remaining()?;
+                    deadline.remaining()?;
                     return Ok(());
                 }
                 break;
@@ -795,18 +813,21 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
         let position = self.position.as_mut().ok_or(QueueRejection::Full)?;
         loop {
             let interval = if position.eligible {
-                recheck_interval(CAPACITY_RECHECK_INTERVAL, recheck_at)
-            } else if self.periodic_recheck {
-                recheck_interval(NON_HEAD_RECHECK_INTERVAL, recheck_at)
+                CAPACITY_RECHECK_INTERVAL
             } else {
                 NON_HEAD_RECHECK_INTERVAL
             };
+            let by = if position.eligible || self.periodic_recheck {
+                recheck_at
+            } else {
+                None
+            };
             select_biased! {
                 () = position.ticket.notified().fuse() => (),
-                () = Delay::new(interval).fuse() => (),
+                () = deadline.recheck(interval, by).fuse() => (),
             }
-            position.eligible = position.ticket.refresh(remaining()?).await?;
-            remaining()?;
+            position.eligible = position.ticket.refresh(deadline.remaining()?).await?;
+            deadline.remaining()?;
             if position.eligible || self.periodic_recheck {
                 return Ok(());
             }

@@ -27,7 +27,7 @@ use gateway_core::{
     upstream::UpstreamSendState,
 };
 use gateway_plugin_sdk::{
-    Capability, Manifest, SendState, Stage,
+    SendState, Stage,
     call::observation::{
         Event, EventKind, RequestCompleted, RequestCost, RequestCostSource, RequestCostStatus,
         RequestFailure, RequestMoney, RequestOutcome, RequestTerminal, RequestTimings,
@@ -76,7 +76,12 @@ impl ObserverEntry {
         };
         if let Err(error) = self
             .session
-            .call("observer.observe", context, params, payload)
+            .call(
+                gateway_plugin_sdk::client::methods::OBSERVE.name(),
+                context,
+                params,
+                payload,
+            )
             .await
         {
             tracing::warn!(plugin_id = self.plugin_id, instance_id = self.instance_id, request_id, %error, "插件观察失败")
@@ -84,78 +89,59 @@ impl ObserverEntry {
     }
 }
 
-struct CompiledBindings {
+pub(crate) struct CompiledBindings {
     order: i32,
     completed: Option<BindingScope>,
     websocket: Option<BindingScope>,
 }
 
-fn compile_bindings(
-    manifest: &Manifest,
-    bindings: &[PluginCapabilityBinding],
-) -> Result<Option<CompiledBindings>, AdminError> {
-    let mut completed = None;
-    let mut websocket = None;
-    let mut order = None;
-    for binding in bindings {
-        let capability = crate::contribution::resolve(manifest, binding)?.capability;
-        if capability != Capability::Observer {
-            continue;
-        }
-        let stage: Stage = serde_json::from_value(serde_json::Value::String(binding.stage.clone()))
-            .map_err(|_| AdminError::invalid("插件观察阶段无效"))?;
-        if stage != Stage::Observation || binding.failure_policy != PluginFailurePolicy::Observe {
-            return Err(AdminError::invalid("观察绑定必须使用 observation/observe"));
-        }
-        if order.is_some_and(|existing| existing != binding.order) {
-            return Err(AdminError::invalid("同一实例的观察绑定必须使用相同顺序"));
-        }
-        order = Some(binding.order);
-        let event = binding.event.as_ref().and_then(|event| {
-            serde_json::from_value::<EventKind>(serde_json::Value::String(event.clone())).ok()
-        });
-        let target = match event {
-            Some(EventKind::RequestCompleted) => &mut completed,
-            Some(EventKind::WebSocketResponse) => &mut websocket,
-            None => return Err(AdminError::invalid("观察绑定必须选择有效事件类型")),
-        };
-        if target.replace(BindingScope::compile(binding)?).is_some() {
-            return Err(AdminError::invalid("同一观察事件不能重复绑定"));
-        }
-    }
-    Ok(order.map(|order| CompiledBindings {
-        order,
-        completed,
-        websocket,
-    }))
-}
-
-pub(crate) fn validate_bindings(
-    manifest: &Manifest,
-    bindings: &[PluginCapabilityBinding],
+pub(crate) fn bind(
+    subscriptions: &mut Option<CompiledBindings>,
+    binding: &PluginCapabilityBinding,
 ) -> Result<(), AdminError> {
-    compile_bindings(manifest, bindings).map(drop)
+    if binding.failure_policy != PluginFailurePolicy::Observe {
+        return Err(AdminError::invalid("观察绑定必须使用 observation/observe"));
+    }
+    let compiled = subscriptions.get_or_insert_with(|| CompiledBindings {
+        order: binding.order,
+        completed: None,
+        websocket: None,
+    });
+    if compiled.order != binding.order {
+        return Err(AdminError::invalid("同一实例的观察绑定必须使用相同顺序"));
+    }
+    let event = binding.event.as_ref().and_then(|event| {
+        serde_json::from_value::<EventKind>(serde_json::Value::String(event.clone())).ok()
+    });
+    let target = match event {
+        Some(EventKind::RequestCompleted) => &mut compiled.completed,
+        Some(EventKind::WebSocketResponse) => &mut compiled.websocket,
+        None => return Err(AdminError::invalid("观察绑定必须选择有效事件类型")),
+    };
+    if target.replace(BindingScope::compile(binding)?).is_some() {
+        return Err(AdminError::invalid("同一观察事件不能重复绑定"));
+    }
+    Ok(())
 }
 
-pub(crate) fn compile_entry(
-    manifest: &Manifest,
-    plugin_id: &str,
-    instance_id: &str,
-    bindings: &[PluginCapabilityBinding],
-    session: Arc<RpcSession>,
-    callbacks: Arc<crate::callback::PluginCallbacks>,
-) -> Result<Option<ObserverEntry>, AdminError> {
-    Ok(
-        compile_bindings(manifest, bindings)?.map(|compiled| ObserverEntry {
-            order: compiled.order,
+impl CompiledBindings {
+    pub(crate) fn into_entry(
+        self,
+        plugin_id: &str,
+        instance_id: &str,
+        session: Arc<RpcSession>,
+        callbacks: Arc<crate::callback::PluginCallbacks>,
+    ) -> ObserverEntry {
+        ObserverEntry {
+            order: self.order,
             plugin_id: plugin_id.to_owned(),
             instance_id: instance_id.to_owned(),
             session,
             callbacks,
-            completed: compiled.completed,
-            websocket: compiled.websocket,
-        }),
-    )
+            completed: self.completed,
+            websocket: self.websocket,
+        }
+    }
 }
 
 pub(crate) struct PluginObserverPlan {

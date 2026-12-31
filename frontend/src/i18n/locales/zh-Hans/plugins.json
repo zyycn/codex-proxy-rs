@@ -20,7 +20,10 @@
       "priorityHelp": "数值较小的先执行",
       "whenPluginFails": "插件失败时",
       "continueToNextHandler": "交给后续处理",
-      "rejectRequest": "拒绝请求"
+      "rejectRequest": "拒绝请求",
+      "stopRetrying": "停止重试",
+      "recordFailure": "仅记录错误",
+      "unsupportedPolicy": "{name} · 请改用“{policy}”"
     },
     "capabilities": {
       "moreCapabilities": "另有 {count} 项声明能力"
@@ -167,8 +170,7 @@
       "loading": "正在加载扩展"
     },
     "frontendAuth": {
-      "exclusiveCertification": "独占认证",
-      "fallbackApiKeyIfNoMatch": "未匹配时回退 API密钥",
+      "fallbackApiKeyIfNoMatch": "使用 API密钥认证",
       "disabled": "（已停用）",
       "configuredUnavailable": "已配置但当前不可用",
       "invalidBinding": "客户端认证绑定必须使用认证阶段和受支持的未匹配处理",
@@ -183,11 +185,10 @@
       "helpTitle": "客户端认证说明",
       "description": "插件识别请求中的外部身份，宿主再将该身份映射到已有 API密钥，沿用这个 API密钥的限额、账号范围与并发策略",
       "loginNotice": "此功能用于客户端 API 请求，不替代管理端登录",
-      "unmatchedProcessing": "未匹配处理",
+      "unmatchedProcessing": "插件明确返回“未匹配”时",
       "unmatchedHandlingInstructions": "未匹配处理说明",
-      "exclusiveHelp": "独占认证：插件未识别到身份时拒绝请求",
-      "fallbackToApiKeyWhenNoMatch": "未匹配时回退 API密钥：插件未识别到身份时，继续使用宿主原有的 API密钥认证",
-      "rejectionHelp": "插件明确拒绝或调用失败时始终拒绝请求，不会回退",
+      "fallbackToApiKeyWhenNoMatch": "仅当插件明确返回“未匹配”时，才可转用宿主的 API密钥认证",
+      "rejectionHelp": "插件拒绝、调用失败、返回无效结果或身份没有映射时，宿主都会拒绝请求",
       "unmatchedLabel": "客户端认证未匹配处理",
       "identityMapping": "身份映射",
       "identityMappingDescription": "身份映射说明",

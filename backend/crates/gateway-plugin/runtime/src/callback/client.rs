@@ -17,6 +17,11 @@ use gateway_plugin_sdk::{CallContext, ErrorCode, PluginFault, call::data};
 use super::{CallResources, denied, invalid};
 use crate::RpcReply;
 
+super::dispatch::methods! {
+    Verify => data::CLIENT_VERIFY,
+    CheckAccess => data::ACCESS_CHECK,
+}
+
 const MAX_CLIENT_IDENTITIES_PER_CALL: usize = 16;
 
 pub(crate) struct PluginClientIdentityPortSlot {
@@ -54,12 +59,12 @@ impl PluginClients {
         &self,
         context: &CallContext,
         call: &Arc<CallResources>,
-        method: &str,
+        method: Method,
         params: serde_json::Value,
         payload: Vec<u8>,
     ) -> Result<RpcReply, PluginFault> {
         match method {
-            data::CLIENT_VERIFY => {
+            Method::Verify => {
                 if params != serde_json::json!({}) {
                     return Err(invalid());
                 }
@@ -81,7 +86,7 @@ impl PluginClients {
                     client_key_id: client.policy().key_id().as_str().to_owned(),
                 })
             }
-            data::ACCESS_CHECK => {
+            Method::CheckAccess => {
                 if params != serde_json::json!({}) {
                     return Err(invalid());
                 }
@@ -116,7 +121,6 @@ impl PluginClients {
                     accounts,
                 })
             }
-            _ => Err(denied()),
         }
     }
 

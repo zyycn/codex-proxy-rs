@@ -1,7 +1,7 @@
 //! 请求级插件路由与账号调度计划；Core 保留目标、资格和租约复核
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
     num::NonZeroU32,
     sync::{Arc, Mutex, RwLock, Weak},
@@ -15,6 +15,7 @@ use crate::{
         AccountCandidate, AccountSelection, AccountSelectionContext, AccountSelector,
         ProviderAccountId,
     },
+    concurrency::wait_now,
     engine::{extensions::ExtensionCallScope, nested::ExecutionEffects},
     identity::ProviderKind,
     operation::Operation,
@@ -106,7 +107,7 @@ pub enum ModelRouteDecision {
     Reject,
 }
 
-/// Provider 在本轮选号中已解析的归属，仅用于向插件投影候选关系
+/// Provider 在本轮选号中已解析的归属，用于投影候选关系与复核插件决定
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AccountScheduleOwnership<'a> {
     pub bound_account: Option<&'a ProviderAccountId>,
@@ -266,42 +267,58 @@ impl AccountScheduleInput {
     }
 }
 
-/// 账号调度结果；插件选中的账号仍须通过 Core 资格复核并取得 Provider 租约
+/// 同一轮委托中的每个候选账号最多一条规则
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountScheduleRule {
+    Exclude {
+        account_id: ProviderAccountId,
+    },
+    Delay {
+        account_id: ProviderAccountId,
+        delay_ms: NonZeroU32,
+    },
+    Score {
+        account_id: ProviderAccountId,
+        score: u8,
+    },
+}
+
+/// 账号调度结果，插件选中的账号仍须通过 Core 资格复核并取得 Provider 租约
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountScheduleDecision {
     Pick(ProviderAccountId),
-    Delegate,
-    DelegateFiltered(BTreeSet<ProviderAccountId>),
-    /// 按本轮决定更新指定账号的延迟，单位为毫秒
-    DelegateDelayed(BTreeMap<ProviderAccountId, NonZeroU32>),
+    Delegate { rules: Vec<AccountScheduleRule> },
     Reject,
 }
+
+type DelayScope = (NonZeroU32, ProviderKind);
+type AccountDeadlines = BTreeMap<ProviderAccountId, Instant>;
 
 /// 同一请求的多轮选号共享截止时刻，包括队满或超时后的立即重选
 #[derive(Default)]
 struct ScheduleDelays {
-    by_attempt: Mutex<BTreeMap<NonZeroU32, BTreeMap<ProviderAccountId, Instant>>>,
+    by_scope: Mutex<BTreeMap<DelayScope, AccountDeadlines>>,
 }
 
 impl ScheduleDelays {
     fn project(
         &self,
-        attempt: NonZeroU32,
+        scope: &DelayScope,
         eligible: &[&AccountCandidate],
         context: &mut AccountSelectionContext,
     ) {
         context.deferred_until.clear();
-        let mut attempts = self
-            .by_attempt
+        let mut scopes = self
+            .by_scope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(deadlines) = attempts.get_mut(&attempt) else {
+        let Some(deadlines) = scopes.get_mut(scope) else {
             return;
         };
-        let now = Instant::now();
+        let now = wait_now();
         deadlines.retain(|_, until| *until > now);
         if deadlines.is_empty() {
-            attempts.remove(&attempt);
+            scopes.remove(scope);
             return;
         }
         for candidate in eligible {
@@ -314,19 +331,19 @@ impl ScheduleDelays {
 
     fn record(
         &self,
-        attempt: NonZeroU32,
-        delays: BTreeMap<ProviderAccountId, NonZeroU32>,
+        scope: DelayScope,
+        delays: Vec<(ProviderAccountId, NonZeroU32)>,
         context: &mut AccountSelectionContext,
     ) {
         if delays.is_empty() {
             return;
         }
-        let mut attempts = self
-            .by_attempt
+        let mut scopes = self
+            .by_scope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let deadlines = attempts.entry(attempt).or_default();
-        let now = Instant::now();
+        let deadlines = scopes.entry(scope).or_default();
+        let now = wait_now();
         for (id, ms) in delays {
             let until = now + Duration::from_millis(ms.get().into());
             deadlines.insert(id.clone(), until);
@@ -506,15 +523,25 @@ impl RequestPolicyContext {
         self
     }
 
-    pub async fn retry_decision(&self, facts: RetryFacts) -> RetryDecision {
+    /// 只有未命中或明确委托才沿用宿主决定
+    ///
+    /// # Errors
+    ///
+    /// 调用失败或策略要求宿主未允许的重试时返回策略故障
+    pub async fn retry_decision(
+        &self,
+        facts: RetryFacts,
+    ) -> Result<RetryDecision, RequestPolicyFault> {
         if !self.matches(
             RequestPolicyStage::Retry,
             Some(&facts.provider),
             facts.model.as_deref(),
         ) {
-            return RetryDecision::Delegate;
+            return Ok(RetryDecision::Delegate);
         }
-        self.plan
+        let retry_allowed = facts.retry_allowed;
+        let decision = self
+            .plan
             .retry_decision(RetryInput {
                 request_id: self.request_id.clone(),
                 client_key_id: self.client_key_id.clone(),
@@ -524,14 +551,11 @@ impl RequestPolicyContext {
                 execution_effects: Arc::clone(&self.execution_effects),
                 request_body_limit: self.request_body_limit,
             })
-            .await
-            .unwrap_or_else(|_| {
-                tracing::warn!(
-                    request_id = self.request_id.as_str(),
-                    "重试策略调用失败，使用宿主决定"
-                );
-                RetryDecision::Delegate
-            })
+            .await?;
+        if decision == RetryDecision::Retry && !retry_allowed {
+            return Err(RequestPolicyFault);
+        }
+        Ok(decision)
     }
 
     #[must_use]
@@ -613,8 +637,8 @@ impl RequestPolicyContext {
         if eligible.is_empty() {
             return Ok(None);
         }
-        self.schedule_delays
-            .project(attempt_index, &eligible, context);
+        let scope = (attempt_index, provider.clone());
+        self.schedule_delays.project(&scope, &eligible, context);
         // 原生队列仍按周期重查资格，所有候选都在延迟中时无需重复调用插件
         if context.deferred_until.len() == eligible.len() {
             return Ok(None);
@@ -668,27 +692,16 @@ impl RequestPolicyContext {
             .map_err(|_| AccountPolicyError::Fault)?;
         // 插件调用可能消耗显著时间；无论插件选择还是委托，均用返回时刻重新执行
         // 同一资格判断，不能让调用前尚未过期的候选在调用后被内置策略选中
-        match decision {
-            AccountScheduleDecision::Delegate => {}
+        let constraints = match decision {
             AccountScheduleDecision::Reject => return Err(AccountPolicyError::Rejected),
-            AccountScheduleDecision::DelegateFiltered(excluded) => {
-                validate_candidates(&eligible, excluded.iter())?;
-                let all_filtered = eligible
-                    .iter()
-                    .all(|candidate| excluded.contains(candidate.account.id()));
-                context.excluded_accounts.extend(excluded);
-                if all_filtered {
-                    return Err(AccountPolicyError::Filtered);
-                }
-            }
-            AccountScheduleDecision::DelegateDelayed(delays) => {
-                validate_candidates(&eligible, delays.keys())?;
-                self.schedule_delays.record(attempt_index, delays, context);
+            AccountScheduleDecision::Delegate { rules } => {
+                validate_rules(rules, &eligible, ownership)?
             }
             AccountScheduleDecision::Pick(account_id) => {
-                if AccountSelector
-                    .select_policy_candidate(candidates, context, &account_id)
-                    .is_none()
+                if ownership.pinned_account.is_some_and(|id| id != &account_id)
+                    || AccountSelector
+                        .select_policy_candidate(candidates, context, &account_id)
+                        .is_none()
                 {
                     return Err(AccountPolicyError::Fault);
                 }
@@ -698,11 +711,14 @@ impl RequestPolicyContext {
                     .map(Some)
                     .ok_or(AccountPolicyError::StaleCandidate);
             }
-        }
+        };
+        context.excluded_accounts.extend(constraints.excluded);
+        self.schedule_delays
+            .record(scope, constraints.delays, context);
         context.now = SystemTime::now();
         // 调用插件期间可能已有延迟到期，显式 Pick 仍须符合调用时的可用标记
         if !context.deferred_until.is_empty() {
-            let now = Instant::now();
+            let now = wait_now();
             context.deferred_until.retain(|_, until| *until > now);
         }
         if AccountSelector
@@ -711,23 +727,63 @@ impl RequestPolicyContext {
         {
             return Err(AccountPolicyError::StaleCandidate);
         }
-        Ok(AccountSelector.select(candidates, context))
+        Ok(AccountSelector.select_with_scores(candidates, context, &constraints.scores))
     }
 }
 
-fn validate_candidates<'a>(
+#[derive(Default)]
+struct ScheduleConstraints {
+    excluded: Vec<ProviderAccountId>,
+    delays: Vec<(ProviderAccountId, NonZeroU32)>,
+    scores: BTreeMap<ProviderAccountId, u8>,
+}
+
+fn validate_rules(
+    rules: Vec<AccountScheduleRule>,
     eligible: &[&AccountCandidate],
-    mut ids: impl Iterator<Item = &'a ProviderAccountId>,
-) -> Result<(), AccountPolicyError> {
-    let candidates = eligible
+    ownership: AccountScheduleOwnership<'_>,
+) -> Result<ScheduleConstraints, AccountPolicyError> {
+    let mut constraints = ScheduleConstraints::default();
+    if rules.is_empty() {
+        return Ok(constraints);
+    }
+    // 从投影移除已处理的 ID，同时识别越界和重复，整组通过后才能改变选号或等待状态
+    let mut remaining = eligible
         .iter()
         .map(|candidate| candidate.account.id())
-        .collect::<std::collections::HashSet<_>>();
-    if ids.all(|id| candidates.contains(id)) {
-        Ok(())
-    } else {
-        Err(AccountPolicyError::Fault)
+        .collect::<HashSet<_>>();
+    for rule in rules {
+        let id = match &rule {
+            AccountScheduleRule::Exclude { account_id }
+            | AccountScheduleRule::Delay { account_id, .. }
+            | AccountScheduleRule::Score { account_id, .. } => account_id,
+        };
+        if !remaining.remove(id) {
+            return Err(AccountPolicyError::Fault);
+        }
+        match rule {
+            AccountScheduleRule::Exclude { account_id } => constraints.excluded.push(account_id),
+            AccountScheduleRule::Delay {
+                account_id,
+                delay_ms,
+            } => constraints.delays.push((account_id, delay_ms)),
+            AccountScheduleRule::Score { account_id, score } => {
+                if score > 100 {
+                    return Err(AccountPolicyError::Fault);
+                }
+                constraints.scores.insert(account_id, score);
+            }
+        }
     }
+    let required = ownership
+        .pinned_account
+        .or(ownership.bound_account.filter(|_| ownership.follow_only));
+    if constraints.excluded.len() == eligible.len()
+        || required.is_some_and(|id| constraints.excluded.contains(id))
+    {
+        return Err(AccountPolicyError::Filtered);
+    }
+    Ok(constraints)
 }
 
 /// 策略计划注册冲突；同一代次不能被静默替换

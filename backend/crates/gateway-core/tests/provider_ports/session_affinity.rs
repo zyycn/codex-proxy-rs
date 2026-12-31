@@ -11,10 +11,7 @@ use gateway_core::{
     },
     routing::ProviderKind,
 };
-use std::{
-    num::NonZeroU32,
-    time::{Duration, SystemTime},
-};
+use std::{num::NonZeroU32, time::Duration};
 
 fn candidate(id: &str, busy: bool) -> AccountCandidate {
     AccountCandidate {
@@ -52,22 +49,12 @@ fn candidate(id: &str, busy: bool) -> AccountCandidate {
 }
 
 fn context(mode: AccountAffinity) -> AccountSelectionContext {
-    AccountSelectionContext {
-        policy: AccountSelectionPolicy::new(RotationStrategy::RoundRobin, NonZeroU32::MIN)
+    AccountSelectionContext::new(
+        AccountSelectionPolicy::new(RotationStrategy::RoundRobin, NonZeroU32::MIN)
             .with_account_affinity(mode)
             .with_session_affinity_ttl(Duration::from_secs(7200)),
-        now: SystemTime::now(),
-        excluded_accounts: Default::default(),
-        busy_accounts: Default::default(),
-        deferred_until: Default::default(),
-        preferred_account: None,
-        bound_session_account: None,
-        preferred_account_overrides_weight: false,
-        round_robin_cursor: 0,
-        eligibility: AccountEligibilityPolicy::Enforce,
-        account_scope: None,
-        reserved_concurrency: 0,
-    }
+        AccountEligibilityPolicy::Enforce,
+    )
 }
 
 fn binding() -> ProviderSessionBinding {

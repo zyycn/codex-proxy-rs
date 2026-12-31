@@ -21,6 +21,7 @@ pub mod provider;
 mod recent_request_persistence;
 pub mod response_control;
 mod retry;
+pub mod scheduling;
 pub mod session_protection;
 pub mod upstream_adapter;
 
@@ -40,8 +41,7 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::account::{
-    AccountCandidate, AccountEligibilityPolicy, AccountRelation, AccountSelection,
-    AccountSelectionContext, AccountSelectionPolicy, FastMode, ProviderAccountId,
+    AccountEligibilityPolicy, AccountRelation, AccountSelectionPolicy, FastMode, ProviderAccountId,
 };
 use crate::engine::continuation::{ContinuationBinding, NativeContinuationPin};
 use crate::error::{
@@ -1194,32 +1194,6 @@ impl AttemptContext {
     #[must_use]
     pub const fn cancellation(&self) -> &CancellationToken {
         &self.cancellation
-    }
-
-    /// 使用冻结策略选择账号；没有匹配策略时委托现有 `AccountSelector`
-    pub async fn select_account<'a>(
-        &self,
-        provider: &ProviderKind,
-        model: Option<&str>,
-        candidates: &'a [AccountCandidate],
-        context: &mut AccountSelectionContext,
-        ownership: policy::AccountScheduleOwnership<'_>,
-    ) -> Result<Option<AccountSelection<'a>>, policy::AccountPolicyError> {
-        match self.request.request_policy() {
-            Some(policy) => {
-                policy
-                    .select_account(
-                        self.attempt_index,
-                        provider,
-                        model,
-                        candidates,
-                        context,
-                        ownership,
-                    )
-                    .await
-            }
-            None => Ok(crate::account::AccountSelector.select(candidates, context)),
-        }
     }
 }
 

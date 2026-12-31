@@ -1,7 +1,9 @@
 //! 验证会话主账号偏好、严格绑定、最终请求身份与轮次关联
 
 use super::*;
-use gateway_core::engine::policy::AccountScheduleRole;
+use gateway_core::engine::policy::{
+    AccountScheduleDecision, AccountScheduleRole, AccountScheduleRule,
+};
 
 #[tokio::test]
 async fn session_affinity_storage_tolerates_delays_but_rejects_expired_requests_before_sending() {
@@ -1040,7 +1042,7 @@ async fn child_queue_timeout_does_not_rebind_or_allow_provider_fallback() {
 #[derive(Debug)]
 struct SessionScheduler {
     expected_owner: (bool, AccountScheduleRole),
-    decision: gateway_core::engine::policy::AccountScheduleDecision,
+    decision: AccountScheduleDecision,
 }
 impl gateway_core::engine::policy::RequestPolicyPlan for SessionScheduler {
     fn route_model(
@@ -1060,10 +1062,7 @@ impl gateway_core::engine::policy::RequestPolicyPlan for SessionScheduler {
         input: gateway_core::engine::policy::AccountScheduleInput,
     ) -> BoxFuture<
         'static,
-        Result<
-            gateway_core::engine::policy::AccountScheduleDecision,
-            gateway_core::engine::policy::RequestPolicyFault,
-        >,
+        Result<AccountScheduleDecision, gateway_core::engine::policy::RequestPolicyFault>,
     > {
         for (id, (bound, role)) in [
             ("acct_subagent_a", self.expected_owner),
@@ -1097,6 +1096,7 @@ async fn scheduler_distinguishes_session_bindings_from_cache_preferences_and_kee
     for (choice, mode, expected_owner) in [
         ("delegate", AccountAffinity::Strict, (true, FollowOnly)),
         ("pick", AccountAffinity::Strict, (true, FollowOnly)),
+        ("invalid", AccountAffinity::Strict, (true, FollowOnly)),
         ("filter", AccountAffinity::Strict, (true, FollowOnly)),
         ("filter", AccountAffinity::Preferred, (true, Preferred)),
         ("cache", AccountAffinity::Preferred, (false, Preferred)),
@@ -1151,15 +1151,18 @@ async fn scheduler_distinguishes_session_bindings_from_cache_preferences_and_kee
             Arc::new(SessionScheduler {
                 expected_owner,
                 decision: match choice {
-                    "pick" => gateway_core::engine::policy::AccountScheduleDecision::Pick(
+                    "pick" => AccountScheduleDecision::Pick(
                         ProviderAccountId::new("acct_subagent_b").unwrap(),
                     ),
-                    "filter" | "cache" | "new" => {
-                        gateway_core::engine::policy::AccountScheduleDecision::DelegateFiltered(
-                            BTreeSet::from([ProviderAccountId::new("acct_subagent_a").unwrap()]),
-                        )
-                    }
-                    _ => gateway_core::engine::policy::AccountScheduleDecision::Delegate,
+                    "invalid" => AccountScheduleDecision::Pick(
+                        ProviderAccountId::new("acct_outside_projection").unwrap(),
+                    ),
+                    "filter" | "cache" | "new" => AccountScheduleDecision::Delegate {
+                        rules: vec![AccountScheduleRule::Exclude {
+                            account_id: ProviderAccountId::new("acct_subagent_a").unwrap(),
+                        }],
+                    },
+                    _ => AccountScheduleDecision::Delegate { rules: vec![] },
                 },
             }),
             ExtensionSetReference::new(
@@ -1195,7 +1198,23 @@ async fn scheduler_distinguishes_session_bindings_from_cache_preferences_and_kee
             ),
             attempt,
         ));
-        if choice == "filter" && mode == AccountAffinity::Strict {
+        if choice == "invalid" {
+            let error = timeout(Duration::from_secs(2), pending)
+                .await
+                .unwrap()
+                .err()
+                .expect("invalid policy choice must be terminal");
+            assert_eq!(
+                error.kind(),
+                ProviderErrorKind::ProviderInfrastructureUnavailable
+            );
+            assert!(error.retry_is_prohibited());
+            assert_eq!(
+                error.diagnostic().unwrap().code(),
+                Some("account_policy_unavailable")
+            );
+            assert!(server.received_requests().await.unwrap().is_empty());
+        } else if choice == "filter" && mode == AccountAffinity::Strict {
             let error = timeout(Duration::from_secs(2), pending)
                 .await
                 .unwrap()

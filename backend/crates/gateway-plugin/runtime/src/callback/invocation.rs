@@ -1,6 +1,9 @@
 //! 为具体入口登记回调作用域和一次性中间件绑定，不持有 RPC 调度状态
 
-use std::sync::{Arc, Weak};
+use std::{
+    collections::btree_map::Entry,
+    sync::{Arc, Weak},
+};
 
 use gateway_core::{account::OutboundProxy, lifecycle::CancellationToken};
 use gateway_plugin_sdk::{CallContext, PluginFault};
@@ -21,12 +24,10 @@ impl PluginCallbacks {
             .pending_middleware
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pending
-            .insert(resource_scope_id.clone(), Arc::clone(&invocation))
-            .is_some()
-        {
+        let Entry::Vacant(slot) = pending.entry(resource_scope_id.clone()) else {
             return Err(gateway_core::engine::middleware::MiddlewareError::InvalidState);
-        }
+        };
+        slot.insert(Arc::clone(&invocation));
         Ok(MiddlewareBinding::new(
             Arc::clone(self),
             resource_scope_id,

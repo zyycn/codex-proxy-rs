@@ -18,8 +18,8 @@ pub(super) type Encoder<R> = fn(TypedReply<R>) -> Result<CallReply, PluginFault>
 
 /// SDK 方法标识与请求／响应类型；只能使用 [`super::methods`] 中的合同常量
 pub struct Method<P, R> {
-    pub(super) name: &'static str,
-    pub(super) capabilities: &'static [Capability],
+    name: &'static str,
+    pub(super) capability: Option<Capability>,
     pub(super) stages: &'static [Stage],
     pub(super) decode: Decoder<P>,
     pub(super) encode: Encoder<R>,
@@ -35,16 +35,22 @@ impl<P, R> Clone for Method<P, R> {
 }
 
 impl<P, R> Method<P, R> {
+    /// 对应的 RPC 方法名，供宿主与协议调用方复用
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
+
     pub(super) const fn new(
         name: &'static str,
-        capabilities: &'static [Capability],
+        capability: Option<Capability>,
         stages: &'static [Stage],
         decode: Decoder<P>,
         encode: Encoder<R>,
     ) -> Self {
         Self {
             name,
-            capabilities,
+            capability,
             stages,
             decode,
             encode,

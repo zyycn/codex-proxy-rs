@@ -23,7 +23,7 @@ use gateway_plugin_sdk::call::upstream_adapter::UpstreamAdapterDeclaration;
 use super::scope::BindingScope;
 use crate::{RpcSession, callback::PluginCallbacks, upstream_target::UpstreamTarget};
 
-pub(crate) use registration::{prepare, unavailable_entries, validate_bindings};
+pub(crate) use registration::{prepare, unavailable_entries};
 
 #[derive(Clone)]
 pub(crate) struct AdapterEntry {

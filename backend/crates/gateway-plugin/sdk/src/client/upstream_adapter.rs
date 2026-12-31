@@ -3,8 +3,8 @@
 use tokio::sync::{Mutex, OnceCell};
 
 use super::{
-    HostClient, HostReply, SessionError,
-    http::{callback, empty_callback, invalid},
+    HostClient, HostReply, SessionError, Upstream,
+    callback::{callback, empty_callback, invalid},
     pending_read::PendingRead,
 };
 use crate::{
@@ -44,17 +44,17 @@ pub struct UpstreamWebSocket {
     read: Mutex<PendingRead<Result<HostReply, SessionError>>>,
 }
 
-impl HostClient {
+impl Upstream<'_> {
     /// 显式释放本次调用的 WebSocket，放弃原连接的续接约束
     ///
-    /// 原连接已失效、无法从 `upstream_websocket` 取得连接对象或对象已读到 EOF 时使用
+    /// 原连接已失效、无法从 `websocket` 取得连接对象或对象已读到 EOF 时使用
     /// 调用后须丢弃原连接对象和连接内状态，再按上游协议发起新请求
     ///
     /// # Errors
     /// 父调用已结束或宿主拒绝释放时失败
-    pub async fn close_upstream_websocket(&self) -> Result<(), PluginFault> {
+    pub async fn close_websocket(self) -> Result<(), PluginFault> {
         empty_callback(
-            self,
+            self.0,
             upstream_adapter::WEBSOCKET_CLOSE,
             serde_json::json!({}),
             vec![],
@@ -66,12 +66,12 @@ impl HostClient {
     ///
     /// # Errors
     /// 目标、握手或续接归属无效时失败
-    pub async fn upstream_websocket(
-        &self,
+    pub async fn websocket(
+        self,
         request: UpstreamWebSocketRequest,
     ) -> Result<UpstreamWebSocketUpgrade, PluginFault> {
         let (response, body): (HttpResponse, _) =
-            callback(self, upstream_adapter::WEBSOCKET_OPEN, request, vec![]).await?;
+            callback(self.0, upstream_adapter::WEBSOCKET_OPEN, request, vec![]).await?;
         if response.stream.is_some() || (response.status == 101 && !body.is_empty()) {
             return Err(invalid());
         }
@@ -80,7 +80,7 @@ impl HostClient {
                 http_version: response.http_version,
                 headers: response.headers,
                 connection: UpstreamWebSocket {
-                    host: self.clone(),
+                    host: self.0.clone(),
                     closed: OnceCell::new(),
                     read: Mutex::new(PendingRead::default()),
                 },
@@ -164,7 +164,7 @@ impl UpstreamWebSocket {
     /// 父调用已结束或宿主拒绝释放时失败
     pub async fn close(&self) -> Result<(), PluginFault> {
         self.closed
-            .get_or_try_init(|| self.host.close_upstream_websocket())
+            .get_or_try_init(|| self.host.upstream().close_websocket())
             .await?;
         // 活跃读取由宿主关闭唤醒；不等待读锁，避免 close 与 read 互相等待
         if let Ok(mut pending) = self.read.try_lock() {

@@ -15,16 +15,37 @@ use gateway_core::{
 use gateway_host::outbound::HttpRequest;
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
-    call::{
-        host as wire,
-        upstream_adapter::{self as adapter, UpstreamPathPurpose},
-    },
+    call::upstream_adapter::{self as adapter, UpstreamPathPurpose},
 };
 
-use super::{denied, http::HttpCallbacks, invalid};
+use super::{
+    denied,
+    http::{self, HttpCallbacks},
+    invalid,
+};
 use crate::{RpcReply, upstream_target::UpstreamTarget};
 
 pub(crate) use sessions::{ConnectionOwner, ConnectionPool};
+
+super::dispatch::methods! {
+    Http => adapter::HTTP_DO,
+    HttpStream => adapter::HTTP_DO_STREAM,
+    HttpRead => adapter::HTTP_STREAM_READ,
+    HttpClose => adapter::HTTP_STREAM_CLOSE,
+    WebSocketOpen => adapter::WEBSOCKET_OPEN,
+    WebSocketSend => adapter::WEBSOCKET_SEND,
+    WebSocketRead => adapter::WEBSOCKET_READ,
+    WebSocketClose => adapter::WEBSOCKET_CLOSE,
+}
+
+impl Method {
+    pub(super) fn is_http(self) -> bool {
+        matches!(
+            self,
+            Self::Http | Self::HttpStream | Self::HttpRead | Self::HttpClose
+        )
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct SendWatermark(AtomicU8);
@@ -132,43 +153,43 @@ impl ManagedUpstream {
 
 pub(super) async fn dispatch(
     http: &HttpCallbacks<'_>,
-    method: &str,
+    method: Method,
     params: serde_json::Value,
     payload: Vec<u8>,
 ) -> Result<RpcReply, PluginFault> {
-    let managed = http.scope.upstream.as_ref().ok_or_else(denied)?;
+    let managed = http.call.scope.upstream.as_ref().ok_or_else(denied)?;
     match method {
-        adapter::HTTP_DO | adapter::HTTP_DO_STREAM => {
+        Method::Http | Method::HttpStream => {
             let request = serde_json::from_value(params).map_err(|_| invalid())?;
             let maximum_body_bytes = http.body_limit(&payload)?;
             let (request, purpose) = managed.request(request, payload, maximum_body_bytes)?;
             http.send(
                 request,
-                method == adapter::HTTP_DO_STREAM,
+                method == Method::HttpStream,
                 Some(purpose),
-                http.scope.proxy.as_ref(),
+                http.call.scope.proxy.as_ref(),
             )
             .await
         }
-        adapter::HTTP_STREAM_READ | adapter::HTTP_STREAM_CLOSE => {
+        Method::HttpRead | Method::HttpClose => {
             http.dispatch(
-                if method == adapter::HTTP_STREAM_READ {
-                    wire::HTTP_STREAM_READ
+                if method == Method::HttpRead {
+                    http::Method::Read
                 } else {
-                    wire::HTTP_STREAM_CLOSE
+                    http::Method::Close
                 },
                 params,
                 payload,
             )
             .await
         }
-        adapter::WEBSOCKET_OPEN => websocket::open(http, managed, params, payload).await,
-        adapter::WEBSOCKET_SEND => websocket::send(http, managed, params, payload).await,
-        adapter::WEBSOCKET_READ | adapter::WEBSOCKET_CLOSE => {
+        Method::WebSocketOpen => websocket::open(http, managed, params, payload).await,
+        Method::WebSocketSend => websocket::send(http, managed, params, payload).await,
+        Method::WebSocketRead | Method::WebSocketClose => {
             if params != serde_json::json!({}) || !payload.is_empty() {
                 return Err(invalid());
             }
-            if method == adapter::WEBSOCKET_READ {
+            if method == Method::WebSocketRead {
                 websocket::read(http, managed).await
             } else {
                 managed.close_websocket().await;
@@ -178,6 +199,5 @@ pub(super) async fn dispatch(
                 })
             }
         }
-        _ => Err(denied()),
     }
 }

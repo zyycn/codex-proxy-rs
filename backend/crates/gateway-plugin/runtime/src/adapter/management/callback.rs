@@ -194,7 +194,12 @@ impl ManagementEntry {
         .map_err(|_| unavailable())?;
         let reply = self
             .session
-            .call("management.callback", context, params, Vec::new())
+            .call(
+                gateway_plugin_sdk::client::methods::MANAGEMENT_CALLBACK.name(),
+                context,
+                params,
+                Vec::new(),
+            )
             .await
             .map_err(|_| {
                 AdminError::unavailable("插件登录回调未完成；state 已消费，请重新发起登录")

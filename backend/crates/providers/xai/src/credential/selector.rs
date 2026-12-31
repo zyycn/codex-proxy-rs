@@ -1,4 +1,4 @@
-//! xAI OAuth account 选择、Redis lease 与失败反馈
+//! xAI 调度候选、会话认领与失败反馈
 
 use std::fmt;
 use std::sync::Arc;
@@ -7,17 +7,21 @@ use std::time::{Duration, SystemTime};
 use chrono::Utc;
 use gateway_core::account::{
     AccountCandidate, AccountCapacitySnapshot, AccountFeedbackStats, AccountRelation,
-    AccountSelectionContext, AccountSelector, CredentialState, PreferredAccountSelection,
+    AccountSelection, AccountSelectionContext, CredentialState, PreferredAccountSelection,
     ProviderAccount, ProviderAccountId, QuotaAccessState, QuotaEvidence, QuotaState,
     RotationStrategy,
 };
-use gateway_core::concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitQueue};
-use gateway_core::engine::policy::{AccountPolicyError, AccountScheduleOwnership};
+use gateway_core::concurrency::{ConcurrencyWaitBudget, ConcurrencyWaitQueue, WaitPriority};
+use gateway_core::engine::policy::AccountPolicyError;
+use gateway_core::engine::scheduling::{
+    Admission, Ownership, ScheduleAdapter, ScheduleError, ScheduleInput, Scope, Snapshot, schedule,
+};
+use gateway_core::error::ErrorSource;
+use gateway_core::lifecycle::CancellationToken;
 use gateway_core::provider_ports::{
     ProviderAccountAdmission, ProviderConcurrencyPool, ProviderCooldown, ProviderCooldownPort,
-    ProviderCooldownScope, ProviderLeaseAcquisition, ProviderLeasePort, ProviderLeaseRequest,
-    ProviderSchedulingLeaseRequest, ProviderScopedCooldown, ProviderSessionAffinityPort,
-    ProviderSessionAffinityState, session_migration_blocked,
+    ProviderCooldownScope, ProviderLeasePort, ProviderScopedCooldown, ProviderSessionAffinityKey,
+    ProviderSessionAffinityPort, ProviderSessionAffinityState, session_migration_blocked,
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
 
@@ -56,7 +60,7 @@ struct RuntimeCooldown {
     scope: RuntimeCooldownScope,
 }
 
-/// 仅经 Core account port、TTL catalog cache 和 Redis lease 选择一个 OAuth session
+/// 按 xAI 的账号和模型资格向 Core 提交候选，取得已准入的会话
 pub struct GrokAccountSessionSelector {
     waiting: ConcurrencyWaitQueue<ProviderAccountId>,
     provider_kind: ProviderKind,
@@ -100,51 +104,12 @@ impl GrokAccountSessionSelector {
         &self,
         request: GrokSessionSelection,
     ) -> Result<SelectedGrokSession, GrokSessionSelectorError> {
-        let policy = request.account_selection_policy();
-        let select = |queue| self.select_with_queue(&request, queue);
-        match select(policy.queue_policy()).await {
-            Err(GrokSessionSelectorError::QueueRejected(reason))
-                if request.required_account().is_none() =>
-            {
-                policy
-                    .reselect_after_queue_rejection(
-                        reason,
-                        request.deadline().remaining(),
-                        select,
-                        |err| {
-                            matches!(
-                                err,
-                                GrokSessionSelectorError::CapacityUnavailable { .. }
-                                    | GrokSessionSelectorError::NoEligibleSession
-                                    | GrokSessionSelectorError::AccountCoolingDown { .. }
-                                    | GrokSessionSelectorError::ModelCoolingDown { .. }
-                            )
-                        },
-                    )
-                    .await
-            }
-            result => result,
-        }
-    }
-
-    async fn select_with_queue(
-        &self,
-        request: &GrokSessionSelection,
-        queue_policy: ConcurrencyQueuePolicy,
-    ) -> Result<SelectedGrokSession, GrokSessionSelectorError> {
-        let mut waiting = CapacityWait::new(
-            &self.waiting,
-            queue_policy,
-            request.deadline().at(),
-            request.concurrency_wait_budget(),
-        )
-        .with_periodic_recheck(request.required_account().is_none());
         let diagnostic = request.eligibility().bypasses_local_eligibility();
         let identity = request.affinity().filter(|_| !diagnostic);
         let affinity_key = identity
             .map(crate::GrokSessionAffinityKey::store_key)
             .transpose()
-            .map_err(affinity_unavailable)?;
+            .map_err(store_unavailable)?;
         // 排队期间冻结授权范围，每次重选仍读取实时账号状态
         let scoped_ids = (!diagnostic).then(|| {
             let scope = request.account_scope();
@@ -159,446 +124,60 @@ impl GrokAccountSessionSelector {
                 .cloned()
                 .collect::<Vec<_>>()
         });
-        'refresh: loop {
-            let accounts = if diagnostic && let Some(required) = request.required_account() {
-                // 管理端可诊断指定的停用账号
-                self.repository
-                    .account_by_id(required)
-                    .await
-                    .map(|account| {
-                        account
-                            .filter(|a| a.provider() == &self.provider_kind)
-                            .into_iter()
-                            .collect()
-                    })
-            } else {
-                self.repository
-                    .list_accounts_for_provider(scoped_ids.as_deref())
-                    .await
-            }
-            .map_err(|source| {
-                GrokSessionSelectorError::Unavailable(Some(gateway_core::error::ErrorSource::new(
-                    source,
-                )))
-            })?;
-            let affinity = match affinity_key.as_ref() {
-                Some(key) => Some(ProviderSessionAffinityState::new(
-                    key,
-                    self.session_affinity
-                        .load(&self.provider_kind, key)
-                        .await
-                        .map_err(affinity_unavailable)?,
-                    request.account_selection_policy(),
-                )),
-                None => None,
-            };
-            // 相同开场内容可以复用缓存，原账号失效时仍可重新选号
-            let session_account = affinity
-                .as_ref()
-                .and_then(ProviderSessionAffinityState::bound_account)
-                .filter(|_| identity.is_some_and(crate::GrokSessionAffinityKey::is_explicit));
-            if session_migration_blocked(
-                request.account_selection_policy(),
+        let adapter = GrokSchedule {
+            selector: self,
+            request: &request,
+            affinity_key: affinity_key.as_ref(),
+            scoped_ids,
+        };
+        let model = Some(request.upstream_model().as_str());
+        let (budget, cancellation);
+        let input = if let Some(attempt) = &request.upstream_context {
+            let mut input = ScheduleInput::from_attempt(
+                attempt,
                 &self.provider_kind,
-                session_account,
-                &accounts,
-                self.repository.store.as_ref(),
-            )
-            .await
-            .map_err(|source| {
-                GrokSessionSelectorError::Unavailable(Some(gateway_core::error::ErrorSource::new(
-                    source,
-                )))
-            })? {
-                return Err(GrokSessionSelectorError::SessionMigrationBlocked);
-            }
-            let catalog_eligible = self.eligible_upstreams(request, accounts).await;
-            if catalog_eligible.is_empty() {
-                return Err(GrokSessionSelectorError::NoEligibleSession);
-            }
-            if !diagnostic {
-                self.quota.prepare_scheduling(&catalog_eligible).await;
-            }
-
-            let account_ids = catalog_eligible
-                .iter()
-                .map(|account| account.id().clone())
-                .collect::<Vec<_>>();
-            // 容量快照的游标随每次读取推进，内置轮询只在实际分配时推进独立游标
+                model,
+                self.scheduling.as_ref(),
+                &self.waiting,
+            );
+            // 原生续接还可能在解析操作后固定账号
+            input.periodic_recheck = request.required_account().is_none();
+            input.allow_reselect = request.required_account().is_none();
+            input
+        } else {
             let policy = request.account_selection_policy();
-            let (scheduling, assignment_cursor) = futures::try_join!(
-                self.scheduling.load_state(
-                    request.client_api_key_id(),
-                    &self.provider_kind,
-                    &account_ids,
-                    gateway_core::provider_ports::ProviderConcurrencyPool::Shared,
-                ),
-                async {
-                    if policy.strategy() == RotationStrategy::RoundRobin
-                        && request.required_account().is_none()
-                    {
-                        self.session_affinity
-                            .round_robin_cursor(&self.provider_kind, request.client_api_key_id())
-                            .await
-                            .map(Some)
-                    } else {
-                        Ok(None)
-                    }
-                },
-            )
-            .map_err(|source| {
-                GrokSessionSelectorError::Unavailable(Some(gateway_core::error::ErrorSource::new(
-                    source,
-                )))
-            })?;
-            let runtime_cooldowns = if diagnostic {
-                std::collections::BTreeMap::new()
-            } else {
-                self.runtime_cooldowns(&account_ids, request.upstream_model())
-                    .await
-            };
-            let mut candidates = catalog_eligible
-                .into_iter()
-                .filter(|account| !runtime_cooldowns.contains_key(account.id()))
-                .map(|account| {
-                    let health = self
-                        .account_feedback
-                        .scheduling_signals(&self.provider_kind, account.id());
-                    let mut signals = scheduling
-                        .signals()
-                        .get(account.id())
-                        .cloned()
-                        .ok_or(GrokSessionSelectorError::Unavailable(None))?
-                        .with_provider_quota(self.quota.scheduling_signals(&account))
-                        .with_runtime_health(health.0, health.1);
-                    signals.recent_requests = self.account_feedback.recent_requests(
-                        &self.provider_kind,
-                        account.id(),
-                        Some(request.upstream_model().as_str()),
-                    );
-                    Ok(AccountCandidate {
-                        account,
-                        signals,
-                        inherited_concurrency: None,
-                        planned_weekly_reset: None,
-                    })
-                })
-                .collect::<Result<Vec<_>, GrokSessionSelectorError>>()?;
-            if let Some(required) = request.required_account() {
-                candidates.retain(|candidate| candidate.account.id() == required);
-            }
-
-            let mut context = AccountSelectionContext {
+            budget = ConcurrencyWaitBudget::default();
+            cancellation = CancellationToken::new();
+            ScheduleInput {
+                provider: &self.provider_kind,
+                model,
+                attempt: None,
+                attempt_index: std::num::NonZeroU32::MIN,
                 policy,
-                now: SystemTime::now(),
-                excluded_accounts: request.excluded_accounts().clone(),
-                busy_accounts: Default::default(),
-                deferred_until: Default::default(),
-                preferred_account: request.required_account().cloned(),
-                bound_session_account: request
-                    .continuation_owner
-                    .as_ref()
-                    .or(session_account)
-                    .cloned(),
-                preferred_account_overrides_weight: false,
-                round_robin_cursor: assignment_cursor
-                    .unwrap_or_else(|| scheduling.round_robin_cursor()),
-                eligibility: request.eligibility(),
-                account_scope: (!diagnostic).then(|| Arc::clone(request.account_scope())),
-                reserved_concurrency: 0,
-            };
-            if let Some(affinity) = &affinity {
-                affinity.apply_preference(&mut context);
+                request_policy: None,
+                leases: self.scheduling.as_ref(),
+                queue: &self.waiting,
+                budget: &budget,
+                queue_policy: policy.queue_policy(),
+                priority: WaitPriority::Normal,
+                pool: ProviderConcurrencyPool::Shared,
+                metadata: None,
+                deadline: request.deadline(),
+                cancellation: &cancellation,
+                periodic_recheck: request.required_account().is_none(),
+                allow_reselect: request.required_account().is_none(),
+                prior_rejection: None,
             }
-            for candidate in &candidates {
-                if !waiting.can_try(candidate.account.id()) {
-                    context.busy_accounts.insert(candidate.account.id().clone());
-                }
-            }
-            context.prefer_retained_shift_owner(&candidates);
-            if !diagnostic
-                && request.continuation_owner.as_ref().is_some_and(|owner| {
-                    candidates
-                        .iter()
-                        .any(|c| c.account.id() == owner && !context.allows_shift(c))
-                })
-            {
-                return Err(GrokSessionSelectorError::OffDutyContinuation);
-            }
-            let binding_eligible = affinity
-                .as_ref()
-                .is_some_and(|affinity| affinity.binding_eligible(&candidates, &context));
-            let mut capacity_denied = false;
-            let mut retry_after = None;
-            loop {
-                context.excluded_accounts = request.excluded_accounts().clone();
-                let selection = match request.request_policy() {
-                    Some(policy) => {
-                        policy
-                            .select_account(
-                                request.attempt_index(),
-                                &self.provider_kind,
-                                Some(request.upstream_model().as_str()),
-                                &candidates,
-                                &mut context,
-                                AccountScheduleOwnership {
-                                    bound_account: session_account,
-                                    pinned_account: request.required_account(),
-                                    ..Default::default()
-                                },
-                            )
-                            .await
-                    }
-                    None => Ok(AccountSelector.select(&candidates, &context)),
-                };
-                let Some(selection) = (match selection {
-                    Ok(selection) => selection,
-                    Err(AccountPolicyError::StaleCandidate) => continue 'refresh,
-                    Err(AccountPolicyError::Filtered) => {
-                        return Err(GrokSessionSelectorError::PolicyFiltered);
-                    }
-                    Err(AccountPolicyError::Rejected) => {
-                        return Err(GrokSessionSelectorError::PolicyRejected);
-                    }
-                    Err(AccountPolicyError::Fault) => {
-                        return Err(GrokSessionSelectorError::PolicyUnavailable);
-                    }
-                }) else {
-                    break;
-                };
-                if !selection.is_policy_choice()
-                    && request.required_account().is_none()
-                    && affinity
-                        .as_ref()
-                        .and_then(|affinity| {
-                            affinity.wait_account(
-                                &candidates,
-                                &context,
-                                queue_policy.max_waiting > 0,
-                            )
-                        })
-                        .is_some_and(|bound| bound != selection.candidate().account.id())
-                {
-                    capacity_denied = true;
-                    break;
-                }
-                let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
-                let selected = selection.candidate();
-                let selected_id = selected.account.id().clone();
-                let selected_revision = selected.account.revision();
-                let allows_account_state_mutation = request
-                    .eligibility()
-                    .allows_account_state_mutation(selected.account.enabled());
-                if let Some(attempt) = &request.upstream_context {
-                    attempt.verify_admission_revision().await.map_err(|error| {
-                        GrokSessionSelectorError::AdmissionUnavailable(
-                            gateway_core::error::ErrorSource::new(error),
-                        )
-                    })?;
-                }
-                let lease = self
-                    .scheduling
-                    .try_acquire(ProviderLeaseRequest::Scheduling(
-                        ProviderSchedulingLeaseRequest::new(
-                            self.provider_kind.clone(),
-                            selected_id.clone(),
-                            selected_revision,
-                            context.concurrency_limit(selected),
-                            context.rpm_limit(selected),
-                            request.deadline(),
-                        )
-                        .with_queue_claim(waiting.claim(&selected_id))
-                        .with_metadata(request.lease_metadata.clone())
-                        .with_cancellation(request.cancellation().clone()),
-                    ))
-                    .await
-                    .map_err(|source| {
-                        GrokSessionSelectorError::Unavailable(Some(
-                            gateway_core::error::ErrorSource::new(source),
-                        ))
-                    })?;
-                let guard = match lease {
-                    ProviderLeaseAcquisition::Acquired(guard) => guard,
-                    ProviderLeaseAcquisition::Busy {
-                        retry_after: candidate_retry,
-                    } => {
-                        capacity_denied = true;
-                        retry_after = minimum_retry_after(retry_after, candidate_retry);
-                        context.busy_accounts.insert(selected_id);
-                        continue;
-                    }
-                };
-
-                waiting.acquired(&selected_id);
-                let loaded = self
-                    .repository
-                    .load_session(&selected_id, selected_revision)
-                    .await
-                    .map_err(|source| {
-                        GrokSessionSelectorError::InvalidSession(Some(
-                            gateway_core::error::ErrorSource::new(source),
-                        ))
-                    })?;
-                if !diagnostic
-                    && loaded
-                        .refresh_token_expires_at
-                        .is_some_and(|expires_at| expires_at <= Utc::now())
-                {
-                    return Err(GrokSessionSelectorError::InvalidSession(None));
-                }
-                let binding = GrokSessionBinding::new(selected_id.as_str())
-                    .map_err(|source| {
-                        GrokSessionSelectorError::InvalidSession(Some(
-                            gateway_core::error::ErrorSource::new(source),
-                        ))
-                    })?
-                    .with_outbound_proxy(loaded.account.outbound_proxy().cloned());
-                let mut session = if let Some(base_url) = loaded.api_base_url {
-                    SelectedGrokSession::api_key(
-                        selected_id,
-                        selected_revision,
-                        loaded.access_token,
-                        binding.with_api_base_url(base_url, selected_revision),
-                    )
-                } else {
-                    let upstream_user_id = loaded
-                        .account
-                        .upstream_user_id()
-                        .ok_or(GrokSessionSelectorError::InvalidSession(None))?;
-                    SelectedGrokSession::new(
-                        selected_id,
-                        selected_revision,
-                        loaded.access_token,
-                        SecretValue::new(upstream_user_id),
-                        loaded
-                            .account
-                            .email()
-                            .map(|value| SecretValue::new(value.to_owned())),
-                        binding,
-                        (),
-                    )
-                }
-                .map_err(|source| {
-                    GrokSessionSelectorError::InvalidSession(Some(
-                        gateway_core::error::ErrorSource::new(source),
-                    ))
-                })?
-                .with_account_snapshot(gateway_core::account::AccountHistorySnapshot::from_account(
-                    &loaded.account,
-                ))
-                .with_capacity_snapshot(
-                    capacity.map(AccountCapacitySnapshot::with_acquired_request),
-                );
-                let claim = affinity.as_ref().map(|affinity| {
-                    affinity.claim(
-                        session.account_id(),
-                        binding_eligible,
-                        request.required_account().is_some(),
-                    )
-                });
-                // 亲和命中、保留主绑定的分流和显式策略选号均不消耗新分配的位置
-                let admission = match assignment_cursor {
-                    Some(cursor)
-                        if !selection.is_policy_choice()
-                            && selection.preferred() != PreferredAccountSelection::Hit
-                            && claim.is_none_or(|claim| claim.account == session.account_id()) =>
-                    {
-                        Some(ProviderAccountAdmission::RoundRobin {
-                            client_key: request.client_api_key_id(),
-                            cursor,
-                            session: claim,
-                        })
-                    }
-                    _ => claim.map(ProviderAccountAdmission::Session),
-                };
-                if let Some(admission) = admission
-                    && !self
-                        .session_affinity
-                        .admit_account(&self.provider_kind, admission)
-                        .await
-                        .map_err(affinity_unavailable)?
-                {
-                    guard.release().await.map_err(affinity_unavailable)?;
-                    // 让取消和总期限在连续认领冲突间获得轮询机会
-                    tokio::task::yield_now().await;
-                    continue 'refresh;
-                }
-                if let Some(affinity) = &affinity {
-                    // 认领使用的旧绑定保留到本次出站；临时分流时存储中的主账号仍不变
-                    session.affinity_relation = AccountRelation::from_binding(
-                        affinity.bound_account(),
-                        session.account_id(),
-                    );
-                }
-                let session = session.with_lease_guard(guard);
-                if !waiting.elapsed().is_zero() {
-                    tracing::info!(
-                        queue_layer = "account",
-                        queue_wait_ms = waiting.elapsed().as_millis() as u64,
-                        "xAI 排队请求已取得账号槽位"
-                    );
-                }
-                return Ok(if allows_account_state_mutation {
-                    session
-                } else {
-                    session.without_account_state_mutation()
-                });
-            }
-
-            let required = request.required_account().or_else(|| {
-                affinity.as_ref().and_then(|affinity| {
-                    affinity.wait_account(&candidates, &context, queue_policy.max_waiting > 0)
-                })
-            });
-            let wait_candidates =
-                AccountSelector.wait_targets(&candidates, &context, &waiting, required);
-            if !diagnostic && queue_policy.max_waiting > 0 && !wait_candidates.is_empty() {
-                AccountSelector
-                    .wait_for_capacity(&mut waiting, &wait_candidates, &candidates, &context)
-                    .await
-                    .map_err(|error| {
-                        tracing::info!(
-                            queue_layer = "account",
-                            queue_wait_ms = waiting.elapsed().as_millis() as u64,
-                            reason = %error,
-                            "xAI 账号排队请求被拒绝"
-                        );
-                        GrokSessionSelectorError::QueueRejected(error)
-                    })?;
-                continue;
-            }
-            if capacity_denied
-                || wait_candidates
-                    .iter()
-                    .any(|id| context.deferred_until.contains_key(id))
-            {
-                return Err(GrokSessionSelectorError::CapacityUnavailable { retry_after });
-            }
-            // 钉死账号时只看该账号，否则取最早退出 cooldown 的候选
-            let cooled = match request.required_account() {
-                Some(required) => runtime_cooldowns.get(required).copied(),
-                None => runtime_cooldowns
-                    .values()
-                    .copied()
-                    .min_by_key(|item| item.until),
-            };
-            if let Some(cooled) = cooled {
-                let retry_after = cooled
-                    .until
-                    .duration_since(SystemTime::now())
-                    .ok()
-                    .filter(|remaining| !remaining.is_zero());
-                return Err(match cooled.scope {
-                    RuntimeCooldownScope::Account => {
-                        GrokSessionSelectorError::AccountCoolingDown { retry_after }
-                    }
-                    RuntimeCooldownScope::Model => {
-                        GrokSessionSelectorError::ModelCoolingDown { retry_after }
-                    }
-                });
-            }
-            return Err(GrokSessionSelectorError::NoEligibleSession);
+        };
+        let admitted = schedule(input, adapter).await.map_err(schedule_error)?;
+        if !admitted.elapsed.is_zero() {
+            tracing::info!(
+                queue_layer = "account",
+                queue_wait_ms = admitted.elapsed.as_millis() as u64,
+                "xAI 排队请求已取得账号槽位"
+            );
         }
+        Ok(admitted.value.with_lease_guard(admitted.guard))
     }
 
     async fn eligible_upstreams(
@@ -800,6 +379,388 @@ impl GrokAccountSessionSelector {
     }
 }
 
+struct GrokSchedule<'a> {
+    selector: &'a GrokAccountSessionSelector,
+    request: &'a GrokSessionSelection,
+    affinity_key: Option<&'a ProviderSessionAffinityKey>,
+    scoped_ids: Option<Vec<ProviderAccountId>>,
+}
+
+struct GrokScheduleState<'a> {
+    affinity: Option<ProviderSessionAffinityState<'a>>,
+    binding_eligible: bool,
+    assignment_cursor: Option<u64>,
+    cooldown: Option<RuntimeCooldown>,
+}
+
+impl<'a> ScheduleAdapter for GrokSchedule<'a> {
+    type State = GrokScheduleState<'a>;
+    type Prepared = ();
+    type Output = SelectedGrokSession;
+    type Error = GrokSessionSelectorError;
+
+    async fn snapshot(&mut self, _: Scope<'_>) -> Result<Snapshot<Self::State>, Self::Error> {
+        let selector = self.selector;
+        let request = self.request;
+        let diagnostic = request.eligibility().bypasses_local_eligibility();
+        let accounts = if diagnostic && let Some(required) = request.required_account() {
+            // 管理端可诊断指定的停用账号
+            selector
+                .repository
+                .account_by_id(required)
+                .await
+                .map(|account| {
+                    account
+                        .filter(|a| a.provider() == &selector.provider_kind)
+                        .into_iter()
+                        .collect()
+                })
+        } else {
+            selector
+                .repository
+                .list_accounts_for_provider(self.scoped_ids.as_deref())
+                .await
+        }
+        .map_err(|source| GrokSessionSelectorError::Unavailable(Some(ErrorSource::new(source))))?;
+        let affinity = match self.affinity_key {
+            Some(key) => Some(ProviderSessionAffinityState::new(
+                key,
+                selector
+                    .session_affinity
+                    .load(&selector.provider_kind, key)
+                    .await
+                    .map_err(store_unavailable)?,
+                request.account_selection_policy(),
+            )),
+            None => None,
+        };
+        // 相同开场内容可以复用缓存，原账号失效时仍可重新选号
+        let session_account = affinity
+            .as_ref()
+            .and_then(ProviderSessionAffinityState::bound_account)
+            .filter(|_| {
+                request
+                    .affinity()
+                    .is_some_and(crate::GrokSessionAffinityKey::is_explicit)
+            });
+        if session_migration_blocked(
+            request.account_selection_policy(),
+            &selector.provider_kind,
+            session_account,
+            &accounts,
+            selector.repository.store.as_ref(),
+        )
+        .await
+        .map_err(|source| GrokSessionSelectorError::Unavailable(Some(ErrorSource::new(source))))?
+        {
+            return Err(GrokSessionSelectorError::SessionMigrationBlocked);
+        }
+        let catalog_eligible = selector.eligible_upstreams(request, accounts).await;
+        if catalog_eligible.is_empty() {
+            return Err(GrokSessionSelectorError::NoEligibleSession);
+        }
+        if !diagnostic {
+            selector.quota.prepare_scheduling(&catalog_eligible).await;
+        }
+
+        let account_ids = catalog_eligible
+            .iter()
+            .map(|account| account.id().clone())
+            .collect::<Vec<_>>();
+        // 容量快照的游标随每次读取推进，内置轮询只在实际分配时推进独立游标
+        let policy = request.account_selection_policy();
+        let (scheduling, assignment_cursor) = futures::try_join!(
+            selector.scheduling.load_state(
+                request.client_api_key_id(),
+                &selector.provider_kind,
+                &account_ids,
+                ProviderConcurrencyPool::Shared,
+            ),
+            async {
+                if policy.strategy() == RotationStrategy::RoundRobin
+                    && request.required_account().is_none()
+                {
+                    selector
+                        .session_affinity
+                        .round_robin_cursor(&selector.provider_kind, request.client_api_key_id())
+                        .await
+                        .map(Some)
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .map_err(store_unavailable)?;
+        let runtime_cooldowns = if diagnostic {
+            std::collections::BTreeMap::new()
+        } else {
+            selector
+                .runtime_cooldowns(&account_ids, request.upstream_model())
+                .await
+        };
+        let mut candidates = catalog_eligible
+            .into_iter()
+            .filter(|account| !runtime_cooldowns.contains_key(account.id()))
+            .map(|account| {
+                let health = selector
+                    .account_feedback
+                    .scheduling_signals(&selector.provider_kind, account.id());
+                let mut signals = scheduling
+                    .signals()
+                    .get(account.id())
+                    .cloned()
+                    .ok_or(GrokSessionSelectorError::Unavailable(None))?
+                    .with_provider_quota(selector.quota.scheduling_signals(&account))
+                    .with_runtime_health(health.0, health.1);
+                signals.recent_requests = selector.account_feedback.recent_requests(
+                    &selector.provider_kind,
+                    account.id(),
+                    Some(request.upstream_model().as_str()),
+                );
+                Ok(AccountCandidate {
+                    account,
+                    signals,
+                    inherited_concurrency: None,
+                    planned_weekly_reset: None,
+                })
+            })
+            .collect::<Result<Vec<_>, GrokSessionSelectorError>>()?;
+        if let Some(required) = request.required_account() {
+            candidates.retain(|candidate| candidate.account.id() == required);
+        }
+
+        let mut context = AccountSelectionContext::new(policy, request.eligibility());
+        context.excluded_accounts = request.excluded_accounts().clone();
+        context.preferred_account = request.required_account().cloned();
+        context.bound_session_account = request
+            .continuation_owner
+            .as_ref()
+            .or(session_account)
+            .cloned();
+        context.round_robin_cursor =
+            assignment_cursor.unwrap_or_else(|| scheduling.round_robin_cursor());
+        context.account_scope = (!diagnostic).then(|| Arc::clone(request.account_scope()));
+        if let Some(affinity) = &affinity {
+            affinity.apply_preference(&mut context);
+        }
+        if !diagnostic
+            && request.continuation_owner.as_ref().is_some_and(|owner| {
+                candidates
+                    .iter()
+                    .any(|c| c.account.id() == owner && !context.allows_shift(c))
+            })
+        {
+            return Err(GrokSessionSelectorError::OffDutyContinuation);
+        }
+        let binding_eligible = affinity
+            .as_ref()
+            .is_some_and(|affinity| affinity.binding_eligible(&candidates, &context));
+        // 钉死账号时只看该账号，否则取最早退出 cooldown 的候选
+        let cooldown = match request.required_account() {
+            Some(required) => runtime_cooldowns.get(required).copied(),
+            None => runtime_cooldowns
+                .values()
+                .copied()
+                .min_by_key(|item| item.until),
+        };
+        Ok(Snapshot {
+            candidates,
+            context,
+            ownership: Ownership {
+                bound: session_account.cloned(),
+                pinned: request.required_account().cloned(),
+                follow: None,
+            },
+            state: GrokScheduleState {
+                affinity,
+                binding_eligible,
+                assignment_cursor,
+                cooldown,
+            },
+            queued_only: None,
+            projected: None,
+        })
+    }
+
+    async fn prepare(
+        &mut self,
+        _: &mut Self::State,
+        _: &mut AccountSelectionContext,
+        _: AccountSelection<'_>,
+    ) -> Result<Option<Self::Prepared>, Self::Error> {
+        Ok(Some(()))
+    }
+
+    async fn commit(
+        &mut self,
+        state: Self::State,
+        (): Self::Prepared,
+        admission: Admission<'_>,
+    ) -> Result<Option<Self::Output>, Self::Error> {
+        let GrokScheduleState {
+            affinity,
+            binding_eligible,
+            assignment_cursor,
+            ..
+        } = state;
+        let request = self.request;
+        let diagnostic = request.eligibility().bypasses_local_eligibility();
+        let selection = admission.selection;
+        let capacity = admission.capacity;
+        let selected = selection.candidate();
+        let selected_id = selected.account.id().clone();
+        let selected_revision = selected.account.revision();
+        let allows_account_state_mutation = request
+            .eligibility()
+            .allows_account_state_mutation(selected.account.enabled());
+        let loaded = self
+            .selector
+            .repository
+            .load_session(&selected_id, selected_revision)
+            .await
+            .map_err(|source| {
+                GrokSessionSelectorError::InvalidSession(Some(ErrorSource::new(source)))
+            })?;
+        if !diagnostic
+            && loaded
+                .refresh_token_expires_at
+                .is_some_and(|expires_at| expires_at <= Utc::now())
+        {
+            return Err(GrokSessionSelectorError::InvalidSession(None));
+        }
+        let binding = GrokSessionBinding::new(selected_id.as_str())
+            .map_err(|source| {
+                GrokSessionSelectorError::InvalidSession(Some(ErrorSource::new(source)))
+            })?
+            .with_outbound_proxy(loaded.account.outbound_proxy().cloned());
+        let mut session = if let Some(base_url) = loaded.api_base_url {
+            SelectedGrokSession::api_key(
+                selected_id,
+                selected_revision,
+                loaded.access_token,
+                binding.with_api_base_url(base_url, selected_revision),
+            )
+        } else {
+            let upstream_user_id = loaded
+                .account
+                .upstream_user_id()
+                .ok_or(GrokSessionSelectorError::InvalidSession(None))?;
+            SelectedGrokSession::new(
+                selected_id,
+                selected_revision,
+                loaded.access_token,
+                SecretValue::new(upstream_user_id),
+                loaded
+                    .account
+                    .email()
+                    .map(|value| SecretValue::new(value.to_owned())),
+                binding,
+                (),
+            )
+        }
+        .map_err(|source| GrokSessionSelectorError::InvalidSession(Some(ErrorSource::new(source))))?
+        .with_account_snapshot(gateway_core::account::AccountHistorySnapshot::from_account(
+            &loaded.account,
+        ))
+        .with_capacity_snapshot(capacity.map(AccountCapacitySnapshot::with_acquired_request));
+        let claim = affinity.as_ref().map(|affinity| {
+            affinity.claim(
+                session.account_id(),
+                binding_eligible,
+                request.required_account().is_some(),
+            )
+        });
+        // 亲和命中、保留主绑定的分流和显式策略选号均不消耗新分配的位置
+        let account_admission = match assignment_cursor {
+            Some(cursor)
+                if !selection.is_policy_choice()
+                    && selection.preferred() != PreferredAccountSelection::Hit
+                    && claim.is_none_or(|claim| claim.account == session.account_id()) =>
+            {
+                Some(ProviderAccountAdmission::RoundRobin {
+                    client_key: request.client_api_key_id(),
+                    cursor,
+                    session: claim,
+                })
+            }
+            _ => claim.map(ProviderAccountAdmission::Session),
+        };
+        if let Some(claim) = account_admission
+            && !self
+                .selector
+                .session_affinity
+                .admit_account(&self.selector.provider_kind, claim)
+                .await
+                .map_err(store_unavailable)?
+        {
+            return Ok(None);
+        }
+        if let Some(affinity) = &affinity {
+            // 认领使用的旧绑定保留到本次出站；临时分流时存储中的主账号仍不变
+            session.affinity_relation =
+                AccountRelation::from_binding(affinity.bound_account(), session.account_id());
+        }
+        Ok(Some(if allows_account_state_mutation {
+            session
+        } else {
+            session.without_account_state_mutation()
+        }))
+    }
+
+    fn unavailable(&self, snapshot: &Snapshot<Self::State>) -> Self::Error {
+        let Some(cooled) = snapshot.state.cooldown else {
+            return GrokSessionSelectorError::NoEligibleSession;
+        };
+        let retry_after = cooled
+            .until
+            .duration_since(SystemTime::now())
+            .ok()
+            .filter(|remaining| !remaining.is_zero());
+        match cooled.scope {
+            RuntimeCooldownScope::Account => {
+                GrokSessionSelectorError::AccountCoolingDown { retry_after }
+            }
+            RuntimeCooldownScope::Model => {
+                GrokSessionSelectorError::ModelCoolingDown { retry_after }
+            }
+        }
+    }
+
+    fn no_alternative(error: &Self::Error) -> bool {
+        matches!(
+            error,
+            GrokSessionSelectorError::NoEligibleSession
+                | GrokSessionSelectorError::AccountCoolingDown { .. }
+                | GrokSessionSelectorError::ModelCoolingDown { .. }
+        )
+    }
+}
+
+fn schedule_error(error: ScheduleError<GrokSessionSelectorError>) -> GrokSessionSelectorError {
+    match error {
+        ScheduleError::Platform(error) => error,
+        ScheduleError::Policy(AccountPolicyError::Filtered) => {
+            GrokSessionSelectorError::PolicyFiltered
+        }
+        ScheduleError::Policy(AccountPolicyError::Rejected) => {
+            GrokSessionSelectorError::PolicyRejected
+        }
+        ScheduleError::Policy(AccountPolicyError::Fault | AccountPolicyError::StaleCandidate) => {
+            GrokSessionSelectorError::PolicyUnavailable
+        }
+        ScheduleError::Queue(reason) => GrokSessionSelectorError::QueueRejected(reason),
+        ScheduleError::Capacity { retry_after } => {
+            GrokSessionSelectorError::CapacityUnavailable { retry_after }
+        }
+        ScheduleError::Store(error) => store_unavailable(error),
+        ScheduleError::Admission(error) => {
+            GrokSessionSelectorError::AdmissionUnavailable(ErrorSource::new(error))
+        }
+        ScheduleError::Cancelled => GrokSessionSelectorError::Cancelled,
+        ScheduleError::Timeout => GrokSessionSelectorError::Timeout,
+    }
+}
+
 impl fmt::Debug for GrokAccountSessionSelector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -985,14 +946,6 @@ impl GrokSessionSelector for GrokAccountSessionSelector {
     }
 }
 
-fn minimum_retry_after(left: Option<Duration>, right: Option<Duration>) -> Option<Duration> {
-    match (left, right) {
-        (Some(left), Some(right)) => Some(left.min(right)),
-        (Some(value), None) | (None, Some(value)) => Some(value),
-        (None, None) => None,
-    }
-}
-
 fn bounded_cooldown(
     retry_after: Option<Duration>,
     default: Duration,
@@ -1019,8 +972,8 @@ fn insert_runtime_cooldown(
     }
 }
 
-fn affinity_unavailable(
+fn store_unavailable(
     error: gateway_core::provider_ports::ProviderStoreError,
 ) -> GrokSessionSelectorError {
-    GrokSessionSelectorError::Unavailable(Some(gateway_core::error::ErrorSource::new(error)))
+    GrokSessionSelectorError::Unavailable(Some(ErrorSource::new(error)))
 }

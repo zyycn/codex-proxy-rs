@@ -7,7 +7,7 @@
 ## 声明与绑定
 
 1. 声明 `upstream_adapter`、版本 `5` 及匹配的 `inputFormats` / `outputFormats`。清单规范化时自动生成 `upstream` 阶段
-2. 用 `PluginBuilder::on` 注册 `methods::UPSTREAM_ADAPTER_REGISTER` 与 `methods::UPSTREAM_ADAPTER_EXECUTE`
+2. 用 `PluginBuilder::upstream_adapter(registration, handler)` 绑定声明和执行处理器。也可通过 `on` 分别注册 `methods::UPSTREAM_ADAPTER_REGISTER` 与 `methods::UPSTREAM_ADAPTER_EXECUTE`
 3. 返回 `UpstreamAdapterRegistration`，每实例最多 16 个适配器，注册 JSON ≤ 64 KiB
 
 | 字段 | 含义 |
@@ -38,10 +38,10 @@
 
 ### HTTP 请求与响应流
 
-HTTP 请求使用 `call.host.upstream_http(request, body).await?`，返回 `HostHttpResponse`：
+HTTP 请求使用 `call.host.upstream().http(request, body).await?`，返回 `HostHttpResponse`：
 
 ```rust,ignore
-let response = call.host.upstream_http(UpstreamHttpRequest {
+let response = call.host.upstream().http(UpstreamHttpRequest {
     method: "POST".into(), path: "responses".into(), query: vec![], headers: vec![],
 }, encode_request(&call.payload)?).await?;
 let status = response.status;
@@ -57,7 +57,7 @@ while let Some(bytes) = body.read().await? {
 
 ### WebSocket 连接
 
-WebSocket 使用 `call.host.upstream_websocket(request).await?`，返回
+WebSocket 使用 `call.host.upstream().websocket(request).await?`，返回
 `UpstreamWebSocketUpgrade::Connected { http_version, headers, connection }` 或 `Rejected { status, http_version, headers, body, trailers }`。
 - **握手**　拒绝保留 HTTP 状态、正文与 trailers。复用返回首次握手版本与响应头。SDK 底层用 `host.upstream.*`
 - **收发**　`send(kind, body)`、`read()` 可并行，支持完整文本及二进制消息。等待输出时可发控制消息，依赖前序结果须等 `send` 完成。宿主处理 Ping/Pong
@@ -136,10 +136,10 @@ let (message, ()) = tokio::try_join!(
 - **保留**　每适配器代次最多 64 条闲置连接，期限 30 分钟，不占前轮账号租约
 - **心跳**　每 25 秒尝试 Ping，业务写入时可跳过。匹配 Pong 超过 10 秒未到则关闭，队列满暂停读取期间不计时。心跳不延长闲置期限
 - **断线**　释放连接，原期限内保留一次性失效记录，共用容量。满时优先淘汰最早到期记录。过期、淘汰、已取回或归属不符的句柄在调用前拒绝
-- **取回**　遇失效记录或取回后断线，`upstream_websocket()` 或 `send()` 返回 `rejected`，`details.reason` 为 `continuation_connection_unavailable`。重复打开不建新连接。检查后仍可能断线
+- **取回**　遇失效记录或取回后断线，`host.upstream().websocket(request)` 或 `send()` 返回 `rejected`，`details.reason` 为 `continuation_connection_unavailable`。重复打开不建新连接。检查后仍可能断线
 
 1. 仅在上述错误的 `send_state` 为 `not_sent`、本轮没有其他未决发送或已发生的副作用，且持有完整输入时，适配器才可在本轮放弃增量重新发起。已发送或结果不确定时不要重放
-2. 连接对象仍可用时调用 `connection.close().await?`。打开失败或对象已读到 EOF 时调用 `call.host.close_upstream_websocket().await?`。两者都释放本轮连接并放弃旧续接，重复释放空连接无副作用
-3. 丢弃旧连接对象、旧响应 ID 和连接内状态。重新调用 `upstream_websocket()` 后按新握手结果发送完整请求。宿主不补全历史或自动重发
+2. 连接对象仍可用时调用 `connection.close().await?`。打开失败或对象已读到 EOF 时调用 `call.host.upstream().close_websocket().await?`。两者都释放本轮连接并放弃旧续接，重复释放空连接无副作用
+3. 丢弃旧连接对象、旧响应 ID 和连接内状态。重新调用 `host.upstream().websocket(request)` 后按新握手结果发送完整请求。宿主不补全历史或自动重发
 
 普通成功、错误、取消与退出释放未保留连接

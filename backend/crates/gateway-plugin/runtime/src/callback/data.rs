@@ -7,10 +7,18 @@ use gateway_core::{account::ProviderAccountId, policy::ClientApiKeyId, routing::
 use gateway_plugin_sdk::{PluginFault, call::data};
 
 use super::{
-    accounts::PluginAccountPortSlot, admin::map_admin_error, denied, invalid,
-    keys::PluginClientKeyPortSlot,
+    accounts::PluginAccountPortSlot, admin::map_admin_error, invalid, keys::PluginClientKeyPortSlot,
 };
 use crate::RpcReply;
+
+super::dispatch::methods! {
+    Accounts => data::ACCOUNTS_LIST,
+    Key => data::KEYS_GET,
+    Quota => data::QUOTA_GET,
+    Refresh => data::QUOTA_REFRESH,
+    Details => data::QUOTA_DETAILS,
+    History => data::QUOTA_HISTORY,
+}
 
 pub(super) struct PluginData {
     accounts: Arc<PluginAccountPortSlot>,
@@ -27,7 +35,7 @@ impl PluginData {
 
     pub(super) async fn call(
         &self,
-        method: &str,
+        method: Method,
         params: serde_json::Value,
         payload: &[u8],
     ) -> Result<RpcReply, PluginFault> {
@@ -35,7 +43,7 @@ impl PluginData {
             return Err(invalid());
         }
         let payload = match method {
-            data::KEYS_GET => {
+            Method::Key => {
                 let query: data::ClientKeyFactsQuery =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let id = ClientApiKeyId::new(query.client_key_id).map_err(|_| invalid())?;
@@ -56,7 +64,7 @@ impl PluginData {
                         .collect(),
                 })
             }
-            data::ACCOUNTS_LIST => {
+            Method::Accounts => {
                 let accounts = self.accounts.upgrade().map_err(map_admin_error)?;
                 let query: data::AccountFactsQuery =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
@@ -98,19 +106,19 @@ impl PluginData {
                     next_cursor: page.next_cursor.map(|id| id.as_str().to_owned()),
                 })
             }
-            data::QUOTA_HISTORY => return self.quota_history(payload).await,
-            data::QUOTA_GET | data::QUOTA_REFRESH | data::QUOTA_DETAILS => {
+            Method::History => return self.quota_history(payload).await,
+            Method::Quota | Method::Refresh | Method::Details => {
                 let accounts = self.accounts.upgrade().map_err(map_admin_error)?;
                 let query: data::QuotaFactsQuery =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let account_id = ProviderAccountId::new(query.account_id).map_err(|_| invalid())?;
-                let quota = if method == data::QUOTA_REFRESH {
+                let quota = if method == Method::Refresh {
                     accounts.refresh_quota(&account_id).await
                 } else {
                     accounts.get_quota(&account_id).await
                 }
                 .map_err(map_admin_error)?;
-                if method == data::QUOTA_DETAILS {
+                if method == Method::Details {
                     return super::admin::encode(&data::QuotaDetails {
                         schema_version: 1,
                         account_id: account_id.as_str().to_owned(),
@@ -155,7 +163,6 @@ impl PluginData {
                         .collect(),
                 })
             }
-            _ => return Err(denied()),
         }
         .map_err(|_| invalid())?;
         Ok(RpcReply {

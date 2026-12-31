@@ -2,18 +2,18 @@
 
 [返回 SDK](../README.md) · [公开服务](capabilities.md#公开服务)
 
-`call::services::usage` 提供请求明细、聚合统计及 Token 费用试算。单次用 `call.host.service::<Operation>(input)`，扫描与分组用 `HostClient` 分批读取。均绑定父调用
+用 `let usage = call.host.usage();` 查询和维护用量。单次操作调用[公开服务](capabilities.md#公开服务)，复用 `call::services::usage` 中的输入输出类型。完整扫描和分组统计通过受管回调分批读取。两者均绑定父调用
 
 ## 基础操作
 
-| SDK 操作 | 服务名 | 输入与结果 |
-| --- | --- | --- |
-| `GetRecord` | `usage.records.get` | 按 `id` 读取原生请求明细，包含费用快照与 Provider 观测 |
-| `ListRecords` | `usage.records.list` | 按时间、Provider、模型、账号、Key 筛选，返回明细与下一页游标 |
-| [`WriteRecords`](#明细维护) | `usage.records.write` | 批量 `put`、`update`、`delete`，返回实际变更的 ID |
-| `ListAggregates` | `usage.aggregates.list` | 分页读取调用方维护的聚合贡献，支持同样的时间与维度筛选 |
-| [`WriteAggregates`](#聚合维护) | `usage.aggregates.write` | 按聚合键批量覆盖或删除统计贡献 |
-| [`EvaluatePricing`](#费用试算与写回) | `pricing.evaluate` | 根据当前价目或指定价格试算，逐项返回 `estimated` 或 `not_estimable` |
+| `host.usage()` 方法 | SDK 操作 | 服务名 | 输入与结果 |
+| --- | --- | --- | --- |
+| `get_record` | `GetRecord` | `usage.records.get` | 按 `id` 读取原生请求明细，包含费用快照与 Provider 观测 |
+| `list_records` | `ListRecords` | `usage.records.list` | 按时间、Provider、模型、账号、Key 筛选，返回明细与下一页游标 |
+| `write_records` | [`WriteRecords`](#明细维护) | `usage.records.write` | 批量 `put`、`update`、`delete`，返回实际变更的 ID |
+| `list_aggregates` | `ListAggregates` | `usage.aggregates.list` | 分页读取调用方维护的聚合贡献，支持同样的时间与维度筛选 |
+| `write_aggregates` | [`WriteAggregates`](#聚合维护) | `usage.aggregates.write` | 按聚合键批量覆盖或删除统计贡献 |
+| `evaluate_pricing` | [`EvaluatePricing`](#费用试算与写回) | `pricing.evaluate` | 根据当前价目或指定价格试算，逐项返回 `estimated` 或 `not_estimable` |
 
 请求列表只含明细。全局与分组统计包含聚合贡献，趋势由[统计查询](#完整扫描与分组统计)提供。批量写入前先核对[限制与重试规则](#批量错误与重试)
 
@@ -23,8 +23,8 @@
 
 | 方法 | 回调 |
 | --- | --- |
-| `HostClient::scan_usage_records(ScanUsageRecords)` | `host.usage.records.scan` |
-| `HostClient::query_usage_statistics(QueryUsageStatistics)` | `host.usage.statistics.query` |
+| `host.usage().scan_records(ScanUsageRecords)` | `host.usage.records.scan` |
+| `host.usage().query_statistics(QueryUsageStatistics)` | `host.usage.statistics.query` |
 
 SDK 用 `host.usage.read.next` 拉取、`host.usage.read.close` 关闭。四种回调均用空控制参数和二进制 JSON
 
@@ -39,7 +39,7 @@ async fn read_statistics(
     filter: UsageReadFilter,
     mut consume: impl FnMut(UsageReadBatch),
 ) -> Result<(), PluginFault> {
-    let mut reader = host.query_usage_statistics(QueryUsageStatistics {
+    let mut reader = host.usage().query_statistics(QueryUsageStatistics {
         filter,
         group_by: UsageGrouping::KeyModel,
         batch_size: None,

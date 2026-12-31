@@ -16,6 +16,7 @@ use gateway_core::account::{
     ProviderRefreshQuery, QuotaAccessChange, QuotaObservation, QuotaObservationTouch, QuotaState,
     QuotaWriteOutcome,
 };
+use gateway_core::concurrency::ConcurrencyWaitQueue;
 use gateway_core::error::{StoreError, StoreErrorKind};
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{
@@ -1131,6 +1132,8 @@ fn rebuild_account(current: &ProviderAccount, rebuild: AccountRebuild) -> Provid
 
 #[derive(Default)]
 pub(crate) struct TestLeaseCoordinator {
+    pub(crate) waiting: ConcurrencyWaitQueue<ProviderAccountId>,
+    pub(crate) reserved_waiting: ConcurrencyWaitQueue<ProviderAccountId>,
     pub(crate) requests: Mutex<Vec<ProviderSchedulingLeaseRequest>>,
     pub(crate) busy: Mutex<bool>,
     pub(crate) busy_accounts: Mutex<BTreeSet<ProviderAccountId>>,
@@ -1161,6 +1164,17 @@ impl gateway_core::provider_ports::ProviderLeaseGuard for TestRefreshGuard {
 }
 
 impl ProviderLeasePort for TestLeaseCoordinator {
+    fn wait_queue(
+        &self,
+        pool: gateway_core::provider_ports::ProviderConcurrencyPool,
+    ) -> ConcurrencyWaitQueue<ProviderAccountId> {
+        use gateway_core::provider_ports::ProviderConcurrencyPool;
+        match pool {
+            ProviderConcurrencyPool::Shared => self.waiting.clone(),
+            ProviderConcurrencyPool::Reserved => self.reserved_waiting.clone(),
+        }
+    }
+
     fn load_state<'a>(
         &'a self,
         _client_api_key_id: &'a ClientApiKeyId,

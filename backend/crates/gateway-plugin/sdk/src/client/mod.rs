@@ -1,22 +1,28 @@
 //! 可选的插件侧异步传输与会话辅助；SDK 不启动网关服务
 
+mod affinity;
 mod backup;
+mod callback;
 mod data;
+mod domains;
 mod frame;
 mod http;
 mod keys;
+mod logs;
 mod middleware;
+mod models;
 mod pending_read;
 mod plugin;
+mod queues;
 mod resources;
+mod services;
 mod session;
+mod state;
 mod upstream_adapter;
 mod usage;
 
-use crate::{ErrorCode, PluginFault};
-use serde::{Serialize, de::DeserializeOwned};
-
 pub use backup::BackupArchive;
+pub use domains::*;
 pub use frame::{EncodedFrame, FrameBudget, read_frame, validate_frame, write_frame};
 pub use http::{HostHttpBody, HostHttpResponse};
 pub use middleware::{
@@ -27,6 +33,7 @@ pub use middleware::{
     TypedServiceCall, WebSocketCall, WebSocketDirection, WebSocketKind, WebSocketMessage,
     WebSocketNext, WebSocketPayload, WebSocketSender, WebSocketSession,
 };
+pub use models::ModelStream;
 pub use plugin::{
     AuthorError, ComposedPlugin, Empty, Method, PluginBuilder, TypedCall, TypedReply, methods,
 };
@@ -37,23 +44,3 @@ pub use session::{
 };
 pub use upstream_adapter::{UpstreamWebSocket, UpstreamWebSocketUpgrade};
 pub use usage::UsageReader;
-
-async fn payload_call<T: Serialize, R: DeserializeOwned>(
-    host: &HostClient,
-    method: &str,
-    query: T,
-) -> Result<R, PluginFault> {
-    let invalid = || PluginFault::new(ErrorCode::InvalidInput, "invalid host callback payload");
-    let reply = host
-        .call(
-            method,
-            serde_json::json!({}),
-            serde_json::to_vec(&query).map_err(|_| invalid())?,
-        )
-        .await
-        .map_err(SessionError::into_plugin_fault)?;
-    if reply.result != serde_json::json!({}) {
-        return Err(invalid());
-    }
-    serde_json::from_slice(&reply.payload).map_err(|_| invalid())
-}

@@ -124,20 +124,10 @@ fn account_rpm_overrides_apply_to_both_concurrency_pools() {
 }
 
 fn context(strategy: RotationStrategy) -> AccountSelectionContext {
-    AccountSelectionContext {
-        policy: AccountSelectionPolicy::new(strategy, NonZeroU32::new(3).expect("positive")),
-        now: SystemTime::now(),
-        excluded_accounts: BTreeSet::new(),
-        busy_accounts: Default::default(),
-        deferred_until: Default::default(),
-        preferred_account: None,
-        bound_session_account: None,
-        preferred_account_overrides_weight: false,
-        round_robin_cursor: 0,
-        eligibility: AccountEligibilityPolicy::Enforce,
-        account_scope: None,
-        reserved_concurrency: 0,
-    }
+    AccountSelectionContext::new(
+        AccountSelectionPolicy::new(strategy, NonZeroU32::new(3).expect("positive")),
+        AccountEligibilityPolicy::Enforce,
+    )
 }
 
 #[test]
@@ -487,9 +477,7 @@ fn selector_should_not_let_soft_affinity_bypass_a_higher_weight_account() {
         selected.preferred(),
         PreferredAccountSelection::Blocked(AccountSchedulingBlocker::LowerWeight)
     );
-    selection
-        .busy_accounts
-        .insert(candidates[1].account.id().clone());
+    selection.mark_busy(candidates[1].account.id().clone());
     let fallback = AccountSelector.select(&candidates, &selection).unwrap();
     assert_eq!(fallback.candidate().account.id().as_str(), "acct_preferred");
     assert_eq!(fallback.preferred(), PreferredAccountSelection::Hit);

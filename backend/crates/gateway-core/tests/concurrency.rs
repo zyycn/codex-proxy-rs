@@ -7,6 +7,21 @@ use gateway_core::concurrency::{
     CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget, ConcurrencyWaitQueue,
     QueueRejection, WaitPriority,
 };
+use tokio::time::{advance, timeout};
+
+async fn wait_for_recheck<F: Future>(millis: u64, future: F) -> F::Output {
+    let mut pending = std::pin::pin!(future);
+    assert!(pending.as_mut().now_or_never().is_none());
+    advance(Duration::from_millis(millis - 1)).await;
+    assert!(pending.as_mut().now_or_never().is_none());
+    // 最后一毫秒由队列定时器唤醒，外层超时只能防止测试挂起
+    let before = tokio::time::Instant::now();
+    let result = timeout(Duration::from_millis(2), pending)
+        .await
+        .expect("队列定时器未唤醒等待者");
+    assert_eq!(before.elapsed(), Duration::from_millis(1));
+    result
+}
 
 #[test]
 fn waiting_is_bounded_per_owner_and_cancelled_head_wakes_the_next_request() {
@@ -245,40 +260,39 @@ fn non_head_waiters_resume_on_promotion_without_waiting_for_the_recheck_timer() 
     }
 }
 
-#[test]
-fn non_head_binding_rechecks_preserve_position_and_shared_deadline() {
-    block_on(async {
-        let queue = ConcurrencyWaitQueue::default();
-        let head = queue
-            .enqueue(&["account"], 2, Instant::now() + Duration::from_secs(2))
-            .unwrap();
-        let budget = ConcurrencyWaitBudget::default();
-        let mut waiting = CapacityWait::new(
-            &queue,
-            ConcurrencyQueuePolicy {
-                max_waiting: 2,
-                timeout: Duration::from_millis(750),
-            },
-            None,
-            &budget,
-        )
-        .with_periodic_recheck(true);
-        let started = Instant::now();
-        waiting.wait(&["account"]).await.unwrap();
-        assert!(started.elapsed() >= Duration::from_millis(500));
-        assert_eq!(waiting.queued_key(), Some(&"account"));
-        assert!(!waiting.can_try(&"account"));
-        assert!(matches!(
-            queue.enqueue(&["account"], 2, Instant::now() + Duration::from_secs(2)),
-            Err(QueueRejection::Full)
-        ));
-        assert_eq!(
-            waiting.wait(&["account"]).await,
-            Err(QueueRejection::Timeout)
-        );
-        drop((head, waiting));
-        assert!(!queue.has_waiters(&"account"));
-    });
+#[tokio::test(start_paused = true)]
+async fn non_head_binding_rechecks_preserve_position_and_shared_deadline() {
+    let queue = ConcurrencyWaitQueue::default();
+    let head = queue
+        .enqueue(&["account"], 2, Instant::now() + Duration::from_secs(2))
+        .unwrap();
+    let budget = ConcurrencyWaitBudget::default();
+    let mut waiting = CapacityWait::new(
+        &queue,
+        ConcurrencyQueuePolicy {
+            max_waiting: 2,
+            timeout: Duration::from_millis(750),
+        },
+        None,
+        &budget,
+    )
+    .with_periodic_recheck(true);
+    wait_for_recheck(500, waiting.wait(&["account"]))
+        .await
+        .unwrap();
+    assert_eq!(waiting.queued_key(), Some(&"account"));
+    assert!(!waiting.can_try(&"account"));
+    assert!(matches!(
+        queue.enqueue(&["account"], 2, Instant::now() + Duration::from_secs(2)),
+        Err(QueueRejection::Full)
+    ));
+    assert_eq!(
+        wait_for_recheck(250, waiting.wait(&["account"])).await,
+        Err(QueueRejection::Timeout)
+    );
+    assert_eq!(waiting.elapsed(), Duration::from_millis(750));
+    drop((head, waiting));
+    assert!(!queue.has_waiters(&"account"));
 }
 
 #[test]
@@ -341,57 +355,50 @@ fn request_deadline_bounds_waiting_and_dropped_future_releases_its_ticket() {
     });
 }
 
-#[test]
-fn account_reselection_and_retries_share_the_account_wait_budget() {
-    block_on(async {
-        let accounts = ConcurrencyWaitQueue::default();
-        let policy = ConcurrencyQueuePolicy {
-            max_waiting: 1,
-            timeout: Duration::from_millis(300),
-        };
-        let request_deadline = SystemTime::now() + Duration::from_secs(5);
-        let budget = ConcurrencyWaitBudget::default();
-        let mut first = CapacityWait::new(&accounts, policy, request_deadline, &budget);
-        first.wait(&["first_account"]).await.unwrap();
-        drop(first);
+#[tokio::test(start_paused = true)]
+async fn account_reselection_and_retries_share_the_account_wait_budget() {
+    let accounts = ConcurrencyWaitQueue::default();
+    let policy = ConcurrencyQueuePolicy {
+        max_waiting: 1,
+        timeout: Duration::from_millis(300),
+    };
+    let budget = ConcurrencyWaitBudget::default();
+    let mut first = CapacityWait::new(&accounts, policy, None, &budget);
+    wait_for_recheck(100, first.wait(&["first_account"]))
+        .await
+        .unwrap();
+    drop(first);
 
-        // 第一次账号等待已启动时限，重试或改选其他账号都不能重新计时
-        futures_timer::Delay::new(policy.timeout).await;
-        let next_attempt_budget = budget.clone();
-        let mut account_wait =
-            CapacityWait::new(&accounts, policy, request_deadline, &next_attempt_budget);
-        assert_eq!(
-            account_wait.wait(&["account"]).now_or_never(),
-            Some(Err(QueueRejection::Timeout))
-        );
-        assert!(!accounts.has_waiters(&"account"));
+    // 更换账号后仍在原截止时间超时，独立请求此时可继续等待
+    let next_attempt_budget = budget.clone();
+    let mut next = CapacityWait::new(&accounts, policy, None, &next_attempt_budget);
+    advance(Duration::from_millis(200)).await;
+    assert_eq!(
+        next.wait(&["account"]).now_or_never(),
+        Some(Err(QueueRejection::Timeout))
+    );
+    assert!(!accounts.has_waiters(&"account"));
 
-        // 另一个请求仍有完整预算，不能受上一请求超时影响
-        let independent_budget = ConcurrencyWaitBudget::default();
-        let mut independent =
-            CapacityWait::new(&accounts, policy, request_deadline, &independent_budget);
-        independent.wait(&["account"]).await.unwrap();
-    });
+    let independent_budget = ConcurrencyWaitBudget::default();
+    let mut independent = CapacityWait::new(&accounts, policy, None, &independent_budget);
+    wait_for_recheck(100, independent.wait(&["account"]))
+        .await
+        .unwrap();
 }
 
-#[test]
-fn creating_a_waiter_does_not_start_the_budget_before_queueing() {
-    block_on(async {
-        let queue = ConcurrencyWaitQueue::default();
-        let policy = ConcurrencyQueuePolicy {
-            max_waiting: 1,
-            timeout: Duration::from_millis(300),
-        };
-        let budget = ConcurrencyWaitBudget::default();
-        let mut waiting = CapacityWait::new(
-            &queue,
-            policy,
-            SystemTime::now() + Duration::from_secs(5),
-            &budget,
-        );
-        futures_timer::Delay::new(policy.timeout).await;
-        waiting.wait(&["account"]).await.unwrap();
-    });
+#[tokio::test(start_paused = true)]
+async fn creating_a_waiter_does_not_start_the_budget_before_queueing() {
+    let queue = ConcurrencyWaitQueue::default();
+    let policy = ConcurrencyQueuePolicy {
+        max_waiting: 1,
+        timeout: Duration::from_millis(300),
+    };
+    let budget = ConcurrencyWaitBudget::default();
+    let mut waiting = CapacityWait::new(&queue, policy, None, &budget);
+    advance(policy.timeout).await;
+    wait_for_recheck(100, waiting.wait(&["account"]))
+        .await
+        .unwrap();
 }
 
 #[test]

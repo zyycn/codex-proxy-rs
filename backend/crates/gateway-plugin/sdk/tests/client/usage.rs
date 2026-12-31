@@ -15,7 +15,8 @@ impl PluginHandler for UsageHandler {
         Box::pin(async move {
             let mut reader = call
                 .host
-                .query_usage_statistics(QueryUsageStatistics {
+                .usage()
+                .query_statistics(QueryUsageStatistics {
                     filter: UsageReadFilter {
                         records: UsageRecordFilter {
                             start_ms: 0,

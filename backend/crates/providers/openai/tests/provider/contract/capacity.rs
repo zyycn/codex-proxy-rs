@@ -1,10 +1,29 @@
 //! 验证 OpenAI 请求等待账号容量与 Guardian 独立容量池
 
-use futures::FutureExt;
+use std::pin::Pin;
+use std::task::Poll;
+
 use gateway_core::account::AccountRuntimeSignals;
-use gateway_core::concurrency::ConcurrencyQueuePolicy;
+use gateway_core::concurrency::{ConcurrencyQueuePolicy, ConcurrencyWaitQueue};
 
 use super::*;
+
+// 热投影争用后可能先暂停并重查全池，首次挂起不能保证已经取得队位
+async fn wait_until_queued(
+    mut request: Pin<&mut impl Future>,
+    queue: &ConcurrencyWaitQueue<ProviderAccountId>,
+    account: &ProviderAccountId,
+) {
+    std::future::poll_fn(|cx| {
+        assert!(request.as_mut().poll(cx).is_pending());
+        if queue.has_waiters(account) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+}
 
 fn queued_context(request_id: &str) -> AttemptContext {
     AttemptContext::new(
@@ -80,16 +99,13 @@ async fn queued_root_and_new_child_both_observe_the_same_account_capacity() {
     drop(root);
 
     create_account(&store, "acct_subagent_b").await;
-    leases
-        .busy_accounts
-        .lock()
-        .unwrap()
-        .insert(ProviderAccountId::new("acct_subagent_a").unwrap());
+    let owner = ProviderAccountId::new("acct_subagent_a").unwrap();
+    leases.busy_accounts.lock().unwrap().insert(owner.clone());
     let mut waiting = Box::pin(provider.clone().execute(
         planned_request("openai", operation("capacity-root")),
         queued_context("req_capacity_wait"),
     ));
-    assert!(waiting.as_mut().now_or_never().is_none());
+    wait_until_queued(waiting.as_mut(), &leases.waiting, &owner).await;
 
     // 新子线程也服从根账号队列，队列满不能选择另一账号
     let error = provider
@@ -106,6 +122,7 @@ async fn queued_root_and_new_child_both_observe_the_same_account_capacity() {
 
     leases.busy_accounts.lock().unwrap().clear();
     let mut resumed = waiting.await.unwrap();
+    assert!(!leases.waiting.has_waiters(&owner));
     assert_eq!(
         resumed.metadata().provider_account_id().as_str(),
         "acct_subagent_a"
@@ -139,6 +156,7 @@ fn capacity_context(
         SystemTime::now() + Duration::from_secs(5),
         account_policy()
             .with_openai_guardian_reserved_concurrency(reserved)
+            .with_max_rpm_per_account(17)
             .with_queue(queue),
         AccountAttemptContext::new(BTreeSet::new(), None, None)
             .with_account_scope(contract_account_scope()),
@@ -284,6 +302,9 @@ async fn guardian_and_normal_requests_use_independent_capacity_and_observations(
         drop(stream);
         let requests = leases.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
+        // 普通和审批租约沿用同一账号与 RPM 上限，只有并发池不同
+        assert_eq!(requests[0].account_id(), &account);
+        assert_eq!(requests[0].rpm_limit(), 17);
         assert_eq!(requests[0].concurrency_pool(), pool);
         assert_eq!(u64::from(requests[0].max_concurrent().get()), limit);
     }
@@ -345,7 +366,13 @@ async fn a_full_capacity_pool_does_not_block_the_other_pools_queue() {
             ),
             capacity_context("req_pool_waiter", 1, queue),
         ));
-        assert!(waiting.as_mut().now_or_never().is_none());
+        let (blocked_queue, available_queue) = if guardian_waits {
+            (&leases.reserved_waiting, &leases.waiting)
+        } else {
+            (&leases.waiting, &leases.reserved_waiting)
+        };
+        wait_until_queued(waiting.as_mut(), blocked_queue, &account).await;
+        assert!(!available_queue.has_waiters(&account));
 
         let mut available = provider
             .clone()
@@ -365,6 +392,7 @@ async fn a_full_capacity_pool_does_not_block_the_other_pools_queue() {
 
         blocked_signals.lock().unwrap().clear();
         let mut resumed = waiting.await.expect("own pool capacity was released");
+        assert!(!blocked_queue.has_waiters(&account));
         while let Some(event) = resumed.next().await {
             event.unwrap();
         }

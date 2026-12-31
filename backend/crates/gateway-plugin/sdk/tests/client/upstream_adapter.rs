@@ -20,7 +20,7 @@ impl PluginHandler for Recover {
                 query: vec![],
                 headers: vec![],
             };
-            let Err(fault) = call.host.upstream_websocket(request.clone()).await else {
+            let Err(fault) = call.host.upstream().websocket(request.clone()).await else {
                 panic!("原连接已失效");
             };
             assert_eq!(fault.code, ErrorCode::Rejected);
@@ -29,9 +29,9 @@ impl PluginHandler for Recover {
                 fault.details.unwrap()["reason"],
                 adapter::CONTINUATION_CONNECTION_UNAVAILABLE
             );
-            call.host.close_upstream_websocket().await?;
+            call.host.upstream().close_websocket().await?;
             let UpstreamWebSocketUpgrade::Connected { .. } =
-                call.host.upstream_websocket(request).await?
+                call.host.upstream().websocket(request).await?
             else {
                 panic!("新握手应当成功");
             };

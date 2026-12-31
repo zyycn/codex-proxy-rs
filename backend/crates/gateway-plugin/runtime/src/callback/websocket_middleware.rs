@@ -1,6 +1,7 @@
 //! 每次消息调用拥有自己的续体和正文句柄，发送端由连接 owner 持有
 use super::MiddlewareCallback;
 use crate::RpcReply;
+use crate::callback::middleware::DownstreamError;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use gateway_core::engine::middleware::websocket as core;
@@ -18,6 +19,7 @@ use std::{
 
 pub(crate) struct Invocation {
     next: Mutex<Option<core::Next>>,
+    pub(crate) downstream_error: DownstreamError,
     payloads: Mutex<BTreeMap<String, Bytes>>,
     sender: Arc<dyn core::Sender>,
 }
@@ -25,6 +27,7 @@ impl Invocation {
     pub(crate) fn new(next: core::Next, sender: Arc<dyn core::Sender>) -> Arc<Self> {
         Arc::new(Self {
             next: Mutex::new(Some(next)),
+            downstream_error: DownstreamError::default(),
             payloads: Mutex::new(BTreeMap::new()),
             sender,
         })
@@ -32,6 +35,7 @@ impl Invocation {
     pub(crate) fn session(sender: Arc<dyn core::Sender>) -> Arc<Self> {
         Arc::new(Self {
             next: Mutex::new(None),
+            downstream_error: DownstreamError::default(),
             payloads: Mutex::new(BTreeMap::new()),
             sender,
         })
@@ -104,7 +108,7 @@ impl MiddlewareCallback for Invocation {
                     let result = next
                         .run(message)
                         .await
-                        .map_err(|error| super::error::middleware(&error))?;
+                        .map_err(|error| self.downstream_error.capture(error))?;
                     serde_json::to_value(result.map(|message| self.encode(message)).transpose()?)
                         .map_err(|_| invalid())?
                 }

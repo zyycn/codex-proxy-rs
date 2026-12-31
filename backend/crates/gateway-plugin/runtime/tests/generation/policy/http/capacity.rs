@@ -12,28 +12,23 @@ fn plugin_request(uri: &str) -> core::Request {
 }
 
 #[tokio::test]
-async fn http_waiting_next_releases_execution_for_both_failure_policies() {
-    for policy in [PluginFailurePolicy::Delegate, PluginFailurePolicy::Reject] {
-        assert_capacity(policy, false).await;
-    }
+async fn http_waiting_next_releases_execution_capacity() {
+    assert_capacity(false).await;
 }
 
 #[tokio::test]
-async fn http_in_flight_limit_never_delegates_and_recovers_after_cancellation() {
-    for policy in [PluginFailurePolicy::Delegate, PluginFailurePolicy::Reject] {
-        assert_capacity(policy, true).await;
-    }
+async fn http_in_flight_limit_rejects_and_recovers_after_cancellation() {
+    assert_capacity(true).await;
 }
 
-async fn assert_capacity(policy: PluginFailurePolicy, saturated: bool) {
+async fn assert_capacity(saturated: bool) {
     let limits = RpcLimits::default();
     let concurrent_calls = if saturated {
         limits.maximum_calls
     } else {
         limits.maximum_executing_calls
     };
-    let (cache, runtime, generation, plan) =
-        http_plugin_with_policy("passthrough", limits, policy).await;
+    let (cache, runtime, generation, plan) = http_plugin_with_limits("passthrough", limits).await;
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let (started, mut entered) = tokio::sync::mpsc::unbounded_channel();
     let mut slow_calls = tokio::task::JoinSet::new();

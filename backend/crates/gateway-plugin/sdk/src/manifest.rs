@@ -12,7 +12,7 @@ use serde::{
 };
 use serde_json::Value;
 
-use crate::{Capability, Contributions, PROTOCOL_VERSION, Stage};
+use crate::{Contributions, PROTOCOL_VERSION, Stage};
 
 /// 当前插件清单格式版本
 pub const MANIFEST_VERSION: u32 = 2;
@@ -162,7 +162,7 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// 作者清单允许省略扩展项 ID、能力版本和固定阶段，安装清单不隐式补全
+    /// 作者清单可省略扩展项 ID 和固定阶段，版本缺省为 1，安装清单不补全 ID 或阶段
     ///
     /// # Errors
     ///
@@ -177,11 +177,7 @@ impl Manifest {
                 declaration.id =
                     format!("{plugin_id}.{}", capability.identifier().replace('_', "-"));
             }
-            if *capability != Capability::Middleware {
-                if !declaration.stages.is_empty() && declaration.stages != capability.fixed_stages()
-                {
-                    return Err(ManifestError::Invalid);
-                }
+            if declaration.stages.is_empty() {
                 declaration.stages = capability.fixed_stages().to_vec();
             }
         }
@@ -292,10 +288,11 @@ impl Manifest {
             let Some(local_id) = declaration.id.strip_prefix(&prefix) else {
                 return Err(ManifestError::Invalid);
             };
-            let stages = declaration.stages.iter().copied().collect::<BTreeSet<_>>();
+            let stages = &declaration.stages;
             let input_formats = declaration.input_formats.iter().collect::<BTreeSet<_>>();
             let output_formats = declaration.output_formats.iter().collect::<BTreeSet<_>>();
             if declaration.version == 0
+                || !capability.accepts_stages(stages)
                 || declaration.id.len() > 128
                 || local_id.is_empty()
                 || !local_id.is_ascii()
@@ -312,7 +309,6 @@ impl Manifest {
                     .any(|path| !stages.contains(&Stage::Http) || !valid_text(path))
                 || (!declaration.websocket_error_codes.is_empty()
                     && !stages.contains(&Stage::WebSocket))
-                || stages.len() != declaration.stages.len()
                 || input_formats.len() != declaration.input_formats.len()
                 || output_formats.len() != declaration.output_formats.len()
                 || declaration
@@ -320,21 +316,6 @@ impl Manifest {
                     .iter()
                     .chain(&declaration.output_formats)
                     .any(|format| !platform_component(format))
-                || (*capability == Capability::Middleware
-                    && (declaration.stages.is_empty()
-                        || declaration.stages.iter().any(|stage| {
-                            !matches!(
-                                stage,
-                                Stage::Http
-                                    | Stage::WebSocket
-                                    | Stage::Service
-                                    | Stage::Request
-                                    | Stage::Attempt
-                                    | Stage::Outbound
-                            )
-                        })))
-                || (*capability != Capability::Middleware
-                    && declaration.stages != capability.fixed_stages())
             {
                 return Err(ManifestError::Invalid);
             }

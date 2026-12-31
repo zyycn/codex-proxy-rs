@@ -244,7 +244,7 @@ async fn retry_callback_preserves_entry_snapshot_and_ancestor_scope() {
     let (_cache, runtime) = setup(vec![InstanceFixture {
         id: "retry-source",
         configuration: serde_json::json!({"dispatch_on_method":"policy.retry_decision", "retry_decision":{"decision":"stop"}}),
-        bindings: vec![binding("test.example.retryPolicy", "retry", 0, PluginFailurePolicy::Delegate)],
+        bindings: vec![binding("test.example.retryPolicy", "retry", 0, PluginFailurePolicy::Reject)],
     }]).await;
     let dispatcher = Arc::new(Dispatcher::default());
     let port: Arc<dyn gateway_core::engine::middleware::http::Dispatcher> = dispatcher.clone();
@@ -269,7 +269,8 @@ async fn retry_callback_preserves_entry_snapshot_and_ancestor_scope() {
                 remaining_deadline: Duration::from_secs(3),
                 retry_allowed: true,
             })
-            .await,
+            .await
+            .unwrap(),
         RetryDecision::Stop
     );
     {
@@ -287,9 +288,9 @@ async fn retry_callback_preserves_entry_snapshot_and_ancestor_scope() {
 }
 
 #[tokio::test]
-async fn retry_policy_preserves_decisions_and_leaves_replay_safety_to_core() {
+async fn retry_policy_continues_only_on_explicit_delegation() {
     use gateway_core::{
-        engine::policy::{RetryDecision, RetryFacts},
+        engine::policy::{RequestPolicyFault, RetryDecision, RetryFacts},
         error::ProviderErrorKind,
         upstream::UpstreamSendState,
     };
@@ -297,26 +298,32 @@ async fn retry_policy_preserves_decisions_and_leaves_replay_safety_to_core() {
         (
             serde_json::json!({"decision":"delegate"}),
             true,
-            RetryDecision::Stop,
+            Ok(RetryDecision::Stop),
         ),
         (
             serde_json::json!({"decision":"retry"}),
             true,
-            RetryDecision::Retry,
+            Ok(RetryDecision::Retry),
         ),
         (
             serde_json::json!({"decision":"retry"}),
             false,
-            RetryDecision::Retry,
+            Err(RequestPolicyFault),
         ),
         (
-            serde_json::json!({"decision":"retry","account_id":"acct_forbidden"}),
+            serde_json::json!({"decision":"invalid"}),
             true,
-            RetryDecision::Retry,
+            Err(RequestPolicyFault),
+        ),
+        (
+            serde_json::json!({"decision":"retry","diagnostic":"extra"}),
+            true,
+            Ok(RetryDecision::Retry),
         ),
     ] {
         let records = tempfile::tempdir().unwrap();
         let marker = records.path().join("retry.jsonl");
+        let second_marker = records.path().join("retry-second.jsonl");
         let (_cache, runtime) = setup(vec![
             InstanceFixture {
                 id: "retry-first",
@@ -325,17 +332,17 @@ async fn retry_policy_preserves_decisions_and_leaves_replay_safety_to_core() {
                     "test.example.retryPolicy",
                     "retry",
                     0,
-                    PluginFailurePolicy::Delegate,
+                    PluginFailurePolicy::Reject,
                 )],
             },
             InstanceFixture {
                 id: "retry-second",
-                configuration: serde_json::json!({"retry_decision":{"decision":"stop"}}),
+                configuration: serde_json::json!({"retry_decision":{"decision":"stop"},"retry_marker":second_marker}),
                 bindings: vec![binding(
                     "test.example.retryPolicy",
                     "retry",
                     1,
-                    PluginFailurePolicy::Delegate,
+                    PluginFailurePolicy::Reject,
                 )],
             },
         ])
@@ -355,6 +362,7 @@ async fn retry_policy_preserves_decisions_and_leaves_replay_safety_to_core() {
             })
             .await;
         assert_eq!(decision, expected);
+        assert_eq!(second_marker.exists(), reply["decision"] == "delegate");
         let facts = marker_lines(&marker, 1).await.remove(0);
         assert_eq!(
             facts["allowed_actions"],
@@ -373,7 +381,7 @@ async fn retry_policy_preserves_decisions_and_leaves_replay_safety_to_core() {
 #[tokio::test]
 async fn retry_policy_combines_instance_budgets_with_one_request_bounded_chain() {
     use gateway_core::{
-        engine::policy::{RetryDecision, RetryFacts},
+        engine::policy::{RequestPolicyFault, RetryDecision, RetryFacts},
         error::ProviderErrorKind,
         upstream::UpstreamSendState,
     };
@@ -386,11 +394,11 @@ async fn retry_policy_combines_instance_budgets_with_one_request_bounded_chain()
         expected,
         reached_second,
     ) in [
-        (100, 500, 1000, 100, 2000, RetryDecision::Stop, true),
-        (1000, 100, 50, 300, 2000, RetryDecision::Delegate, true),
-        (1000, 300, 1000, 800, 2000, RetryDecision::Delegate, true),
-        (1000, 500, 1000, 0, 100, RetryDecision::Delegate, false),
-        (3000, 2100, 3000, 0, 5000, RetryDecision::Stop, true),
+        (100, 500, 1000, 100, 2000, Err(RequestPolicyFault), false),
+        (1000, 100, 50, 300, 2000, Err(RequestPolicyFault), true),
+        (1000, 300, 1000, 800, 2000, Err(RequestPolicyFault), true),
+        (1000, 500, 1000, 0, 100, Err(RequestPolicyFault), false),
+        (3000, 2100, 3000, 0, 5000, Ok(RetryDecision::Stop), true),
     ] {
         let records = tempfile::tempdir().unwrap();
         let second_marker = records.path().join("second.jsonl");
@@ -406,7 +414,7 @@ async fn retry_policy_combines_instance_budgets_with_one_request_bounded_chain()
                     "test.example.retryPolicy",
                     "retry",
                     0,
-                    PluginFailurePolicy::Delegate,
+                    PluginFailurePolicy::Reject,
                 )],
             },
             InstanceFixture {
@@ -421,7 +429,7 @@ async fn retry_policy_combines_instance_budgets_with_one_request_bounded_chain()
                     "test.example.retryPolicy",
                     "retry",
                     1,
-                    PluginFailurePolicy::Delegate,
+                    PluginFailurePolicy::Reject,
                 )],
             },
         ])
@@ -573,7 +581,9 @@ async fn model_router_preserves_order_and_exposes_complete_request_data() {
 }
 
 #[tokio::test]
-async fn model_router_can_delegate_after_a_managed_http_side_effect() {
+async fn model_router_fault_after_a_managed_http_call_stops_the_chain() {
+    let records = tempfile::tempdir().unwrap();
+    let marker = records.path().join("second.jsonl");
     let server = MockServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok":true})))
@@ -592,13 +602,14 @@ async fn model_router_can_delegate_after_a_managed_http_side_effect() {
                 MODEL_ROUTER_CONTRIBUTION,
                 "routing",
                 1,
-                PluginFailurePolicy::Delegate,
+                PluginFailurePolicy::Reject,
             )],
         },
         InstanceFixture {
             id: "fallback",
             configuration: serde_json::json!({
                 "route_decision":{"decision":"unhandled"},
+                "route_marker":marker,
             }),
 
             bindings: vec![binding(
@@ -612,7 +623,7 @@ async fn model_router_can_delegate_after_a_managed_http_side_effect() {
     .await;
     let generation = prepare(&runtime).await;
     let context = policy_context(&runtime, generation.clone(), "req_route_http");
-    assert_eq!(
+    assert!(
         context
             .route_model(
                 operation(),
@@ -620,21 +631,25 @@ async fn model_router_can_delegate_after_a_managed_http_side_effect() {
                 BTreeSet::from([ProviderKind::new("openai").unwrap()]),
             )
             .await
-            .unwrap(),
-        ModelRouteDecision::Unhandled
+            .is_err()
     );
+    assert!(!marker.exists());
     drop(context);
     drop(generation);
     super::wait_until_empty(cache.path()).await;
 }
 
 fn candidate(id: &str, weight: u16) -> AccountCandidate {
+    provider_candidate("example", id, weight)
+}
+
+fn provider_candidate(provider: &str, id: &str, weight: u16) -> AccountCandidate {
     AccountCandidate {
         inherited_concurrency: None,
         planned_weekly_reset: None,
         account: ProviderAccount::new(
             ProviderAccountId::new(id).unwrap(),
-            ProviderKind::new("example").unwrap(),
+            ProviderKind::new(provider).unwrap(),
             id.into(),
             None,
             "test".into(),
@@ -665,23 +680,13 @@ fn candidate(id: &str, weight: u16) -> AccountCandidate {
 }
 
 fn selection_context() -> AccountSelectionContext {
-    AccountSelectionContext {
-        policy: AccountSelectionPolicy::new(
-            RotationStrategy::RoundRobin,
-            NonZeroU32::new(4).unwrap(),
-        ),
-        now: SystemTime::now(),
-        excluded_accounts: BTreeSet::new(),
-        busy_accounts: Default::default(),
-        deferred_until: Default::default(),
-        preferred_account: None,
-        bound_session_account: None,
-        preferred_account_overrides_weight: true,
-        round_robin_cursor: 0,
-        eligibility: AccountEligibilityPolicy::Enforce,
-        account_scope: None,
-        reserved_concurrency: 0,
-    }
+    let mut selection = AccountSelectionContext::new(
+        AccountSelectionPolicy::new(RotationStrategy::RoundRobin, NonZeroU32::new(4).unwrap()),
+        AccountEligibilityPolicy::Enforce,
+    );
+
+    selection.preferred_account_overrides_weight = true;
+    selection
 }
 
 #[tokio::test]
@@ -828,11 +833,19 @@ fn middleware_context_with_deadline(
     transport: ClientTransport,
     deadline: gateway_core::lifecycle::Deadline,
 ) -> MiddlewareContext {
+    middleware_context_for_model(transport, deadline, "public-a")
+}
+
+fn middleware_context_for_model(
+    transport: ClientTransport,
+    deadline: gateway_core::lifecycle::Deadline,
+    model: &str,
+) -> MiddlewareContext {
     MiddlewareContext::new(
         request_target(
             ModelRequestId::new("req_middleware").unwrap(),
             transport,
-            "public-a",
+            model,
         ),
         MiddlewareAuthority {
             client_key_id: ClientApiKeyId::new("key-middleware").unwrap(),
@@ -891,7 +904,7 @@ fn middleware_headers() -> Vec<MiddlewareHeader> {
 }
 
 #[tokio::test]
-async fn attempt_middleware_can_delegate_after_a_managed_http_side_effect() {
+async fn attempt_middleware_fault_after_a_managed_http_side_effect_stops_before_next() {
     let server = MockServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(204))
@@ -909,7 +922,7 @@ async fn attempt_middleware_can_delegate_after_a_managed_http_side_effect() {
             MIDDLEWARE_CONTRIBUTION,
             "attempt",
             0,
-            PluginFailurePolicy::Delegate,
+            PluginFailurePolicy::Reject,
         )],
     }])
     .await;
@@ -937,12 +950,17 @@ async fn attempt_middleware_can_delegate_after_a_managed_http_side_effect() {
             })
             .into_next(),
         )
-        .await
-        .unwrap();
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    let (_, status, _, body, _) = response.into_parts();
-    assert_eq!(status, 200);
-    body.close().await;
+        .await;
+    assert!(matches!(
+        response,
+        Err(MiddlewareError::Remote {
+            rejected: false,
+            ..
+        })
+    ));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(closes.load(Ordering::Relaxed), 0);
+    server.verify().await;
     drop(plan);
     drop(generation);
     super::wait_until_empty(cache.path()).await;
@@ -1258,7 +1276,7 @@ async fn outer_plugin_receives_inner_rejection_details_and_preserves_rejection_s
         InstanceFixture {
             id:"inner-error",
             configuration:serde_json::json!({"mode":"rejected"}),
-            bindings:vec![binding(MIDDLEWARE_CONTRIBUTION,"request",1,PluginFailurePolicy::Delegate)],
+            bindings:vec![binding(MIDDLEWARE_CONTRIBUTION,"request",1,PluginFailurePolicy::Reject)],
         },
     ],package).await;
     let generation = prepare(&runtime).await;
@@ -2094,58 +2112,53 @@ async fn sdk_header_mutations_preserve_original_body_and_other_headers() {
 }
 
 #[tokio::test]
-async fn a_failed_plugin_rejects_only_its_bound_models_and_preserves_delegate_policy() {
-    for failure_policy in [PluginFailurePolicy::Reject, PluginFailurePolicy::Delegate] {
-        let mut mount = binding(
-            MODEL_ROUTER_CONTRIBUTION,
-            "routing",
-            0,
-            failure_policy.clone(),
-        );
-        mount.models = vec!["plugin-required".into()];
-        let (cache, runtime) = setup(vec![InstanceFixture {
-            id: "failed-router",
-            configuration: serde_json::json!({"startup":"fail"}),
+async fn a_failed_router_rejects_only_its_bound_models() {
+    let mut mount = binding(
+        MODEL_ROUTER_CONTRIBUTION,
+        "routing",
+        0,
+        PluginFailurePolicy::Reject,
+    );
+    mount.models = vec!["plugin-required".into()];
+    let (cache, runtime) = setup(vec![InstanceFixture {
+        id: "failed-router",
+        configuration: serde_json::json!({"startup":"fail"}),
 
-            bindings: vec![mount],
-        }])
+        bindings: vec![mount],
+    }])
+    .await;
+    let generation = prepare(&runtime).await;
+    let context = policy_context(&runtime, generation.clone(), "req_isolated_failure");
+    let unrelated = context
+        .route_model(
+            operation(),
+            PublicModelId::new("unrelated-model").unwrap(),
+            BTreeSet::new(),
+        )
         .await;
-        let generation = prepare(&runtime).await;
-        let context = policy_context(&runtime, generation.clone(), "req_isolated_failure");
-        let unrelated = context
-            .route_model(
-                operation(),
-                PublicModelId::new("unrelated-model").unwrap(),
-                BTreeSet::new(),
-            )
-            .await;
-        assert_eq!(unrelated.unwrap(), ModelRouteDecision::Unhandled);
-        let required = context
-            .route_model(
-                operation(),
-                PublicModelId::new("plugin-required").unwrap(),
-                BTreeSet::new(),
-            )
-            .await;
-        if failure_policy == PluginFailurePolicy::Reject {
-            assert!(required.is_err());
-        } else {
-            assert_eq!(required.unwrap(), ModelRouteDecision::Unhandled);
-        }
-        drop(context);
-        drop(generation);
-        super::wait_until_empty(cache.path()).await;
-    }
+    assert_eq!(unrelated.unwrap(), ModelRouteDecision::Unhandled);
+    let required = context
+        .route_model(
+            operation(),
+            PublicModelId::new("plugin-required").unwrap(),
+            BTreeSet::new(),
+        )
+        .await;
+    assert!(required.is_err());
+    drop(context);
+    drop(generation);
+    super::wait_until_empty(cache.path()).await;
 }
 
 #[tokio::test]
-async fn a_failed_middleware_preserves_scope_and_the_configured_failure_policy() {
-    for (model, failure_policy, expected_calls) in [
-        ("unrelated", PluginFailurePolicy::Reject, 1),
-        ("public-a", PluginFailurePolicy::Reject, 0),
-        ("public-a", PluginFailurePolicy::Delegate, 1),
-    ] {
-        let mut mount = binding(MIDDLEWARE_CONTRIBUTION, "request", 0, failure_policy);
+async fn unavailable_request_middleware_rejects_only_matching_models() {
+    for (model, expected_calls) in [("unrelated", 1), ("public-a", 0)] {
+        let mut mount = binding(
+            MIDDLEWARE_CONTRIBUTION,
+            "request",
+            0,
+            PluginFailurePolicy::Reject,
+        );
         mount.models = vec![model.into()];
         let (cache, runtime) = setup(vec![InstanceFixture {
             id: "failed-middleware",

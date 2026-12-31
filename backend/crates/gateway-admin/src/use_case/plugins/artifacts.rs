@@ -396,8 +396,6 @@ pub(super) fn default_bindings(metadata: &PluginArtifactMetadata) -> Vec<PluginC
                     order: 0,
                     failure_policy: if stage == "observation" {
                         PluginFailurePolicy::Observe
-                    } else if stage == "retry" {
-                        PluginFailurePolicy::Delegate
                     } else {
                         PluginFailurePolicy::Reject
                     },

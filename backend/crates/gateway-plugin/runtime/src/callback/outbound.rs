@@ -11,12 +11,19 @@ use gateway_plugin_sdk::{
 
 use super::{MiddlewareCallback, invalid};
 use crate::RpcReply;
+use crate::callback::middleware::DownstreamError;
 
-pub(crate) struct Invocation(Mutex<Option<core::Next>>);
+pub(crate) struct Invocation {
+    next: Mutex<Option<core::Next>>,
+    pub(crate) downstream_error: DownstreamError,
+}
 
 impl Invocation {
     pub(crate) fn new(next: core::Next) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Some(next))))
+        Arc::new(Self {
+            next: Mutex::new(Some(next)),
+            downstream_error: DownstreamError::default(),
+        })
     }
 }
 
@@ -34,7 +41,7 @@ impl MiddlewareCallback for Invocation {
             let request_head = serde_json::from_value(params).map_err(|_| invalid())?;
             let request = decode(request_head, payload)?;
             let next = self
-                .0
+                .next
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
@@ -42,7 +49,7 @@ impl MiddlewareCallback for Invocation {
             let request = next
                 .run(request)
                 .await
-                .map_err(|error| super::error::middleware(&error))?;
+                .map_err(|error| self.downstream_error.capture(error))?;
             Ok(RpcReply {
                 result: serde_json::to_value(head(&request)).map_err(|_| invalid())?,
                 payload: request.body.into(),

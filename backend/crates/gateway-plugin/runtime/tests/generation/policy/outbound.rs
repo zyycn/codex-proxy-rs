@@ -34,7 +34,7 @@ fn instance(id: &'static str, order: i32, mut configuration: serde_json::Value) 
     }
 }
 
-fn context() -> MiddlewareContext {
+pub(super) fn context() -> MiddlewareContext {
     context_for_provider("openai")
 }
 
@@ -65,7 +65,7 @@ fn context_for_provider(provider: &str) -> MiddlewareContext {
     )
 }
 
-fn request() -> Request {
+pub(super) fn request() -> Request {
     Request {
         target: Target::Http {
             method: ::http::Method::POST,
@@ -219,12 +219,11 @@ async fn outbound_http_callbacks_use_the_frozen_body_budget_and_propagate_failur
             .expect(if body_len == 3 { 1 } else { 0 })
             .mount(&server)
             .await;
-        let mut entry = instance(
+        let entry = instance(
             "callback",
             0,
             serde_json::json!({"http_url":server.uri(),"http_body_len":body_len,"fault":true}),
         );
-        entry.bindings[0].failure_policy = PluginFailurePolicy::Delegate;
         let (cache, runtime) = runtime(vec![entry], RpcLimits::default()).await;
         let generation = prepare(&runtime).await;
         let plan = runtime
@@ -249,20 +248,27 @@ async fn outbound_http_callbacks_use_the_frozen_body_budget_and_propagate_failur
 }
 
 #[tokio::test]
-async fn outbound_invalid_method_is_not_repaired_or_delegated() {
-    let mut entry = instance(
+async fn outbound_invalid_method_stops_before_next() {
+    let entry = instance(
         "invalid",
         0,
         serde_json::json!({"direct":true,"target":{"kind":"http","method":"BAD METHOD","uri":"https://example.test/"}}),
     );
-    entry.bindings[0].failure_policy = PluginFailurePolicy::Delegate;
     let (cache, runtime) = runtime(vec![entry], RpcLimits::default()).await;
     let generation = prepare(&runtime).await;
     let plan = runtime
         .execution_registry()
         .middleware(&generation)
         .unwrap();
-    let result = plan.handle_outbound(context(), request(), terminal()).await;
+    let result = plan
+        .handle_outbound(
+            context(),
+            request(),
+            gateway_core::middleware::compose(Vec::new(), |_| {
+                panic!("invalid preparation must not call the terminal")
+            }),
+        )
+        .await;
     assert!(matches!(result, Err(MiddlewareError::InvalidState)));
     drop(plan);
     drop(generation);

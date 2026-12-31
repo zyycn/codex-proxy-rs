@@ -7,6 +7,87 @@ use gateway_core::{
 };
 use http_body_util::BodyExt as _;
 
+#[tokio::test]
+async fn binding_validation_checks_the_declared_stage_and_its_failure_boundary() {
+    use gateway_admin::ports::plugins::PluginPreparation;
+
+    let contributions = Contributions::from([
+        crate::support::contribution(
+            Capability::ModelRouter,
+            vec![Stage::Routing],
+            vec![],
+            vec![],
+        ),
+        crate::support::contribution(Capability::RetryPolicy, vec![Stage::Retry], vec![], vec![]),
+        crate::support::contribution(
+            Capability::Middleware,
+            vec![Stage::Request],
+            vec!["openai".into()],
+            vec!["openai".into()],
+        ),
+        crate::support::contribution(
+            Capability::ModelCatalog,
+            vec![Stage::Registration],
+            vec![],
+            vec![],
+        ),
+    ]);
+    let (_cache, store, runtime) = super::super::setup_with_contributions(contributions).await;
+    let mut instance = store.snapshot.lock().unwrap().instances[0].clone();
+    instance.bindings = vec![
+        binding(
+            MODEL_ROUTER_CONTRIBUTION,
+            "routing",
+            1,
+            PluginFailurePolicy::Reject,
+        ),
+        binding(
+            "test.example.retryPolicy",
+            "retry",
+            1,
+            PluginFailurePolicy::Reject,
+        ),
+        binding(
+            MIDDLEWARE_CONTRIBUTION,
+            "request",
+            1,
+            PluginFailurePolicy::Reject,
+        ),
+    ];
+    runtime.validate(instance.clone()).await.unwrap();
+    for index in 0..instance.bindings.len() {
+        let mut invalid = instance.clone();
+        invalid.bindings[index].failure_policy = PluginFailurePolicy::Delegate;
+        assert!(runtime.validate(invalid).await.is_err());
+    }
+    for extra in [
+        binding(
+            MODEL_ROUTER_CONTRIBUTION,
+            "routing",
+            2,
+            PluginFailurePolicy::Reject,
+        ),
+        binding(
+            MIDDLEWARE_CONTRIBUTION,
+            "attempt",
+            1,
+            PluginFailurePolicy::Reject,
+        ),
+        binding(
+            "test.example.modelCatalog",
+            "registration",
+            1,
+            PluginFailurePolicy::Reject,
+        ),
+    ] {
+        let mut invalid = instance.clone();
+        invalid.bindings.push(extra);
+        assert!(runtime.validate(invalid).await.is_err());
+    }
+    instance.bindings[0].provider_ids.push("openai".into());
+    assert!(runtime.validate(instance).await.is_err());
+}
+
 struct Sender;
 impl websocket::Sender for Sender {
     fn send(&self, _: websocket::Message) -> BoxFuture<'_, Result<(), MiddlewareError>> {
@@ -366,14 +447,14 @@ async fn data_plane_http_callbacks_keep_the_frozen_body_budget_across_publicatio
                 "http_probe_url":server.uri(),"http_probe_body_bytes":body_bytes,"http_probe_marker":marker,
                 "retry_decision":{"decision":"delegate"},
                 "route_decision":{"decision":"unhandled"},
-                "schedule_decision":{"decision":"delegate"},
+                "schedule_decision":{"decision":"delegate","rules":[]},
             }),
             bindings: vec![
                 binding(MIDDLEWARE_CONTRIBUTION,"request",0,PluginFailurePolicy::Reject),
                 binding(MIDDLEWARE_CONTRIBUTION,"attempt",0,PluginFailurePolicy::Reject),
                 binding(MODEL_ROUTER_CONTRIBUTION,"routing",0,PluginFailurePolicy::Reject),
                 binding(SCHEDULER_CONTRIBUTION,"scheduling",0,PluginFailurePolicy::Reject),
-                binding("test.example.retryPolicy","retry",0,PluginFailurePolicy::Delegate),
+                binding("test.example.retryPolicy","retry",0,PluginFailurePolicy::Reject),
             ],
         }]).await;
         let snapshots = RuntimeSnapshotHandle::new(snapshot(128, 1));
@@ -462,7 +543,8 @@ async fn data_plane_http_callbacks_keep_the_frozen_body_budget_across_publicatio
                     remaining_deadline: Duration::from_secs(3),
                     retry_allowed: true,
                 })
-                .await;
+                .await
+                .unwrap();
         }
         let records = std::fs::read_to_string(marker)
             .unwrap()

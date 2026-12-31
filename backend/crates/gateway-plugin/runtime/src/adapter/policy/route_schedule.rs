@@ -11,9 +11,9 @@ use futures::future::BoxFuture;
 use gateway_core::{
     account::ProviderAccountId,
     engine::policy::{
-        AccountScheduleDecision, AccountScheduleInput, AccountScheduleRole, ModelRouteDecision,
-        ModelRouteInput, RequestPolicyFault, RequestPolicyPlan, RequestPolicyScope,
-        RequestPolicyStage,
+        AccountScheduleDecision, AccountScheduleInput, AccountScheduleRole, AccountScheduleRule,
+        ModelRouteDecision, ModelRouteInput, RequestPolicyFault, RequestPolicyPlan,
+        RequestPolicyScope, RequestPolicyStage,
     },
     identity::ProviderKind,
     operation::{Operation, ProviderHttpHeader},
@@ -26,11 +26,13 @@ use gateway_plugin_sdk::{
         AccountScheduleDecision as WireAccountScheduleDecision,
         AccountScheduleRequest as WireAccountScheduleRequest,
         AccountScheduleRole as WireAccountScheduleRole,
+        AccountScheduleRule as WireAccountScheduleRule,
         ModelRouteDecision as WireModelRouteDecision, ModelRouteRequest, PolicyHeader,
     },
+    client::methods,
 };
 
-use super::{AccountSchedulerEntry, ModelRouterEntry, PluginRequestPolicyPlan};
+use super::{DecisionCall, PluginRequestPolicyPlan, PolicyEntry};
 use crate::model_headers::{HeaderBudget, MAX_HEADER_VALUE_BYTES};
 
 const OPAQUE_HEADERS_KEY: &str = "opaque_request_headers";
@@ -74,23 +76,11 @@ impl RequestPolicyPlan for PluginRequestPolicyPlan {
                 if !entry.scope.matches_policy(&entry.instance_id, scope) {
                     continue;
                 }
-                let result =
-                    route_with_entry(entry, &input, &mut projection, index + 1 == routers.len())
-                        .await;
-                match result {
+                match route_with_entry(entry, &input, &mut projection, index + 1 == routers.len())
+                    .await
+                {
                     Ok(ModelRouteDecision::Unhandled) => continue,
                     Ok(decision) => return Ok(decision),
-                    Err(())
-                        if entry.failure_policy
-                            == gateway_admin::model::plugins::instances::PluginFailurePolicy::Delegate =>
-                    {
-                        tracing::warn!(
-                            plugin_id = entry.plugin_id,
-                            instance_id = entry.instance_id,
-                            request_id = input.request_id().as_str(),
-                            "插件模型路由失败，按绑定委托后续策略"
-                        );
-                    }
                     Err(()) => return Err(RequestPolicyFault),
                 }
             }
@@ -105,28 +95,14 @@ impl RequestPolicyPlan for PluginRequestPolicyPlan {
         let schedulers = Arc::clone(&self.schedulers);
         Box::pin(async move {
             let scope = input.scope();
-            let Some(entry) = schedulers
+            // Core 只对已命中的绑定发起调用，运行时不得代插件生成委托决定
+            let entry = schedulers
                 .iter()
                 .find(|entry| entry.scope.matches_policy(&entry.instance_id, scope))
-            else {
-                return Ok(AccountScheduleDecision::Delegate);
-            };
-            match schedule_with_entry(entry, &input).await {
-                Ok(decision) => Ok(decision),
-                Err(())
-                    if entry.failure_policy
-                        == gateway_admin::model::plugins::instances::PluginFailurePolicy::Delegate =>
-                {
-                    tracing::warn!(
-                        plugin_id = entry.plugin_id,
-                        instance_id = entry.instance_id,
-                        request_id = input.request_id().as_str(),
-                        "插件账号调度失败，按绑定委托内置策略"
-                    );
-                    Ok(AccountScheduleDecision::Delegate)
-                }
-                Err(()) => Err(RequestPolicyFault),
-            }
+                .ok_or(RequestPolicyFault)?;
+            schedule_with_entry(entry, &input)
+                .await
+                .map_err(|()| RequestPolicyFault)
         })
     }
 }
@@ -161,7 +137,7 @@ fn project_route(input: &ModelRouteInput) -> Result<RouteProjection, ()> {
 }
 
 async fn route_with_entry(
-    entry: &ModelRouterEntry,
+    entry: &PolicyEntry,
     input: &ModelRouteInput,
     projection: &mut Option<Result<RouteProjection, ()>>,
     last: bool,
@@ -180,31 +156,19 @@ async fn route_with_entry(
         .context(Stage::Routing, invocation.session.budget(Stage::Routing));
     context.request = projected.request;
     context.request_id = Some(input.request_id().as_str().to_owned());
-    let _network_scope = invocation
-        .callbacks
-        .prepare_data_plane(
-            &context,
-            Some(input.execution_effects()),
-            input.scope().extensions.clone(),
-            None,
-            gateway_core::lifecycle::CancellationToken::new(),
-            input.request_body_limit(),
+    let decision = invocation
+        .decide(
+            methods::ROUTE_MODEL,
+            DecisionCall {
+                context,
+                extensions: input.scope().extensions,
+                effects: input.execution_effects(),
+                request_body_limit: input.request_body_limit(),
+                params: projected.params,
+                payload: projected.payload,
+            },
         )
-        .map_err(|_| ())?;
-    let reply = invocation
-        .session
-        .call(
-            "policy.route_model",
-            context,
-            projected.params,
-            projected.payload,
-        )
-        .await
-        .map_err(|_| ())?;
-    let decision: WireModelRouteDecision = invocation
-        .session
-        .decode_response(Stage::Routing, reply.result)
-        .map_err(|_| ())?;
+        .await?;
     match decision {
         WireModelRouteDecision::Unhandled => Ok(ModelRouteDecision::Unhandled),
         WireModelRouteDecision::Reject => Ok(ModelRouteDecision::Reject),
@@ -221,7 +185,7 @@ async fn route_with_entry(
 }
 
 async fn schedule_with_entry(
-    entry: &AccountSchedulerEntry,
+    entry: &PolicyEntry,
     input: &AccountScheduleInput,
 ) -> Result<AccountScheduleDecision, ()> {
     let invocation = entry.invocation.as_ref().ok_or(())?;
@@ -266,53 +230,47 @@ async fn schedule_with_entry(
         input.request_id().as_str(),
         input.attempt_index()
     ));
-    let _network_scope = invocation
-        .callbacks
-        .prepare_data_plane(
-            &context,
-            Some(input.execution_effects()),
-            extensions.clone(),
-            None,
-            gateway_core::lifecycle::CancellationToken::new(),
-            input.request_body_limit(),
+    let decision = invocation
+        .decide(
+            methods::SCHEDULE_ACCOUNT,
+            DecisionCall {
+                context,
+                extensions,
+                effects: input.execution_effects(),
+                request_body_limit: input.request_body_limit(),
+                params: serde_json::to_value(request).map_err(|_| ())?,
+                payload: Bytes::new(),
+            },
         )
-        .map_err(|_| ())?;
-    let reply = invocation
-        .session
-        .call(
-            "policy.schedule_account",
-            context,
-            serde_json::to_value(request).map_err(|_| ())?,
-            Vec::new(),
-        )
-        .await
-        .map_err(|_| ())?;
-    let decision: WireAccountScheduleDecision = invocation
-        .session
-        .decode_response(Stage::Scheduling, reply.result)
-        .map_err(|_| ())?;
+        .await?;
     match decision {
-        WireAccountScheduleDecision::Delegate => Ok(AccountScheduleDecision::Delegate),
         WireAccountScheduleDecision::Reject => Ok(AccountScheduleDecision::Reject),
-        WireAccountScheduleDecision::DelegateFiltered {
-            exclude_account_ids,
-        } => {
-            let excluded = exclude_account_ids
+        WireAccountScheduleDecision::Delegate { rules } => {
+            // 重复 ID 与候选范围由 Core 一并校验，转换时不能合并规则
+            let rules = rules
                 .into_iter()
-                .map(ProviderAccountId::new)
+                .map(|rule| match rule {
+                    WireAccountScheduleRule::Exclude { account_id } => {
+                        ProviderAccountId::new(account_id)
+                            .map(|account_id| AccountScheduleRule::Exclude { account_id })
+                    }
+                    WireAccountScheduleRule::Delay {
+                        account_id,
+                        delay_ms,
+                    } => ProviderAccountId::new(account_id).map(|account_id| {
+                        AccountScheduleRule::Delay {
+                            account_id,
+                            delay_ms,
+                        }
+                    }),
+                    WireAccountScheduleRule::Score { account_id, score } => {
+                        ProviderAccountId::new(account_id)
+                            .map(|account_id| AccountScheduleRule::Score { account_id, score })
+                    }
+                })
                 .collect::<Result<_, _>>()
                 .map_err(|_| ())?;
-            Ok(AccountScheduleDecision::DelegateFiltered(excluded))
-        }
-        WireAccountScheduleDecision::DelegateDelayed {
-            delay_ms_by_account,
-        } => {
-            let delays = delay_ms_by_account
-                .into_iter()
-                .map(|(id, delay)| ProviderAccountId::new(id).map(|id| (id, delay)))
-                .collect::<Result<_, _>>()
-                .map_err(|_| ())?;
-            Ok(AccountScheduleDecision::DelegateDelayed(delays))
+            Ok(AccountScheduleDecision::Delegate { rules })
         }
         WireAccountScheduleDecision::Pick { account_id } => {
             let account_id = ProviderAccountId::new(account_id).map_err(|_| ())?;

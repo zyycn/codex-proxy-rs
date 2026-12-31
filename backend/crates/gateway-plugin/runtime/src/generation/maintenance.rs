@@ -261,7 +261,7 @@ async fn reconcile(session: Arc<RpcSession>, dirty: Arc<Notify>, cancellation: C
                     reason = "cancelled", "plugin maintenance ended");
                 return;
             },
-            result = session.call("plugin.reconcile", context, serde_json::json!({}), Vec::new()) => result,
+            result = session.call(gateway_plugin_sdk::client::methods::RECONCILE.name(), context, serde_json::json!({}), Vec::new()) => result,
         };
         if let Err(error) = result {
             tracing::warn!(target: "plugin.maintenance", %instance_id, %resource_scope_id, budget_ms,

@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(super) struct CallResources {
-    pub(super) deadline: CallDeadline,
+    deadline: CallDeadline,
     operation_timeout: Duration,
     pub(super) cancellation: CancellationToken,
     pub(super) scope: Arc<CallbackScope>,
@@ -127,20 +127,14 @@ impl CallResources {
     pub(super) fn start_upstream(
         &self,
         purpose: Option<gateway_plugin_sdk::call::upstream_adapter::UpstreamPathPurpose>,
-    ) -> Result<super::scope::HttpAttempt, PluginFault> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed {
-            return Err(denied());
-        }
+    ) -> Result<(super::scope::HttpAttempt, Duration), PluginFault> {
+        let (mut state, timeout) = self.active_network()?;
         let attempt = self.scope.start_upstream(purpose);
         state
             .http_attempts
             .retain(|attempt| attempt.strong_count() != 0);
         state.http_attempts.push(attempt.pending());
-        Ok(attempt)
+        Ok((attempt, timeout))
     }
 
     /// 另一个回调可能已写出请求但还没等到响应，只保守报告本次快照，不提前封存最终结果
@@ -168,24 +162,12 @@ impl CallResources {
     }
 
     pub(super) fn active_state(&self) -> Result<MutexGuard<'_, CallState>, PluginFault> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed || self.deadline.is_elapsed() {
-            return Err(denied());
-        }
-        Ok(state)
+        self.active().map(|(state, _)| state)
     }
 
     pub(super) fn check_dispatch(&self, observe_effect: bool) -> Result<(), PluginFault> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed {
-            return Err(denied());
-        }
+        // 解析身份或读取正文可能挂起，发起子调用前与父调用关闭互斥地复核
+        let _active = self.active_state()?;
         if observe_effect {
             self.scope.observe_dispatch();
         }
@@ -208,18 +190,29 @@ impl CallResources {
 
     /// 长任务的剩余期限可以超过单次网络操作上限
     pub(super) fn network_timeout(&self) -> Result<Duration, PluginFault> {
-        self.timeout()
-            .map(|remaining| remaining.min(HttpClient::MAX_TIMEOUT))
+        self.active_network().map(|(_, timeout)| timeout)
+    }
+
+    fn active_network(&self) -> Result<(MutexGuard<'_, CallState>, Duration), PluginFault> {
+        self.active()
+            .map(|(state, remaining)| (state, remaining.min(HttpClient::MAX_TIMEOUT)))
     }
 
     /// 建立受管流后，网络操作各自计时；连接空闲时间不消耗后续操作的预算
     pub(super) fn timeout(&self) -> Result<Duration, PluginFault> {
+        self.active().map(|(_, remaining)| remaining)
+    }
+
+    fn active(&self) -> Result<(MutexGuard<'_, CallState>, Duration), PluginFault> {
         let state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.closed {
             return Err(denied());
+        }
+        if self.cancellation.is_cancelled() {
+            return Err(PluginFault::new(ErrorCode::Cancelled, "callback cancelled"));
         }
         let remaining = self.deadline.remaining().unwrap_or(self.operation_timeout);
         if remaining.is_zero() {
@@ -228,14 +221,14 @@ impl CallResources {
                 "callback deadline elapsed",
             ));
         }
-        Ok(remaining)
+        Ok((state, remaining))
     }
 }
 
 #[derive(Default)]
 pub(super) struct CallState {
     pub(super) usage_readers: BTreeMap<String, Arc<super::usage::UsageReader>>,
-    pub(super) closed: bool,
+    closed: bool,
     pub(super) middleware: Option<Arc<dyn MiddlewareCallback>>,
     pub(super) streams: BTreeMap<String, Arc<HttpStream>>,
     pub(super) model_streams: BTreeMap<String, Arc<model::ModelStream>>,

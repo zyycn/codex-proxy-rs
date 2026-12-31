@@ -2,7 +2,6 @@
 import type {
   PluginCapabilityBinding,
   PluginContribution,
-  PluginFailurePolicy,
   PluginFrontendIdentityBinding,
 } from '@/api'
 
@@ -14,6 +13,7 @@ import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useApiKeyCatalog } from '@/composables/useApiKeyCatalog'
 import { notifyPluginError } from '../utils/actions'
+import { hasInvalidFailurePolicy } from '../utils/model'
 import PluginHelpPopover from './PluginHelpPopover.vue'
 
 const props = withDefaults(defineProps<{
@@ -38,7 +38,7 @@ const { keys: clientKeys, loading: loadingKeys, error: keysError, loadKeys, inva
 
 const fallbackOptions = computed(() => ([
   {
-    label: t('plugins.frontendAuth.exclusiveCertification'),
+    label: t('plugins.bindings.rejectRequest'),
     value: 'reject',
   },
   {
@@ -79,7 +79,7 @@ const validationError = computed(() => {
     value.contribution !== props.contribution.id
     || value.stage !== 'authentication'
     || !props.contribution.stages.includes(value.stage)
-    || (value.failurePolicy !== 'reject' && value.failurePolicy !== 'delegate')
+    || hasInvalidFailurePolicy(value)
   ) {
     return t('plugins.frontendAuth.invalidBinding')
   }
@@ -136,7 +136,7 @@ function enableAuthentication(enabled: boolean) {
 function setFailurePolicy(value: string) {
   if (!binding.value || (value !== 'reject' && value !== 'delegate'))
     return
-  binding.value = { ...binding.value, failurePolicy: value as PluginFailurePolicy }
+  binding.value = { ...binding.value, failurePolicy: value }
 }
 
 function addIdentity() {
@@ -213,9 +213,6 @@ defineExpose({ validationError })
       <ZFormItem :label="t('plugins.frontendAuth.unmatchedProcessing')">
         <template #label-extra>
           <PluginHelpPopover :label="t('plugins.frontendAuth.unmatchedHandlingInstructions')">
-            <p>
-              {{ t('plugins.frontendAuth.exclusiveHelp') }}
-            </p>
             <p>
               {{ t('plugins.frontendAuth.fallbackToApiKeyWhenNoMatch') }}
             </p>

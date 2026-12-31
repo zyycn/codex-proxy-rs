@@ -13,7 +13,7 @@ mod manifest;
 mod message;
 
 pub use budget::{CallBudgetError, CallBudgetSource, CallBudgets, ResolvedCallBudgets};
-pub use capability::{Capability, ContributionDeclaration, Contributions, FailurePolicy, Stage};
+pub use capability::{BindingKind, Capability, ContributionDeclaration, Contributions, Stage};
 pub use context::{CallContext, Handshake, RequestContext};
 pub use error::{ErrorCode, FaultResponse, PluginFault, SendState};
 pub use header::FrameHeader;

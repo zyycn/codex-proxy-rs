@@ -310,7 +310,7 @@ impl RequestPolicyPlan for SelectionPolicy {
         let decision = if self.0 {
             AccountScheduleDecision::Pick(ProviderAccountId::new("acct_standby").unwrap())
         } else {
-            AccountScheduleDecision::Delegate
+            AccountScheduleDecision::Delegate { rules: vec![] }
         };
         Box::pin(async move { Ok(decision) })
     }

@@ -59,6 +59,7 @@ pub(crate) struct MemoryPorts {
     pub(crate) reject_next_claim: std::sync::atomic::AtomicBool,
     pub(crate) claims: AtomicUsize,
     pub(crate) scheduling_reads: AtomicUsize,
+    pub(crate) lease_attempts: Mutex<Vec<ProviderAccountId>>,
     pub(crate) quota_writes: AtomicUsize,
     pub(crate) assignment_cursors: Mutex<BTreeMap<ClientApiKeyId, u64>>,
     pub(crate) admission_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
@@ -147,6 +148,7 @@ impl ProviderLeaseGuard for Lease {
 
 pub(crate) struct Fixture {
     pub(crate) provider: Arc<AntigravityProvider>,
+    pub(crate) credentials: Arc<CredentialService>,
     pub(crate) catalog: Arc<CatalogService>,
     pub(crate) store: Arc<MemoryPorts>,
     pub(crate) feedback: Arc<gateway_core::account::AccountFeedbackStats>,
@@ -180,7 +182,7 @@ impl Fixture {
         Self::with_accounts(origin, &["fixture", "standby"])
     }
 
-    fn with_accounts(origin: &str, names: &[&str]) -> Self {
+    pub(crate) fn with_accounts(origin: &str, names: &[&str]) -> Self {
         let kind = ProviderKind::new("antigravity").unwrap();
         let oauth = Arc::new(local_oauth(origin));
         let accounts = names
@@ -251,6 +253,7 @@ impl Fixture {
             reject_next_claim: Default::default(),
             claims: AtomicUsize::new(0),
             scheduling_reads: AtomicUsize::new(0),
+            lease_attempts: Mutex::default(),
             quota_writes: AtomicUsize::new(0),
             assignment_cursors: Mutex::new(BTreeMap::new()),
             admission_barrier: Mutex::new(None),
@@ -287,7 +290,7 @@ impl Fixture {
         let provider = Arc::new(AntigravityProvider::new(
             kind,
             &ports,
-            credentials,
+            credentials.clone(),
             catalog.clone(),
             quota.clone(),
             release,
@@ -295,6 +298,7 @@ impl Fixture {
         ));
         Self {
             provider,
+            credentials,
             catalog,
             store,
             feedback: ports.account_feedback(),

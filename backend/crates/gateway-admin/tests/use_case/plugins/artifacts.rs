@@ -355,6 +355,7 @@ impl PluginStore for Fixture {
 
 #[tokio::test]
 async fn acceptance_creates_one_stable_default_instance_with_defaults_and_bindings() {
+    use gateway_admin::model::plugins::instances::PluginFailurePolicy;
     let fixture = Fixture::new(metadata(true), None);
     let service = fixture.service();
 
@@ -390,15 +391,29 @@ async fn acceptance_creates_one_stable_default_instance_with_defaults_and_bindin
         [
             (
                 "test.example.middleware",
-                "observation",
-                &gateway_admin::model::plugins::instances::PluginFailurePolicy::Observe,
+                "request",
+                &PluginFailurePolicy::Reject
             ),
             (
-                "test.example.middleware",
-                "request",
-                &gateway_admin::model::plugins::instances::PluginFailurePolicy::Reject,
+                "test.example.observer",
+                "observation",
+                &PluginFailurePolicy::Observe
             ),
+            (
+                "test.example.observer",
+                "observation",
+                &PluginFailurePolicy::Observe
+            ),
+            ("test.example.retry", "retry", &PluginFailurePolicy::Reject),
         ]
+    );
+    assert_eq!(
+        instance
+            .bindings
+            .iter()
+            .filter_map(|entry| entry.event.as_deref())
+            .collect::<Vec<_>>(),
+        ["request_completed", "websocket_response"]
     );
     assert!(instance.bindings.iter().all(|binding| !matches!(
         binding.contribution.as_str(),
@@ -545,7 +560,15 @@ fn metadata(with_required_default: bool) -> PluginArtifactMetadata {
             ),
             (
                 "middleware".into(),
-                contribution("test.example.middleware", &["observation", "request"]),
+                contribution("test.example.middleware", &["request"]),
+            ),
+            (
+                "observer".into(),
+                contribution("test.example.observer", &["observation"]),
+            ),
+            (
+                "retry_policy".into(),
+                contribution("test.example.retry", &["retry"]),
             ),
         ]),
 

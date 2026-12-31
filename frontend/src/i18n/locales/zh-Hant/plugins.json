@@ -20,7 +20,10 @@
       "priorityHelp": "數值較小的先執行",
       "whenPluginFails": "插件失敗時",
       "continueToNextHandler": "交給後續處理",
-      "rejectRequest": "拒絕請求"
+      "rejectRequest": "拒絕請求",
+      "stopRetrying": "停止重試",
+      "recordFailure": "僅記錄錯誤",
+      "unsupportedPolicy": "{name} · 請改用「{policy}」"
     },
     "capabilities": {
       "moreCapabilities": "另有 {count} 項聲明能力"
@@ -167,8 +170,7 @@
       "loading": "正在加載擴展"
     },
     "frontendAuth": {
-      "exclusiveCertification": "獨佔認證",
-      "fallbackApiKeyIfNoMatch": "未匹配時回退 API密鑰",
+      "fallbackApiKeyIfNoMatch": "使用 API密鑰認證",
       "disabled": "（已停用）",
       "configuredUnavailable": "已配置但當前不可用",
       "invalidBinding": "客戶端認證綁定必須使用認證階段和受支持的未匹配處理",
@@ -183,11 +185,10 @@
       "helpTitle": "客戶端認證說明",
       "description": "插件識別請求中的外部身份，宿主再將該身份映射到已有 API密鑰，沿用這個 API密鑰的限額、賬號範圍與併發策略",
       "loginNotice": "此功能用於客戶端 API 請求，不替代管理端登錄",
-      "unmatchedProcessing": "未匹配處理",
+      "unmatchedProcessing": "插件明確返回「未匹配」時",
       "unmatchedHandlingInstructions": "未匹配處理說明",
-      "exclusiveHelp": "獨佔認證：插件未識別到身份時拒絕請求",
-      "fallbackToApiKeyWhenNoMatch": "未匹配時回退 API密鑰：插件未識別到身份時，繼續使用宿主原有的 API密鑰認證",
-      "rejectionHelp": "插件明確拒絕或調用失敗時始終拒絕請求，不會回退",
+      "fallbackToApiKeyWhenNoMatch": "僅當插件明確返回「未匹配」時，才可轉用宿主的 API密鑰認證",
+      "rejectionHelp": "插件拒絕、調用失敗、返回無效結果或身份沒有映射時，宿主都會拒絕請求",
       "unmatchedLabel": "客戶端認證未匹配處理",
       "identityMapping": "身份映射",
       "identityMappingDescription": "身份映射說明",

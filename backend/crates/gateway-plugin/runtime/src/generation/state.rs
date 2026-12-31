@@ -89,7 +89,7 @@ impl PluginRuntime {
                 let reply = instance
                     .session
                     .call(
-                        "plugin.state.migrate",
+                        gateway_plugin_sdk::client::methods::STATE_MIGRATE.name(),
                         instance.session.context(
                             Stage::Configuration,
                             instance.session.budget(Stage::Configuration),

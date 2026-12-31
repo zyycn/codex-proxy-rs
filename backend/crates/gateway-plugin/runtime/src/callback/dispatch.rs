@@ -5,12 +5,32 @@ use std::sync::{Arc, Weak};
 use futures::future::BoxFuture;
 use gateway_plugin_sdk::{
     CallContext, ErrorCode, PluginFault,
-    call::{host, middleware as middleware_wire, upstream_adapter as upstream_wire},
+    call::{host, middleware as middleware_wire, services},
     client::CallDeadline,
 };
 
 use super::{CallResources, CallbackScope, PluginCallbacks, denied, http, upstream};
 use crate::{CallbackHandler, RpcReply};
+
+// 每个领域在处理器旁声明自己接收的回调，新增方法由穷尽匹配约束
+macro_rules! methods {
+    ($($variant:ident => $name:path),+ $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(in crate::callback) enum Method {
+            $($variant),+
+        }
+
+        impl Method {
+            pub(in crate::callback) fn parse(method: &str) -> Option<Self> {
+                match method {
+                    $($name => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+pub(super) use methods;
 
 impl CallbackHandler for PluginCallbacks {
     fn begin(&self, context: &CallContext, deadline: &CallDeadline) {
@@ -58,54 +78,32 @@ impl CallbackHandler for PluginCallbacks {
         method: String,
         params: serde_json::Value,
         payload: Vec<u8>,
-    ) -> BoxFuture<'static, Result<RpcReply, PluginFault>> {
+    ) -> BoxFuture<'_, Result<RpcReply, PluginFault>> {
         let call = self
             .calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&context.call_id)
             .cloned();
-        if method == host::LOG {
-            let log = Arc::clone(&self.log);
-            return Box::pin(async move {
-                let call = call.ok_or_else(denied)?;
-                log.record(&call, context, params, &payload)
-            });
-        }
-        let http = self.http.clone();
-        let network = self.network.clone();
-        let maximum_buffered_body_bytes = self.maximum_buffered_body_bytes;
-        let private_state = self.private_state.clone();
-        let accounts = self.accounts.clone();
-        let proxies = self.proxies.clone();
-        let resources = self.resources.clone();
-        let data = self.data.clone();
-        let keys = self.keys.clone();
-        let clients = self.clients.clone();
-        let models = self.models.clone();
-        let request_limits = self.request_limits.clone();
-        let affinity = self.affinity.clone();
-        let services = self.services.clone();
-        let usage = self.usage.clone();
-        let service_actor = self.service_actor.clone();
         Box::pin(async move {
             let call = call.ok_or_else(denied)?;
             let scope = &call.scope;
-            let (middleware, is_private_state) = {
+            if !scope.authorizes(&context) {
+                return Err(denied());
+            }
+            if method == host::LOG {
+                // 日志在预留写入槽位时复核父调用，记录本身不改变受管 HTTP 的重放判断
+                return self.log.record(&call, context, params, &payload);
+            }
+            let upstream = upstream::Method::parse(&method);
+            let middleware = {
                 let state = call.active_state()?;
-                // 只证明受管 HTTP 拒绝；其他能力即使只读，也不推测其业务副作用
                 if let Some(managed) = &scope.upstream
-                    && !matches!(
-                        method.as_str(),
-                        upstream_wire::HTTP_DO
-                            | upstream_wire::HTTP_DO_STREAM
-                            | upstream_wire::HTTP_STREAM_READ
-                            | upstream_wire::HTTP_STREAM_CLOSE
-                    )
+                    && !upstream.is_some_and(upstream::Method::is_http)
                 {
                     managed.replay.invalidate();
                 }
-                let middleware = if matches!(
+                if matches!(
                     method.as_str(),
                     middleware_wire::NEXT_METHOD
                         | middleware_wire::BODY_READ_METHOD
@@ -118,155 +116,94 @@ impl CallbackHandler for PluginCallbacks {
                     Some(state.middleware.clone().ok_or_else(denied)?)
                 } else {
                     None
-                };
-                let is_private_state = matches!(
-                    method.as_str(),
-                    host::STATE_GET | host::STATE_PUT | host::STATE_DELETE
-                );
-                (middleware, is_private_state)
+                }
             };
-            if matches!(
-                method.as_str(),
-                middleware_wire::http::DISPATCH_METHOD
-                    | middleware_wire::http::BODY_READ_METHOD
-                    | middleware_wire::http::BODY_CLOSE_METHOD
-                    | middleware_wire::http::BODY_CREATE_METHOD
-                    | middleware_wire::http::BODY_WRITE_METHOD
-            ) {
-                return tokio::select! {
-                    biased;
-                    () = call.cancellation.cancelled() => Err(PluginFault::new(ErrorCode::Cancelled, "HTTP callback cancelled")),
-                    result = http::call(&services, &context, &call, &method, params, payload) => result,
-                };
-            }
             if let Some(middleware) = middleware {
                 return middleware.invoke(method, params, payload).await;
             }
-            if method == gateway_plugin_sdk::call::services::CALL_METHOD {
-                return services
-                    .call(&context, &call, service_actor, params, &payload)
+            if let Some(operation) = http::Internal::parse(&method) {
+                return tokio::select! {
+                    biased;
+                    () = call.cancellation.cancelled() => Err(PluginFault::new(ErrorCode::Cancelled, "HTTP callback cancelled")),
+                    result = operation.call(&self.services, &context, &call, params, payload) => result,
+                };
+            }
+            if method == services::CALL_METHOD {
+                return self
+                    .services
+                    .call(
+                        &context,
+                        &call,
+                        self.service_actor.clone(),
+                        params,
+                        &payload,
+                    )
                     .await;
             }
-            if matches!(
-                method.as_str(),
-                gateway_plugin_sdk::call::services::usage::RECORDS_SCAN
-                    | gateway_plugin_sdk::call::services::usage::STATISTICS_QUERY
-                    | gateway_plugin_sdk::call::services::usage::READ_NEXT
-                    | gateway_plugin_sdk::call::services::usage::READ_CLOSE
-            ) {
-                return usage.call(&call, &method, params, &payload).await;
+            if let Some(operation) = super::usage::Method::parse(&method) {
+                return self.usage.call(&call, operation, params, &payload).await;
             }
-            if is_private_state {
-                return private_state.call(&method, params, &payload).await;
+            if let Some(operation) = super::private_state::Method::parse(&method) {
+                return self.private_state.call(operation, params, &payload).await;
             }
-            if matches!(
-                method.as_str(),
-                gateway_plugin_sdk::call::resources::GROUP_ENSURE
-                    | gateway_plugin_sdk::call::resources::GROUP_MEMBERS
-                    | gateway_plugin_sdk::call::resources::KEY_ENSURE
-            ) {
-                return resources.call(&context, &method, params, &payload).await;
-            }
-            if matches!(
-                method.as_str(),
-                host::KEYS_LIST
-                    | gateway_plugin_sdk::call::key_budgets::RESET
-                    | gateway_plugin_sdk::call::key_budgets::GET
-                    | gateway_plugin_sdk::call::key_budgets::UPDATE_LIMITS
-                    | gateway_plugin_sdk::call::key_budgets::GET_WINDOW
-                    | gateway_plugin_sdk::call::key_budgets::SET_WINDOW
-            ) {
-                return keys.call(&context, &method, params, &payload).await;
-            }
-            if matches!(
-                method.as_str(),
-                gateway_plugin_sdk::call::data::CLIENT_VERIFY
-                    | gateway_plugin_sdk::call::data::ACCESS_CHECK
-            ) {
-                return clients
-                    .call(&context, &call, &method, params, payload)
+            if let Some(operation) = super::resources::Method::parse(&method) {
+                return self
+                    .resources
+                    .call(&context, operation, params, &payload)
                     .await;
             }
-            if method == host::MODELS_LIST {
-                return models.call(&context, &call, &method, params, payload).await;
+            if let Some(operation) = super::keys::Method::parse(&method) {
+                return self.keys.call(&context, operation, params, &payload).await;
             }
-            if matches!(
-                method.as_str(),
-                host::MODEL_EXECUTE
-                    | host::MODEL_EXECUTE_STREAM
-                    | host::MODEL_STREAM_READ
-                    | host::MODEL_STREAM_CLOSE
-            ) {
-                return models.call(&context, &call, &method, params, payload).await;
+            if let Some(operation) = super::client::Method::parse(&method) {
+                return self
+                    .clients
+                    .call(&context, &call, operation, params, payload)
+                    .await;
+            }
+            if let Some(operation) = super::model::Method::parse(&method) {
+                return self
+                    .models
+                    .call(&context, &call, operation, params, payload)
+                    .await;
             }
             if method == host::AFFINITY_LOOKUP {
-                return affinity.call(&context, params, &payload).await;
+                return self.affinity.call(&context, params, &payload).await;
             }
-            let scope = Some(scope)
-                .filter(|scope| scope.authorizes(&context))
-                .ok_or_else(denied)?;
-            if matches!(
-                method.as_str(),
-                gateway_plugin_sdk::call::data::ACCOUNTS_LIST
-                    | gateway_plugin_sdk::call::data::KEYS_GET
-                    | gateway_plugin_sdk::call::data::QUOTA_GET
-                    | gateway_plugin_sdk::call::data::QUOTA_REFRESH
-                    | gateway_plugin_sdk::call::data::QUOTA_HISTORY
-                    | gateway_plugin_sdk::call::data::QUOTA_DETAILS
-            ) {
-                return data.call(&method, params, &payload).await;
+            if let Some(operation) = super::data::Method::parse(&method) {
+                return self.data.call(operation, params, &payload).await;
             }
-            if matches!(
-                method.as_str(),
-                host::BACKUP_CREATE | host::BACKUP_STREAM_READ | host::BACKUP_STREAM_CLOSE
-            ) {
+            if let Some(operation) = super::backup::Method::parse(&method) {
                 return super::backup::call(
-                    services.backup.get(),
+                    self.services.backup.get(),
                     &context,
                     &call,
-                    &method,
+                    operation,
                     params,
                     &payload,
                 )
                 .await;
             }
-            if matches!(
-                method.as_str(),
-                host::AUTH_LIST | host::AUTH_GET | host::AUTH_GET_RUNTIME | host::AUTH_SAVE
-            ) {
-                return accounts
-                    .call(&context, scope, &method, params, &payload)
+            if let Some(operation) = super::accounts::Method::parse(&method) {
+                return self
+                    .accounts
+                    .call(&context, scope, operation, params, &payload)
                     .await;
             }
-            let http = http::HttpCallbacks {
-                client: &http,
-                network: &network,
-                scope,
-                call: &call,
-                maximum_buffered_body_bytes,
-                request_limits: &request_limits,
-            };
             if method == host::PROXIES_LIST {
-                return proxies.list(params, &payload).await;
+                return self.proxies.list(params, &payload).await;
             }
-            if method == host::PROXY_HTTP {
-                return http.proxy(&proxies, params, payload).await;
-            }
-            if method == host::ACCOUNT_HTTP {
-                return http.account(&accounts, params, payload).await;
-            }
-            if matches!(
-                method.as_str(),
-                upstream_wire::HTTP_DO
-                    | upstream_wire::HTTP_DO_STREAM
-                    | upstream_wire::HTTP_STREAM_READ
-                    | upstream_wire::HTTP_STREAM_CLOSE
-                    | upstream_wire::WEBSOCKET_OPEN
-                    | upstream_wire::WEBSOCKET_SEND
-                    | upstream_wire::WEBSOCKET_READ
-                    | upstream_wire::WEBSOCKET_CLOSE
-            ) {
-                return upstream::dispatch(&http, &method, params, payload)
+            let http = http::HttpCallbacks {
+                client: &self.http,
+                network: &self.network,
+                call: &call,
+                maximum_buffered_body_bytes: self.maximum_buffered_body_bytes,
+                request_limits: &self.request_limits,
+                accounts: &self.accounts,
+                proxies: &self.proxies,
+            };
+            if let Some(operation) = upstream {
+                return upstream::dispatch(&http, operation, params, payload)
                     .await
                     .inspect_err(|_| {
                         if let Some(managed) = &scope.upstream {
@@ -274,14 +211,8 @@ impl CallbackHandler for PluginCallbacks {
                         }
                     });
             }
-            if matches!(
-                method.as_str(),
-                host::HTTP_DO
-                    | host::HTTP_DO_STREAM
-                    | host::HTTP_STREAM_READ
-                    | host::HTTP_STREAM_CLOSE
-            ) {
-                return http.dispatch(&method, params, payload).await;
+            if let Some(operation) = http::Method::parse(&method) {
+                return http.dispatch(operation, params, payload).await;
             }
             Err(PluginFault::new(
                 ErrorCode::Unsupported,

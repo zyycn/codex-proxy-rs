@@ -9,11 +9,16 @@ use std::{collections::BTreeMap, future::Future, sync::Arc};
 use crate::{
     Capability, ErrorCode, Manifest, PluginFault, Stage,
     call::{
+        frontend_authentication::{
+            FrontendAuthenticationIdentifier, FrontendAuthenticationRequest,
+            FrontendAuthenticationResult,
+        },
         management::{
             CommandInvocation, CommandRegistration, CommandResult, ManagementRegistration,
             ManagementRequest, ManagementResponse,
         },
-        registration::Registration,
+        registration::{REGISTER_METHOD, Registration},
+        upstream_adapter::{UpstreamAdapterRegistration, UpstreamAdapterRequest},
     },
 };
 
@@ -47,7 +52,7 @@ impl PluginBuilder {
     ///
     /// 作者清单无效、含构建元数据或未显式选择中间件阶段时失败
     pub fn from_json(source: &[u8]) -> Result<Self, AuthorError> {
-        Self::from_manifest(Manifest::from_author_slice(source)?)
+        Ok(Self::from_validated(Manifest::from_author_slice(source)?))
     }
 
     /// 使用已经规范化的清单
@@ -58,10 +63,14 @@ impl PluginBuilder {
     /// 清单校验失败时返回错误
     pub fn from_manifest(manifest: Manifest) -> Result<Self, AuthorError> {
         manifest.validate()?;
-        Ok(Self {
+        Ok(Self::from_validated(manifest))
+    }
+
+    fn from_validated(manifest: Manifest) -> Self {
+        Self {
             manifest,
             handlers: BTreeMap::new(),
-        })
+        }
     }
 
     /// 注册 SDK 定义的类型化方法，参数／载荷编码由方法合同决定
@@ -76,25 +85,12 @@ impl PluginBuilder {
         F: Fn(TypedCall<P>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<TypedReply<R>, PluginFault>> + Send + 'static,
     {
-        let declared = if method.capabilities.is_empty() {
-            method.name == methods::STATE_MIGRATE.name
-                && self
-                    .manifest
-                    .state
-                    .iter()
-                    .any(|namespace| !namespace.migrates_from.is_empty())
-        } else {
-            method
-                .capabilities
-                .iter()
-                .any(|capability| self.manifest.contributes.contains_key(capability))
-        };
-        if !declared {
-            return Err(AuthorError::Method(method.name));
+        if !validation::declared(&self.manifest, method) {
+            return Err(AuthorError::Method(method.name()));
         }
         let handler = Arc::new(handler);
         self.insert(
-            method.name,
+            method.name(),
             Arc::new(move |call| {
                 let handler = Arc::clone(&handler);
                 Box::pin(async move {
@@ -143,6 +139,42 @@ impl PluginBuilder {
         Ok(self)
     }
 
+    /// 注册稳定认证器标识和认证处理器，执行身份仍由宿主映射
+    ///
+    /// # Errors
+    /// 未声明入口认证或重复注册时失败
+    pub fn frontend_authentication<F, Fut>(
+        self,
+        identifier: FrontendAuthenticationIdentifier,
+        handler: F,
+    ) -> Result<Self, AuthorError>
+    where
+        F: Fn(TypedCall<FrontendAuthenticationRequest>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<TypedReply<FrontendAuthenticationResult>, PluginFault>>
+            + Send
+            + 'static,
+    {
+        self.register(methods::FRONTEND_IDENTIFIER, identifier)?
+            .on(methods::FRONTEND_AUTHENTICATE, handler)
+    }
+
+    /// 冻结上游适配器声明，执行处理器必须返回事件流
+    ///
+    /// # Errors
+    /// 未声明上游适配器或重复注册时失败
+    pub fn upstream_adapter<F, Fut>(
+        self,
+        registration: UpstreamAdapterRegistration,
+        handler: F,
+    ) -> Result<Self, AuthorError>
+    where
+        F: Fn(TypedCall<UpstreamAdapterRequest>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<TypedReply<Empty>, PluginFault>> + Send + 'static,
+    {
+        self.register(methods::UPSTREAM_ADAPTER_REGISTER, registration)?
+            .on(methods::UPSTREAM_ADAPTER_EXECUTE, handler)
+    }
+
     /// 冻结直接别名与适配模型目录，随实例配置原子发布
     ///
     /// # Errors
@@ -152,10 +184,7 @@ impl PluginBuilder {
         self,
         registration: crate::call::catalog::ModelCatalogRegistrationV2,
     ) -> Result<Self, AuthorError> {
-        self.on(methods::MODEL_CATALOG_REGISTER_V2, move |_| {
-            let registration = registration.clone();
-            async move { Ok(TypedReply::new(registration)) }
-        })
+        self.register(methods::MODEL_CATALOG_REGISTER_V2, registration)
     }
 
     /// 冻结管理页面／路由描述并绑定类型化业务函数
@@ -172,11 +201,8 @@ impl PluginBuilder {
         F: Fn(TypedCall<ManagementRequest>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<TypedReply<ManagementResponse>, PluginFault>> + Send + 'static,
     {
-        self.on(methods::MANAGEMENT_REGISTER, move |_| {
-            let registration = registration.clone();
-            async move { Ok(TypedReply::new(registration)) }
-        })?
-        .on(methods::MANAGEMENT_HANDLE, handler)
+        self.register(methods::MANAGEMENT_REGISTER, registration)?
+            .on(methods::MANAGEMENT_HANDLE, handler)
     }
 
     /// 冻结命令帮助并绑定类型化命令执行函数
@@ -193,11 +219,8 @@ impl PluginBuilder {
         F: Fn(TypedCall<CommandInvocation>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<TypedReply<CommandResult>, PluginFault>> + Send + 'static,
     {
-        self.on(methods::COMMAND_LINE_REGISTER, move |_| {
-            let registration = registration.clone();
-            async move { Ok(TypedReply::new(registration)) }
-        })?
-        .on(methods::COMMAND_LINE_EXECUTE, handler)
+        self.register(methods::COMMAND_LINE_REGISTER, registration)?
+            .on(methods::COMMAND_LINE_EXECUTE, handler)
     }
 
     /// 检查声明与实际处理器后生成可交给 `PluginSession::run` 的插件
@@ -212,6 +235,16 @@ impl PluginBuilder {
                 contributes: self.manifest.contributes,
             },
             handlers: self.handlers,
+        })
+    }
+
+    fn register<R: Clone + Send + Sync + 'static>(
+        self,
+        method: Method<Empty, R>,
+        registration: R,
+    ) -> Result<Self, AuthorError> {
+        self.on(method, move |_| {
+            std::future::ready(Ok(TypedReply::new(registration.clone())))
         })
     }
 
@@ -233,25 +266,31 @@ pub struct ComposedPlugin {
 impl PluginHandler for ComposedPlugin {
     fn call(&self, call: PluginCall) -> CallFuture<'_> {
         Box::pin(async move {
-            if call.method == "plugin.register" {
-                if call.context.stage != Stage::Registration
-                    || !call.payload.is_empty()
-                    || !call
-                        .params
-                        .as_object()
-                        .is_some_and(serde_json::Map::is_empty)
-                {
-                    return Err(typed::invalid_input());
-                }
-                return Ok(CallReply::unary(
-                    serde_json::to_value(&self.registration).map_err(|_| typed::invalid_input())?,
-                    Vec::new(),
-                ));
+            if call.method == REGISTER_METHOD {
+                return self.registration.reply(&call);
             }
             let handler = self.handlers.get(call.method.as_str()).ok_or_else(|| {
                 PluginFault::new(ErrorCode::Unsupported, "plugin method is not supported")
             })?;
             handler(call).await
         })
+    }
+}
+
+impl Registration {
+    pub(super) fn reply(&self, call: &PluginCall) -> Result<CallReply, PluginFault> {
+        if call.context.stage != Stage::Registration
+            || !call.payload.is_empty()
+            || !call
+                .params
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+        {
+            return Err(typed::invalid_input());
+        }
+        Ok(CallReply::unary(
+            serde_json::to_value(self).map_err(|_| typed::invalid_input())?,
+            Vec::new(),
+        ))
     }
 }

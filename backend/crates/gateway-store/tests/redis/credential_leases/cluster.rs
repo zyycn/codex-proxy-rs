@@ -1,6 +1,6 @@
 //! 跨实例竞争共享账号名额，校验优先级、保留池和排队次序
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gateway_admin::{model::observability::QueueCounts, ports::store::QueueStore};
 use gateway_core::{
@@ -213,22 +213,53 @@ async fn delay_expiry_rechecks_other_accounts_without_bypassing_the_shared_queue
     let mut head = CapacityWait::new(&q1, policy, None, &b1);
     let mut next = CapacityWait::new(&q2, policy, None, &b2).with_periodic_recheck(true);
     head.wait(&accounts[..1]).await.unwrap();
-    // 第二个请求可以在常规 500 ms 非队首复查前发现另一账号已到期
-    next.recheck_by(Some(std::time::Instant::now() + Duration::from_millis(20)));
-    tokio::time::timeout(Duration::from_millis(400), next.wait(&accounts[..1]))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(next.queued_key(), Some(&accounts[0]));
-    assert!(!next.can_try(&accounts[0]));
-    assert!(next.can_try(&accounts[1]));
-    let mut request = scheduling_request(accounts[0].as_str(), "two", 1);
-    request.queue_claim = next.claim(&accounts[0]);
+    next.recheck_by(Some(Instant::now()));
+    next.wait(&accounts[..1]).await.unwrap();
+    let [a, b] = &accounts;
+    let mut request = scheduling_request(a.as_str(), "two", 1);
+    request.queue_claim = next.claim(a);
+    assert_eq!(q1.depths(&accounts).await.unwrap(), [2, 0]);
+
+    // 订阅就绪也可能唤醒等待者，仍须在非队首的 500 ms 复查周期前等到 B 到期
+    let ready = Instant::now() + Duration::from_millis(20);
+    tokio::time::timeout(Duration::from_millis(400), async {
+        loop {
+            next.recheck_by(Some(ready));
+            next.wait(&accounts).await.unwrap();
+            if Instant::now() >= ready {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(next.queued_key(), Some(a));
+    assert_eq!(next.claim(a), request.queue_claim);
+    assert!(!next.can_try(a));
+    assert!(next.can_try(b));
     assert!(matches!(
         two.try_acquire_bounded_lease(&request).await.unwrap(),
         CredentialBoundedLeaseAcquisition::Busy { .. }
     ));
-    drop((next, head));
+    let mut alternative = scheduling_request(b.as_str(), "two", 1);
+    alternative.queue_claim = next.claim(b);
+    let second = acquired(two.try_acquire_bounded_lease(&alternative).await.unwrap());
+    next.acquired(b);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while q1.depths(&accounts).await.unwrap() != [1, 0] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("分流到 B 后应只保留 A 的在先队位");
+
+    let mut first = scheduling_request(a.as_str(), "one", 1);
+    first.queue_claim = head.claim(a);
+    let original = acquired(one.try_acquire_bounded_lease(&first).await.unwrap());
+    head.acquired(a);
+    assert_eq!(q2.depths(&accounts).await.unwrap(), [0, 0]);
+    assert!(original.release().await.unwrap());
+    assert!(second.release().await.unwrap());
     cleanup(&mut redis, &namespace).await;
 }
 

@@ -3,7 +3,6 @@
 mod adapter;
 mod bounded_json;
 mod callback;
-mod contribution;
 mod deprecation;
 mod generation;
 mod model_headers;

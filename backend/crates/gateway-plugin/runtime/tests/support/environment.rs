@@ -413,7 +413,7 @@ impl Environment {
                     contribution: format!("{plugin_id}.retryPolicy"),
                     stage: "retry".into(),
                     order: 0,
-                    failure_policy: PluginFailurePolicy::Delegate,
+                    failure_policy: PluginFailurePolicy::Reject,
                     client_key_ids: vec![],
                     account_group_ids: vec![],
                     provider_ids: vec![],

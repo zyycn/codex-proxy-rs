@@ -3,20 +3,22 @@
 use std::future::Future;
 
 use crate::{
-    Capability, Contributions, ErrorCode, PluginFault, Stage,
-    call::{middleware::HANDLE_METHOD, registration::Registration},
+    Capability, Contributions, ErrorCode, PluginFault,
+    call::{
+        middleware::HANDLE_METHOD,
+        registration::{REGISTER_METHOD, Registration},
+    },
 };
 
 use super::{
-    super::session::{CallFuture, CallReply, PluginCall, PluginHandler, SessionError},
+    super::session::{CallFuture, PluginCall, PluginHandler, SessionError},
     MiddlewareInput, MiddlewareOutput, RequestCall,
 };
 
 /// 单个中间件插件的作者入口；自动注册并将 RPC 分派到类型化业务函数
 ///
 /// 传入作者清单的完整能力列表，不从宿主握手照抄未实现的能力
-/// 此入口仅承载
-/// 一个 middleware 处理器；复合插件仍使用 [`PluginHandler`]，不能虚报其他能力
+/// 此入口仅承载一个中间件处理器，复合插件使用 [`crate::client::PluginBuilder`]
 /// 会话和生命周期分别由既有 SDK 会话与宿主负责，不在此建立第二套状态
 ///
 /// # Examples
@@ -30,7 +32,7 @@ use super::{
 ///     http_paths: Default::default(),
 ///     websocket_error_codes: Default::default(),
 ///     id: "acme.request-tags.tagRequest".into(),
-///     version: 7,
+///     version: Capability::Middleware.contract_versions()[0],
 ///     stages: vec![Stage::Request],
 ///     input_formats: vec!["openai".into()],
 ///     output_formats: vec!["openai".into()],
@@ -45,7 +47,7 @@ use super::{
 /// ```
 pub struct MiddlewarePlugin<F, C = RequestCall> {
     input: std::marker::PhantomData<fn(C)>,
-    contributes: Contributions,
+    registration: Registration,
     handler: F,
 }
 
@@ -69,31 +71,16 @@ where
             || !Capability::Middleware
                 .contract_versions()
                 .contains(&declaration.version)
-            || declaration.stages.is_empty()
-            || declaration.stages.len() > 6
-            || declaration.stages.iter().any(|stage| {
-                !matches!(
-                    stage,
-                    Stage::Http
-                        | Stage::WebSocket
-                        | Stage::Service
-                        | Stage::Request
-                        | Stage::Attempt
-                        | Stage::Outbound
-                ) || !C::accepts(*stage)
-            })
-            || declaration
-                .stages
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != declaration.stages.len()
+            || !Capability::Middleware.accepts_stages(&declaration.stages)
+            || declaration.stages.iter().any(|stage| !C::accepts(*stage))
         {
             return Err(SessionError::Configuration);
         }
         Ok(Self {
             input: std::marker::PhantomData,
-            contributes: contributes.clone(),
+            registration: Registration {
+                contributes: contributes.clone(),
+            },
             handler,
         })
     }
@@ -107,30 +94,15 @@ where
 {
     fn call(&self, call: PluginCall) -> CallFuture<'_> {
         Box::pin(async move {
-            let Some(declaration) = self.contributes.get(&Capability::Middleware) else {
+            let Some(declaration) = self.registration.contributes.get(&Capability::Middleware)
+            else {
                 return Err(PluginFault::new(
                     ErrorCode::Fault,
                     "plugin middleware declaration is unavailable",
                 ));
             };
             match call.method.as_str() {
-                "plugin.register" => {
-                    if call.context.stage != Stage::Registration
-                        || !call
-                            .params
-                            .as_object()
-                            .is_some_and(serde_json::Map::is_empty)
-                        || !call.payload.is_empty()
-                    {
-                        return Err(super::invalid_input());
-                    }
-                    let registration = Registration {
-                        contributes: self.contributes.clone(),
-                    };
-                    let result =
-                        serde_json::to_value(registration).map_err(|_| super::invalid_input())?;
-                    Ok(CallReply::unary(result, Vec::new()))
-                }
+                REGISTER_METHOD => self.registration.reply(&call),
                 HANDLE_METHOD => {
                     if !declaration.stages.contains(&call.context.stage) {
                         return Err(super::invalid_input());

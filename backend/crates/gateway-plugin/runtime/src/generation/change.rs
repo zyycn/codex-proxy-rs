@@ -109,9 +109,7 @@ impl PluginConfigurationChange for ConfigurationChange<'_> {
         }
         let schemas = Arc::clone(&self.runtime.configuration_schemas);
         self.check(None, move |package| {
-            let (_, state) =
-                super::configuration::validate(&instance, package.manifest(), &schemas)?;
-            Ok(state)
+            Ok(super::configuration::validate(&instance, package.manifest(), &schemas)?.state)
         })
         .await
     }

@@ -31,6 +31,33 @@ struct PendingCallback {
     response: Option<oneshot::Sender<CallbackResult>>,
 }
 
+// 仅限测试的策略。依据现有失败率和首输出时延批量决策，无需再访问宿主
+fn schedule_by_signals(
+    request: &gateway_plugin_sdk::call::policy::AccountScheduleRequest,
+) -> Value {
+    let rules = request
+        .candidates
+        .iter()
+        .filter_map(|candidate| {
+            let account_id = &candidate.account_id;
+            if candidate
+                .failure_rate_basis_points
+                .is_some_and(|rate| rate >= 5000)
+            {
+                Some(json!({"action":"exclude","account_id":account_id}))
+            } else if candidate
+                .first_output_latency_ms
+                .is_some_and(|ms| ms >= 1000)
+            {
+                Some(json!({"action":"delay","account_id":account_id,"delay_ms":5000}))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    json!({"decision":"delegate","rules":rules})
+}
+
 fn record_startup(configuration: &Value) -> usize {
     let Some(path) = configuration.get("startup_marker").and_then(Value::as_str) else {
         return 0;
@@ -1093,10 +1120,13 @@ impl Peer {
                     .and_then(|index| request.candidates.get(index as usize))
                     .map_or_else(
                         || {
+                            if self.configuration["schedule_by_signals"] == true {
+                                return schedule_by_signals(&request);
+                            }
                             self.configuration
                                 .get("schedule_decision")
                                 .cloned()
-                                .unwrap_or_else(|| json!({"decision":"delegate"}))
+                                .unwrap_or_else(|| json!({"decision":"delegate","rules":[]}))
                         },
                         |candidate| json!({"decision":"pick","account_id":candidate.account_id}),
                     );

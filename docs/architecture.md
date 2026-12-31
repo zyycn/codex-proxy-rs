@@ -86,8 +86,8 @@ Gateway 与 Worker 分别订阅变更并[核对配置版本](#7-控制面与-rev
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督与历史保留任务、系统更新、互联 HTTP 与外部价格源适配 |
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
-| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search、视频、Sound、听写和 Live 传输 |
-| `providers/xai` | xAI OAuth session、API Key、账号选择、目录、额度和原生 Responses 传输 |
+| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号资格与会话归属、目录、额度和 Responses/Messages/Images/Search、视频、Sound、听写和 Live 传输 |
+| `providers/xai` | xAI OAuth session、API Key、账号资格与会话归属、目录、额度和原生 Responses 传输 |
 | `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、体验与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | Vue 管理端与 Key 用量页，仅通过各自身份允许的控制面 API 访问状态 |
 | 独立仓库 `codex-proxy-ui` | 管理端与插件页面共用的 Vue 基础组件、纯主题算法和样式，不依赖宿主业务状态、路由或 API |
@@ -145,9 +145,30 @@ flowchart LR
 
 #### 发布与执行边界
 
+[SDK 能力声明](../backend/crates/gateway-plugin/sdk/src/capability.rs)定义版本、可选阶段和挂载方式，[方法目录](../backend/crates/gateway-plugin/sdk/src/client/plugin/methods.rs)关联注册要求、RPC 名称与类型。Runtime 在启动插件前把实例配置编译为[绑定计划](../backend/crates/gateway-plugin/runtime/src/generation/bindings.rs)，复用已校验的阶段、顺序、作用范围、订阅和身份映射。握手后核对实际注册与清单，再将同一份计划装配到本代会话
+
+| 注册或挂载 | 组合方式与故障边界 |
+| --- | --- |
+| 模型目录、管理、命令行、维护 | 随实例注册。目录与实例同代发布，管理和命令按调用返回结果，维护由后台任务监督 |
+| 入口认证 | 显式身份映射。仅主动未匹配可按配置使用原生认证 |
+| 路由、调度、重试 | 共享调用资源、事实投影边界和决定解码。按序处理路由与重试，只有主动未处理或委托才进入下一项。调度独占匹配范围 |
+| 中间件、上游适配器 | 中间件可直接返回或显式调用一次 `next`。上游适配器负责终端执行。实例不可用或调用失败时，宿主不会代调下游、重放请求或切换到原生实现 |
+| 观察 | 按事件订阅，旁路投递。失败不影响已经交付的响应、计量或结算 |
+
+Core 区分未匹配、有效业务决定与调用故障。重试策略只可收窄既有恢复路径。准备和流中失败的待决操作由执行会话持有，中断读取后继续原决定。批准前不消耗下一次尝试，故障停止恢复并保留原始错误，请求期限和外部取消独立生效
+
 目录随扩展快照冻结。直接别名按发布顺序取首个匹配，只解析一次。重复或目标缺失不阻塞发布。列举、详情、执行共用绑定。适配模型继承同实例适配器的协议与账号范围，再按[账号模型目录](#账号模型目录)收窄
 
-插件可筛选候选、声明转换能力或终止恢复路径。Core 按当前正文、请求阶段功能和附加上游需求筛选候选账号，裁决准入与重放。attempt 改写不影响已领租约。见 [SDK 请求扩展](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#请求扩展)
+插件可提出[账号调度决定](#智能调度)、声明转换能力或终止恢复路径。Core 按当前正文、请求阶段功能和附加上游需求筛选候选账号，裁决准入与重放。插件无法通过宿主回调领取队位、持有账号租约或提交会话绑定。attempt 改写不影响已领租约。见 [SDK 请求扩展](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#请求扩展)
+
+#### 新需求改在哪里
+
+| 需求 | 改动位置 |
+| --- | --- |
+| 按用量给一组账号打分 | 在独立插件的调度处理器中读取已有事实，返回带 `Score` 规则的委托决定。打分公式和业务阈值由插件维护 |
+| 开放一项宿主操作 | 在所属[领域入口](../backend/crates/gateway-plugin/sdk/src/client/domains.rs)定义类型化方法，接入对应的服务或资源处理器。接入流程复用[回调分派](../backend/crates/gateway-plugin/runtime/src/callback/dispatch.rs)中的身份和生命周期校验 |
+| 增加一种通用调度规则 | 以 `Score` 为例，SDK 定义取值，Runtime 转换决定，Core 校验候选并[按分数选号](../backend/crates/gateway-core/src/account/selection.rs)。三个平台共用[调度执行器](../backend/crates/gateway-core/src/engine/scheduling/executor.rs)，无需分别实现评分 |
+| 增加平台独有的资格条件 | 由对应 Provider 在候选快照和提交前检查。只有插件需要据此决定时才扩充对外事实合同 |
 
 #### 制品、配置与发布
 
@@ -160,7 +181,7 @@ flowchart LR
 
 - **持久化**　Admin 定义投影，Store 原子保存信任、密钥、绑定与版本。Runtime 只缓存不可变制品的静态检查。单次变更可按摘要复用包，授权、绑定、配置及状态每次复核
 - **并发**　按完成顺序补位，按快照顺序合并贡献。注册后释放归档与解包字节，进程监控持私有目录租约至退出。就绪且实例、制品、配置版本与信任一致时可跨集合共享。弱索引不保活，末位使用者退出才关进程
-- **故障**　按实例隔离。准入后准备失败按绑定拒绝或委托，认证不得降级。目录恢复失败时，隐藏并拒绝本进程上一份已发布快照中该实例的有效模型名及别名，防止同名误路由。忽略在途旧目录，恢复或停用后解除
+- **故障**　按实例隔离。准入后准备失败按绑定处理，认证不得降级，命中不可用的[账号调度](#智能调度)实例时终止选号。目录恢复失败时，隐藏并拒绝本进程上一份已发布快照中该实例的有效模型名及别名，防止同名误路由。忽略在途旧目录，恢复或停用后解除
 - **失效范围**　结果解码失败只结束本次调用。帧封装、关联或传输损坏才终结共享会话。配置或 revision 无法确认时暂停新请求
 
 #### 请求组合与设置
@@ -170,13 +191,15 @@ flowchart LR
 | HTTP 与下游 WebSocket | API 在路由匹配前组合 HTTP，持有升级、socket 与断连。消息中间件在解析前或写入前处理整条消息，插件调用不占用传输写锁。替换未提交的响应时释放对应资源 |
 | request、attempt 与 outbound | Core 组合单次续体，逻辑请求顺序进入、结果逆序返回。Provider 取得租约后根据状态归属或原会话绑定确定账号关系，供本次 attempt 与 outbound 共享。生成最终出站副本后组合 outbound，整条返回链完成才允许发送。精确续接仍由原连接拥有 |
 | 主动 HTTP 与公开服务 | 内部 HTTP 复用 API 总路由。主动服务调用经 Admin 的类型化注册表组合一次。子调用继承发起身份、冻结计划和取消，不得因经过其他插件而扩大权限 |
-| 受管上游适配器 | 作为相应 Provider 的单次 attempt 终端。Provider 解释凭据、取得租约和计价，Runtime 绑定账号版本并转换事件，Host 负责网络收发。适配器无法另行提交账单 |
+| 受管上游适配器 | 作为相应 Provider 的单次 attempt 终端。Core 调度账号，Provider 解释凭据和计价，Runtime 绑定账号版本并转换事件，Host 负责网络收发。适配器无法另行提交账单 |
 
 Runtime 发布时编译绑定，调用时分别匹配路由、调度和重试。未命中则跳过输入投影。同一请求或连接可复用冻结入口投影，阶段改写头单传。HTTP 每次按入口路径匹配，即使进程启动失败也保留制品声明的范围。未改写的字节及响应顺序原样保留。父调用关闭时封存未完成发送，停止分派
 
 Core 从逻辑请求开始记录受管出站与主动服务调用的副作用。Provider 未发送也须检查前置阶段。仅当冻结计划未挂服务中间件且 `request` 插件直接调用原生只读 `pricing.evaluate` 时例外
 
 `RequestSettings` 与扩展计划取自同一冻结快照。按宿主默认、Key 默认、显式覆盖依次计算。换 Key 重算默认值，在途沿用旧快照。路由、重试与适配器共享正文预算，期限从原始请求开始。WebSocket 逐轮认证，连接独立于 101 响应正文
+
+[SDK 宿主客户端](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#宿主资源回调)按领域组织主动调用，共用父调用身份、期限、取消和回调预算。Runtime 校验父调用与资源归属，各领域声明并处理自己的回调方法。每项操作固定走受管回调、公开服务或内部 HTTP，失败不换通道重试
 
 身份查询只读 Core 认证结果与冻结权限，执行时才申请资源、建子调用并确定结算归属。见 [SDK 中间件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#洋葱中间件)
 
@@ -235,13 +258,13 @@ Provider 执行按 continuation、stream、failure、observation 和 worker 等�
 | --- | --- |
 | `validation` | 纯值对象校验错误和文本约束，不依赖事件、执行错误或路由 |
 | `identity` | Provider 身份值 `ProviderKind`，只依赖纯校验 |
-| `account` | Provider 账号/credential/quota 值对象、持久化端口与请求级账号选择；`scope` 持有分组、账号目录和冻结账号范围 |
+| `account` | Provider 账号/credential/quota 值对象、持久化端口、候选资格与评分、等待目标计算。`scope` 持有分组、账号目录和冻结账号范围 |
 | `policy` | Client API Key 准入、原始 Key 设置与客户端版本策略；只使用账号范围、Provider 身份和基础校验 |
 | `metering` | 标准化 Usage、金额、费用估算与费用明细；不表示账号或开票系统 |
 | `upstream` | 跨账号、Engine、Event、Error 与 Provider 共用的代理拨号端点、transport 名称、尝试传输档位、发送状态和不透明上游值 |
 | `lifecycle` | 取消信号、可选执行截止与租约生命周期、连接注册与 drain 合同 |
 | `middleware` | 与领域无关的类型化组合器及单次续体 |
-| `engine` | attempt、发送/提交屏障、执行编排、具体中间件与上游适配计划、持久化调用时序 |
+| `engine` | [账号调度与租约准入](#智能调度)、attempt、发送/提交屏障、执行编排、具体中间件与上游适配计划、持久化调用时序 |
 | `routing` | 冻结路由事实、请求计划、Provider 只读目录合同、扩展集合身份与保活合同、运行时快照及请求设置派生 |
 | `runtime` | 当前快照的发布、读取、revision 订阅与周期对账任务 |
 | `settings` | 设置值及纯编译规则；由 `routing` 快照组合并冻结 |
@@ -411,8 +434,8 @@ Core 按原始协议提取搜索能力要求，Chat 的 `web_search_options` 同
 
 ## 5. Provider 与协议边界
 
-- **Core**　独占路由、重试、交付事实与结算。只读 `Operation`、能力要求、Provider 候选、稳定错误及 canonical event，不依赖 Provider SDK 类型
-- **Provider**　独占 credential schema、OAuth、选号、模型目录、额度投影、上游身份与 transport，负责协议适配、隐私规则及账号隔离
+- **Core**　独占路由、账号调度、重试、交付事实与结算。只读 `Operation`、能力要求、Provider 候选、稳定错误及 canonical event，不依赖 Provider SDK 类型
+- **Provider**　独占 credential schema、OAuth、平台账号资格与会话归属、模型目录、额度投影、上游身份与 transport，负责协议适配、隐私规则及账号隔离
 - **组合根**　从三个内置 Provider 的 `lib.rs` 取得 `ProviderBundle`，注册执行器、管理端口及后台任务
 
 | 目录 | 职责 |
@@ -424,7 +447,7 @@ Core 按原始协议提取搜索能力要求，Chat 的 `web_search_options` 同
 | `provider/` | 推理执行和 worker 装配 |
 | `transport/` | 出站协议、上游响应采集与传输错误分类 |
 
-OpenAI 将[候选资格](../backend/crates/providers/openai/src/credential/eligibility.rs)、[排队与租约准入](../backend/crates/providers/openai/src/credential/selector/scheduling.rs)和[账号反馈](../backend/crates/providers/openai/src/credential/selector/feedback.rs)分开。资格判断只读取请求与账号事实，等待后由调度路径复核账号，反馈路径按凭据版本处理迟到的响应
+OpenAI 将[候选资格](../backend/crates/providers/openai/src/credential/eligibility.rs)、[调度适配](../backend/crates/providers/openai/src/credential/selector/scheduling.rs)和[账号反馈](../backend/crates/providers/openai/src/credential/selector/feedback.rs)分开。资格判断只读取请求与账号事实，等待后由调度路径复核账号，反馈路径按凭据版本处理迟到的响应
 
 **OpenAI MCP**
 
@@ -462,7 +485,7 @@ xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error
 
 `gateway-protocol` 的 `openai/`、`anthropic/`、`genai/` 保留原生解析；
 `chat_completions/{responses,messages,genai}/` 分别直接映射请求、完整响应和流事件，不借另一平台协议中转。
-原生请求只匹配声明同协议能力的候选，Chat 由 Provider 选定账号后直接转换到目标协议
+原生请求只匹配声明同协议能力的候选，Chat 在选号后由 Provider 直接转换到目标协议
 
 原始入口协议独立于转换后的正文协议，转换时保留来源与原始能力事实，不能从客户端头、User-Agent 或目标正文推断转换资格。
 内置转换只能从 Chat 来源调用；显式插件仍按其能力声明与中间件合同运行
@@ -548,7 +571,14 @@ OpenAI 可按结构化上游拒绝对账号、凭据版本和模型限时冷却�
 
 ### 智能调度
 
-Provider 先按授权、健康、权重层、原生续接和亲和缩小候选，Core 的 `AccountSelectionPolicy` 定义可复用的评分函数。Store 将调度配置与 revision 原子保存。立即选号、等待队列及诊断使用同一规则，等待人数只影响选队。插件过滤结果同时约束重选和等待，显式选号仍须复验资格和容量
+OpenAI、xAI 和 Antigravity 共用 Core 的 [`engine::scheduling`](../backend/crates/gateway-core/src/engine/scheduling/mod.rs)。Provider 通过 `ScheduleAdapter` 提供平台事实和准入前后的检查。Core 负责选号、等待、申请租约和冲突重选
+
+1. **候选**　Provider 按冻结的授权范围读取账号快照，提供模型资格、冷却、会话绑定、固定归属与迁移条件。Core 先应用硬约束，命中调度绑定时才批量投影本轮候选
+2. **决策**　Runtime 在编译策略计划时拒绝范围重叠的调度绑定，执行时将唯一匹配实例的[调度决定](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#账号调度)转换为 Core 类型。Core 整组校验排除、延迟与评分规则。未命中绑定或插件返回有效委托时，由 `AccountSelector` 先处理亲和命中，再按插件评分与内置策略选取当前可用候选。评分不改变等待目标。显式选号可覆盖偏好，仍须遵守固定归属。调度故障直接终止选号，不转交内置策略或后续插件。三个平台统一返回禁止重试的本地错误，防止路由换平台绕过调度决定
+3. **准入**　Provider 准备所选账号的材料。Core 复核准入版本和队位，经租约端口申请名额。发生争用时标记本轮繁忙并重新评估，可等待时按[并发等待](#并发等待)复查。等待人数只影响选队
+4. **提交**　取得租约后，Core 持有守卫，Provider 按需复核凭据并认领会话。遇可重选冲突，Core 等租约释放后重读快照。成功才把平台结果、租约守卫和等待耗时交给调用方
+
+Store 将调度配置与 revision 原子保存。立即选号、等待队列及诊断共用 `AccountSelectionPolicy`。插件排除只影响本轮选择和等待，延迟可跨同次尝试的多轮评估生效。两者均不改账号状态或全局权重
 
 内置 Provider 按冻结范围读取账号摘要，重选时仍复核实时状态。凭据版本不覆盖账号启停、额度与代理变化，Store 不按凭据版本跨请求缓存候选。调度只读取生效的代理位置，管理详情仍可查看上次探测结果。Store 按批读取冷却和租约信号，空批次不逐账号查键。评分只使用未过期的租约，最终容量仍由准入脚本原子裁决
 
@@ -565,7 +595,7 @@ Provider 提供有时效的额度窗口及健康反馈，Core 综合当前并发
 原生续接和账号亲和处理两种不同的归属。原生续接固定创建响应的 Client Key、Provider 和账号，连接内状态还固定所属 socket。亲和是在当前资格范围内为逻辑会话选择账号，不能把增量历史转交给新账号
 
 - **原生续接**。OpenAI 核对响应 ID、原连接及其消息大小限制。可证明上一轮前缀相同的完整历史可由独占连接发送增量，只保存响应 ID、项数与绑定请求属性的摘要。前缀无法证明时仍有完整输入可作安全回退。xAI 的续接保存账号与上游 session ID，不持有历史正文
-- **完整重放**。连接内状态丢失、帧超限或需要脱离当前归属时，Provider 按恢复合同交回客户端，由客户端提交完整历史。允许为重放迁移绑定时，Provider 通过原选号器取得并释放替代租约，不能发送本轮增量。不可确认发送结果时仍须遵守[数据面请求生命周期](#4-数据面请求生命周期)的重放屏障
+- **完整重放**。连接内状态丢失、帧超限或需要脱离当前归属时，Provider 按恢复合同交回客户端，由客户端提交完整历史。允许为重放迁移绑定时，Provider 通过同一调度流程取得并释放替代租约，不能发送本轮增量。不可确认发送结果时仍须遵守[数据面请求生命周期](#4-数据面请求生命周期)的重放屏障
 - **绑定提交**。Core 冻结保留时长、偏好、账号失效时的迁移策略及严格等待策略。Provider 从协议事实提取隔离后的会话键，Store 按 Provider 和不透明键版本化保存。取得租约后、发送前原子认领或迁移，冲突先释放租约再重读。已准入旧请求完成不能改回绑定
 - **缓存偏好**。OpenAI 和 xAI 从对话开头推算的账号偏好，以及 OpenAI 的 `prompt_cache_key`，只参与选号。它们不触发禁止迁移，也不能证明请求有权沿用已下班的账号。Provider 单独确认会话归属，供排班和插件调度使用
 - **原账号失效**。禁止迁移时，内置 Provider 在选号前核对绑定账号的启用状态和凭据状态。候选列表缺少原账号时通过账号存储确认，避免把模型、授权或排班过滤误判为删除。确认失效后终止请求，不改写绑定或自动重放
@@ -614,13 +644,13 @@ A 不能把委托转发给第三个实例。原连接丢失时，只有增量输
 
 配置版本、Key 预算和候选账号的 PostgreSQL 预检分别限制积压，每个进程每类最多同时处理 1,024 次读取。达到上限时，新读取立即返回对应的存储不可用错误。一次读取超时后，先等同类在途读取结束，再放行一次真实读取。该读取在时限内返回后恢复并发，取消后由下一次读取接手。单个 Key 开启费用窗口时的行锁等待不触发这项保护，续租、释放与费用结算也不占用预检名额
 
-Core `concurrency` 提供有界队列、优先级及同级 FIFO 唤醒，独立于账号、路由和执行会话。账号策略只引用等待配置。执行准入与 Provider 选择器分别按 Key 和账号隔离队列
+Core `concurrency` 提供有界队列、优先级及同级 FIFO 唤醒，独立于账号、路由和执行会话。账号策略只引用等待配置。执行准入与账号调度分别按 Key 和账号隔离队列
 
 Store 装配时选定租约脚本。两种部署统一由 Redis 原子裁决并发、RPM 和租约过期
 
 | 部署 | 排队与租约 | [实时队列](api.md#实时队列) |
 | --- | --- | --- |
-| 单机 | 进程内排队，申请与续期省略共享队列参数。释放 Key 名额仅需一次 `ZREM` | 汇总准入及账号选择器的队位 |
+| 单机 | 进程内排队，申请与续期省略共享队列参数。释放 Key 名额仅需一次 `ZREM` | 汇总 Key 和账号队位 |
 | 集群 | Redis 维护全局次序、优先级、有效期及重试资格。Key、普通账号、Guardian 各限 1,024 个队位。正文留在接收节点，失联队位到期释放，不重放请求 | 按 Redis 时钟统计未过期队位 |
 
 查询按统一时钟规则读取有效租约，不分配队位、唤醒请求或清理过期项
@@ -637,6 +667,8 @@ Store 监督本进程普通池与审批池的账号租约释放任务。申请�
 
 **排队复核**　Key 等待期间监听取消，结束或取消由 Drop 释放队位。只在排队时启动定时复核
 
+接收节点用同一单调时钟计算插件延迟、复查时刻和剩余等待预算。网关的 Tokio 运行时须启用时间驱动。在 Tokio 运行时外，Core 通过 `futures_timer` 唤醒等待者
+
 | 对象 | 复核策略 |
 | --- | --- |
 | 队首及可重试请求 | 每 100 ms 查容量，覆盖租约到期和通知丢失 |
@@ -644,14 +676,14 @@ Store 监督本进程普通池与审批池的账号租约释放任务。申请�
 | 单机非队首 | 仅需复核会话绑定或跨账号容量时定时重查 |
 | OpenAI 固定归属或严格亲和 | 仅排队目标与绑定一致时单查资格、容量、目录及冷却。迁移、资格变化或出现空位即重评全池 |
 | 可跨账号调度 | 每轮重评全池。展开后再观测完整容量并做发送前准入，策略插件仍取完整候选。重查不增加 attempt |
-| [调度插件按账号延迟](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#路由调度与观察) | 接收节点按请求、attempt 和账号记录延迟，每次收到延迟决定都更新指定账号的到期时间。最早到期时间可提前触发复核，不改变队位、等待预算或 Redis 准入条件 |
+| [调度插件按账号延迟](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#账号调度) | 接收节点按请求、attempt、Provider 和账号记录延迟。允许分流时按可选范围内最早到期时间提前复查，必须跟随时只看目标账号。沿用原队位、等待预算和 Redis 准入条件 |
 
 **计数与超时**
 
 - Key 成功准入才计 RPM，入队前及准入后查金额。账号启用 RPM 时，Store 用同一 Lua 脚本检查并发和过去 60 秒请求数，按新租约 ID 计次。重试获新租约另计，续租和释放只改并发，未获租约不计
 - 并发或 RPM 满均按容量等待。严格亲和的后代线程可等根线程恢复或迁移，权限、额度及冷却仍须满足
 - Key 与账号从各自首次入队计时，均受请求期限约束。重选、换 Provider 及重试共用账号预算
-- 账号队满或超时后先释放队位。允许换号且配置开启时可再选一次立即可用账号。Provider 复核资格、租约和会话归属。OpenAI 严格亲和取租约后按当前绑定版本提交迁移
+- 账号队满或超时后先释放队位。允许换号且配置开启时可再选一次立即可用账号。Core 复核队位并申请租约，Provider 复核账号资格和会话归属。OpenAI 严格亲和取租约后按当前绑定版本提交迁移
 - OpenAI 原生续写排队超时，Core 按换号预算排除原账号。Provider 只试立即准入，成功则释放租约并要求客户端重发完整历史，不跨账号转发增量
 - 队满或超时仅属本地容量拒绝，不反馈上游限流或触发 Provider 故障熔断
 
@@ -789,7 +821,7 @@ KeyUsageService 从服务端会话或数据面已认证身份确定唯一查询�
 | 请求、进度与运维观测 | Core 或相应操作所有者产生事实，Store 异步写入 | 有界内存队列与 PostgreSQL | 排队、写入或关闭失败可能丢失；已确定的客户端结果不随记录失败改变 |
 | CPR 互联共享权限与上游观测 | Admin | PostgreSQL 的 Key 与账号额度记录 | 刷新排程属于运行期；原始观测时间与本地查询时间分别解释 |
 | 插件包体、安装来源、制品接受事实、实例配置与私有状态 | Admin / Store | PostgreSQL | 信任绑定已接受摘要；Runtime 按持久化事实准备发布集合，不自动重放未提交迁移 |
-| Key 准入与账号租约 | Core 控制请求准入，Provider 在选号时申请账号租约，Store 原子裁决 | Redis | 释放或 TTL 回收，失去在途并发租约时取消请求 |
+| Key 准入与账号租约 | Core 控制请求准入并申请账号租约，Store 原子裁决，Provider 持有准入后的守卫 | Redis | 释放或 TTL 回收，失去在途并发租约时取消请求 |
 | 会话错误保护 | Core 准入与执行协调器 | Redis | 客户端 Key 记录、逻辑会话和策略版本隔离，失败计数与冻结分别到期，无探测任务 |
 | 账号冷却与错误保护 | Provider 提供上游分类，Core 定义保护规则，Admin 编排探测恢复 | Redis | 按账号、凭据与相应代次核对。模型冷却、整号限流、保护冻结独立解除 |
 | OpenAI OAuth 的 Cloudflare Cookie | OpenAI Provider 校验和回放，Store 原子更新 | Redis | 按本地账号、上游用户和工作区隔离，缓存缺失或不可用时跳过，不推进凭据版本 |

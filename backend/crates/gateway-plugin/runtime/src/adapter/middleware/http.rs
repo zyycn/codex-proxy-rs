@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use futures::stream;
-use gateway_admin::model::plugins::instances::PluginFailurePolicy;
 use gateway_core::{engine::middleware::MiddlewareError, engine::middleware::http as core};
 use gateway_plugin_sdk::{
     Stage,
@@ -21,13 +20,7 @@ pub(super) async fn invoke(
     request: core::Request,
     next: core::Next,
 ) -> Result<core::Response, MiddlewareError> {
-    let Some(ports) = &entry.invocation else {
-        return if entry.failure_policy == PluginFailurePolicy::Delegate {
-            next.run(request).await
-        } else {
-            Err(MiddlewareError::Fault)
-        };
-    };
+    let ports = entry.invocation.as_ref().ok_or(MiddlewareError::Fault)?;
     let settings_sources = request
         .extensions()
         .get::<core::Settings>()
@@ -62,28 +55,27 @@ pub(super) async fn invoke(
     let mut stream = tokio::select! {
         biased;
         () = context.cancellation.cancelled() => return Err(MiddlewareError::Fault),
-        result = ports.session.call_stream(HANDLE_METHOD, call, serde_json::to_value(wire::Call { settings_sources, request_id: context.request_id, call_id: context.call_id, parent_call_id: context.parent_call_id, request }).map_err(|_| MiddlewareError::InvalidState)?, Vec::new()) => result.map_err(crate::callback::error::rpc_middleware)?,
+        result = ports.session.call_stream(HANDLE_METHOD, call, serde_json::to_value(wire::Call { settings_sources, request_id: context.request_id, call_id: context.call_id, parent_call_id: context.parent_call_id, request }).map_err(|_| MiddlewareError::InvalidState)?, Vec::new()) => result.map_err(|error| invocation.downstream_error.rpc_failure(error))?,
     };
+    let invalid = || invocation.downstream_error.invalid_response();
     let response: wire::Response = ports
         .session
         .decode_response(Stage::Http, std::mem::take(&mut stream.initial.result))
-        .map_err(|_| MiddlewareError::InvalidState)?;
+        .map_err(|_| invalid())?;
     let payload = std::mem::take(&mut stream.initial.payload);
     if response.session {
-        let status = invocation
-            .session_status()
-            .ok_or(MiddlewareError::InvalidState)?;
+        let status = invocation.session_status().ok_or_else(invalid)?;
         if response.status != status.as_u16()
             || response.response.is_none()
             || !matches!(response.body, wire::Body::Empty)
             || !payload.is_empty()
         {
-            return Err(MiddlewareError::InvalidState);
+            return Err(invalid());
         }
         let mut response = invocation
             .complete(response, payload, None)
             .await
-            .map_err(|_| MiddlewareError::InvalidState)?;
+            .map_err(|_| invalid())?;
         let task = Box::pin(async move {
             let _binding = _binding;
             tokio::select! {
@@ -128,17 +120,17 @@ pub(super) async fn invoke(
         if stream
             .next()
             .await
-            .map_err(crate::callback::error::rpc_middleware)?
+            .map_err(|error| invocation.downstream_error.rpc_failure(error))?
             .is_some()
         {
-            return Err(MiddlewareError::InvalidState);
+            return Err(invalid());
         }
         None
     };
     invocation
         .complete(response, payload, body)
         .await
-        .map_err(|_| MiddlewareError::InvalidState)
+        .map_err(|error| invocation.downstream_error.or(error))
 }
 
 fn session_error(error: crate::RpcError, instance_id: &str) -> core::upgrade::SessionError {

@@ -9,7 +9,7 @@ import { useI18n } from 'vue-i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { dialogBusyProps } from '@/utils/dialog'
 import { hasPluginParameters } from '../utils/catalog'
-import { pluginRequestBindingEntries } from '../utils/model'
+import { hasInvalidFailurePolicy, pluginRequestBindingEntries } from '../utils/model'
 import PluginBindingEditor from './PluginBindingEditor.vue'
 import PluginConfigurationFields from './PluginConfigurationFields.vue'
 import PluginFrontendAuthenticationEditor from './PluginFrontendAuthenticationEditor.vue'
@@ -72,7 +72,7 @@ const helpItems = computed(() => {
       detail: t('plugins.bindings.scopeHelp'),
     })
   }
-  if (rows.some(row => !['observation', 'upstream'].includes(row.stage))) {
+  if (rows.some(row => row.hasOrder)) {
     items.push({
       label: t('plugins.bindings.executionOrder'),
       detail: t('plugins.bindings.priorityHelp'),
@@ -166,10 +166,13 @@ watch(open, async (value) => {
   configurationValid.value = true
   authenticationValid.value = true
   bindingsValid.value = true
-  section.value = hasRequestBindings.value && !hasParameters.value
+  const invalidPolicy = bindings.value.find(hasInvalidFailurePolicy)
+  section.value = hasRequestBindings.value && (!hasParameters.value || invalidPolicy)
     ? 'requests'
     : 'general'
-  if (props.instance?.configurationRequired)
+  if (authenticationContribution.value && invalidPolicy?.stage === 'authentication')
+    section.value = 'authentication'
+  if (props.instance?.configurationRequired && !invalidPolicy)
     await focusConfigurationInvalid()
 }, { immediate: true })
 

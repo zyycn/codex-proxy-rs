@@ -8,6 +8,7 @@ import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { notifyPluginError } from '../utils/actions'
 import { configurationStatus } from '../utils/catalog'
+import { hasInvalidFailurePolicy } from '../utils/model'
 
 interface InstanceContext extends PluginRefreshContext {
   artifacts: Ref<PluginArtifact[]>
@@ -109,7 +110,7 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
     }
     if ((instance.enabled && !['failed', 'incompatible'].includes(configurationStatus(instance))) || savingInstance.value || showEnableConfirmation.value)
       return
-    if (instance.configurationRequired) {
+    if (instance.configurationRequired || instance.bindings.some(hasInvalidFailurePolicy)) {
       openEditInstance(instance)
       return
     }

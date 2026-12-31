@@ -1,6 +1,10 @@
 //! 业务备份的元数据和父调用内单消费者读取
 
-use super::{HostClient, SessionError, pending_read::PendingRead};
+use super::{
+    Backups, HostClient, SessionError,
+    callback::{control_call, empty_callback},
+    pending_read::PendingRead,
+};
 use crate::{ErrorCode, PluginFault, call::host as wire};
 
 /// 已完成的压缩归档，按需读取，不在插件内缓存整份文件
@@ -11,23 +15,19 @@ pub struct BackupArchive {
     read: PendingRead<Result<Vec<u8>, PluginFault>>,
 }
 
-impl HostClient {
+impl Backups<'_> {
     /// 在当前父调用内生成一份新业务归档，不创建内置存储任务
     ///
     /// # Errors
     /// 导出名额占用、快照或审计失败、父调用终结时返回错误
-    pub async fn create_backup(&self) -> Result<BackupArchive, PluginFault> {
-        let reply = self
-            .call(wire::BACKUP_CREATE, serde_json::json!({}), vec![])
-            .await
-            .map_err(SessionError::into_plugin_fault)?;
+    pub async fn create(self) -> Result<BackupArchive, PluginFault> {
         let metadata: wire::BackupMetadata =
-            serde_json::from_value(reply.result).map_err(|_| invalid())?;
-        if !reply.payload.is_empty() || metadata.backup_id.is_empty() || metadata.size_bytes == 0 {
+            control_call(self.0, wire::BACKUP_CREATE, serde_json::json!({})).await?;
+        if metadata.backup_id.is_empty() || metadata.size_bytes == 0 {
             return Err(invalid());
         }
         Ok(BackupArchive {
-            host: self.clone(),
+            host: self.0.clone(),
             remaining: metadata.size_bytes,
             metadata,
             read: PendingRead::default(),
@@ -86,18 +86,13 @@ impl BackupArchive {
     /// 父调用终结或句柄失效时返回错误
     pub async fn close(&mut self) -> Result<(), PluginFault> {
         if self.remaining != 0 {
-            let reply = self
-                .host
-                .call(
-                    wire::BACKUP_STREAM_CLOSE,
-                    serde_json::json!({"stream": self.metadata.backup_id}),
-                    vec![],
-                )
-                .await
-                .map_err(SessionError::into_plugin_fault)?;
-            if reply.result != serde_json::json!({}) || !reply.payload.is_empty() {
-                return Err(invalid());
-            }
+            empty_callback(
+                &self.host,
+                wire::BACKUP_STREAM_CLOSE,
+                serde_json::json!({"stream": self.metadata.backup_id}),
+                Vec::new(),
+            )
+            .await?;
             self.read.clear();
             self.remaining = 0;
         }

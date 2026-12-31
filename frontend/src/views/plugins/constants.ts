@@ -1,4 +1,4 @@
-import type { PluginCatalogStatus, PluginObserverEvent } from '@/api'
+import type { PluginCatalogStatus, PluginFailurePolicy, PluginObserverEvent } from '@/api'
 import { computed } from 'vue'
 import { t } from '@/i18n'
 
@@ -6,6 +6,7 @@ interface PluginRequestStage {
   label: string
   scope: 'none' | 'model' | 'provider'
   globalLabel?: string
+  fixedFailurePolicy: Exclude<PluginFailurePolicy, 'delegate'>
 }
 
 export const PLUGIN_CONFIGURATION_MAX_BYTES = 48 * 1024
@@ -35,48 +36,59 @@ export const PLUGIN_REQUEST_STAGES = computed<Record<string, PluginRequestStage>
     label: t('plugins.fields.httpRequest'),
     scope: 'none',
     globalLabel: t('plugins.fields.allHttpRequests'),
+    fixedFailurePolicy: 'reject',
   },
   websocket: {
     label: t('plugins.fields.websocketMessages'),
     scope: 'none',
     globalLabel: t('plugins.fields.allWebsocketMessages'),
+    fixedFailurePolicy: 'reject',
   },
   service: {
     label: t('plugins.fields.serviceCall'),
     scope: 'none',
     globalLabel: t('plugins.fields.allServiceCalls'),
+    fixedFailurePolicy: 'reject',
   },
   request: {
     label: t('plugins.fields.requestToStart'),
     scope: 'model',
+    fixedFailurePolicy: 'reject',
   },
   attempt: {
     label: t('plugins.fields.everyTry'),
     scope: 'provider',
+    fixedFailurePolicy: 'reject',
   },
   outbound: {
     label: t('plugins.fields.outboundPreparation'),
     scope: 'provider',
+    fixedFailurePolicy: 'reject',
   },
   upstream: {
     label: t('plugins.fields.upstreamCall'),
     scope: 'provider',
+    fixedFailurePolicy: 'reject',
   },
   routing: {
     label: t('plugins.fields.modelRouting'),
     scope: 'model',
+    fixedFailurePolicy: 'reject',
   },
   scheduling: {
     label: t('plugins.fields.accountScheduling'),
     scope: 'provider',
+    fixedFailurePolicy: 'reject',
   },
   retry: {
     label: t('plugins.fields.retryDecision'),
     scope: 'provider',
+    fixedFailurePolicy: 'reject',
   },
   observation: {
     label: t('plugins.fields.eventObservation'),
     scope: 'provider',
+    fixedFailurePolicy: 'observe',
   },
 }))
 

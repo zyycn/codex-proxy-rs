@@ -307,6 +307,26 @@ async fn empty_frozen_scope_does_not_read_the_full_provider_pool() {
 }
 
 #[tokio::test]
+async fn standalone_selection_stops_before_leasing_when_the_deadline_has_elapsed() {
+    let fixture = SelectorFixture::new(&["expired"]).await;
+    let request = fixture.request(BTreeSet::new());
+    let expired = GrokSessionSelection::new(
+        request.upstream_model().clone(),
+        BTreeSet::new(),
+        None,
+        request.account_selection_policy(),
+        SystemTime::UNIX_EPOCH,
+        request.account_scope().clone(),
+        request.client_api_key_id().clone(),
+    );
+    assert!(matches!(
+        fixture.selector.select(expired).await,
+        Err(GrokSessionSelectorError::Timeout)
+    ));
+    assert!(fixture.coordinator.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn required_account_overrides_smart_selection_without_fallback() {
     let fixture = SelectorFixture::new(&["required-busy", "required-idle"]).await;
     fixture
@@ -1352,6 +1372,50 @@ async fn saturated_account_snapshot_queues_and_rechecks_live_capacity() {
         .in_flight = 0;
     let selected = first.await.unwrap();
     assert_eq!(selected.account_id(), &id);
+}
+
+#[tokio::test]
+async fn waiting_session_rechecks_model_cooldown_before_leasing_a_free_slot() {
+    use futures::FutureExt;
+    let fixture = SelectorFixture::new(&["model-busy"]).await;
+    let session = fixture
+        .selector
+        .select(fixture.request(BTreeSet::new()))
+        .await
+        .unwrap();
+    let set_in_flight = |count| {
+        fixture
+            .coordinator
+            .signals
+            .lock()
+            .unwrap()
+            .get_mut(session.account_id())
+            .unwrap()
+            .in_flight = count;
+    };
+    set_in_flight(2);
+    let request = queue_request(&fixture, Duration::from_secs(2));
+    let model = request.upstream_model().clone();
+    let mut pending = fixture.selector.select(request);
+    assert!(pending.as_mut().now_or_never().is_none());
+    fixture
+        .selector
+        .record_failure(
+            &session,
+            GrokCredentialFailure::ModelQuotaExhausted {
+                upstream_model: model,
+                retry_after: Some(Duration::from_secs(60)),
+            },
+        )
+        .await;
+    set_in_flight(0);
+    assert!(matches!(
+        pending.await,
+        Err(GrokSessionSelectorError::ModelCoolingDown {
+            retry_after: Some(_)
+        })
+    ));
+    assert_eq!(fixture.coordinator.requests.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

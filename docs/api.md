@@ -3193,7 +3193,7 @@ UA、平台参数及自动 Git 上下文版本由 [OpenAI 上游客户端身份]
 启用账号 RPM 后，每次成功取得账号调度租约计一次。排队复查和续租不计次，提前释放租约不退还次数。
 重试重新取得租约时计入所选账号。达到上限时，调度器按亲和与换号规则尝试其他可用账号，无可用名额时按账号排队设置等待或返回容量错误
 
-[调度插件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#路由调度与观察)可在一次尝试中暂缓使用指定账号。宿主先按亲和和固定归属规则尝试其他可用账号，需要等待时沿用账号队列及其时限。延迟期间不占账号并发，也不计账号 RPM
+[调度插件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#账号调度)可在同一轮排除部分账号、暂缓另一些账号。排除全部候选或必须跟随的账号时，宿主按策略拒绝请求。OpenAI 格式的 HTTP 错误为 403 `policy_denied`，选号诊断分类为 `account_policy_filtered`。允许分流时先尝试其他可用账号，延迟等待沿用账号队列，不占账号并发、不计账号 RPM。重复延迟不重置等待时限
 
 `maxWaitingPerKey` 与 `maxWaitingPerAccount` 是全局统一的普通排队容量，取值 0～1,000，默认 10，`0` 表示关闭；
 每个 Key、每个账号各自独立计数，没有单对象覆盖字段。执行并发为 5、最大排队数为 5 时，
@@ -4584,7 +4584,8 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 `bindings` 通过 `contribution` 指定清单已声明的贡献项，并包含该贡献项声明支持的 `stage`、顺序和失败策略；
 尚未声明、尚未注册或阶段不匹配的贡献项不能启用。
 首次安装生成的默认实例会为适用贡献项的每个声明阶段创建 binding；`observer` 分别创建完成与 WebSocket 两类事件绑定。
-默认 `order=0`、所有范围数组为空；观察阶段使用 `observe`，重试阶段使用 `delegate`，其他阶段使用 `reject`。
+默认 `order=0`、所有范围数组为空。观察固定使用 `observe`。路由、账号调度、重试、中间件和上游适配器固定使用 `reject`。不合规的 `failurePolicy` 无法通过校验。
+命中插件后，路由失败终止选路，重试策略失败终止恢复并保留原始上游错误，中间件故障不会代调下游。继续执行需要插件明确返回未处理、委托或调用 `next`。
 `model_catalog`、`management`、`command_line` 和 `maintenance` 按清单声明注册，不接受 binding；
 `frontend_authentication` 必须由管理员显式配置身份映射，也不自动创建
 
@@ -4595,6 +4596,8 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 | `http`、`websocket`、`service` | Key、分组、Provider、模型数组均须为空。HTTP 默认全路径，声明 `httpPaths` 后仅[匹配路径](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#http-入口)调用并执行故障策略。WS 可订阅指定的原生 Responses 下行错误 |
 | `request`、`routing` | Key、分组、公开模型。Provider 须为空 |
 | `attempt`、`outbound`、`upstream`、`scheduling`、`retry`、`observation` | 可使用 Provider 范围 |
+
+`scheduler` v6 每实例最多绑定一次，阶段为 `scheduling`，`failurePolicy` 只允许 `reject`。各实例的调度绑定范围不得重叠，每轮最多匹配一个实例。未命中或插件主动返回合法的 `Delegate { rules }` 时由宿主选号。匹配到的实例不可用、调用失败、超时、回包异常或调度决定无效时，终止选号并记录 `account_policy_unavailable`，不转交内置策略、后续插件或备用平台。见 [SDK 账号调度](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#账号调度)
 
 `upstream_adapter` 每实例最多绑定一次，阶段为 `upstream`，失败策略为 `reject`。`providerIds` 可为空，显式指定时只接受 `openai` 和 `xai`。每个账号按发布顺序使用首个匹配的适配器；命中但不可用时，该账号不能改走原生上游。提供目录模型的适配器须声明可公开的账号范围，见 [SDK 适配器绑定](../backend/crates/gateway-plugin/sdk/docs/upstream-adapters.md#声明与绑定)
 
@@ -4627,7 +4630,7 @@ Client Key 已冻结的绑定组（含绑定但禁用的组），不按最终选
 Provider 范围匹配最终实际尝试的 Provider；未进入 Provider 的拒绝不会命中有限 Provider 范围。
 除上述使用最终上游模型的 `outbound` 阶段外，模型范围按客户端请求的公开模型 ID 匹配。配置发布不改变在途请求的匹配范围，同一实例不会因命中多个组而重复调用
 
-`frontend_authentication` binding 只能使用 `authentication` 阶段、`reject` 或 `delegate` 失败策略，并通过
+`frontend_authentication` binding 只能使用 `authentication` 阶段。仅当认证器明确返回 `NotMatched` 时，`failurePolicy` 决定拒绝（`reject`）或使用原生认证（`delegate`）。插件拒绝、异常或身份无映射时均拒绝。通过
 `identityBindings: [{ "principal": "...", "clientKeyId": "..." }]` 明确映射外部身份；其他范围数组必须为空。
 普通 binding 不能携带 `identityBindings`。已停用、删除或不再授权的 Key 不会因映射恢复访问
 

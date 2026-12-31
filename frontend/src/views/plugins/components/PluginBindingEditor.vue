@@ -55,7 +55,8 @@ watch(() => props.active && entries.value.some(entry => entry.binding && entry.c
   }
 }, { immediate: true })
 
-const invalidEntry = computed(() => entries.value.find(entry => entry.invalid))
+type BindingEntry = typeof entries.value[number]
+const invalidEntry = computed(() => entries.value.find(entry => entry.missingScope || entry.invalidPolicy))
 watch(invalidEntry, entry => emit('validityChange', !entry), { immediate: true })
 
 const groups = computed(() => {
@@ -78,21 +79,59 @@ const scopeOptions = computed(() => [
     label: t('plugins.configuration.customScope'),
   },
 ])
-const scopeSelectors = new Map<string, { focus: () => void }>()
+const failureLabels = computed(() => ({
+  reject: t('plugins.bindings.rejectRequest'),
+  delegate: t('plugins.bindings.continueToNextHandler'),
+  observe: t('plugins.bindings.recordFailure'),
+}))
+
+function fixedPolicyLabel(entry: BindingEntry) {
+  return entry.stage === 'retry'
+    ? t('plugins.bindings.stopRetrying')
+    : failureLabels.value[entry.fixedFailurePolicy]
+}
+
+function failureOptions(entry: BindingEntry) {
+  const fixed = {
+    label: fixedPolicyLabel(entry),
+    value: entry.fixedFailurePolicy,
+  }
+  // 不合规的已保存值仅供对照，必须由用户明确选择新策略。
+  if (!entry.invalidPolicy || !entry.binding)
+    return [fixed]
+  const current = entry.binding.failurePolicy
+  return [
+    { label: failureLabels.value[current], value: current, disabled: true },
+    fixed,
+  ]
+}
+
+function policyError(entry: BindingEntry) {
+  return t('plugins.bindings.unsupportedPolicy', {
+    name: entry.label,
+    policy: fixedPolicyLabel(entry),
+  })
+}
+
+const selectors = new Map<string, { focus: () => void }>()
 
 function setSelector(key: string, selector: unknown) {
   if (selector)
-    scopeSelectors.set(key, selector as { focus: () => void })
+    selectors.set(key, selector as { focus: () => void })
   else
-    scopeSelectors.delete(key)
+    selectors.delete(key)
 }
 
 function focusInvalid() {
   const entry = invalidEntry.value
   if (!entry)
     return
-  scopeSelectors.get(entry.key)?.focus()
-  return t('plugins.bindings.missingScope', { name: entry.label })
+  selectors.get(entry.missingScope
+    ? entry.key
+    : `policy:${entry.key}`)?.focus()
+  return entry.missingScope
+    ? t('plugins.bindings.missingScope', { name: entry.label })
+    : policyError(entry)
 }
 defineExpose({ focusInvalid })
 </script>
@@ -177,12 +216,19 @@ defineExpose({ focusInvalid })
               </ZFormItem>
               <PluginScopeInput :model-value="entry.binding.models" :label="t('plugins.bindings.modelScope')" :placeholder="t('plugins.bindings.oneModelNamePerLineExactMatch')" class="col-span-full" :disabled="disabled" @update:model-value="patch(entry.key, { models: $event })" />
             </div>
-            <div v-if="entry.stage !== 'observation'" class="grid items-end gap-4" :class="entry.stage !== 'upstream' ? 'sm:grid-cols-2' : undefined">
-              <ZFormItem v-if="entry.stage !== 'upstream'" :label="t('plugins.bindings.executionOrder')">
+            <div class="grid items-start gap-4" :class="{ 'sm:grid-cols-2': entry.hasOrder, 'pb-4': entry.invalidPolicy }">
+              <ZFormItem v-if="entry.hasOrder" :label="t('plugins.bindings.executionOrder')">
                 <ZInputNumber :model-value="entry.binding.order" :aria-label="t('plugins.bindings.executionOrder')" size="default" :min="-2147483648" :max="2147483647" :disabled="disabled" class="w-full" @update:model-value="patch(entry.key, { order: $event })" />
               </ZFormItem>
-              <ZFormItem :label="t('plugins.bindings.whenPluginFails')">
-                <ZSelect :model-value="entry.binding.failurePolicy" :options="entry.stage === 'retry' ? [{ label: t('plugins.bindings.continueToNextHandler'), value: 'delegate' }] : entry.stage === 'upstream' ? [{ label: t('plugins.bindings.rejectRequest'), value: 'reject' }] : [{ label: t('plugins.bindings.rejectRequest'), value: 'reject' }, { label: t('plugins.bindings.continueToNextHandler'), value: 'delegate' }]" :disabled="disabled || ['retry', 'upstream'].includes(entry.stage)" class="w-full" @update:model-value="patch(entry.key, { failurePolicy: $event as 'reject' | 'delegate' })" />
+              <ZFormItem :label="t('plugins.bindings.whenPluginFails')" :error="entry.invalidPolicy ? policyError(entry) : undefined">
+                <ZSelect
+                  :ref="el => setSelector(`policy:${entry.key}`, el)"
+                  :model-value="entry.binding.failurePolicy"
+                  :options="failureOptions(entry)"
+                  :disabled="disabled || !entry.invalidPolicy"
+                  class="w-full"
+                  @update:model-value="patch(entry.key, { failurePolicy: entry.fixedFailurePolicy })"
+                />
               </ZFormItem>
             </div>
           </template>

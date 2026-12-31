@@ -18,6 +18,12 @@ use gateway_core::{engine::budget::ClientBudgetLimits, policy::RateLimits};
 use gateway_plugin_sdk::{CallContext, PluginFault, call::resources};
 use std::sync::{Arc, OnceLock, Weak};
 
+super::dispatch::methods! {
+    EnsureGroup => resources::GROUP_ENSURE,
+    ChangeMembers => resources::GROUP_MEMBERS,
+    EnsureKey => resources::KEY_ENSURE,
+}
+
 pub(crate) struct PluginResourcePorts(OnceLock<Weak<dyn PluginResourceAccess>>);
 impl PluginResourcePorts {
     pub(crate) const fn new() -> Self {
@@ -50,7 +56,7 @@ impl PluginResources {
     pub(super) async fn call(
         &self,
         context: &CallContext,
-        method: &str,
+        method: Method,
         params: serde_json::Value,
         payload: &[u8],
     ) -> Result<RpcReply, PluginFault> {
@@ -65,7 +71,7 @@ impl PluginResources {
             .ok_or_else(denied)?;
         let mutation = mutation_context(context);
         match method {
-            resources::GROUP_ENSURE => {
+            Method::EnsureGroup => {
                 let request: resources::GroupEnsureRequest =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let value = access
@@ -90,7 +96,7 @@ impl PluginResources {
                     enabled: value.enabled,
                 })
             }
-            resources::KEY_ENSURE => {
+            Method::EnsureKey => {
                 let request: resources::KeyEnsureRequest =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let value = access
@@ -125,7 +131,7 @@ impl PluginResources {
                     enabled: value.enabled,
                 })
             }
-            resources::GROUP_MEMBERS => {
+            Method::ChangeMembers => {
                 let request: resources::GroupMembersChange =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let value = access
@@ -145,7 +151,6 @@ impl PluginResources {
                     removed: value.removed,
                 })
             }
-            _ => Err(invalid()),
         }
     }
 }

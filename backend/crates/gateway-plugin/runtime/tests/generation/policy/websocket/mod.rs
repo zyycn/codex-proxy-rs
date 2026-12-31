@@ -5,7 +5,7 @@ use super::*;
 use gateway_core::{engine::middleware::websocket as core, middleware::compose};
 
 #[derive(Default)]
-struct Sender(std::sync::Mutex<Vec<core::Message>>);
+pub(super) struct Sender(std::sync::Mutex<Vec<core::Message>>);
 impl core::Sender for Sender {
     fn send(&self, message: core::Message) -> BoxFuture<'_, Result<(), MiddlewareError>> {
         Box::pin(async move {
@@ -54,7 +54,7 @@ async fn websocket_plugin(
     assert!(plan.has_websocket());
     (cache, runtime, generation, plan)
 }
-fn context(direction: core::Direction, sender: Arc<Sender>) -> core::Context {
+pub(super) fn context(direction: core::Direction, sender: Arc<Sender>) -> core::Context {
     core::Context {
         extensions: Default::default(),
         plan: None,

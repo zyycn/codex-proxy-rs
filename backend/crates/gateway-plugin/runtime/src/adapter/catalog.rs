@@ -1,9 +1,6 @@
-//! 编译插件模型目录贡献并校验能力绑定
+//! 编译并校验随实例发布的插件模型目录
 
-use gateway_admin::model::{
-    AdminError,
-    plugins::instances::{PluginCapabilityBinding, PluginInstance},
-};
+use gateway_admin::model::{AdminError, plugins::instances::PluginInstance};
 use gateway_core::{
     account::ProviderAccountId,
     operation::{Feature, OperationKind},
@@ -36,9 +33,12 @@ pub(crate) async fn prepare(
             models: Vec::new(),
         });
     }
-    validate_bindings(manifest, &instance.bindings)?;
-    let ModelCatalogRegistrationV2 { aliases, models } =
-        super::read_registration(session, "model_catalog.register", "插件模型目录").await?;
+    let ModelCatalogRegistrationV2 { aliases, models } = super::read_registration(
+        session,
+        gateway_plugin_sdk::client::methods::MODEL_CATALOG_REGISTER_V2.name(),
+        "插件模型目录",
+    )
+    .await?;
     if aliases.len().saturating_add(models.len()) > 256 {
         return Err(AdminError::invalid("单个插件最多贡献 256 个模型条目"));
     }
@@ -129,21 +129,6 @@ pub(crate) fn validate_models(
         {
             return Err(AdminError::invalid("适配模型目录声明冲突"));
         }
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_bindings(
-    manifest: &Manifest,
-    bindings: &[PluginCapabilityBinding],
-) -> Result<(), AdminError> {
-    // 目录随实例完整发布；不接受请求级绑定，以免展示与执行的可见范围分叉
-    if let Some(declaration) = manifest.contributes.get(&Capability::ModelCatalog)
-        && bindings
-            .iter()
-            .any(|binding| binding.contribution == declaration.id)
-    {
-        return Err(AdminError::invalid("模型目录随实例发布，不支持请求级绑定"));
     }
     Ok(())
 }

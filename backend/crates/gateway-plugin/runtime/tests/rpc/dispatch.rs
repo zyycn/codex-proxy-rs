@@ -28,9 +28,9 @@ impl CallbackHandler for Callbacks {
         method: String,
         _params: serde_json::Value,
         payload: Vec<u8>,
-    ) -> BoxFuture<'static, Result<RpcReply, PluginFault>> {
-        self.called.fetch_add(1, Ordering::Relaxed);
+    ) -> BoxFuture<'_, Result<RpcReply, PluginFault>> {
         Box::pin(async move {
+            self.called.fetch_add(1, Ordering::Relaxed);
             Ok(RpcReply {
                 result: json!({"stage":context.stage,"method":method}),
                 payload,

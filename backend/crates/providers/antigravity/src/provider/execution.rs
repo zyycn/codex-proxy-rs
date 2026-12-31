@@ -10,6 +10,7 @@ use gateway_core::{
         provider::{
             ProviderCallMetadata, ProviderRequest, ProviderSelectionObservation, ProviderStream,
         },
+        scheduling::Admitted,
     },
     error::{ProviderError, ProviderErrorKind as Kind},
     event::{FinishReason, GatewayEvent},
@@ -54,7 +55,11 @@ impl AntigravityProvider {
         } else {
             "generateContent"
         };
-        let selected = self
+        let Admitted {
+            value: selected,
+            guard,
+            ..
+        } = self
             .select_account(&model, &ctx, affinity.as_ref(), search, method)
             .await?;
         let selection = ProviderSelectionObservation::new(
@@ -272,7 +277,7 @@ impl AntigravityProvider {
                         yield event;
                     }
                 };
-                let stream = ProviderStream::new(metadata, Box::pin(events), selected.lease);
+                let stream = ProviderStream::new(metadata, Box::pin(events), guard);
                 let stream = match translator {
                     Some(translator) => stream.with_native_response_translator(translator),
                     None => stream,

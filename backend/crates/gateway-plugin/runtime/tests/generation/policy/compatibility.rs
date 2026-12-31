@@ -1,4 +1,4 @@
-//! 验证中间件 快速模式设置与运行时故障隔离
+//! 验证中间件快速模式设置与运行时故障隔离
 
 use super::*;
 use gateway_core::{policy::ClientPolicy, routing::request_settings::RequestSettings};
@@ -142,7 +142,7 @@ async fn middleware_preserves_fast_modes_and_sources() {
 async fn middleware_failures_preserve_healthy_instances_and_host_availability() {
     use gateway_admin::{
         model::plugins::instances::PluginInstanceRuntimeStatus,
-        ports::plugins::PluginRuntimeDiagnostics as _,
+        ports::plugins::{PluginPreparation, PluginRuntimeDiagnostics as _},
     };
     for failure in ["invalid_head", "crash", "business_error"] {
         let declaration = crate::support::contribution(
@@ -160,8 +160,9 @@ async fn middleware_failures_preserve_healthy_instances_and_host_availability() 
                 MIDDLEWARE_CONTRIBUTION,
                 "request",
                 0,
-                PluginFailurePolicy::Delegate,
+                PluginFailurePolicy::Reject,
             )];
+            instance.bindings[0].models = vec!["public-a".into()];
             instance.configuration = json!({
                 "middleware_runtime_failure":failure,
                 "middleware_fault_before_next": failure == "business_error",
@@ -169,6 +170,7 @@ async fn middleware_failures_preserve_healthy_instances_and_host_availability() 
             let mut healthy = instance.clone();
             healthy.id = "healthy".into();
             healthy.bindings[0].order = 1;
+            healthy.bindings[0].models.clear();
             healthy.configuration = json!({});
             snapshot.instances.push(healthy);
         }
@@ -179,32 +181,54 @@ async fn middleware_failures_preserve_healthy_instances_and_host_availability() 
             .middleware(&generation)
             .unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
-        for _ in 0..2 {
-            let response = plan
-                .handle(
-                    middleware_context(ClientTransport::HttpJson),
-                    MiddlewareRequest::new(
-                        "openai",
-                        middleware_headers(),
-                        Bytes::from_static(br#"{"input":"hello"}"#),
-                    ),
-                    (Downstream {
-                        calls: calls.clone(),
-                        closes: Arc::default(),
-                        reads: Arc::default(),
-                        error: false,
-                    })
-                    .into_next(),
-                )
-                .await
-                .unwrap();
-            let (_, _, _, mut body, _) = response.into_parts();
-            while body.next_frame().await.unwrap().is_some() {}
-            body.close().await;
+        let dispatch = |plan: &gateway_core::engine::middleware::FrozenMiddlewarePlan,
+                        model: &str| {
+            let context = middleware_context_for_model(
+                ClientTransport::HttpJson,
+                (SystemTime::now() + Duration::from_secs(5)).into(),
+                model,
+            );
+            plan.handle(
+                context,
+                MiddlewareRequest::new(
+                    "openai",
+                    middleware_headers(),
+                    Bytes::from_static(br#"{"input":"hello"}"#),
+                ),
+                (Downstream {
+                    calls: calls.clone(),
+                    closes: Arc::default(),
+                    reads: Arc::default(),
+                    error: false,
+                })
+                .into_next(),
+            )
+        };
+        for model in ["public-a", "public-a", "healthy-only"] {
+            let response = dispatch(&plan, model).await;
+            if model == "public-a" {
+                match failure {
+                    "invalid_head" => {
+                        assert!(matches!(response, Err(MiddlewareError::InvalidState)))
+                    }
+                    _ => assert!(matches!(
+                        response,
+                        Err(MiddlewareError::Remote {
+                            rejected: false,
+                            ..
+                        })
+                    )),
+                }
+                assert_eq!(calls.load(Ordering::Relaxed), 0);
+            } else {
+                let (_, _, _, mut body, _) = response.unwrap().into_parts();
+                while body.next_frame().await.unwrap().is_some() {}
+                body.close().await;
+            }
             assert!(generation.can_serve(), "插件错误不能改变宿主服务状态");
         }
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
-        let snapshot = store.snapshot.lock().unwrap().clone();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let mut snapshot = store.snapshot.lock().unwrap().clone();
         assert!(snapshot.instances.iter().all(|instance| instance.enabled));
         let diagnostics = runtime
             .runtime_diagnostics(&snapshot, Some(1), Some(&generation))
@@ -221,6 +245,20 @@ async fn middleware_failures_preserve_healthy_instances_and_host_availability() 
         } else {
             assert_eq!(failed.status, PluginInstanceRuntimeStatus::Faulted);
         }
+        // 新版本修复故障后，同一个模型应恢复完整中间件链
+        snapshot.config_revision = Revision::new(2).unwrap();
+        snapshot.instances[0].revision = snapshot.config_revision;
+        snapshot.instances[0].configuration = json!({});
+        let restored = PluginPreparation::prepare(&runtime, snapshot)
+            .await
+            .unwrap();
+        assert!(restored.is_ready());
+        let restored_plan = runtime.execution_registry().middleware(&restored).unwrap();
+        let response = dispatch(&restored_plan, "public-a").await.unwrap();
+        response.into_parts().3.close().await;
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        drop(restored_plan);
+        drop(restored);
         drop(plan);
         drop(generation);
         runtime.shutdown().await;

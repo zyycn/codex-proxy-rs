@@ -36,6 +36,14 @@ use gateway_plugin_sdk::{
 use super::{CallResources, denied, invalid};
 use crate::RpcReply;
 
+super::dispatch::methods! {
+    List => wire::MODELS_LIST,
+    Execute => wire::MODEL_EXECUTE,
+    Stream => wire::MODEL_EXECUTE_STREAM,
+    Read => wire::MODEL_STREAM_READ,
+    Close => wire::MODEL_STREAM_CLOSE,
+}
+
 const MAX_MODEL_STREAMS_PER_CALL: usize = 16;
 
 pub(crate) struct PluginModelPortSlot {
@@ -86,12 +94,12 @@ impl PluginModels {
         &self,
         context: &CallContext,
         call: &Arc<CallResources>,
-        method: &str,
+        method: Method,
         params: serde_json::Value,
         payload: Vec<u8>,
     ) -> Result<RpcReply, PluginFault> {
         match method {
-            wire::MODELS_LIST => {
+            Method::List => {
                 if !payload.is_empty() {
                     return Err(invalid());
                 }
@@ -126,7 +134,7 @@ impl PluginModels {
                         .collect(),
                 })
             }
-            wire::MODEL_EXECUTE | wire::MODEL_EXECUTE_STREAM => {
+            Method::Execute | Method::Stream => {
                 let mut request: ModelExecuteRequest =
                     serde_json::from_value(params).map_err(|_| invalid())?;
                 if payload.is_empty() {
@@ -141,7 +149,7 @@ impl PluginModels {
                     }
                 };
                 let port = self.slot.upgrade()?;
-                let stream = method == wire::MODEL_EXECUTE_STREAM;
+                let stream = method == Method::Stream;
                 let started = if let Some(client_key_id) = request.client_key_id.take() {
                     let client = self.clients.identity(call, client_key_id).await?;
                     check_size(client.snapshot().responses_max_decompressed_body_bytes())?;
@@ -156,16 +164,13 @@ impl PluginModels {
                     let request = self.request(context, request, payload, stream)?;
                     port.start(request).await.map_err(super::error::gateway)?
                 };
-                if method == wire::MODEL_EXECUTE {
+                if method == Method::Execute {
                     execute_buffered(started, self.maximum_buffered_body_bytes).await
                 } else {
                     let stream = Arc::new(ModelStream::new(started.session));
                     let id = uuid::Uuid::new_v4().to_string();
-                    let mut state = call
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if state.closed || state.model_streams.len() >= MAX_MODEL_STREAMS_PER_CALL {
+                    let mut state = call.active_state().inspect_err(|_| stream.close())?;
+                    if state.model_streams.len() >= MAX_MODEL_STREAMS_PER_CALL {
                         drop(state);
                         stream.close();
                         return Err(PluginFault::new(
@@ -180,7 +185,7 @@ impl PluginModels {
                     })
                 }
             }
-            wire::MODEL_STREAM_READ => {
+            Method::Read => {
                 if !payload.is_empty() {
                     return Err(invalid());
                 }
@@ -215,7 +220,7 @@ impl PluginModels {
                     payload: read.payload,
                 })
             }
-            wire::MODEL_STREAM_CLOSE => {
+            Method::Close => {
                 if !payload.is_empty() {
                     return Err(invalid());
                 }
@@ -234,7 +239,6 @@ impl PluginModels {
                     payload: Vec::new(),
                 })
             }
-            _ => Err(denied()),
         }
     }
 

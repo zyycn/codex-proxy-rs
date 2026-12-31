@@ -884,7 +884,6 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         }
         CredentialSelectionError::Store(_) => Some("account_store_unavailable"),
         CredentialSelectionError::Coordinator(_) => Some("account_coordinator_unavailable"),
-        CredentialSelectionError::PolicyUnavailable => Some("account_policy_unavailable"),
         CredentialSelectionError::PolicyFiltered => Some("account_policy_filtered"),
         _ => None,
     };
@@ -895,6 +894,10 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
     let mapped = match error {
         CredentialSelectionError::Cancelled => {
             provider_error(ProviderErrorKind::Cancelled, UpstreamSendState::NotSent)
+                .with_retry_prohibited()
+        }
+        CredentialSelectionError::Timeout => {
+            provider_error(ProviderErrorKind::Timeout, UpstreamSendState::NotSent)
                 .with_retry_prohibited()
         }
         CredentialSelectionError::ContinuationOwnerChanged => {
@@ -997,9 +1000,7 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
                 UpstreamSendState::NotSent,
             )
         }
-        CredentialSelectionError::PolicyUnavailable => {
-            provider_error(ProviderErrorKind::Unavailable, UpstreamSendState::NotSent)
-        }
+        CredentialSelectionError::PolicyUnavailable => ProviderError::account_policy_unavailable(),
     };
     match diagnostic {
         Some(diagnostic) => mapped.with_diagnostic(diagnostic),

@@ -17,7 +17,7 @@ use gateway_core::{
     policy::ClientApiKeyId,
 };
 use gateway_plugin_sdk::{
-    Capability, Manifest, Stage,
+    Stage,
     call::frontend_authentication::{
         FrontendAuthenticationIdentifier, FrontendAuthenticationRequest,
         FrontendAuthenticationResult,
@@ -34,17 +34,16 @@ pub(crate) struct FrontendAuthenticationEntry {
 }
 
 pub(crate) async fn prepare_entry(
-    manifest: &Manifest,
-    bindings: &[PluginCapabilityBinding],
+    compiled: Option<CompiledBinding>,
     session: Arc<RpcSession>,
     callbacks: Arc<PluginCallbacks>,
 ) -> Result<Option<FrontendAuthenticationEntry>, AdminError> {
-    let Some(compiled) = compile_binding(manifest, bindings)? else {
+    let Some(compiled) = compiled else {
         return Ok(None);
     };
     let reply = session
         .call(
-            "frontend_auth.identifier",
+            gateway_plugin_sdk::client::methods::FRONTEND_IDENTIFIER.name(),
             session.context(Stage::Registration, session.budget(Stage::Registration)),
             serde_json::json!({}),
             Vec::new(),
@@ -58,7 +57,7 @@ pub(crate) async fn prepare_entry(
     }
     Ok(Some(FrontendAuthenticationEntry {
         identities: compiled.identities,
-        exclusive: compiled.binding.failure_policy == PluginFailurePolicy::Reject,
+        exclusive: compiled.exclusive,
         invocation: Some((session, callbacks)),
     }))
 }
@@ -76,58 +75,35 @@ pub(crate) fn unavailable_entry(instance: &PluginInstance) -> Option<FrontendAut
         })
 }
 
-pub(crate) fn validate_bindings(
-    manifest: &Manifest,
-    bindings: &[PluginCapabilityBinding],
-) -> Result<(), AdminError> {
-    compile_binding(manifest, bindings).map(drop)
-}
-
-struct CompiledBinding<'a> {
-    binding: &'a PluginCapabilityBinding,
+pub(crate) struct CompiledBinding {
+    exclusive: bool,
     identities: BTreeMap<String, ClientApiKeyId>,
 }
 
-fn compile_binding<'a>(
-    manifest: &Manifest,
-    bindings: &'a [PluginCapabilityBinding],
-) -> Result<Option<CompiledBinding<'a>>, AdminError> {
-    let mut selected = None;
-    for binding in bindings {
-        if crate::contribution::resolve(manifest, binding)?.capability
-            != Capability::FrontendAuthentication
-        {
-            continue;
-        }
-        if selected.replace(binding).is_some() {
-            return Err(AdminError::invalid(
-                "同一插件实例的入口认证能力只能绑定一次",
-            ));
-        }
-    }
-    let Some(binding) = selected else {
-        return Ok(None);
-    };
-    let stage: Stage = serde_json::from_value(serde_json::Value::String(binding.stage.clone()))
-        .map_err(|_| AdminError::invalid("插件入口认证阶段无效"))?;
-    if stage != Stage::Authentication
-        || !matches!(
-            &binding.failure_policy,
-            PluginFailurePolicy::Reject | PluginFailurePolicy::Delegate
-        )
-        || !binding.client_key_ids.is_empty()
+pub(crate) fn compile_binding(
+    binding: &PluginCapabilityBinding,
+) -> Result<CompiledBinding, AdminError> {
+    if !binding.client_key_ids.is_empty()
         || !binding.account_group_ids.is_empty()
         || !binding.provider_ids.is_empty()
         || !binding.models.is_empty()
     {
-        return Err(AdminError::invalid(
-            "入口认证绑定必须使用 authentication 与 reject/delegate",
-        ));
+        return Err(AdminError::invalid("入口认证绑定不能指定请求范围"));
     }
-    Ok(Some(CompiledBinding {
-        binding,
+    // 只有认证器主动返回未匹配时，才按管理员配置决定是否允许原生认证
+    let exclusive = match binding.failure_policy {
+        PluginFailurePolicy::Reject => true,
+        PluginFailurePolicy::Delegate => false,
+        PluginFailurePolicy::Observe => {
+            return Err(AdminError::invalid(
+                "入口认证绑定必须使用 reject 或 delegate",
+            ));
+        }
+    };
+    Ok(CompiledBinding {
+        exclusive,
         identities: compile_identities(&binding.identity_bindings)?,
-    }))
+    })
 }
 
 fn compile_identities(
@@ -203,7 +179,7 @@ impl FrontendAuthenticationPlan for PluginFrontendAuthenticationPlan {
                 authorization: request.authorization().to_owned(),
             };
             let invocation = session.call(
-                "frontend_auth.authenticate",
+                gateway_plugin_sdk::client::methods::FRONTEND_AUTHENTICATE.name(),
                 context,
                 serde_json::json!({}),
                 serde_json::to_vec(&input).map_err(|_| FrontendAuthenticationError)?,

@@ -55,7 +55,8 @@
 | 能力 | 当前版本 |
 | --- | --- |
 | `middleware` | `7` |
-| `scheduler`、`upstream_adapter` | `5` |
+| [`scheduler`](capabilities.md#账号调度) | `6` |
+| `upstream_adapter` | `5` |
 | `frontend_authentication`、`model_router`、`model_catalog`、`retry_policy`、`observer`、`management` | `2` |
 | `command_line`、`maintenance` | `1` |
 
@@ -87,7 +88,9 @@ ID 默认 `<publisher>.<name>.<capability-kebab>`。除 `middleware` 外，工�
 | `management` / `command_line` | `management` / `command_line` |
 | `maintenance` | `maintenance` |
 
-`observer` 共用一个处理器，按实例绑定的 `event` 订阅[完成及上游 WebSocket 事件](capabilities.md#路由调度与观察)
+`scheduler` 只支持 v6。调度插件须同时更新清单和[调度处理器](capabilities.md#账号调度)，重新构建并打包。确认兼容性风险不会转换旧版决定
+
+`observer` 共用一个处理器，按实例绑定的 `event` 订阅[完成及上游 WebSocket 事件](capabilities.md#请求观察)
 
 `middleware` 须指定 `http`、`websocket`、`service`、`request`、`attempt` 或 `outbound`，可多选。协议格式等业务选项须明示。安装时拒绝与固定阶段不符的声明
 

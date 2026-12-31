@@ -40,7 +40,7 @@ async fn setup() -> (tempfile::TempDir, Arc<Store>, PluginRuntime) {
     setup_with_contributions(Contributions::new()).await
 }
 
-async fn setup_with_contributions(
+pub(crate) async fn setup_with_contributions(
     contributes: Contributions,
 ) -> (tempfile::TempDir, Arc<Store>, PluginRuntime) {
     setup_with_contributions_and_restart_circuit(contributes, Default::default()).await

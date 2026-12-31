@@ -76,6 +76,7 @@ pub(super) struct Preparation<'a> {
 }
 
 struct StartedInstance {
+    bindings: super::bindings::BindingPlan,
     instance: PluginInstance,
     package: Arc<crate::PreparedPackage>,
     callbacks: Arc<PluginCallbacks>,
@@ -118,44 +119,41 @@ impl PluginRuntime {
         let directory = self.config.cache_directory.clone();
         let host_version = self.config.host_version.clone();
         let schemas = Arc::clone(&self.configuration_schemas);
-        let (package, configuration, instance, state_configuration) =
-            tokio::task::spawn_blocking(move || {
-                let _validation_slot = validation_slot;
-                let package = source
-                    .read(&instance.artifact_sha256, limits)
-                    .map_err(InstancePreparationError::UnloadablePackage)?;
-                package
-                    .manifest()
-                    .package_for_platform(std::env::consts::OS, std::env::consts::ARCH)
-                    .map_err(|error| InstancePreparationError::UnloadablePackage(error.into()))?;
-                let requirements = crate::package::compatibility_requirements(package.manifest())?;
-                if let Some(reason) =
-                    crate::package::compatibility_warning(&requirements, &host_version)?
-                {
-                    if !allow_incompatible {
-                        return Err(InstancePreparationError::IncompatiblePackage(reason));
-                    }
-                    tracing::warn!(instance_id = instance.id, reason, "手动尝试启动不兼容插件");
+        let (package, validated, instance) = tokio::task::spawn_blocking(move || {
+            let _validation_slot = validation_slot;
+            let package = source
+                .read(&instance.artifact_sha256, limits)
+                .map_err(InstancePreparationError::UnloadablePackage)?;
+            package
+                .manifest()
+                .package_for_platform(std::env::consts::OS, std::env::consts::ARCH)
+                .map_err(|error| InstancePreparationError::UnloadablePackage(error.into()))?;
+            let requirements = crate::package::compatibility_requirements(package.manifest())?;
+            if let Some(reason) =
+                crate::package::compatibility_warning(&requirements, &host_version)?
+            {
+                if !allow_incompatible {
+                    return Err(InstancePreparationError::IncompatiblePackage(reason));
                 }
-                let manifest = package.manifest();
-                let (configuration, state_configuration) =
-                    super::configuration::validate(&instance, manifest, &schemas)?;
-                let package =
-                    Arc::new(package.prepare(&directory).map_err(|error| match error {
-                        crate::PackageError::Manifest(_) => {
-                            InstancePreparationError::UnloadablePackage(error)
-                        }
-                        _ => AdminError::unavailable("插件制品准备失败").into(),
-                    })?);
-                Ok::<_, InstancePreparationError>((
-                    package,
-                    configuration,
-                    instance,
-                    state_configuration,
-                ))
-            })
-            .await
-            .map_err(|_| AdminError::internal("插件校验任务失败"))??;
+                tracing::warn!(instance_id = instance.id, reason, "手动尝试启动不兼容插件");
+            }
+            let manifest = package.manifest();
+            let validated = super::configuration::validate(&instance, manifest, &schemas)?;
+            let package = Arc::new(package.prepare(&directory).map_err(|error| match error {
+                crate::PackageError::Manifest(_) => {
+                    InstancePreparationError::UnloadablePackage(error)
+                }
+                _ => AdminError::unavailable("插件制品准备失败").into(),
+            })?);
+            Ok::<_, InstancePreparationError>((package, validated, instance))
+        })
+        .await
+        .map_err(|_| AdminError::internal("插件校验任务失败"))??;
+        let super::configuration::ValidatedConfiguration {
+            configuration,
+            state: state_configuration,
+            bindings,
+        } = validated;
         if self.restart_circuit_is_open(&RestartIdentity::new(
             instance.id.clone(),
             authorization_binding.clone(),
@@ -274,6 +272,7 @@ impl PluginRuntime {
             contributions: PreparedContributions::default(),
         };
         Ok(StartedInstance {
+            bindings,
             instance,
             package,
             callbacks,
@@ -289,6 +288,7 @@ impl PluginRuntime {
     ) -> Result<Arc<PreparedInstance>, InstancePreparationError> {
         // 启动控制期限只包住制品准备与握手，Ready 后每次注册使用协商预算
         let StartedInstance {
+            bindings,
             instance,
             package,
             callbacks,
@@ -305,15 +305,11 @@ impl PluginRuntime {
             .plugin_id()
             .map_err(|_| AdminError::invalid("插件身份无效"))?;
         let instance_id = &instance.id;
-        let bindings = &instance.bindings;
-        let mut observer_entries = Vec::new();
         let mut commands = Vec::new();
         let mut management = Vec::new();
-        let mut policy_entries = Vec::new();
-        let mut authentication_entries = Vec::new();
         let registration = session
             .call(
-                "plugin.register",
+                gateway_plugin_sdk::call::registration::REGISTER_METHOD,
                 session.context(Stage::Registration, session.budget(Stage::Registration)),
                 serde_json::json!({}),
                 vec![],
@@ -344,45 +340,41 @@ impl PluginRuntime {
         {
             management.push(entry);
         }
-        if let Some(entry) = crate::adapter::frontend_authentication::prepare_entry(
-            manifest,
-            bindings,
+        let authentication_entries = crate::adapter::frontend_authentication::prepare_entry(
+            bindings.authentication,
             session.clone(),
             callbacks.clone(),
         )
         .await?
-        {
-            authentication_entries.push(entry);
-        }
-        if let Some(entry) = crate::adapter::observer::compile_entry(
-            manifest,
+        .into_iter()
+        .collect();
+        let observer_entries = bindings
+            .observer
+            .map(|compiled| {
+                compiled.into_entry(&plugin_id, instance_id, session.clone(), callbacks.clone())
+            })
+            .into_iter()
+            .collect();
+        let policy_entries = crate::adapter::policy::compile_entries(
             &plugin_id,
             instance_id,
-            bindings,
+            bindings.policies,
             session.clone(),
             callbacks.clone(),
-        )? {
-            observer_entries.push(entry);
-        }
-        policy_entries.extend(crate::adapter::policy::compile_entries(
-            manifest,
-            instance_id,
-            bindings,
-            session.clone(),
-            callbacks.clone(),
-        )?);
+        );
         let middleware_entries = crate::adapter::middleware::compile_entries(
             manifest,
             instance_id,
-            bindings,
+            bindings.middleware,
             session.clone(),
             callbacks.clone(),
         )?;
         let upstream_entries = crate::adapter::upstream_adapter::prepare(
             manifest,
-            &instance,
+            instance_id,
+            bindings.upstream,
             Arc::clone(session),
-            Arc::clone(&callbacks),
+            callbacks,
         )
         .await?;
         let catalog =
