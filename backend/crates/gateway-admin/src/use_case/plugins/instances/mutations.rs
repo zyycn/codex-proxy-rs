@@ -87,9 +87,15 @@ impl PluginsService {
     ) -> Result<PluginInstanceMutation, AdminError> {
         let expected_revision = snapshot.config_revision;
         let candidate_revision = next_revision(expected_revision)?;
+        let digests: Vec<_> = snapshot
+            .instances
+            .iter()
+            .map(|i| i.artifact_sha256.clone())
+            .chain(std::iter::once(input.artifact_sha256.clone()))
+            .collect();
         let artifacts = self
             .store
-            .list_artifacts()
+            .query_artifacts(None, Some(&digests))
             .await
             .map_err(|error| map_store_error(error, "plugin"))?;
         let artifact = artifacts

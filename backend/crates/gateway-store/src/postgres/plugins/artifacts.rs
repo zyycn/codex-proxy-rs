@@ -80,7 +80,7 @@ pub(super) fn decode_metadata(
     Ok(metadata.0)
 }
 
-fn decode(row: &sqlx::postgres::PgRow) -> AdminStoreResult<InstalledPluginArtifact> {
+pub(super) fn decode(row: &sqlx::postgres::PgRow) -> AdminStoreResult<InstalledPluginArtifact> {
     let source: sqlx::types::Json<PluginSource> =
         row.try_get("source_json").map_err(|_| unavailable())?;
     Ok(InstalledPluginArtifact {
@@ -201,9 +201,28 @@ impl PluginStore for PgPluginStore {
     ) -> AdminStoreResult<Revision> {
         super::credentials::delete(&self.pool, id, context).await
     }
-    async fn list_artifacts(&self) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
-        let rows = sqlx::query("select metadata_json, source_json, installed_at, accepted_at from plugin_artifacts order by plugin_id, installed_at, sha256")
-            .fetch_all(&self.pool).await.map_err(|_| unavailable())?;
+    async fn load_plugin_inventory(
+        &self,
+        scope: gateway_admin::model::plugins::catalog::PluginViewScope<'_>,
+    ) -> AdminStoreResult<gateway_admin::model::plugins::catalog::PluginInventory> {
+        super::instances::inventory(&self.pool, scope).await
+    }
+
+    async fn query_artifacts(
+        &self,
+        plugin_id: Option<&str>,
+        digests: Option<&[String]>,
+    ) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
+        let rows = sqlx::query(
+            "select metadata_json, source_json, installed_at, accepted_at from plugin_artifacts
+            where ($1::text is null or plugin_id=$1) and ($2::text[] is null or sha256=any($2))
+            order by plugin_id, installed_at, sha256",
+        )
+        .bind(plugin_id)
+        .bind(digests)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| unavailable())?;
         rows.iter().map(decode).collect()
     }
 

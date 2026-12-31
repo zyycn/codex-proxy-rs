@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PluginInstance } from '@/api'
+import type { PluginInstanceSummary } from '@/api'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -7,7 +7,7 @@ import { PLUGIN_STATUS_LABELS } from '../constants'
 import { configurationStatus } from '../utils/catalog'
 import PluginHelpPopover from './PluginHelpPopover.vue'
 
-const props = defineProps<{ instance: PluginInstance, failureReason?: string }>()
+const props = defineProps<{ instance: PluginInstanceSummary, failureReason?: string }>()
 
 const { t } = useI18n({ useScope: 'global' })
 

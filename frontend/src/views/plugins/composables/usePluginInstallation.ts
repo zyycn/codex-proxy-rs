@@ -4,7 +4,7 @@ import type { PluginUpdateSelection } from './usePluginUpdateCheck'
 import type { PluginArtifact, PluginArtifactMutationResponse, PluginInstance, PluginRelease, PluginUpdateSourceBinding, QueryPluginReleaseRequest, VerifiedPluginArtifact } from '@/api'
 import { isEqual } from 'es-toolkit'
 import { shallowRef, watch } from 'vue'
-import { acceptPluginArtifact, getPluginUpdateSources, installRemotePlugin, queryPluginRelease, updatePluginSource, uploadPluginArtifact, verifyRemotePlugin, verifyUploadedPlugin } from '@/api'
+import { acceptPluginArtifact, getPluginDetail, getPluginUpdateSources, installRemotePlugin, queryPluginRelease, updatePluginSource, uploadPluginArtifact, verifyRemotePlugin, verifyUploadedPlugin } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
@@ -31,7 +31,7 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
   const installing = action.loading
   const releaseQuery = useRequestState(error => notifyPluginError(t('plugins.installation.githubReleaseQueryFailed'), error))
   const verification = useRequestState(error => notifyPluginError(t('plugins.installation.verificationFailed'), error))
-  const verifiedArtifact = shallowRef<{ requestKey: string | File, artifact: VerifiedPluginArtifact } | null>(null)
+  const verifiedArtifact = shallowRef<{ requestKey: string | File, artifact: VerifiedPluginArtifact, previouslyInstalled: boolean } | null>(null)
 
   function openInstall(mode: PluginInstallMode) {
     resetArtifactVerification()
@@ -217,7 +217,11 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
         return
       if (updateSource.value && artifact.metadata.pluginId !== updateSource.value.pluginId)
         throw new Error(t('plugins.installation.packageMismatch'))
+      const previouslyInstalled = !updateSource.value && Boolean((await getPluginDetail(artifact.metadata.pluginId, options))?.artifacts.some(item => item.acceptedAt))
+      if (!verification.isCurrent(id))
+        return
       verifiedArtifact.value = {
+        previouslyInstalled,
         requestKey: pluginInstallSelectionKey(request),
         artifact,
       }

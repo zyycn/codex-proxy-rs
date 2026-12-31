@@ -7,6 +7,8 @@ use gateway_admin::{
     model::{
         MutationContext, Revision,
         plugins::{
+            InstalledPluginArtifact,
+            catalog::{PluginArtifactGroup, PluginInventory, PluginViewScope},
             instances::{
                 PluginInstance, PluginInstanceMutation, PluginInstanceReplacement,
                 PluginInstanceSnapshot, PluginVersionConfiguration,
@@ -48,23 +50,126 @@ pub(super) async fn management_target_is_current(
 }
 
 pub(super) async fn load(pool: &PgPool) -> AdminStoreResult<PluginInstanceSnapshot> {
+    let mut tx = read_snapshot(pool).await?;
+    let (snapshot, _) = read_instances(&mut tx, None, false).await?;
+    tx.commit().await.map_err(|_| unavailable())?;
+    Ok(snapshot)
+}
+
+async fn read_snapshot(pool: &PgPool) -> AdminStoreResult<Transaction<'_, Postgres>> {
     let mut tx = pool.begin().await.map_err(|_| unavailable())?;
     sqlx::query("set transaction isolation level repeatable read read only")
         .execute(&mut *tx)
         .await
         .map_err(|_| unavailable())?;
+    Ok(tx)
+}
+
+async fn read_instances(
+    tx: &mut Transaction<'_, Postgres>,
+    plugin_id: Option<&str>,
+    with_artifacts: bool,
+) -> AdminStoreResult<(
+    PluginInstanceSnapshot,
+    BTreeMap<String, InstalledPluginArtifact>,
+)> {
     let revision: i64 =
         sqlx::query_scalar("select config_revision from runtime_settings where id=1")
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(|_| unavailable())?;
-    let rows = sqlx::query("select i.*, a.metadata_json, a.accepted_at, coalesce(s.secrets_json, '{}'::jsonb) as secrets_json from plugin_instances i join plugin_artifacts a on a.sha256=i.artifact_sha256 left join plugin_instance_secrets s on s.instance_id=i.id order by i.id")
-        .fetch_all(&mut *tx).await.map_err(|_| unavailable())?;
-    let instances = rows.iter().map(decode).collect::<AdminStoreResult<_>>()?;
+    let rows = sqlx::query(
+        "select i.*, a.accepted_at, coalesce(s.secrets_json, '{}'::jsonb) as secrets_json,
+        case when $2 then a.metadata_json end as metadata_json,
+        case when $2 then a.source_json end as source_json, a.installed_at
+        from plugin_instances i join plugin_artifacts a on a.sha256=i.artifact_sha256
+        left join plugin_instance_secrets s on s.instance_id=i.id
+        where $1::text is null or a.plugin_id=$1 order by i.id",
+    )
+    .bind(plugin_id)
+    .bind(with_artifacts)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|_| unavailable())?;
+    let mut artifacts = BTreeMap::new();
+    let mut instances = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let instance = decode(row)?;
+        if with_artifacts && !artifacts.contains_key(&instance.artifact_sha256) {
+            artifacts.insert(
+                instance.artifact_sha256.clone(),
+                super::artifacts::decode(row)?,
+            );
+        }
+        instances.push(instance);
+    }
+    Ok((
+        PluginInstanceSnapshot {
+            config_revision: revision_from_i64(revision)?,
+            instances,
+        },
+        artifacts,
+    ))
+}
+
+pub(super) async fn inventory(
+    pool: &PgPool,
+    scope: PluginViewScope<'_>,
+) -> AdminStoreResult<PluginInventory> {
+    let plugin_id = match scope {
+        PluginViewScope::Detail(id) => Some(id),
+        _ => None,
+    };
+    let mut tx = read_snapshot(pool).await?;
+    let (snapshot, mut artifacts) = read_instances(&mut tx, plugin_id, true).await?;
+    let mut groups = Vec::new();
+    if !matches!(scope, PluginViewScope::Instances) {
+        // 目录统计只排序窄列，无配置的插件另按摘要批量读取展示包
+        let rows = sqlx::query("select * from (select distinct on (plugin_id) plugin_id, sha256,
+            count(*) over w as versions, bool_or(accepted_at is not null) over w as accepted,
+            bool_or(case when $1::text is not null then source_json->>'kind'='builtin' else false end) over w as builtin,
+            installed_at from plugin_artifacts where $1::text is null or plugin_id=$1
+            window w as (partition by plugin_id)
+            order by plugin_id, installed_at desc, sha256) g order by installed_at desc, plugin_id")
+            .bind(plugin_id).fetch_all(&mut *tx).await.map_err(|_| unavailable())?;
+        let configured = artifacts
+            .values()
+            .map(|a| a.metadata.plugin_id.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut missing = Vec::new();
+        for row in rows {
+            let group = PluginArtifactGroup {
+                plugin_id: row.try_get("plugin_id").map_err(|_| unavailable())?,
+                latest_sha256: row.try_get("sha256").map_err(|_| unavailable())?,
+                version_count: u64::try_from(
+                    row.try_get::<i64, _>("versions")
+                        .map_err(|_| unavailable())?,
+                )
+                .map_err(|_| unavailable())?,
+                has_accepted: row.try_get("accepted").map_err(|_| unavailable())?,
+                has_builtin: row.try_get("builtin").map_err(|_| unavailable())?,
+            };
+            if !configured.contains(group.plugin_id.as_str()) {
+                missing.push(group.latest_sha256.clone());
+            }
+            groups.push(group);
+        }
+        if !missing.is_empty() {
+            let rows = sqlx::query("select metadata_json, source_json, installed_at, accepted_at from plugin_artifacts
+                where sha256=any($1) or sha256=(select sha256 from plugin_artifacts
+                where plugin_id=$2 and accepted_at is not null order by installed_at desc, sha256 limit 1)")
+                .bind(missing).bind(plugin_id).fetch_all(&mut *tx).await.map_err(|_| unavailable())?;
+            for row in rows {
+                let artifact = super::artifacts::decode(&row)?;
+                artifacts.insert(artifact.metadata.sha256.clone(), artifact);
+            }
+        }
+    }
     tx.commit().await.map_err(|_| unavailable())?;
-    Ok(PluginInstanceSnapshot {
-        config_revision: revision_from_i64(revision)?,
-        instances,
+    Ok(PluginInventory {
+        snapshot,
+        artifacts,
+        groups,
     })
 }
 

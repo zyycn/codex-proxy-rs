@@ -4,7 +4,7 @@ import type { InstalledPlugin } from '../utils/catalog'
 import type { PluginArtifact, PluginInstance, PluginManagementView } from '@/api'
 import { ZButton, ZDialog, ZEmpty, ZIconButton, ZSegmented, ZTag } from '@codex-proxy/ui'
 import { Download, ExternalLink, History, Layers, Play, Power, RefreshCw, Settings2 } from '@lucide/vue'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { pluginPageLocation } from '@/router/plugin'
@@ -19,7 +19,7 @@ import PluginRuntimeLoad from './PluginRuntimeLoad.vue'
 import PluginStatusNotice from './PluginStatusNotice.vue'
 import PluginVersionsPanel from './PluginVersionsPanel.vue'
 
-const props = defineProps<{ plugin: InstalledPlugin | null, initialSection: 'configurations' | 'versions', views: PluginManagementView[], busy: boolean }>()
+const props = defineProps<{ plugin: InstalledPlugin | null, views: PluginManagementView[], saving: boolean, loadingHistory: boolean }>()
 
 defineEmits<{
   accept: [artifact: PluginArtifact]
@@ -29,16 +29,17 @@ defineEmits<{
   deleteConfiguration: [instance: PluginInstance]
   deleteVersion: [artifact: PluginArtifact]
   rollback: [instance: PluginInstance]
-  installVersion: [plugin: InstalledPlugin]
-  checkUpdate: [plugin: InstalledPlugin]
+  installVersion: []
+  checkUpdate: []
   switchVersion: [artifact: PluginArtifact]
-  uninstall: [plugin: InstalledPlugin]
+  uninstall: []
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
+const busy = computed(() => props.saving || props.loadingHistory)
 const open = defineModel<boolean>({ required: true })
-const section = shallowRef('configurations')
+const section = defineModel<'configurations' | 'versions'>('section', { required: true })
 let navigateAfterClose: (() => void) | undefined
 
 function openPluginPage(navigate: () => void) {
@@ -85,24 +86,21 @@ function configurationNotes(instance: PluginInstance) {
   return notes
 }
 watch(open, (value) => {
-  if (value) {
+  if (value)
     navigateAfterClose = undefined
-    section.value = props.initialSection
-  }
 })
-watch(() => props.initialSection, value => section.value = value)
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="plugin?.artifact.metadata.displayName ?? t('plugins.details.pluginDetails')" :description="plugin?.artifact.metadata.description" width="42rem" v-bind="dialogBusyProps(busy)" @closed="finishClose">
+  <ZDialog v-model="open" :title="plugin?.artifact.metadata.displayName ?? t('plugins.details.pluginDetails')" :description="plugin?.artifact.metadata.description" width="42rem" v-bind="dialogBusyProps(saving)" @closed="finishClose">
     <div v-if="plugin" class="grid gap-5">
       <div class="flex flex-wrap items-center gap-3">
         <ZSegmented v-model="section" :options="sections" :aria-label="t('plugins.details.pluginDetailsSection')" />
         <div v-if="plugin.artifact.source.kind !== 'builtin'" class="ml-auto flex items-center gap-2">
-          <ZIconButton v-if="plugin.source?.source.kind === 'github' || plugin.source?.source.kind === 'url'" :aria-label="t('systemUpdate.actions.check')" :disabled="busy" @click="$emit('checkUpdate', plugin)">
+          <ZIconButton v-if="plugin.source?.source.kind === 'github' || plugin.source?.source.kind === 'url'" :aria-label="t('systemUpdate.actions.check')" :disabled="busy" @click="$emit('checkUpdate')">
             <RefreshCw class="size-4" />
           </ZIconButton>
-          <ZIconButton :aria-label="t('plugins.details.manualInstallationVersion')" :disabled="busy" @click="$emit('installVersion', plugin)">
+          <ZIconButton :aria-label="t('plugins.details.manualInstallationVersion')" :disabled="busy" @click="$emit('installVersion')">
             <Download class="size-5" />
           </ZIconButton>
         </div>
@@ -167,7 +165,7 @@ watch(() => props.initialSection, value => section.value = value)
             <ZIconButton v-else :aria-label="instance.configurationRequired ? t('plugins.details.completeSetupAndEnable') : t('common.actions.enable')" size="small" :disabled="busy || Boolean(instance.loadError)" @click="$emit('enable', instance)">
               <Play class="size-4" />
             </ZIconButton>
-            <ZIconButton v-if="plugin.artifacts.length > 1" :aria-label="t('plugins.details.fallbackVersion')" size="small" type="default" :disabled="busy" @click="$emit('rollback', instance)">
+            <ZIconButton v-if="plugin.versionCount > 1" :aria-label="t('plugins.details.fallbackVersion')" size="small" type="default" :disabled="busy" @click="$emit('rollback', instance)">
               <History class="size-4" />
             </ZIconButton>
           </div>
@@ -182,13 +180,14 @@ watch(() => props.initialSection, value => section.value = value)
           @delete="$emit('deleteConfiguration', $event)"
         />
       </template>
+      <ZEmpty v-else-if="plugin.artifacts.length !== plugin.versionCount" :title="t('plugins.catalog.loading')" surface="none" role="status" aria-busy="true" />
       <PluginVersionsPanel v-else :plugin="plugin" :busy="busy" @accept="$emit('accept', $event)" @switch-version="$emit('switchVersion', $event)" @delete-version="$emit('deleteVersion', $event)" />
     </div>
     <template #footer>
-      <ZButton v-if="plugin && plugin.artifacts.every(artifact => artifact.source.kind !== 'builtin')" type="danger" plain :disabled="busy" @click="$emit('uninstall', plugin)">
+      <ZButton v-if="plugin && !plugin.hasBuiltin" type="danger" plain :disabled="busy" @click="$emit('uninstall')">
         {{ t('plugins.details.uninstallPlugin') }}
       </ZButton>
-      <ZButton :disabled="busy" @click="open = false">
+      <ZButton :disabled="saving" @click="open = false">
         {{ t('common.actions.close') }}
       </ZButton>
     </template>

@@ -48,7 +48,7 @@ pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Route
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct InstanceView {
+pub(super) struct InstanceView {
     id: String,
     name: String,
     artifact_sha256: String,
@@ -114,7 +114,7 @@ impl From<PluginInstanceRuntimeFailure> for InstanceRuntimeFailure {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct InstanceRuntimeView {
+pub(super) struct InstanceRuntimeView {
     status: InstanceRuntimeStatus,
     actual_revision: Option<u64>,
     actual_artifact_sha256: Option<String>,

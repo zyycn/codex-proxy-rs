@@ -4431,7 +4431,9 @@ Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| GET | `/api/admin/plugins/artifacts` | 列出制品的 `metadata`、固定 `source`、`installedAt` 与可为 `null` 的 `acceptedAt` |
+| GET | `/api/admin/plugins/catalog` | 按插件搜索、筛选和分页，返回当前页摘要与本地版本数 |
+| GET | `/api/admin/plugins/catalog/{pluginId}` | 查询单个插件的配置及关联制品，未安装时 `data` 为 `null` |
+| GET | `/api/admin/plugins/artifacts` | 可用 `pluginId` 限定单个插件，省略时返回全部制品。列出制品的 `metadata`、固定 `source`、`installedAt` 与可为 `null` 的 `acceptedAt` |
 | GET | `/api/admin/plugins/artifacts/{sha256}/icon?theme=light\|dark` | 管理身份；按不可变制品摘要读取已校验图标；无图标返回 404 |
 | POST | `/api/admin/plugins/artifacts/upload` | 上传原始 tar.gz 包体，最多 32 MiB；查询参数 `sha256` 必须固定已解析的包；确认信任并完成安装 |
 | POST | `/api/admin/plugins/artifacts/upload/verify` | 同样接收原始包体，只读解析并校验，返回 `metadata` 与 `source`，不安装 |
@@ -4448,6 +4450,24 @@ Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行
 删除制品时，同一事务会清理该制品使用过且已无任何制品引用的下载凭据；删除插件的最后一个版本时，
 同时清理其来源规则、更新检查策略及出站代理引用。其他版本共享的凭据、代理本身和审计记录保留，
 独立创建但未被该制品使用的下载凭据不会被顺带删除。完整卸载后重新安装不受旧来源规则限制
+
+#### 插件目录与版本
+
+`GET /api/admin/plugins/catalog` 的 `page` 从 1 开始，`pageSize` 默认为 20，范围为 1 至 200。
+`search` 忽略大小写匹配插件 ID、显示名称、发布者或描述。`status` 可选 `unaccepted`、`unconfigured`、
+`enabled`、`disabled`、`pending`、`failed`、`incompatible` 或 `unknown`。省略筛选参数时包含所有状态
+
+返回 `items`、`page`、`configRevision` 和 `pendingCount`。按最近安装时间降序排列，同一时间按插件 ID 升序。
+`page.total` 统计筛选后的插件数。每项的 `versionCount` 统计该插件在本地保存的制品，包括尚未确认信任的包。
+列表和版本数查询不访问远端仓库
+
+每项包含 `pluginId`、`displayName`、`publisher`、`description`、`version`、`sha256`、`icon`、`contributes`、
+`versionCount`、`status`、`multipleEnabled` 与当前实例摘要 `current`。优先选择已启用实例，再按实例修订号降序、
+实例 ID 升序选择。无配置时 `current` 为 `null`，展示最近安装的制品
+
+单插件详情的 `configurations` 按上述优先级排列，首项为当前实例。`artifacts` 仅包含这些实例引用的制品，
+无配置时包含最近安装的制品与最近安装且已确认信任的制品，按安装时间降序返回。
+`versionCount` 和 `hasBuiltin` 覆盖该插件全部本地制品。完整版本记录通过 `GET /api/admin/plugins/artifacts?pluginId=...` 读取
 
 #### 包信息
 
@@ -4574,6 +4594,7 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
+| GET | `/api/admin/plugins/instances/runtime` | 读取实例运行诊断，不返回配置、密钥或安装包元数据 |
 | GET | `/api/admin/plugins/instances` | 列出实例配置、功能绑定、配置完整性及发布状态，不返回 secret 值 |
 | POST | `/api/admin/plugins/instances` | 创建实例，返回 `id` 和 `configRevision` |
 | POST | `/api/admin/plugins/instances/update` | 请求 `{ "id": "<实例 ID>", "instance": { ...配置字段 } }`，整体更新实例 |
@@ -4583,6 +4604,10 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 | POST | `/api/admin/plugins/instances/rollback` | 请求 `{ "id": "<实例 ID>", "target": { "artifactSha256": "<已安装且已接受旧版摘要>", "expectedRevision": 1 } }`，校验后回滚 |
 | POST | `/api/admin/plugins/instances/disable` | 请求 `{ "id": "<实例 ID>" }`，停用实例并发布新集合 |
 | POST | `/api/admin/plugins/instances/delete` | 请求 `{ "id": "<实例 ID>" }`，删除已停用实例 |
+
+运行诊断返回 `configRevision`、可为 `null` 的 `publishedRevision`、`pendingCount` 和按实例 ID 索引的 `instances`。
+每个值与实例的 `runtime` 字段相同。诊断与目录中的 `pendingCount` 均统计所有已启用且运行状态为
+`awaiting_publication`、`preparing`、`draining` 或 `unknown` 的实例，不受目录筛选和分页影响
 
 #### 创建与更新
 

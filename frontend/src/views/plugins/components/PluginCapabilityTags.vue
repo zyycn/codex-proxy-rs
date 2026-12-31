@@ -8,7 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { pluginCapabilityLabel } from '../utils/model'
 
 const props = withDefaults(defineProps<{
-  metadata: PluginArtifactMetadata
+  metadata: Pick<PluginArtifactMetadata, 'contributes'>
   primary?: boolean
 }>(), { primary: false })
 

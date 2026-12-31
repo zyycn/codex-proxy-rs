@@ -283,6 +283,11 @@ pub trait PluginStore: Send + Sync {
         target: &crate::model::plugins::management::PluginManagementTarget,
     ) -> AdminStoreResult<bool>;
     async fn load_instances(&self) -> AdminStoreResult<PluginInstanceSnapshot>;
+    /// 在同一快照中读取实例及目录需要的制品，不加载未引用的历史包
+    async fn load_plugin_inventory(
+        &self,
+        scope: crate::model::plugins::catalog::PluginViewScope<'_>,
+    ) -> AdminStoreResult<crate::model::plugins::catalog::PluginInventory>;
     /// 读取对应制品最近一次启用时提交的配置，密钥始终留在服务端
     async fn load_version_configuration(
         &self,
@@ -375,7 +380,14 @@ pub trait PluginStore: Send + Sync {
         id: &str,
         context: &MutationContext,
     ) -> AdminStoreResult<Revision>;
-    async fn list_artifacts(&self) -> AdminStoreResult<Vec<InstalledPluginArtifact>>;
+    async fn list_artifacts(&self) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
+        self.query_artifacts(None, None).await
+    }
+    async fn query_artifacts(
+        &self,
+        plugin_id: Option<&str>,
+        digests: Option<&[String]>,
+    ) -> AdminStoreResult<Vec<InstalledPluginArtifact>>;
     async fn load_artifact(&self, digest: &str) -> AdminStoreResult<InspectedPluginArtifact>;
     async fn install_artifact(
         &self,

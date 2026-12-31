@@ -1,5 +1,4 @@
 import type { Ref } from 'vue'
-import type { PluginRefreshContext } from '../utils/actions'
 import type { CreatePluginSourceCredentialRequest, PluginSourceCredential } from '@/api'
 import { shallowRef } from 'vue'
 import { createPluginSourceCredential, deletePluginSourceCredential } from '@/api'
@@ -8,11 +7,11 @@ import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { notifyPluginError } from '../utils/actions'
 
-interface CredentialContext extends PluginRefreshContext {
+interface CredentialContext {
   credentials: Ref<PluginSourceCredential[]>
 }
 
-export function usePluginCredentials({ credentials, refresh }: CredentialContext) {
+export function usePluginCredentials({ credentials }: CredentialContext) {
   const action = useAsyncAction({
     errorText: false,
     onError: error => notifyPluginError(t('plugins.credentials.saveDownloadCredentialsFailed'), error),
@@ -46,7 +45,7 @@ export function usePluginCredentials({ credentials, refresh }: CredentialContext
       ZNotification.success({
         message: t('plugins.credentials.sourceCredentialsDeleted'),
       })
-      await refresh(true)
+      credentials.value = credentials.value.filter(item => item.id !== credential.id)
     }
     catch (error) {
       notifyPluginError(t('plugins.credentials.deleteFailed'), error)

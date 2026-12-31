@@ -32,7 +32,7 @@ pub(super) struct ArtifactView {
 }
 
 impl ArtifactView {
-    fn new(value: InstalledPluginArtifact) -> Self {
+    pub(super) fn new(value: InstalledPluginArtifact) -> Self {
         Self {
             metadata: value.metadata,
             source: value.source,
@@ -143,19 +143,26 @@ async fn icon<S: SessionState + Send + Sync>(
     Ok(response)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArtifactQuery {
+    plugin_id: Option<String>,
+}
+
 async fn list<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
+    AdminQuery(query): AdminQuery<ArtifactQuery>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let items: Vec<ArtifactView> = state
-        .admin_services()
-        .plugins()
-        .list()
-        .await
-        .map_err(map_admin_service_error)?
-        .into_iter()
-        .map(ArtifactView::new)
-        .collect();
+    let plugins = state.admin_services().plugins();
+    let items: Vec<ArtifactView> = match query.plugin_id {
+        Some(id) => plugins.plugin_artifacts(&id).await,
+        None => plugins.list().await,
+    }
+    .map_err(map_admin_service_error)?
+    .into_iter()
+    .map(ArtifactView::new)
+    .collect();
     Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(items)))
 }
 

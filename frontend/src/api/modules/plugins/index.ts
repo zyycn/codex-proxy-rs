@@ -323,10 +323,68 @@ interface PluginVersionChangeParam extends PluginInstanceIdParam {
   }
 }
 
-export function getPluginArtifacts(options: RequestOptions = {}) {
+export type PluginCatalogStatus = 'unaccepted' | 'unconfigured' | 'enabled' | 'disabled' | 'pending' | 'failed' | 'unknown' | 'incompatible'
+
+export type PluginInstanceSummary = Pick<PluginInstance, 'id' | 'name' | 'enabled' | 'configurationRequired' | 'compatibilityWarning' | 'loadError' | 'apiDeprecations' | 'runtime'>
+
+export interface PluginCatalogItem extends Pick<PluginArtifactMetadata, 'pluginId' | 'version' | 'displayName' | 'publisher' | 'description' | 'sha256' | 'icon' | 'contributes'> {
+  versionCount: number
+  status: PluginCatalogStatus
+  multipleEnabled: boolean
+  current: PluginInstanceSummary | null
+}
+
+export interface PluginDetail {
+  versionCount: number
+  hasBuiltin: boolean
+  artifacts: PluginArtifact[]
+  configurations: PluginInstance[]
+}
+
+interface PluginCatalogPage {
+  items: PluginCatalogItem[]
+  page: { page: number, pageSize: number, total: number, totalPages: number }
+  configRevision: number
+  pendingCount: number
+}
+
+interface PluginRuntimeSnapshot {
+  pendingCount: number
+  configRevision: number
+  publishedRevision: number | null
+  instances: Record<string, PluginInstanceRuntime>
+}
+
+export function getPluginCatalog(params: { page: number, pageSize: number, search?: string, status?: PluginCatalogStatus }, options: RequestOptions = {}) {
+  return request<PluginCatalogPage>({
+    url: '/api/admin/plugins/catalog',
+    method: 'GET',
+    params,
+    ...options,
+  })
+}
+
+export function getPluginDetail(pluginId: string, options: RequestOptions = {}) {
+  return request<PluginDetail | null>({
+    url: `/api/admin/plugins/catalog/${encodeURIComponent(pluginId)}`,
+    method: 'GET',
+    ...options,
+  })
+}
+
+export function getPluginRuntime(options: RequestOptions = {}) {
+  return request<PluginRuntimeSnapshot>({
+    url: '/api/admin/plugins/instances/runtime',
+    method: 'GET',
+    ...options,
+  })
+}
+
+export function getPluginArtifacts(pluginId: string, options: RequestOptions = {}) {
   return request<PluginArtifact[]>({
     url: '/api/admin/plugins/artifacts',
     method: 'GET',
+    params: { pluginId },
     ...options,
   })
 }

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Revision;
 
+pub mod catalog;
 pub mod distribution;
 pub mod instances;
 pub mod management;

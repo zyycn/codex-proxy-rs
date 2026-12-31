@@ -236,9 +236,14 @@ impl PluginsService {
         metadata: &PluginArtifactMetadata,
         default_id: &str,
     ) -> Result<Option<(Option<String>, bool)>, AdminError> {
+        let digests: Vec<_> = snapshot
+            .instances
+            .iter()
+            .map(|i| i.artifact_sha256.clone())
+            .collect();
         let artifacts = self
             .store
-            .list_artifacts()
+            .query_artifacts(Some(&metadata.plugin_id), Some(&digests))
             .await
             .map_err(|error| map_store_error(error, "plugin"))?;
         let matching_digests = artifacts

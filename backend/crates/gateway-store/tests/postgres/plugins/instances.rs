@@ -871,3 +871,86 @@ async fn confirmed_disable_is_atomic_and_preserves_plugin_data() {
     }
     database.close().await;
 }
+
+#[tokio::test]
+async fn plugin_inventory_counts_history_but_only_reads_display_and_referenced_packages() {
+    use gateway_admin::model::plugins::catalog::PluginViewScope;
+
+    let Some(database) = TestDatabase::create("plugin_inventory").await else {
+        return;
+    };
+    initialize_revision(&database).await;
+    let store = PgPluginStore::new(database.pool.clone());
+    let mut revision = None;
+    for (digest, name, version) in [
+        ('a', "example", "1.0.0"),
+        ('b', "example", "2.0.0"),
+        ('c', "example", "3.0.0"),
+        ('d', "other", "1.0.0"),
+    ] {
+        let mut package = artifact(digest, &["linux-x86_64"]);
+        package.metadata.name = name.into();
+        package.metadata.plugin_id = format!("test.{name}");
+        package.metadata.version = version.into();
+        let installed = store
+            .install_artifact(package, PluginSource::Upload, &context())
+            .await
+            .unwrap();
+        revision = Some(installed.config_revision);
+        if digest == 'a' {
+            store
+                .accept_artifact(&installed.artifact.metadata.sha256, &context())
+                .await
+                .unwrap();
+        }
+    }
+    let catalog = store
+        .load_plugin_inventory(PluginViewScope::Catalog)
+        .await
+        .unwrap();
+    assert_eq!(catalog.groups.len(), 2);
+    assert_eq!(catalog.groups[0].plugin_id, "test.other");
+    assert_eq!(catalog.groups[1].version_count, 3);
+    assert!(catalog.groups[1].has_accepted);
+    assert_eq!(catalog.artifacts.len(), 2);
+    assert!(catalog.artifacts.contains_key(&"c".repeat(64)));
+    let scope = || PluginViewScope::Detail("test.example");
+    let detail = store.load_plugin_inventory(scope()).await.unwrap();
+    assert_eq!(detail.artifacts.len(), 2);
+    assert!(detail.artifacts.contains_key(&"a".repeat(64)));
+    assert!(detail.artifacts.contains_key(&"c".repeat(64)));
+    let old = "a".repeat(64);
+    store
+        .save_instance(instance(old.clone()), revision.unwrap(), &context())
+        .await
+        .unwrap();
+    let detail = store.load_plugin_inventory(scope()).await.unwrap();
+    assert_eq!(detail.groups.len(), 1);
+    assert_eq!(detail.groups[0].version_count, 3);
+    assert_eq!(detail.snapshot.instances.len(), 1);
+    assert_eq!(detail.artifacts.len(), 1);
+    assert!(detail.artifacts.contains_key(&old));
+    let instances = store
+        .load_plugin_inventory(PluginViewScope::Instances)
+        .await
+        .unwrap();
+    assert!(instances.groups.is_empty());
+    assert_eq!(instances.artifacts.len(), 1);
+    assert_eq!(
+        store
+            .query_artifacts(Some("test.example"), None)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        store
+            .query_artifacts(None, Some(&[old]))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    database.close().await;
+}

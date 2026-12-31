@@ -2,7 +2,7 @@ import type { Ref } from 'vue'
 import type { PluginRefreshContext } from '../utils/actions'
 import type { ConfigurePluginInstanceRequest, PluginArtifact, PluginCompatibilityConfirmation, PluginInstance, PluginVersionPlan } from '@/api'
 import { shallowRef } from 'vue'
-import { deletePluginInstance, disablePluginInstance, getPluginArtifacts, getPluginInstances, getPluginVersionPlan, updatePluginInstance } from '@/api'
+import { deletePluginInstance, disablePluginInstance, getPluginDetail, getPluginVersionPlan, updatePluginInstance } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
@@ -11,11 +11,10 @@ import { configurationStatus } from '../utils/catalog'
 
 interface InstanceContext extends PluginRefreshContext {
   artifacts: Ref<PluginArtifact[]>
-  onEdit: (pluginId: string) => void
   onSaved: () => void
 }
 
-export function usePluginInstances({ artifacts, refresh, onEdit, onSaved }: InstanceContext) {
+export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceContext) {
   const configurationArtifact = shallowRef<PluginArtifact | null>(null)
   const showInstance = shallowRef(false)
   const configurationDraft = shallowRef<PluginVersionPlan | null>(null)
@@ -43,7 +42,6 @@ export function usePluginInstances({ artifacts, refresh, onEdit, onSaved }: Inst
     configurationDraft.value = null
     configurationError.value = ''
     configurationArtifact.value = artifacts.value.find(value => value.metadata.sha256 === instance.artifactSha256) ?? null
-    onEdit(configurationArtifact.value?.metadata.pluginId ?? '')
     editingInstance.value = instance
     showInstance.value = true
   }
@@ -73,26 +71,26 @@ export function usePluginInstances({ artifacts, refresh, onEdit, onSaved }: Inst
 
   async function prepareInstanceEnable(request: ConfigurePluginInstanceRequest, instanceId: string) {
     // 启用入口共用确认快照，不自动停用确认后出现或修改的配置。
-    const [currentArtifacts, currentInstances, plan] = await Promise.all([
-      getPluginArtifacts({ silent: true }),
-      getPluginInstances({ silent: true }),
+    const artifact = [configurationArtifact.value, ...artifacts.value].find(value => value?.metadata.sha256 === request.artifactSha256)
+    if (!artifact)
+      throw new Error(t('plugins.instances.versionMissing'))
+    const [detail, plan] = await Promise.all([
+      getPluginDetail(artifact.metadata.pluginId, { silent: true }),
       getPluginVersionPlan({ id: instanceId, artifactSha256: request.artifactSha256 }, { silent: true }),
     ])
     if (plan.instanceRevision !== request.expectedRevision || (plan.compatibilityWarning && !plan.compatibilityConfirmation))
       throw new Error(t('plugins.configuration.stale'))
     if (plan.loadError)
       throw new Error(plan.loadError)
-    const artifact = currentArtifacts.find(artifact => artifact.metadata.sha256 === request.artifactSha256)
-    if (!artifact)
+    if (!detail)
       throw new Error(t('plugins.instances.versionMissing'))
-    const digests = new Set(currentArtifacts.filter(value => value.metadata.pluginId === artifact.metadata.pluginId).map(value => value.metadata.sha256))
-    const replacements = currentInstances
-      .filter(current => current.enabled && current.id !== (instanceId ?? request.creationId) && digests.has(current.artifactSha256))
+    const replacements = detail.configurations
+      .filter(current => current.enabled && current.id !== instanceId)
       .map(({ id, name, revision, artifactSha256 }) => ({
         id,
         name,
         revision,
-        version: currentArtifacts.find(value => value.metadata.sha256 === artifactSha256)?.metadata.version,
+        version: detail.artifacts.find(value => value.metadata.sha256 === artifactSha256)?.metadata.version,
       }))
     return {
       request,
@@ -165,7 +163,6 @@ export function usePluginInstances({ artifacts, refresh, onEdit, onSaved }: Inst
       return
     await updatePluginInstance({ id: instanceId, instance: request }, { silent: true })
     showEnableConfirmation.value = false
-    showInstance.value = false
     ZNotification.success({
       message: request.replaceInstances?.length
         ? t('plugins.instances.switchedCurrentConfiguration')
@@ -174,6 +171,7 @@ export function usePluginInstances({ artifacts, refresh, onEdit, onSaved }: Inst
           : t('plugins.instances.savedDisabled'),
     })
     await refresh(true)
+    showInstance.value = false
     onSaved()
   }
 

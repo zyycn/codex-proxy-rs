@@ -291,10 +291,25 @@ impl PluginStore for Fixture {
         Err(store_error(AdminStoreErrorKind::Unavailable))
     }
 
-    async fn list_artifacts(&self) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
+    async fn load_plugin_inventory(
+        &self,
+        _: gateway_admin::model::plugins::catalog::PluginViewScope<'_>,
+    ) -> AdminStoreResult<gateway_admin::model::plugins::catalog::PluginInventory> {
+        unreachable!()
+    }
+    async fn query_artifacts(
+        &self,
+        plugin_id: Option<&str>,
+        digests: Option<&[String]>,
+    ) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
         let data = self.data.lock().unwrap();
         let mut artifacts = vec![data.artifact.clone()];
         artifacts.extend(data.previous.clone());
+
+        artifacts.retain(|a| {
+            plugin_id.is_none_or(|id| id == a.metadata.plugin_id)
+                && digests.is_none_or(|d| d.contains(&a.metadata.sha256))
+        });
         Ok(artifacts)
     }
 

@@ -12,14 +12,14 @@ import { notifyPluginError } from '../utils/actions'
 import { currentPluginInstance } from '../utils/catalog'
 
 interface VersionContext extends PluginRefreshContext {
-  catalog: Ref<InstalledPlugin[]>
+  selectedPlugin: Ref<InstalledPlugin | null>
   instances: Ref<PluginInstance[]>
   busyInstanceId: Ref<string>
   onApplied: () => void
   onConfigurationRequired: (instance: PluginInstance, artifact: PluginArtifact, plan: PluginVersionPlan, error: string) => void
 }
 
-export function usePluginVersions({ catalog, instances, busyInstanceId, refresh, onApplied, onConfigurationRequired }: VersionContext) {
+export function usePluginVersions({ selectedPlugin, instances, busyInstanceId, refresh, onApplied, onConfigurationRequired }: VersionContext) {
   const showRollback = shallowRef(false)
   const rollbackInstance = shallowRef<PluginInstance | null>(null)
   const rollbackPlan = shallowRef<PluginRollbackPlan | null>(null)
@@ -30,9 +30,9 @@ export function usePluginVersions({ catalog, instances, busyInstanceId, refresh,
   let rollbackController: AbortController | undefined
 
   function requestVersionSwitch(artifact: PluginArtifact) {
-    const plugin = catalog.value.find(plugin => plugin.id === artifact.metadata.pluginId)
+    const plugin = selectedPlugin.value
     const instance = plugin && currentPluginInstance(plugin)
-    if (!plugin || !instance || !artifact.acceptedAt || busyInstanceId.value || instance.artifactSha256 === artifact.metadata.sha256)
+    if (plugin?.id !== artifact.metadata.pluginId || !instance || !artifact.acceptedAt || busyInstanceId.value || instance.artifactSha256 === artifact.metadata.sha256)
       return
     pendingVersionSwitch.value = { instance, artifact, currentVersion: plugin.artifact.metadata.version }
     showVersionSwitch.value = true

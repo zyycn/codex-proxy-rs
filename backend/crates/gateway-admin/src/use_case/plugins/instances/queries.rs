@@ -6,8 +6,12 @@ use super::{PackageStatus, PluginsService};
 use crate::{
     model::{
         AdminError, AdminErrorKind,
-        plugins::instances::{
-            PluginInstanceRuntime, PluginInstanceRuntimeStatus, PluginInstanceView,
+        plugins::{
+            catalog::{PluginInventory, PluginRuntimeSnapshot, PluginViewScope},
+            instances::{
+                PluginInstance, PluginInstanceRuntime, PluginInstanceRuntimeStatus,
+                PluginInstanceSnapshot, PluginInstanceView,
+            },
         },
     },
     ports::plugins::PluginConfigurationChange,
@@ -64,17 +68,40 @@ impl PluginsService {
     }
 
     pub async fn instances(&self) -> Result<Vec<PluginInstanceView>, AdminError> {
+        let inventory = self.inventory(PluginViewScope::Instances).await?;
+        self.instance_views(inventory.snapshot, &inventory.artifacts)
+            .await
+    }
+
+    pub(in crate::use_case::plugins) async fn inventory(
+        &self,
+        scope: PluginViewScope<'_>,
+    ) -> Result<PluginInventory, AdminError> {
+        self.store
+            .load_plugin_inventory(scope)
+            .await
+            .map_err(|e| map_store_error(e, "plugin"))
+    }
+
+    pub async fn runtime(&self) -> Result<PluginRuntimeSnapshot, AdminError> {
         let snapshot = self
             .store
             .load_instances()
             .await
             .map_err(|e| map_store_error(e, "plugin"))?;
+        Ok(self.diagnostics(&snapshot).await)
+    }
+
+    pub(in crate::use_case::plugins) async fn diagnostics(
+        &self,
+        snapshot: &PluginInstanceSnapshot,
+    ) -> PluginRuntimeSnapshot {
         let published = self.published.snapshot_for_diagnostics();
         let published_revision = published.as_ref().map(|snapshot| snapshot.revision().get());
         let mut diagnostics = self
             .preparation
             .runtime_diagnostics(
-                &snapshot,
+                snapshot,
                 published_revision,
                 published
                     .as_ref()
@@ -82,31 +109,16 @@ impl PluginsService {
             )
             .await
             .unwrap_or_default();
-        let artifacts = self
-            .list()
-            .await?
-            .into_iter()
-            .map(|artifact| (artifact.metadata.sha256.clone(), artifact.metadata))
-            .collect::<BTreeMap<_, _>>();
-        let mut views = Vec::with_capacity(snapshot.instances.len());
-        for instance in snapshot.instances {
-            let metadata = artifacts
-                .get(&instance.artifact_sha256)
-                .ok_or_else(|| AdminError::not_found("插件制品不存在"))?;
-            let package_status = self.package_status(&instance.artifact_sha256).await?;
-            let configuration_required = package_status.load_error.is_none()
-                && !self
-                    .preparation
-                    .configuration_ready(instance.clone(), metadata)
-                    .await?;
+        let mut pending_count = 0;
+        for instance in &snapshot.instances {
             let runtime =
                 diagnostics
-                    .remove(&instance.id)
-                    .unwrap_or_else(|| PluginInstanceRuntime {
-                        status: if !instance.enabled {
-                            PluginInstanceRuntimeStatus::Disabled
-                        } else {
+                    .entry(instance.id.clone())
+                    .or_insert_with(|| PluginInstanceRuntime {
+                        status: if instance.enabled {
                             PluginInstanceRuntimeStatus::Unknown
+                        } else {
+                            PluginInstanceRuntimeStatus::Disabled
                         },
                         actual_revision: None,
                         actual_artifact_sha256: None,
@@ -114,21 +126,74 @@ impl PluginsService {
                         draining_revisions: Vec::new(),
                         load: None,
                     });
-            views.push(PluginInstanceView {
-                api_deprecations: if package_status.load_error.is_none() {
-                    self.inspector.api_deprecations(metadata)?
-                } else {
-                    Vec::new()
-                },
-                configuration_required,
-                compatibility_warning: package_status.warning,
-                load_error: package_status.load_error,
-                running: runtime.status == PluginInstanceRuntimeStatus::Running,
-                published_revision,
-                runtime,
-                instance,
-            });
+            if instance.enabled
+                && matches!(
+                    runtime.status,
+                    PluginInstanceRuntimeStatus::AwaitingPublication
+                        | PluginInstanceRuntimeStatus::Preparing
+                        | PluginInstanceRuntimeStatus::Draining
+                        | PluginInstanceRuntimeStatus::Unknown
+                )
+            {
+                pending_count += 1;
+            }
+        }
+        PluginRuntimeSnapshot {
+            pending_count,
+            config_revision: snapshot.config_revision.get(),
+            published_revision,
+            instances: diagnostics,
+        }
+    }
+
+    pub(in crate::use_case::plugins) async fn instance_views(
+        &self,
+        snapshot: PluginInstanceSnapshot,
+        artifacts: &BTreeMap<String, crate::model::plugins::InstalledPluginArtifact>,
+    ) -> Result<Vec<PluginInstanceView>, AdminError> {
+        let mut diagnostics = self.diagnostics(&snapshot).await;
+        let mut views = Vec::with_capacity(snapshot.instances.len());
+        for instance in snapshot.instances {
+            let artifact = artifacts
+                .get(&instance.artifact_sha256)
+                .ok_or_else(|| AdminError::not_found("插件制品不存在"))?;
+            views.push(
+                self.instance_view(instance, &artifact.metadata, &mut diagnostics)
+                    .await?,
+            );
         }
         Ok(views)
+    }
+
+    pub(in crate::use_case::plugins) async fn instance_view(
+        &self,
+        instance: PluginInstance,
+        metadata: &crate::model::plugins::PluginArtifactMetadata,
+        diagnostics: &mut PluginRuntimeSnapshot,
+    ) -> Result<PluginInstanceView, AdminError> {
+        let runtime = diagnostics
+            .instances
+            .remove(&instance.id)
+            .ok_or_else(|| AdminError::unavailable("插件运行状态不可用"))?;
+        let package_status = self.package_status(&instance.artifact_sha256).await?;
+        let configuration_required = package_status.load_error.is_none()
+            && !self
+                .preparation
+                .configuration_ready(instance.clone(), metadata)
+                .await?;
+        Ok(PluginInstanceView {
+            api_deprecations: if package_status.load_error.is_none() {
+                self.inspector.api_deprecations(metadata)?
+            } else {
+                Vec::new()
+            },
+            configuration_required,
+            compatibility_warning: package_status.warning,
+            load_error: package_status.load_error,
+            running: runtime.status == PluginInstanceRuntimeStatus::Running,
+            published_revision: diagnostics.published_revision,
+            runtime,
+            instance,
+        })
     }
 }

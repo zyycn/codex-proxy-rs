@@ -45,7 +45,7 @@ const props = defineProps<{
   saving: boolean
   querying: boolean
   verifying: boolean
-  verified: { requestKey: string | File, artifact: VerifiedPluginArtifact } | null
+  verified: { requestKey: string | File, artifact: VerifiedPluginArtifact, previouslyInstalled: boolean } | null
 }>()
 
 const emit = defineEmits<{
@@ -191,10 +191,10 @@ const verified = computed<VerifiedPluginArtifact | null>(() => {
     ? props.verified.artifact
     : null
 })
-const previousArtifact = computed(() => props.installedArtifacts
-  .filter(artifact => artifact.acceptedAt && artifact.metadata.pluginId === verified.value?.metadata.pluginId)
-  .sort((left, right) => right.acceptedAt!.localeCompare(left.acceptedAt!))[0])
-const installationLabel = computed(() => previousArtifact.value
+const previouslyInstalled = computed(() => verified.value && (props.acceptanceArtifact || props.updateSource
+  ? props.installedArtifacts.some(artifact => artifact.acceptedAt && artifact.metadata.pluginId === verified.value?.metadata.pluginId)
+  : props.verified?.previouslyInstalled))
+const installationLabel = computed(() => previouslyInstalled.value
   ? t('plugins.installation.installNewVersion')
   : t('plugins.details.installation'))
 const sourceDraft = computed<PluginUpdateSourceBinding | null>(() => {
@@ -644,7 +644,7 @@ watch(
       <p class="mt-4 mb-0 text-z-xs leading-relaxed text-z-text-secondary">
         {{ t('plugins.installation.trustNotice') }}
       </p>
-      <div v-if="previousArtifact" class="mt-2 flex items-center gap-1.5 text-z-xs text-z-text-secondary">
+      <div v-if="previouslyInstalled" class="mt-2 flex items-center gap-1.5 text-z-xs text-z-text-secondary">
         <span>{{ t('plugins.installation.activateAfterInstall') }}</span>
         <PluginHelpPopover :label="t('plugins.installation.installNewVersionInstructions')">
           {{ t('plugins.installation.configurationHelp') }}

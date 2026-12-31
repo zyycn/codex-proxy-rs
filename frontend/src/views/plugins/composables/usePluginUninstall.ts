@@ -1,6 +1,6 @@
 import type { InstalledPlugin } from '../utils/catalog'
 import { shallowRef } from 'vue'
-import { deletePluginArtifact, deletePluginInstance, disablePluginInstance, getPluginArtifacts, getPluginInstances } from '@/api'
+import { deletePluginArtifact, deletePluginInstance, disablePluginInstance, getPluginArtifacts, getPluginDetail } from '@/api'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { notifyPluginError } from '../utils/actions'
@@ -31,10 +31,9 @@ export function usePluginUninstall(refresh: () => Promise<void>) {
     busy.value = true
     const options = { silent: true }
     try {
-      const current = await getPluginInstances(options)
-      const digests = new Set(plugin.artifacts.map(artifact => artifact.metadata.sha256))
+      const current = (await getPluginDetail(plugin.id, options))?.configurations ?? []
       const ids = new Set(plugin.configurations.map(instance => instance.id))
-      if (current.some(instance => digests.has(instance.artifactSha256) && !ids.has(instance.id)))
+      if (current.some(instance => !ids.has(instance.id)))
         throw new Error(t('plugins.uninstall.newConfiguration'))
       for (const configured of plugin.configurations) {
         const instance = current.find(value => value.id === configured.id)
@@ -47,14 +46,14 @@ export function usePluginUninstall(refresh: () => Promise<void>) {
           await disablePluginInstance({ id: instance.id }, options)
         await deletePluginInstance({ id: instance.id }, options)
       }
-      const remaining = await getPluginArtifacts(options)
+      const remaining = await getPluginArtifacts(plugin.id, options)
       for (const artifact of plugin.artifacts) {
         if (!remaining.some(value => value.metadata.sha256 === artifact.metadata.sha256))
           continue
         progress.value = t('plugins.deletingVersion', { version: artifact.metadata.version })
         await deletePluginArtifact({ sha256: artifact.metadata.sha256 }, options)
       }
-      if ((await getPluginArtifacts(options)).some(artifact => artifact.metadata.pluginId === plugin.id))
+      if (await getPluginDetail(plugin.id, options))
         throw new Error(t('plugins.uninstall.newVersion'))
       open.value = false
       ZNotification.success({
