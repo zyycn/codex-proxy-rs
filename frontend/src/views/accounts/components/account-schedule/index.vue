@@ -147,7 +147,7 @@ const now = computed(() => {
   return (sample.minute + Math.floor(elapsed / 60_000)) % DAY
 })
 const clockExpired = computed(() => !!clock.value && timestamp.value >= clock.value.validUntil)
-const { search, page, pageSize, total, items: pageRows, execute, loading, error, invalidate: cancelLoad } = useAccountPages(loadPage, () => 'roster', 20, () => group.value.slice('group:'.length))
+const { search, page, pageSize, total, items: pageRows, execute, retry, loading, error, invalidate: cancelLoad } = useAccountPages(loadPage, () => 'roster', 20, () => group.value.slice('group:'.length))
 watch(pageVersion, () => void execute())
 const plannedNow = computed(() => summary.value?.bands.find(band => band.start <= now.value && now.value < band.end)?.count ?? 0)
 watch([clockExpired, now], ([expired]) => {
@@ -275,81 +275,78 @@ function confirmAction() {
       </span>
     </template>
     <section class="flex h-[min(65dvh,42rem)] min-h-0 flex-col" :inert="saving" :aria-busy="loading || saving" :aria-label="t('accounts.schedule.timeline')">
-      <ZEmpty v-if="error" class="flex-1 content-center" surface="none" :title="error" />
-      <template v-else>
-        <div :class="{ invisible: !policy }" :inert="!policy" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
-          <div class="flex flex-wrap items-center gap-2 max-[760px]:w-full" role="group" :aria-label="t('accounts.schedule.filters')">
-            <ZInput v-model="search" size="small" clearable class="w-40 max-[760px]:flex-[1_1_8rem]" :aria-label="t('accounts.schedule.searchSchedule')" :placeholder="t('accounts.schedule.search')">
-              <template #prefix>
-                <Search :size="14" />
-              </template>
-            </ZInput>
-            <ZSelect v-model="group" class="w-29" :aria-label="t('accounts.schedule.filterGroups')" :options="groupOptions" size="small" />
-            <ZSegmented :model-value="view.label" :aria-label="t('accounts.schedule.range')" :options="presetOptions" size="small" @update:model-value="changePreset" />
-          </div>
-          <div class="ml-auto flex flex-wrap items-center justify-end gap-2" role="group" :aria-label="t('accounts.schedule.actions')">
-            <ZPopover v-model="detailsOpen" :trigger="['hover', 'click']" placement="bottom-start" role="tooltip" :show-after="240">
-              <template #reference="{ id }">
-                <ZIconButton
-                  size="small" link :aria-label="t('accounts.schedule.help')" :aria-expanded="detailsOpen" :aria-describedby="detailsOpen ? id : undefined"
-                  @keydown.esc="(event: KeyboardEvent) => { if (detailsOpen) { event.preventDefault(); event.stopPropagation(); detailsOpen = false } }"
-                >
-                  <CircleAlert :size="16" aria-hidden="true" />
-                </ZIconButton>
-              </template>
-              <div class="grid max-h-[min(32rem,65dvh)] w-104 max-w-[calc(100vw-2rem)] gap-3 overflow-y-auto overscroll-contain p-4 text-z-xs leading-relaxed">
-                <p class="text-z-text-secondary">
-                  {{ t('accounts.schedule.guide.intro') }}
-                </p>
-                <dl class="m-0 grid gap-2">
-                  <div v-for="section in guideSections" :key="section.title">
-                    <dt class="font-emphasis">
-                      {{ section.title }}
-                    </dt>
-                    <dd class="m-0 text-z-text-secondary">
-                      {{ section.description }}
-                    </dd>
-                  </div>
-                </dl>
-                <div v-if="total" class="grid gap-2">
-                  <b>{{ t('accounts.schedule.viewGaps') }}</b>
-                  <p class="text-z-text-secondary">
-                    {{ gaps.length ? gaps.map(g => `${describeTime(g.start)} – ${describeTime(g.end)}`).join('、') : t('accounts.schedule.noGaps') }}
-                  </p>
-                  <p v-if="gaps.length" class="text-z-text-secondary">
-                    {{ t('accounts.schedule.gapHelp') }}
-                  </p>
-                </div>
-              </div>
-            </ZPopover>
-            <ZSwitch
-              class="h-z-control-sm shrink-0"
-              size="default" inline-prompt :width="locale === 'en' ? 92 : 80"
-              :model-value="policy?.enabled ?? false"
-              :aria-label="t('accounts.schedule.enable')"
-              :active-text="t('accounts.schedule.enable')"
-              :inactive-text="t('accounts.schedule.disable')"
-              @update:model-value="policy && (policy = { ...policy, enabled: $event })"
-            />
-            <ZButton size="small" type="danger" plain :disabled="!targetCount || loading" @click="pending = { kind: 'all' }">
-              {{ t('accounts.schedule.clearAll') }}
-            </ZButton>
-            <ZButton size="small" plain @click="policyOpen = true">
-              <Settings2 :size="15" />{{ t('accounts.schedule.policy') }}
-            </ZButton>
-            <ZButton size="small" plain @click="addingSchedule = true">
-              <Plus :size="15" />{{ t('accounts.schedule.addSchedule') }}
-            </ZButton>
-            <ZButton size="small" type="primary" :loading="saving" :disabled="!dirty" @click="saveSchedule">
-              {{ t('common.actions.save') }}
-            </ZButton>
-          </div>
+      <div v-if="policy || loading" :class="{ invisible: !policy }" :inert="!policy" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
+        <div class="flex flex-wrap items-center gap-2 max-[760px]:w-full" role="group" :aria-label="t('accounts.schedule.filters')">
+          <ZInput v-model="search" size="small" clearable class="w-40 max-[760px]:flex-[1_1_8rem]" :aria-label="t('accounts.schedule.searchSchedule')" :placeholder="t('accounts.schedule.search')" @keydown.enter="!$event.isComposing && retry()">
+            <template #prefix>
+              <Search :size="14" />
+            </template>
+          </ZInput>
+          <ZSelect v-model="group" class="w-29" :aria-label="t('accounts.schedule.filterGroups')" :options="groupOptions" size="small" />
+          <ZSegmented :model-value="view.label" :aria-label="t('accounts.schedule.range')" :options="presetOptions" size="small" @update:model-value="changePreset" />
         </div>
-        <ZEmpty v-if="loading" class="flex-1 content-center" surface="none" role="status" :title="t('common.status.loading')" />
-        <Timeline v-else-if="total" :key="`${page}:${pageSize}`" :rules-by-account="rulesByAccount" :rows="pageRows" :bands="bands" :view="view" :pending-shift="pendingShift" @edit="editor = $event" @change="stageShifts([$event])" @create="createShift" @remove-account="pending = { kind: 'account', id: $event }" />
-        <ZEmpty v-else class="flex-1 content-center" surface="none" :title="search.trim() ? t('accounts.schedule.noMatch') : targetCount ? t('accounts.schedule.emptyGroup') : t('accounts.schedule.empty')" />
-        <ZPagination v-if="total > 10" :current-page="page" :page-size="pageSize" :total="total" :page-sizes="[10, 20, 50]" @current-change="execute({ page: $event })" @size-change="execute({ page: 1, pageSize: $event })" />
-      </template>
+        <div class="ml-auto flex flex-wrap items-center justify-end gap-2" role="group" :aria-label="t('accounts.schedule.actions')">
+          <ZPopover v-model="detailsOpen" :trigger="['hover', 'click']" placement="bottom-start" role="tooltip" :show-after="240">
+            <template #reference="{ id }">
+              <ZIconButton
+                size="small" link :aria-label="t('accounts.schedule.help')" :aria-expanded="detailsOpen" :aria-describedby="detailsOpen ? id : undefined"
+                @keydown.esc="(event: KeyboardEvent) => { if (detailsOpen) { event.preventDefault(); event.stopPropagation(); detailsOpen = false } }"
+              >
+                <CircleAlert :size="16" aria-hidden="true" />
+              </ZIconButton>
+            </template>
+            <div class="grid max-h-[min(32rem,65dvh)] w-104 max-w-[calc(100vw-2rem)] gap-3 overflow-y-auto overscroll-contain p-4 text-z-xs leading-relaxed">
+              <p class="text-z-text-secondary">
+                {{ t('accounts.schedule.guide.intro') }}
+              </p>
+              <dl class="m-0 grid gap-2">
+                <div v-for="section in guideSections" :key="section.title">
+                  <dt class="font-emphasis">
+                    {{ section.title }}
+                  </dt>
+                  <dd class="m-0 text-z-text-secondary">
+                    {{ section.description }}
+                  </dd>
+                </div>
+              </dl>
+              <div v-if="total" class="grid gap-2">
+                <b>{{ t('accounts.schedule.viewGaps') }}</b>
+                <p class="text-z-text-secondary">
+                  {{ gaps.length ? gaps.map(g => `${describeTime(g.start)} – ${describeTime(g.end)}`).join('、') : t('accounts.schedule.noGaps') }}
+                </p>
+                <p v-if="gaps.length" class="text-z-text-secondary">
+                  {{ t('accounts.schedule.gapHelp') }}
+                </p>
+              </div>
+            </div>
+          </ZPopover>
+          <ZSwitch
+            class="h-z-control-sm shrink-0"
+            size="default" inline-prompt :width="locale === 'en' ? 92 : 80"
+            :model-value="policy?.enabled ?? false"
+            :aria-label="t('accounts.schedule.enable')"
+            :active-text="t('accounts.schedule.enable')"
+            :inactive-text="t('accounts.schedule.disable')"
+            @update:model-value="policy && (policy = { ...policy, enabled: $event })"
+          />
+          <ZButton size="small" type="danger" plain :disabled="!targetCount || loading" @click="pending = { kind: 'all' }">
+            {{ t('accounts.schedule.clearAll') }}
+          </ZButton>
+          <ZButton size="small" plain @click="policyOpen = true">
+            <Settings2 :size="15" />{{ t('accounts.schedule.policy') }}
+          </ZButton>
+          <ZButton size="small" plain @click="addingSchedule = true">
+            <Plus :size="15" />{{ t('accounts.schedule.addSchedule') }}
+          </ZButton>
+          <ZButton size="small" type="primary" :loading="saving" :disabled="!dirty" @click="saveSchedule">
+            {{ t('common.actions.save') }}
+          </ZButton>
+        </div>
+      </div>
+      <ZEmpty v-if="error || loading" class="flex-1 content-center" surface="none" role="status" :title="error || t('common.status.loading')" />
+      <Timeline v-else-if="total" :key="`${page}:${pageSize}`" :rules-by-account="rulesByAccount" :rows="pageRows" :bands="bands" :view="view" :pending-shift="pendingShift" @edit="editor = $event" @change="stageShifts([$event])" @create="createShift" @remove-account="pending = { kind: 'account', id: $event }" />
+      <ZEmpty v-else class="flex-1 content-center" surface="none" :title="search.trim() ? t('accounts.schedule.noMatch') : targetCount ? t('accounts.schedule.emptyGroup') : t('accounts.schedule.empty')" />
+      <ZPagination v-if="total > 10" :current-page="page" :page-size="pageSize" :total="total" :page-sizes="[10, 20, 50]" @current-change="execute({ page: $event })" @size-change="execute({ page: 1, pageSize: $event })" />
     </section>
   </ZDialog>
   <PolicyDialog v-if="policyOpen && policy" :policy="policy" @close="policyOpen = false" @apply="applyPolicy" />
