@@ -68,7 +68,6 @@ const current = computed(() => props.plugin && currentPluginInstance(props.plugi
 const legacy = computed(() => props.plugin?.configurations.filter(instance => instance.id !== current.value?.id) ?? [])
 const currentArtifact = computed(() => current.value && artifactForInstance(current.value, props.plugin?.artifacts ?? []))
 const acceptedArtifact = computed(() => props.plugin?.artifacts.find(artifact => artifact.acceptedAt) ?? null)
-const pendingArtifact = computed(() => props.plugin?.artifacts.find(artifact => !artifact.acceptedAt) ?? null)
 const viewByInstance = computed(() => new Map(props.views.map(view => [view.target.instanceId, view])))
 function capabilities(instance: PluginInstance) {
   return artifactForInstance(instance, props.plugin?.artifacts ?? [])?.metadata.contributes ?? {}
@@ -106,16 +105,7 @@ watch(open, (value) => {
         </div>
       </div>
       <template v-if="section === 'configurations'">
-        <ZEmpty v-if="!plugin.configurations.length" :title="acceptedArtifact ? t('plugins.details.pluginHasNotBeenInitialized') : t('plugins.details.pluginIsNotInstalled')" size="small" surface="inset">
-          <template #action>
-            <ZButton v-if="acceptedArtifact" type="primary" @click="$emit('accept', acceptedArtifact)">
-              {{ t('plugins.details.initializePlugin') }}
-            </ZButton>
-            <ZButton v-else-if="pendingArtifact" type="primary" @click="$emit('accept', pendingArtifact)">
-              {{ t('plugins.details.installation') }}
-            </ZButton>
-          </template>
-        </ZEmpty>
+        <ZEmpty v-if="!plugin.configurations.length" :title="acceptedArtifact ? t('plugins.details.pluginHasNotBeenInitialized') : t('plugins.details.pluginIsNotInstalled')" size="small" surface="inset" />
         <article v-for="instance in current ? [current] : []" :key="instance.id" class="grid min-h-36 content-between gap-3 rounded-z bg-z-fill-alter p-4">
           <div class="flex flex-wrap items-center gap-2">
             <strong class="min-w-0 flex-1 wrap-break-word text-z-sm">{{ t('plugins.catalog.currentVersion') }}</strong>

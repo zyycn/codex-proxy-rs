@@ -275,13 +275,7 @@ function confirmAction() {
       </span>
     </template>
     <section class="flex h-[min(65dvh,42rem)] min-h-0 flex-col" :inert="saving" :aria-busy="loading || saving" :aria-label="t('accounts.schedule.timeline')">
-      <ZEmpty v-if="error" class="flex-1 content-center" surface="none" :title="error">
-        <template #action>
-          <ZButton size="small" @click="execute()">
-            {{ t('common.actions.refresh') }}
-          </ZButton>
-        </template>
-      </ZEmpty>
+      <ZEmpty v-if="error" class="flex-1 content-center" surface="none" :title="error" />
       <template v-else>
         <div :class="{ invisible: !policy }" :inert="!policy" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
           <div class="flex flex-wrap items-center gap-2 max-[760px]:w-full" role="group" :aria-label="t('accounts.schedule.filters')">
@@ -353,16 +347,7 @@ function confirmAction() {
         </div>
         <ZEmpty v-if="loading" class="flex-1 content-center" surface="none" role="status" :title="t('common.status.loading')" />
         <Timeline v-else-if="total" :key="`${page}:${pageSize}`" :rules-by-account="rulesByAccount" :rows="pageRows" :bands="bands" :view="view" :pending-shift="pendingShift" @edit="editor = $event" @change="stageShifts([$event])" @create="createShift" @remove-account="pending = { kind: 'account', id: $event }" />
-        <ZEmpty v-else class="flex-1 content-center" surface="none" :title="search.trim() ? t('accounts.schedule.noMatch') : targetCount ? t('accounts.schedule.emptyGroup') : t('accounts.schedule.empty')">
-          <template v-if="search.trim() || targetCount" #action>
-            <ZButton v-if="search.trim()" size="small" @click="search = ''">
-              {{ t('accounts.schedule.clear') }}
-            </ZButton>
-            <ZButton v-else size="small" @click="group = ''">
-              {{ t('accounts.schedule.viewAll') }}
-            </ZButton>
-          </template>
-        </ZEmpty>
+        <ZEmpty v-else class="flex-1 content-center" surface="none" :title="search.trim() ? t('accounts.schedule.noMatch') : targetCount ? t('accounts.schedule.emptyGroup') : t('accounts.schedule.empty')" />
         <ZPagination v-if="total > 10" :current-page="page" :page-size="pageSize" :total="total" :page-sizes="[10, 20, 50]" @current-change="execute({ page: $event })" @size-change="execute({ page: 1, pageSize: $event })" />
       </template>
     </section>

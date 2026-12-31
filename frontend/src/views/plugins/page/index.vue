@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ZButton, ZEmpty, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
+import { ZEmpty, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
 
 import { Blocks, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
@@ -96,13 +96,7 @@ onMounted(() => {
       :icon="Blocks"
       :title="t('plugins.pluginPageIsUnavailable')"
       :description="t('plugins.page.unpublished')"
-    >
-      <template #action>
-        <ZButton @click="router.push('/plugins')">
-          {{ t('plugins.returnToPluginManagement') }}
-        </ZButton>
-      </template>
-    </ZEmpty>
+    />
 
     <section v-if="view && page" class="flex min-w-0 flex-col gap-4">
       <ZSegmented

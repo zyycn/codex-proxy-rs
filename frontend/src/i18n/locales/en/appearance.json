@@ -82,7 +82,6 @@
         "emptyState": "Empty state",
         "noMatchingAccountYet": "No matching account yet",
         "emptyHelp": "Adjust the filters or add an upstream account",
-        "addAccount": "Add account",
         "loadingAndSkeleton": "Loading and Skeleton",
         "synchronizingAccountStatus": "Synchronizing account status",
         "overlaysAndMenus": "Overlays and menus",

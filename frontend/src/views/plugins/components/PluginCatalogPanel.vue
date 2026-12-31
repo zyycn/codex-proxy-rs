@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { PluginCatalogItem, PluginCatalogStatus } from '@/api'
 
-import { defineTableColumns, ZButton, ZCard, ZEmpty, ZIconButton, ZInput, ZPagination, ZScrollbar, ZSegmented, ZSelect, ZTable, ZTag } from '@codex-proxy/ui'
+import { defineTableColumns, ZCard, ZEmpty, ZIconButton, ZInput, ZPagination, ZScrollbar, ZSegmented, ZSelect, ZTable, ZTag } from '@codex-proxy/ui'
 import { LayoutGrid, List, Puzzle, Search, Settings2 } from '@lucide/vue'
 import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -100,13 +100,7 @@ const columns = computed(() => (defineTableColumns<(typeof rows.value)[number]>(
       <ZSegmented v-model="display" :options="displayOptions" :aria-label="t('plugins.catalog.pluginDisplayMode')" display="icon" class="ml-auto w-20 shrink-0" />
     </div>
     <ZEmpty v-if="loading && !plugins.length" :icon="Puzzle" :title="t('plugins.catalog.loading')" surface="none" class="flex-1 content-center" role="status" aria-busy="true" />
-    <ZEmpty v-else-if="!plugins.length" :icon="Puzzle" :title="filtered ? t('plugins.catalog.noMatchingPlugins') : t('plugins.catalog.installYourFirstPlugin')" :description="filtered ? t('plugins.catalog.tryAnotherNameOrStatus') : t('plugins.catalog.emptyDescription')" surface="none" class="flex-1 content-center">
-      <template v-if="filtered" #action>
-        <ZButton @click="search = ''; status = 'all'">
-          {{ t('plugins.catalog.clearFilters') }}
-        </ZButton>
-      </template>
-    </ZEmpty>
+    <ZEmpty v-else-if="!plugins.length" :icon="Puzzle" :title="filtered ? t('plugins.catalog.noMatchingPlugins') : t('plugins.catalog.installYourFirstPlugin')" :description="filtered ? t('plugins.catalog.tryAnotherNameOrStatus') : t('plugins.catalog.emptyDescription')" surface="none" class="flex-1 content-center" />
     <ZScrollbar v-else-if="display === 'cards'" class="min-h-0 flex-1" :aria-busy="loading">
       <ul class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,30rem),1fr))] items-start gap-4 p-1" :aria-label="t('plugins.catalog.pluginInstalled')">
         <li v-for="plugin in rows" :key="plugin.pluginId">

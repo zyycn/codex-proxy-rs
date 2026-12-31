@@ -39,7 +39,6 @@
       "installYourFirstPlugin": "安装第一个插件",
       "tryAnotherNameOrStatus": "试试其他名称或状态",
       "emptyDescription": "从上方安装插件，请先确认来源可信",
-      "clearFilters": "清除筛选",
       "pluginInstalled": "已安装插件",
       "noDescription": "发布者未提供说明",
       "versions": "{count} 个版本",
@@ -109,7 +108,6 @@
       "manualInstallationVersion": "手动安装版本",
       "pluginHasNotBeenInitialized": "插件尚未初始化",
       "pluginIsNotInstalled": "插件待安装",
-      "initializePlugin": "初始化插件",
       "installation": "安装",
       "versionNotAvailable": "版本不可用",
       "configurationStatusOf": "{name}配置状态说明",
@@ -379,7 +377,6 @@
     },
     "refreshPage": "刷新页面",
     "pluginPageIsUnavailable": "插件页面不可用",
-    "returnToPluginManagement": "返回插件管理",
     "resources": {
       "unavailable": "不可用 · {id}",
       "loading": "正在加载",
