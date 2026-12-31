@@ -763,7 +763,7 @@ async fn all_status_counts_keep_filters_delivery_rules_and_time_boundaries() {
         .unwrap();
     assert_eq!(page.total, 3);
     assert_eq!(page.items[0].id, "count_success");
-    // 发布成功聚合后，供应方与模型仍共同限制源表非成功记录
+    // 已发布的请求计数与恢复记录共同遵守平台及模型筛选
     for (provider, total, expected) in [("openai", 3, vec!["count_success"]), ("other", 0, vec![])]
     {
         let page = repo
@@ -814,11 +814,23 @@ async fn request_status_pages_share_one_request_timeline() {
         ("status_d", "cancelled"),
         ("status_e", "running"),
         ("status_f", "succeeded"),
+        ("status_prewarm", "succeeded"),
+        ("status_uncommitted", "succeeded"),
     ] {
         seed(&database.pool, id, start, &[]).await;
         sqlx::query("update model_requests set outcome=$2, provider_kind='openai', completed_at=case when $2='running' then null else completed_at end, input_tokens=case when $2='succeeded' then input_tokens else null end, output_tokens=case when $2='succeeded' then output_tokens else null end, total_tokens=case when $2='succeeded' then total_tokens else null end where id=$1")
             .bind(id).bind(outcome).execute(&database.pool).await.unwrap();
     }
+    sqlx::query("update model_requests set request_kind='prewarm' where id='status_prewarm'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "update model_requests set downstream_committed_at=null where id='status_uncommitted'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     sqlx::query(
         r#"update model_requests set requested_model_id='model_status_b',request_observation_json=jsonb_set(request_observation_json,'{error}','{"providerErrorCode":"server_error","message":"The upstream service is temporarily unavailable."}'::jsonb),client_status_code=502 where id='status_b'"#,
     )
@@ -832,9 +844,8 @@ async fn request_status_pages_share_one_request_timeline() {
     sqlx::query("insert into ops_events(id,level,component,operation,failure_kind,message,created_at) values('standalone','error','system','refresh','upstream','standalone error',$1)").bind(start).execute(&database.pool).await.unwrap();
     super::drain_analytics(&database.pool).await;
     let repo = observability_repository(&database.pool);
-    let range =
-        ObservabilityRange::new(start - TimeDelta::minutes(1), start + TimeDelta::minutes(5))
-            .unwrap();
+    // 完整刻钟按状态合并，成功记录仍须符合交付和用量口径
+    let range = ObservabilityRange::new(start, start + TimeDelta::minutes(15)).unwrap();
     for (status, expected) in [
         (UsageRecordStatus::Success, vec!["status_f", "status_a"]),
         (UsageRecordStatus::Error(None), vec!["status_c", "status_b"]),
@@ -983,6 +994,7 @@ async fn error_origin_filters_matching_requests_before_counting_and_paging() {
             .bind(id).bind(outcome).bind(kind).bind(status).bind(details).bind(model)
             .execute(&database.pool).await.unwrap();
     }
+    super::drain_analytics(&database.pool).await;
     for (origin, model, ids) in [
         (Proxy, None, vec!["edge_6", "edge_0"]),
         (Upstream, None, vec!["edge_5", "edge_4", "edge_1"]),
@@ -1142,6 +1154,16 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
     // 来源发生修正时，分页计数先撤销已发布旧版本，再纳入待投影源版本
     sqlx::query("update model_requests set provider_kind='openai',provider_origin=case id when 'native' then 'plugin' else 'builtin' end where id in ('native','explicit','plugin')")
         .execute(&database.pool).await.unwrap();
+    // 同一模型下，已发布的失败转入插件，另一条插件成功转为内置未完成
+    sqlx::query(
+        "update model_requests set provider_kind='openai',
+        provider_origin=case id when 'rejected' then 'plugin' else 'builtin' end,
+        outcome=case id when 'rejected' then 'failed' else 'incomplete' end
+        where id in ('rejected','historical')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     for published in [false, true] {
         if published {
             super::drain_analytics(&database.pool).await;
@@ -1158,6 +1180,26 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
             .unwrap();
         assert_eq!(page.total, 2);
         assert_eq!(page.items[0].id, "plugin");
+        for (status, total, id) in [
+            (UsageRecordStatus::All, 3, "explicit"),
+            (UsageRecordStatus::Error(None), 1, "historical"),
+        ] {
+            let page = repo
+                .list_usage_records(UsageRecordQuery {
+                    status,
+                    range: day,
+                    filter: UsageRecordFilter {
+                        model_contains: Some("model_a".into()),
+                        ..Default::default()
+                    },
+                    current_page: 1,
+                    page_size: ObservabilityPageSize::new(1).unwrap(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(page.total, total, "published={published}, {status:?}");
+            assert_eq!(page.items[0].id, id);
+        }
     }
     database.close().await;
 }

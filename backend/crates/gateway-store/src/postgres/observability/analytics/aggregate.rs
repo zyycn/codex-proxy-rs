@@ -110,15 +110,7 @@ pub(super) fn push_fact_statistics_by_currency(
     counter_names: Option<&[&str]>,
     distribution_names: Option<&[&str]>,
 ) {
-    // 摘要的计数、延迟样本和费用共用一次事实扫描；只物化按币种缩减后的分组，
-    // 再沿用汇总合并规则，避免把大范围事实复制到临时结果或重复扫描
-    query.push(", currency_groups as materialized (select output_bucket,name,cost_currency,max(started_at) filter(where is_completed_usage) as last_used_at,");
-    push_counter_object(query, &selected_counter_expressions(counter_names));
-    query.push(" as counts,");
-    push_distribution_statistics(query, distribution_names, false);
-    query.push(",sum(cost_amount) filter(where is_completed_usage) as cost_amount,sum(standard_cost_amount) filter(where is_completed_usage) as standard_cost_amount,sum(no_cache_cost_amount) filter(where is_completed_usage) as no_cache_cost_amount from matching group by output_bucket,name,cost_currency)");
-    // 空币种只排除实际费用，情景费用仍保留；同名费用项先求和，维持原有合并语义
-    query.push(", currency_summaries as (select output_bucket,name,last_used_at,counts,distributions,coalesce(costs,'{}'::jsonb) as costs from currency_groups cross join lateral (select jsonb_object_agg(currency,amount::text) as costs from (select currency,sum(amount) as amount from (values (cost_currency,cost_amount),('standard_usd',standard_cost_amount),('no_cache_usd',no_cache_cost_amount)) cost(currency,amount) where currency is not null and amount is not null group by currency) merged) cost)");
+    push_fact_currency_summaries(query, counter_names, distribution_names);
     push_summary_aggregation_from(
         query,
         "currency_summaries",
@@ -128,6 +120,22 @@ pub(super) fn push_fact_statistics_by_currency(
         distribution_names,
         false,
     );
+}
+
+pub(super) fn push_fact_currency_summaries(
+    query: &mut QueryBuilder<Postgres>,
+    counter_names: Option<&[&str]>,
+    distribution_names: Option<&[&str]>,
+) {
+    // 摘要的计数、延迟样本和费用共用一次事实扫描；只物化按币种缩减后的分组，
+    // 再沿用汇总合并规则，避免把大范围事实复制到临时结果或重复扫描
+    query.push(", currency_groups as materialized (select output_bucket,name,cost_currency,max(started_at) filter(where is_completed_usage) as last_used_at,");
+    push_counter_object(query, &selected_counter_expressions(counter_names));
+    query.push(" as counts,");
+    push_distribution_statistics(query, distribution_names, false);
+    query.push(",sum(cost_amount) filter(where is_completed_usage) as cost_amount,sum(standard_cost_amount) filter(where is_completed_usage) as standard_cost_amount,sum(no_cache_cost_amount) filter(where is_completed_usage) as no_cache_cost_amount from matching group by output_bucket,name,cost_currency)");
+    // 空币种只排除实际费用，情景费用仍保留；同名费用项先求和，维持原有合并语义
+    query.push(", currency_summaries as (select output_bucket,name,last_used_at,counts,distributions,coalesce(costs,'{}'::jsonb) as costs from currency_groups cross join lateral (select jsonb_object_agg(currency,amount::text) as costs from (select currency,sum(amount) as amount from (values (cost_currency,cost_amount),('standard_usd',standard_cost_amount),('no_cache_usd',no_cache_cost_amount)) cost(currency,amount) where currency is not null and amount is not null group by currency) merged) cost)");
 }
 
 // 事实聚合与汇总读取共用指标清单，防止新增计数只在其中一条路径生效

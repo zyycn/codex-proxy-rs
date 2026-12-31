@@ -8,7 +8,7 @@ use super::{OperationId, ProviderCredential, ProviderPrice};
 use crate::call::{
     model::{
         ExecutionEncodingError, MAX_EXECUTION_PAYLOAD_BYTES, Usage,
-        codec::{encode_provider_data, pack, unpack},
+        codec::{pack, unpack, validate_provider_data},
     },
     upstream_adapter,
 };
@@ -216,7 +216,7 @@ impl EndpointEvent {
         let Self::Complete { provider_data, .. } = &mut self else {
             return Err(ExecutionEncodingError);
         };
-        encode_provider_data(&data)?;
+        validate_provider_data(&data)?;
         *provider_data = Some(Box::new(data));
         Ok(self)
     }
@@ -239,7 +239,7 @@ impl EndpointEvent {
                 provider_data,
             } => {
                 if let Some(data) = &provider_data {
-                    encode_provider_data(data)?;
+                    validate_provider_data(data)?;
                 }
                 (
                     Metadata::Complete {

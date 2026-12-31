@@ -329,6 +329,8 @@ fn provider_metadata_rejects_nul_in_nested_keys_and_values_without_rewriting_tex
         r#"{"rows":[{"bad\u0000key":1}]}"#,
         r#"{"rows":[{"name":"a\u0000b"}]}"#,
         r#"{"rows":[["\u0000"]]}"#,
+        r#"{"name":"\u0000","name":"later"}"#,
+        r#"{"name":"\\\u0000"}"#,
     ] {
         assert!(ProviderResponseMetadata::new(invalid.into()).is_none());
     }

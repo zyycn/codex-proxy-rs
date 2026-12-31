@@ -3,6 +3,38 @@
 use super::*;
 
 #[test]
+fn instance_queries_use_the_callers_platform_only_for_its_own_records() {
+    let actor = UsageActor::Plugin {
+        publisher: "example".into(),
+        name: "test".into(),
+        instance_id: "own".into(),
+        provider_id: Some("p-test".into()),
+    };
+    let own = ProviderScope::PluginInstance("own".into());
+    for (scope, requested, expected) in [
+        (None, None, Some("p-test")),
+        (Some(own.clone()), None, Some("p-test")),
+        (Some(own.clone()), Some("p-other"), Some("p-other")),
+        (
+            Some(ProviderScope::PluginInstance("past".into())),
+            None,
+            None,
+        ),
+        (Some(ProviderScope::All), None, None),
+        (Some(ProviderScope::Builtin), None, None),
+        (Some(ProviderScope::Provider("p-other".into())), None, None),
+    ] {
+        let mut filter: UsageRecordFilter = serde_json::from_value(json!({
+            "start_ms": 0, "end_ms": 1, "scope": scope, "provider": requested
+        }))
+        .unwrap();
+        actor.apply_read_scope(&mut filter);
+        assert_eq!(filter.provider.as_deref(), expected);
+        assert_eq!(filter.scope.as_ref(), Some(scope.as_ref().unwrap_or(&own)));
+    }
+}
+
+#[test]
 fn counters_preserve_integer_precision_and_reject_json_numbers() {
     assert_eq!(
         serde_json::from_value::<UsageCount>(json!(u64::MAX.to_string()))

@@ -559,20 +559,23 @@ impl ProviderResponseMetadata {
         if json.len() > Self::MAX_BYTES {
             return None;
         }
-        let value = serde_json::from_str::<Value>(&json).ok()?;
-        (value.is_object() && !Self::contains_nul(&value)).then(|| Self(json.into()))
+        if !serde_json::from_str::<Value>(&json).ok()?.is_object() || Self::contains_nul(&json) {
+            return None;
+        }
+        Some(Self(json.into()))
     }
 
-    // PostgreSQL jsonb 不接受 NUL，校验解码后的字符串以保留字面量反斜线
-    fn contains_nul(value: &Value) -> bool {
-        match value {
-            Value::Object(fields) => fields
+    // 合法 JSON 只能用 \u0000 表示 NUL。直接查原文也能覆盖被重复键遮住的值。
+    fn contains_nul(json: &str) -> bool {
+        json.match_indices(r"\u0000").any(|(offset, _)| {
+            // 前面有奇数个连续反斜线时，这个反斜线自身已被转义。
+            json.as_bytes()[..offset]
                 .iter()
-                .any(|(key, value)| key.contains('\0') || Self::contains_nul(value)),
-            Value::Array(items) => items.iter().any(Self::contains_nul),
-            Value::String(text) => text.contains('\0'),
-            Value::Null | Value::Bool(_) | Value::Number(_) => false,
-        }
+                .rev()
+                .take_while(|&&byte| byte == b'\\')
+                .count()
+                .is_multiple_of(2)
+        })
     }
 
     /// 返回不透明的 JSON 文本，供持久化 adapter 原样验证和写入

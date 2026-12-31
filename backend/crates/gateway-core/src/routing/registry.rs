@@ -122,7 +122,12 @@ impl<'a> ProviderRegistryView<'a> {
         if !registration.owns(model, &target) {
             return None;
         }
-        let sources = registration.sources(model, &target, target.upstream(), false);
+        let upstream = target.upstream();
+        let sources = RegisteredModel {
+            upstream,
+            native: registration.native(upstream),
+            contributions: registration.contributions(model, &target),
+        };
         (sources.native.is_some() || !sources.contributions.is_empty()).then_some(sources)
     }
 
@@ -159,34 +164,31 @@ impl<'a> ProviderRegistration<'a> {
         }
     }
 
-    pub(super) fn sources<'m>(
+    pub(super) fn native(self, upstream: &str) -> Option<&'a ModelCapabilities> {
+        self.registry
+            .snapshot
+            .provider_models
+            .get(self.id)?
+            .get(upstream)
+    }
+
+    pub(super) fn contributions<'m>(
         self,
         model: &PublicModelId,
         target: &ModelTarget<'m>,
-        upstream: &'m str,
-        direct: bool,
-    ) -> RegisteredModel<'m>
+    ) -> Vec<&'m ContributedModel>
     where
         'a: 'm,
     {
-        let snapshot = self.registry.snapshot;
-        let native = snapshot
-            .provider_models
-            .get(self.id)
-            .and_then(|models| models.get(upstream));
-        let contributions = match target {
-            _ if direct => Vec::new(),
+        match target {
             ModelTarget::Plugin(platform) => platform.sources().collect(),
-            ModelTarget::Builtin(_) => snapshot
+            ModelTarget::Builtin(_) => self
+                .registry
+                .snapshot
                 .contributed_models()
                 .iter()
                 .filter(|source| &source.provider == self.id && &source.id == model)
                 .collect(),
-        };
-        RegisteredModel {
-            upstream,
-            native,
-            contributions,
         }
     }
 

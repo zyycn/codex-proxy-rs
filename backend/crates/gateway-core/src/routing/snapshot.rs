@@ -1769,9 +1769,12 @@ impl RuntimeSnapshot {
             {
                 return None;
             }
-            let model = self.extensions.as_ref()?.qualified_model(current)?;
-            self.registry().get(model.provider)?;
-            return Some(ModelTarget::Plugin(model));
+            // 限定名与注册表共用同一代已校验的平台索引
+            return self
+                .extensions
+                .as_ref()?
+                .qualified_model(current)
+                .map(ModelTarget::Plugin);
         }
         if let Some(alias) = self.model_alias(requested) {
             return (!alias.provider.is_plugin()
@@ -2081,16 +2084,7 @@ impl RuntimeSnapshot {
                 {
                     continue;
                 }
-                let super::RegisteredModel {
-                    native: capabilities,
-                    contributions,
-                    ..
-                } = registration.sources(
-                    public_model,
-                    &destination,
-                    upstream_model.as_str(),
-                    direct_model.is_some(),
-                );
+                let capabilities = registration.native(upstream_model.as_str());
                 // 内置平台的原生协议以目录为准，独立平台用本代模型贡献声明的协议
                 if operation.requires_native_protocol()
                     && matches!(registration.origin, ProviderOrigin::Builtin)
@@ -2103,9 +2097,14 @@ impl RuntimeSnapshot {
                     continue;
                 }
                 // 直连模型需要原生能力，不能借用插件为同名模型声明的账号与能力。
-                if direct_model.is_some() && capabilities.is_none() {
-                    continue;
-                }
+                let contributions = if direct_model.is_some() {
+                    if capabilities.is_none() {
+                        continue;
+                    }
+                    Vec::new()
+                } else {
+                    registration.contributions(public_model, &destination)
+                };
                 if enforce_routing_policy
                     && let Some(native_accounts) =
                         capabilities.and_then(|model| model.operation_accounts(operation.kind()))

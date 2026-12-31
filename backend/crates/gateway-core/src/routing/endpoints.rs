@@ -122,6 +122,24 @@ pub struct EndpointRegistry {
 }
 
 impl EndpointRegistry {
+    // 只有存在未注册或归属冲突的平台时才复制路由表，共享路径在过滤后再判定歧义
+    pub(super) fn filtered(&self, registered: impl Fn(&ProviderKind) -> bool) -> Option<Self> {
+        if self
+            .http
+            .values()
+            .chain(self.websocket.values())
+            .flatten()
+            .all(|route| registered(&route.provider))
+        {
+            return None;
+        }
+        let mut table = self.clone();
+        for routes in table.http.values_mut().chain(table.websocket.values_mut()) {
+            routes.retain(|route| registered(&route.provider));
+        }
+        Some(table)
+    }
+
     pub(super) fn for_provider<'a>(
         &'a self,
         provider: &'a ProviderKind,
@@ -166,7 +184,6 @@ impl EndpointRegistry {
         path: &str,
         websocket: bool,
         provider: Option<&ProviderKind>,
-        registered: impl Fn(&ProviderKind) -> bool,
     ) -> Option<&Route> {
         if !valid_path(path) {
             return None;
@@ -179,7 +196,7 @@ impl EndpointRegistry {
         let mut routes = table
             .get(method)?
             .iter()
-            .filter(|route| route.matches(path) && registered(&route.provider));
+            .filter(|route| route.matches(path));
         let mut selected = routes.next()?;
         // 不同实例仅能按已解析模型共享端点，有歧义时只隔离相交的具体路径
         for other in routes {
@@ -195,13 +212,12 @@ impl EndpointRegistry {
 
     #[must_use]
     pub fn contains(&self, method: &str, path: &str, websocket: bool) -> bool {
-        self.lookup(method, path, websocket, None, |_| true)
-            .is_some()
+        self.lookup(method, path, websocket, None).is_some()
     }
 
     #[must_use]
     pub fn requires_model(&self, method: &str, path: &str, websocket: bool) -> bool {
-        self.lookup(method, path, websocket, None, |_| true)
+        self.lookup(method, path, websocket, None)
             .is_some_and(Route::requires_model)
     }
 }
@@ -210,31 +226,17 @@ impl EndpointRegistry {
 #[derive(Clone, Copy)]
 pub struct RegisteredEndpoints<'a> {
     table: &'a EndpointRegistry,
-    providers: ProviderRegistryView<'a>,
 }
 
-impl<'a> RegisteredEndpoints<'a> {
-    fn lookup(
-        self,
-        method: &str,
-        path: &str,
-        websocket: bool,
-        provider: Option<&ProviderKind>,
-    ) -> Option<&'a Route> {
-        self.table.lookup(method, path, websocket, provider, |id| {
-            self.providers.origin(id).is_some()
-        })
-    }
-
+impl RegisteredEndpoints<'_> {
     #[must_use]
     pub fn contains(self, method: &str, path: &str, websocket: bool) -> bool {
-        self.lookup(method, path, websocket, None).is_some()
+        self.table.contains(method, path, websocket)
     }
 
     #[must_use]
     pub fn requires_model(self, method: &str, path: &str, websocket: bool) -> bool {
-        self.lookup(method, path, websocket, None)
-            .is_some_and(Route::requires_model)
+        self.table.requires_model(method, path, websocket)
     }
 }
 
@@ -322,8 +324,7 @@ impl<'a> ProviderRegistryView<'a> {
     #[must_use]
     pub fn endpoints(self) -> Option<RegisteredEndpoints<'a>> {
         Some(RegisteredEndpoints {
-            table: self.snapshot.extensions()?.endpoints()?,
-            providers: self,
+            table: self.snapshot.extensions()?.registered_endpoints()?,
         })
     }
 
@@ -343,7 +344,7 @@ impl<'a> ProviderRegistryView<'a> {
         let route = self
             .endpoints()
             .and_then(|registry| {
-                registry.lookup(
+                registry.table.lookup(
                     method,
                     path,
                     websocket,
@@ -361,10 +362,12 @@ impl<'a> ProviderRegistryView<'a> {
         .transpose()
         .map_err(|_| RoutingError::InvalidIdentifier)?;
         let upstream_model = if let Some(id) = &requested_model {
-            let target = self
-                .snapshot
-                .qualified_model(id.as_str())
-                .ok_or_else(missing)?;
+            let target = if route.requires_model() {
+                selected
+            } else {
+                self.snapshot.qualified_model(id.as_str())
+            }
+            .ok_or_else(missing)?;
             if target.provider != &route.provider
                 || !target.sources().any(|source| {
                     source

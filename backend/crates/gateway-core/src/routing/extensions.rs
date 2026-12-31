@@ -53,6 +53,7 @@ pub struct ExtensionSetReference {
     lease: Arc<dyn ExtensionSetLease>,
     alias_positions: Arc<HashMap<String, usize>>,
     platforms: Arc<HashMap<String, PlatformPosition>>,
+    filtered_endpoints: Option<Arc<EndpointRegistry>>,
 }
 
 /// 无模型平台也参与注册，限定名只索引同一实例声明的能力
@@ -130,11 +131,16 @@ impl ExtensionSetReference {
                     .push(position);
             }
         }
+        let filtered_endpoints = lease
+            .endpoints()
+            .and_then(|table| table.filtered(|id| platforms.contains_key(id.as_str())))
+            .map(Arc::new);
         Self {
             id,
             lease,
             alias_positions: Arc::new(alias_positions),
             platforms: Arc::new(platforms),
+            filtered_endpoints,
         }
     }
     #[must_use]
@@ -197,6 +203,12 @@ impl ExtensionSetReference {
     #[must_use]
     pub fn endpoints(&self) -> Option<&EndpointRegistry> {
         self.lease.endpoints()
+    }
+
+    pub(super) fn registered_endpoints(&self) -> Option<&EndpointRegistry> {
+        self.filtered_endpoints
+            .as_deref()
+            .or_else(|| self.endpoints())
     }
 
     pub(super) fn qualified_model(&self, id: &str) -> Option<QualifiedModel<'_>> {

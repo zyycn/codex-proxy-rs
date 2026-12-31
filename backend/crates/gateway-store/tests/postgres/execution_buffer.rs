@@ -9,13 +9,13 @@ use async_trait::async_trait;
 use gateway_core::account::ProviderAccountId;
 use gateway_core::engine::{
     AttemptRecord, ExecutionStore, IntermediateFailure, ModelRequestFinalization, ModelRequestId,
-    NewModelRequest, ProbeFailure, RecoveryReport,
+    NewModelRequest, ProbeFailure, ProviderExecutionIdentity, RecoveryReport,
 };
 use gateway_core::error::{
     OpaqueUpstreamValue, ProviderError, ProviderErrorKind, StoreError, StoreErrorKind,
 };
 use gateway_core::lifecycle::CancellationToken;
-use gateway_core::routing::{ProviderKind, UpstreamModelId};
+use gateway_core::routing::{ProviderKind, ProviderOrigin, UpstreamModelId};
 use gateway_core::task::{DaemonTask as _, WorkerDaemonContext};
 use gateway_core::upstream::UpstreamSendState;
 use gateway_store::postgres::BufferedExecutionStore;
@@ -23,7 +23,9 @@ use tokio::sync::{Notify, Semaphore};
 
 use super::{
     TestDatabase,
-    execution::{accepted_request, early_failure},
+    execution::{
+        accepted_request, early_failure, endpoints::endpoint_attempt, successful_core_finalization,
+    },
     observability_repository,
 };
 
@@ -591,6 +593,53 @@ async fn observation_byte_budget_drops_payload_without_waiting_for_the_database(
         assert_eq!(store.stats().queued_items, 0);
         assert_eq!(store.stats().dropped_total, 1);
     }
+}
+
+#[tokio::test]
+async fn execution_identity_counts_towards_attempt_and_finalization_byte_budgets() {
+    let (baseline, _baseline_writer) =
+        BufferedExecutionStore::new(Arc::new(RecordingStore::default()));
+    let (store, _writer) = BufferedExecutionStore::new(Arc::new(RecordingStore::default()));
+    let request = accepted_request("req_identity_budget");
+    let attempt = endpoint_attempt(&request, "p-vision");
+    let mut builtin = attempt.clone();
+    builtin.provider_kind = ProviderKind::new("openai").unwrap();
+    builtin.provider_origin = ProviderOrigin::Builtin;
+    builtin.provider_operation = None;
+    let identity_bytes = attempt.provider_kind.as_str().len()
+        + attempt.provider_origin.instance_id().unwrap().len()
+        + attempt.provider_origin.plugin_id().unwrap().len()
+        + attempt.provider_operation.as_deref().unwrap().len();
+    baseline.record_attempt(builtin).await.unwrap();
+    store.record_attempt(attempt.clone()).await.unwrap();
+    let attempt_bytes = store.stats().queued_bytes;
+    let baseline_bytes = baseline.stats().queued_bytes;
+    assert_eq!(
+        attempt_bytes,
+        baseline_bytes - "openai".len() + identity_bytes
+    );
+
+    let id = request.id.as_str();
+    let mut result = successful_core_finalization(id);
+    result.provider = Some(ProviderExecutionIdentity {
+        kind: attempt.provider_kind,
+        origin: attempt.provider_origin,
+        operation: attempt.provider_operation,
+    });
+    result.provider_account_ref = Some(ProviderAccountId::new("acct_last").unwrap());
+    result.upstream_model_id = Some(UpstreamModelId::new("last-model").unwrap());
+    baseline
+        .finalize_model_request(successful_core_finalization(id))
+        .await
+        .unwrap();
+    store.finalize_model_request(result).await.unwrap();
+    assert_eq!(
+        store.stats().queued_bytes - attempt_bytes,
+        baseline.stats().queued_bytes - baseline_bytes
+            + identity_bytes
+            + "acct_last".len()
+            + "last-model".len()
+    );
 }
 
 #[tokio::test]

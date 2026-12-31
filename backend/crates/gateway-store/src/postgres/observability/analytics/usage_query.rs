@@ -123,16 +123,9 @@ pub(crate) async fn declare_usage_statistics(
         query.push(")");
         let counters = counter_names();
         let names = counters.iter().map(String::as_str).collect::<Vec<_>>();
-        aggregate::push_fact_aggregation_selected(
-            &mut query,
-            false,
-            true,
-            DistributionRead::None,
-            Some(&names),
-            None,
-            false,
-        );
-        query.push(") facts");
+        // 外层已按名称和币种合并。实例和操作查询可能覆盖整段明细，计数与费用共扫一次。
+        aggregate::push_fact_currency_summaries(&mut query, Some(&names), Some(&[]));
+        query.push(" select name,counts,costs from currency_summaries) facts");
     }
     query.push("), inputs as (select name,'native'::text as origin,counts,costs from native_parts");
     if filter.routing_group_ref.is_none() {

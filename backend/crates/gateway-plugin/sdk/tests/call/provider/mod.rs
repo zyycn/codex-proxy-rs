@@ -20,7 +20,9 @@ fn provider_data_shares_one_object_budget_and_preserves_existing_observation() {
     let mut observation = ResponseObservation::new("http_json");
     observation.status_code = Some(202);
     event.observation = Some(observation);
-    let content = "x".repeat(32 * 1024 - r#"{"k":""}"#.len());
+    let mut content = String::from("字\n\"\\");
+    let remaining = 32 * 1024 - json!({"k":content}).to_string().len();
+    content.push_str(&"x".repeat(remaining));
     let data = json!({"k":content});
     let encoded = endpoint()
         .with_provider_data(data.clone())

@@ -2,6 +2,7 @@
 
 use super::query::{collection_for, push_collection_filter, push_summary_buckets};
 use super::*;
+use admin_observability::UsageRecordStatus;
 use futures::TryStreamExt;
 
 const MAX_MODEL_HINTS: usize = 16;
@@ -20,11 +21,16 @@ enum ReadVersion {
 }
 
 impl AnalyticsSnapshot<'_> {
-    pub(crate) async fn completed_request_counts(
+    pub(crate) async fn projected_usage_counts(
         &mut self,
-        range: ObservabilityRange,
-        filter: &UsageRecordFilter,
+        page: &UsageRecordQuery,
     ) -> StoreResult<Option<UsagePageCounts>> {
+        // 错误来源依赖保存的响应正文，汇总与窄事实无法判断
+        if matches!(page.status, UsageRecordStatus::Error(Some(_))) {
+            return Ok(None);
+        }
+        let range = page.range;
+        let filter = &page.filter;
         let Some(collection) = collection_for(filter, None) else {
             return Ok(None);
         };
@@ -39,22 +45,22 @@ impl AnalyticsSnapshot<'_> {
         // 汇总和明细各自保留可用的索引条件，合并返回，空的恢复索引无需单独往返
         let mut query = QueryBuilder::<Postgres>::new("");
         if !buckets.is_empty() {
-            push_summary_counts(&mut query, collection, &buckets, filter)?;
+            push_summary_counts(&mut query, collection, &buckets, page)?;
             query.push(" union all ");
         }
         if !spans.is_empty() {
-            push_fact_counts(&mut query, &spans, filter, ReadVersion::Published);
+            push_fact_counts(&mut query, &spans, page, ReadVersion::Published);
             query.push(" union all ");
         }
         let whole = [(range.start, range.end)];
         if self.has_pending_requests().await? {
             for version in [ReadVersion::Before, ReadVersion::Current] {
-                push_fact_counts(&mut query, &whole, filter, version);
+                push_fact_counts(&mut query, &whole, page, version);
                 query.push(" union all ");
             }
         }
-        // 常规汇总排除恢复记录，明细列表仍展示其中已交付的成功请求
-        push_fact_counts(&mut query, &whole, filter, ReadVersion::Recovered);
+        // 常规汇总排除恢复记录，明细列表仍按当前状态筛选这些请求
+        push_fact_counts(&mut query, &whole, page, ReadVersion::Recovered);
 
         let mut counts = BTreeMap::<_, u64>::new();
         let mut additions = Vec::new();
@@ -94,7 +100,7 @@ impl AnalyticsSnapshot<'_> {
                 }
             }
         }
-        // UNION ALL 不保证顺序，先撤销待更新的投影，再加入当前版本和已恢复的交付
+        // UNION ALL 不保证顺序，先撤销待更新的投影，再加入当前版本和已恢复的请求
         for (start, value) in removals {
             let count = counts.entry(start).or_default();
             *count = count
@@ -118,25 +124,37 @@ fn push_summary_counts(
     query: &mut QueryBuilder<Postgres>,
     collection: &str,
     buckets: &[ObservabilityRange],
-    filter: &UsageRecordFilter,
+    page: &UsageRecordQuery,
 ) -> StoreResult<()> {
+    let filter = &page.filter;
+    // 汇总已按请求状态分组，非成功记录直接计数，避免为判断来源回读整个窗口的请求行
+    let count = match page.status {
+        UsageRecordStatus::Success => "(counts->>'completed_request_count')::bigint",
+        UsageRecordStatus::All => {
+            "case when outcome='succeeded' then (counts->>'completed_request_count')::bigint else request_count end"
+        }
+        UsageRecordStatus::Error(_) => "request_count",
+    };
     // 先提取计数和命中模型，避免高基数分组排序携带整份 JSON 和维度数组
     // 超长模型仍参与精确计数，只在返回试读提示时限制字节数
     if let Some(needle) = &filter.model_contains {
         let (requested, upstream) = super::query::model_positions(collection);
         query
-            .push("select bucket_start,coalesce(sum(completed),0)::bigint as request_count,'summary'::text as source,case when octet_length(min(model_hint)) <= ")
+            .push("select bucket_start,coalesce(sum(matched),0)::bigint as request_count,'summary'::text as source,case when octet_length(min(model_hint)) <= ")
             .push_bind(MAX_MODEL_HINT_BYTES)
-            .push(" then min(model_hint) end as model_hint from (select bucket_start,(counts->>'completed_request_count')::bigint as completed,")
+            .push(" then min(model_hint) end as model_hint from (select bucket_start,")
+            .push(count)
+            .push(" as matched,")
             .push(format!("case when strpos(dimensions[{requested}],"))
             .push_bind(needle)
             .push(format!(
                 ")>0 then dimensions[{requested}] else dimensions[{upstream}] end as model_hint"
             ));
     } else {
-        query.push(
-            "select bucket_start,coalesce(sum((counts->>'completed_request_count')::bigint),0)::bigint as request_count,'summary'::text as source",
-        );
+        query
+            .push("select bucket_start,coalesce(sum(")
+            .push(count)
+            .push("),0)::bigint as request_count,'summary'::text as source");
     }
     query
         .push(" from request_analytics_15m a where collection=")
@@ -145,6 +163,9 @@ fn push_summary_counts(
         .push_bind(SCHEMA_VERSION)
         .push(" and histogram_version=")
         .push_bind(HISTOGRAM_VERSION);
+    if matches!(page.status, UsageRecordStatus::Error(_)) {
+        query.push(" and outcome in ('failed','incomplete')");
+    }
     push_summary_buckets(query, buckets);
     push_collection_filter(query, collection, filter)?;
     if filter.model_contains.is_some() {
@@ -158,9 +179,10 @@ fn push_summary_counts(
 fn push_fact_counts(
     query: &mut QueryBuilder<Postgres>,
     spans: &[(DateTime<Utc>, DateTime<Utc>)],
-    filter: &UsageRecordFilter,
+    page: &UsageRecordQuery,
     version: ReadVersion,
 ) {
+    let filter = &page.filter;
     let (table, source) = match version {
         ReadVersion::Published => ("request_analytics_facts", "published"),
         ReadVersion::Before => ("request_analytics_facts", "remove"),
@@ -199,7 +221,7 @@ fn push_fact_counts(
     } else {
         push_unrecovered_request_filter(query, "mr");
     }
-    push_completed_usage_fact_filter(query, "mr");
+    push_usage_record_status(query, page.status);
     push_usage_filter(query, filter, "mr");
     query.push(" group by bucket_start");
 }

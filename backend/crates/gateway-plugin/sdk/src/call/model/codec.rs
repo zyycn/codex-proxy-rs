@@ -1,5 +1,7 @@
 //! 模型执行事件的元数据与原始载荷分离编码及有界解码
 
+use std::io;
+
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{ExecutionEvent, WirePayload};
@@ -11,7 +13,36 @@ pub const MAX_EXECUTION_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 #[error("plugin execution payload has invalid encoding or exceeds its limit")]
 pub struct ExecutionEncodingError;
 
-/// 独立平台的标准事件和端点完成事件共享宿主观测对象的字节预算
+// 独立平台的标准事件和端点完成事件共享宿主观测对象的字节预算
+const MAX_PROVIDER_DATA_BYTES: usize = 32 * 1024;
+
+// 端点保留原始对象，校验时只累计紧凑 JSON 的字节数，避免分配临时字符串
+pub(in crate::call) fn validate_provider_data(
+    data: &serde_json::Value,
+) -> Result<(), ExecutionEncodingError> {
+    struct Remaining(usize);
+
+    impl io::Write for Remaining {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(io::ErrorKind::FileTooLarge)?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    if !data.is_object() {
+        return Err(ExecutionEncodingError);
+    }
+    serde_json::to_writer(Remaining(MAX_PROVIDER_DATA_BYTES), data)
+        .map_err(|_| ExecutionEncodingError)
+}
+
 pub(in crate::call) fn encode_provider_data(
     data: &serde_json::Value,
 ) -> Result<String, ExecutionEncodingError> {
@@ -19,7 +50,7 @@ pub(in crate::call) fn encode_provider_data(
         return Err(ExecutionEncodingError);
     }
     let json = serde_json::to_string(data).map_err(|_| ExecutionEncodingError)?;
-    if json.len() > 32 * 1024 {
+    if json.len() > MAX_PROVIDER_DATA_BYTES {
         return Err(ExecutionEncodingError);
     }
     Ok(json)

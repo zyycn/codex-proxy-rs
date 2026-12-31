@@ -12,7 +12,7 @@ pub enum UsageActor {
         publisher: String,
         name: String,
         instance_id: String,
-        is_provider: bool,
+        provider_id: Option<String>,
     },
     System,
 }
@@ -23,10 +23,26 @@ impl UsageActor {
         match self {
             Self::Plugin {
                 instance_id,
-                is_provider: true,
+                provider_id: Some(_),
                 ..
             } => super::ProviderScope::PluginInstance(instance_id.clone()),
             _ => super::ProviderScope::All,
+        }
+    }
+
+    pub fn apply_read_scope(&self, filter: &mut super::UsageRecordFilter) {
+        let scope = filter.scope.get_or_insert_with(|| self.default_scope());
+        // 本实例的平台在启用时即固定。保留实例条件，同时利用平台时间索引分页。
+        if filter.provider.is_none()
+            && let Self::Plugin {
+                instance_id,
+                provider_id: Some(provider),
+                ..
+            } = self
+            && let super::ProviderScope::PluginInstance(id) = scope
+            && id == instance_id
+        {
+            filter.provider = Some(provider.clone());
         }
     }
 }

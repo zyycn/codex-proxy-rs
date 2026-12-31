@@ -264,7 +264,7 @@ pub(crate) async fn list_usage_records(
     // 模型包含筛选可能整段无命中，先用精确计数定位，避免首页候选扫描整个保留期
     let locate_first = query.filter.model_contains.is_some();
     let counts = if query.current_page > 1 || locate_first {
-        projected_usage_counts(&mut snapshot, &query).await?
+        snapshot.projected_usage_counts(&query).await?
     } else {
         None
     };
@@ -274,7 +274,7 @@ pub(crate) async fn list_usage_records(
         let total = if items.len() < usize::from(query.page_size.get()) {
             items.len() as u64
         } else if !locate_first
-            && let Some(counts) = projected_usage_counts(&mut snapshot, &query).await?
+            && let Some(counts) = snapshot.projected_usage_counts(&query).await?
         {
             counts.buckets.values().try_fold(0_u64, |sum, count| {
                 sum.checked_add(*count)
@@ -337,51 +337,6 @@ async fn list_usage_page(
         }
     }
     list_usage_record_items_at(connection, query, page, &[]).await
-}
-
-async fn projected_usage_counts(
-    snapshot: &mut AnalyticsSnapshot<'_>,
-    query: &UsageRecordQuery,
-) -> StoreResult<Option<UsagePageCounts>> {
-    use admin_observability::UsageRecordStatus;
-    if matches!(query.status, UsageRecordStatus::Error(_)) {
-        return Ok(None);
-    }
-    let Some(mut counts) = snapshot
-        .completed_request_counts(query.range, &query.filter)
-        .await?
-    else {
-        return Ok(None);
-    };
-    if query.status == UsageRecordStatus::All {
-        // 成功计数已校正未投影差量；其他状态直接读同一快照源表，保留恢复记录和执行中请求
-        let mut statement = QueryBuilder::<Postgres>::new(
-            "select date_bin(interval '15 minutes',mr.started_at,timestamptz 'epoch') as bucket_start,
-                    count(*)::bigint as request_count
-             from model_request_observations mr where mr.started_at >= ",
-        );
-        statement.push_bind(query.range.start);
-        statement.push(" and mr.started_at < ");
-        statement.push_bind(query.range.end);
-        statement.push(" and mr.outcome in ('running','failed','cancelled','incomplete')");
-        push_non_success_count_filter(&mut statement, &query.filter);
-        statement.push(" group by bucket_start");
-        let rows = statement
-            .build()
-            .fetch_all(&mut *snapshot.tx)
-            .await
-            .map_err(|source| postgres_unavailable("count non-success usage records", source))?;
-        for row in rows {
-            let count = counts
-                .buckets
-                .entry(get(&row, "bucket_start")?)
-                .or_default();
-            *count = count
-                .checked_add(to_u64(get(&row, "request_count")?)?)
-                .ok_or_else(|| invalid("usage count overflows u64"))?;
-        }
-    }
-    Ok(Some(counts))
 }
 
 pub(crate) async fn list_usage_record_items<'e, E: sqlx::Executor<'e, Database = Postgres>>(
@@ -645,6 +600,11 @@ fn push_non_success_count_filter(
     statement: &mut QueryBuilder<Postgres>,
     filter: &UsageRecordFilter,
 ) {
+    // 内置范围判断来源时必须回表，直接比较同一行的模型，避免再探测两份模型索引
+    if filter.scope == ProviderScope::Builtin {
+        push_usage_filter(statement, filter, "mr");
+        return;
+    }
     let model_filter = UsageRecordFilter {
         scope: filter.scope.clone(),
         provider_kind: filter.provider_kind.clone(),
@@ -868,7 +828,7 @@ pub(crate) fn push_diagnostic_dimension_filter(
     }
 }
 
-fn push_usage_record_status(
+pub(crate) fn push_usage_record_status(
     statement: &mut QueryBuilder<Postgres>,
     status: admin_observability::UsageRecordStatus,
 ) {

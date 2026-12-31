@@ -37,7 +37,7 @@ impl MiddlewarePlan for ServiceForwarder {
                     publisher: "test".into(),
                     name: "forwarder".into(),
                     instance_id: "forwarding-plugin".into(),
-                    is_provider: false,
+                    provider_id: None,
                 },
                 next.run(input),
             ))
@@ -80,7 +80,7 @@ async fn public_service_reads_and_updates_reset_credit_automation_with_host_iden
         publisher: "test".into(),
         name: "automation".into(),
         instance_id: "installed-plugin".into(),
-        is_provider: false,
+        provider_id: None,
     };
     let middleware = Arc::new(ServiceForwarder);
     let plan = FrozenMiddlewarePlan::new(

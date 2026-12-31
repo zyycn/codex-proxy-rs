@@ -64,10 +64,7 @@ impl UsagePorts {
                     UsageReadQuery::Records(query) => &mut query.filter,
                     UsageReadQuery::Statistics(query) => &mut query.filter,
                 };
-                filter
-                    .records
-                    .scope
-                    .get_or_insert_with(|| actor.default_scope());
+                actor.apply_read_scope(&mut filter.records);
                 let service = self
                     .0
                     .get()

@@ -242,6 +242,11 @@ fn shared_endpoints_route_only_the_declared_operation_to_authorized_model_accoun
         fixed.requested_model.as_ref().unwrap().as_str(),
         "p-team-a/chat"
     );
+    assert_eq!(
+        view.resolve_endpoint("PATCH", "/preview", false, Some("p-team-b/chat"))
+            .unwrap(),
+        fixed
+    );
     assert!(plan(&view, scope(&view, "key_first"), &fixed).is_ok());
     assert!(plan(&view, scope(&view, "key_split"), &fixed).is_err());
     assert!(plan(&view, view.all_account_scope(), &fixed).is_err());
@@ -422,10 +427,12 @@ fn conflicting_registrations_never_replace_static_or_unrelated_providers() {
         models,
         endpoints: set.endpoints().unwrap().clone(),
     };
-    let current = first.with_extensions(Some(ExtensionSetReference::new(
-        ExtensionSetId::new("conflict".into()).unwrap(),
-        Arc::new(lease),
-    )));
+    let current = first
+        .clone()
+        .with_extensions(Some(ExtensionSetReference::new(
+            ExtensionSetId::new("conflict".into()).unwrap(),
+            Arc::new(lease),
+        )));
     let registry = current.registry();
     assert_eq!(registry.origin(&builtin), Some(&ProviderOrigin::Builtin));
     assert!(registry.origin(&provider("a")).is_none());
@@ -442,11 +449,15 @@ fn conflicting_registrations_never_replace_static_or_unrelated_providers() {
             .provider(&provider("a"))
             .is_none()
     );
+    let endpoints = registry.endpoints().unwrap();
+    assert!(!endpoints.contains("PATCH", "/tasks/42", false));
+    assert!(!endpoints.contains("GET", "/events/42", true));
+    assert!(endpoints.requires_model("PATCH", "/render", false));
     assert!(
-        !registry
+        first
             .endpoints()
             .unwrap()
-            .contains("PATCH", "/tasks/42", false)
+            .contains("GET", "/events/42", true)
     );
     assert!(
         registry

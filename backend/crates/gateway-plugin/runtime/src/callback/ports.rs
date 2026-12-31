@@ -75,9 +75,21 @@ impl PluginCallbacks {
                 publisher: manifest.publisher.clone(),
                 name: manifest.name.clone(),
                 instance_id: instance.id.clone(),
-                is_provider: manifest
+                provider_id: if manifest
                     .contributes
-                    .contains_key(&gateway_plugin_sdk::Capability::Provider),
+                    .contains_key(&gateway_plugin_sdk::Capability::Provider)
+                {
+                    let id = instance
+                        .configuration
+                        .get("provider_id")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| {
+                            AdminError::invalid("Provider 平台标识无效或与实例配置不符")
+                        })?;
+                    Some(id.to_owned())
+                } else {
+                    None
+                },
             },
             resources: resources::PluginResources::new(instance, ports.resources),
             provider: OnceLock::new(),
