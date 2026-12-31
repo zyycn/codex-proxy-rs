@@ -323,7 +323,10 @@ Claude 原生生成在相邻 `model`／`user` 轮次中补齐缺失的工具 `id
 
 原生生成依次使用 `X-Http-Session-Id`、`X-Session-Id`、正文 `sessionId`／`session_id` 识别会话，绑定按 Client Key、模型和入站协议隔离。会话识别只用于本地调度，保留客户端正文中的原值
 
-AGY CLI 的原生 OAuth 生成请求通过 `labels.trajectory_source` 标识 CLI 轨迹。当 `cascade_id`、`trajectory_id` 和 `last_step_index` 有效，且正文同时缺少 `sessionId` 和 `session_id` 时，网关从 `cascade_id` 派生 `sessionId`。补齐的字段仅用于出站请求，不改变本地账号绑定；独立搜索不补齐。只有 Cloud Code 生成封套使用轨迹派生的 `requestId`
+原生 OAuth 生成按 `labels.trajectory_source` 识别 AGY 桌面端（`CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT`）和 CLI（`CORTEX_TRAJECTORY_SOURCE_CLI`）的轨迹。网关仅在标签中的 `cascade_id`、`trajectory_id` 和 `last_step_index` 有效时补齐出站标识。独立搜索不补齐，本地账号绑定不变
+
+- Cloud Code 和 AICode 都保留客户端提供的 `sessionId` 或 `session_id`。两者都缺失时，网关从 `cascade_id` 派生 `sessionId`
+- 两条通道都保留 `labels.request_id`。仅 Cloud Code 在外层封套中另行生成 `requestId`，其中的步骤号为 `last_step_index` 加一
 
 `countTokens` 接受 `contents` 或完整的 `generateContentRequest`。按账号目录中的方法能力选路，具有 Cloud Code 项目的账号请求 `v1internal:countTokens`，仅发送计数所需的 `request`。API Key 调用公开 GenAI 的 `models/{model}:countTokens`，内部模型与本轮实际选型一致。仅有 AICode 目录的账号不提供计数。网关不做本地估算。计数不生成助手输出，不记为生成用量，仅返回 JSON
 

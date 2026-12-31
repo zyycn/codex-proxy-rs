@@ -23,8 +23,8 @@ pub(super) struct PreparedRequest {
     pub(super) body: Box<RawValue>,
 }
 
-// agy 1.6.1 Gateway 保留了轨迹标签，个人 OAuth 还用它们关联同一轮的请求和会话
-fn cli_agent_ids(fields: &Fields<'_>) -> Option<(String, String)> {
+// 桌面端和 CLI 的 Gateway 请求保留轨迹标签，个人 OAuth 还用它们派生请求和会话标识
+fn agent_ids_from_labels(fields: &Fields<'_>) -> Option<(String, String)> {
     #[derive(Deserialize)]
     struct Labels<'a> {
         trajectory_source: &'a str,
@@ -40,13 +40,16 @@ fn cli_agent_ids(fields: &Fields<'_>) -> Option<(String, String)> {
     let labels: Labels<'_> = serde_json::from_str(raw.get()).ok()?;
     let cascade = labels.cascade_id;
     let trajectory = labels.trajectory_id;
-    if labels.trajectory_source != "CORTEX_TRAJECTORY_SOURCE_CLI"
-        || [cascade, trajectory]
-            .iter()
-            .any(|id| id.len() != 36 || uuid::Uuid::try_parse(id).is_err())
+    if !matches!(
+        labels.trajectory_source,
+        "CORTEX_TRAJECTORY_SOURCE_CLI" | "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT"
+    ) || [cascade, trajectory]
+        .iter()
+        .any(|id| id.len() != 36 || uuid::Uuid::try_parse(id).is_err())
     {
         return None;
     }
+    // 客户端重试时可以复用 labels.request_id，Cloud Code 封套仍按最新轨迹步骤编号
     let step = labels.last_step_index.parse::<u32>().ok()?.checked_add(1)?;
     let timestamp = chrono::Utc::now().timestamp_millis();
     Some((
@@ -64,7 +67,9 @@ pub(super) fn request_body(
         let raw: &RawValue = serde_json::from_slice(body)?;
         let fields: Fields<'_> = serde_json::from_str(raw.get())?;
         let (request_id, session) = match generation {
-            Some((GenerateMode::Json | GenerateMode::Stream, _)) => cli_agent_ids(&fields).unzip(),
+            Some((GenerateMode::Json | GenerateMode::Stream, _)) => {
+                agent_ids_from_labels(&fields).unzip()
+            }
             _ => (None, None),
         };
         let count = generation.is_none();
@@ -111,7 +116,7 @@ pub(super) fn request_body(
                     return Ok(Edit::Remove);
                 }
                 if name == "labels" && value.get().starts_with('{') {
-                    // CLI Gateway 添加的产品归属标识不属于个人 OAuth 身份；会话和业务标签保留
+                    // Gateway 添加的产品归属标识不属于个人 OAuth 身份，会话和业务标签保留
                     return edit_object(
                         value,
                         |label, _| {

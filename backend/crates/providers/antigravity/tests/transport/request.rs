@@ -206,6 +206,83 @@ async fn cli_agent_sessions_survive_multiple_steps_without_overwriting_client_va
 }
 
 #[tokio::test]
+async fn desktop_agent_steps_share_a_session_and_only_cloud_code_wraps_the_request_id() {
+    use crate::transport::{ClientPool, GenerateMode, Generation, Route};
+
+    let server = MockServer::start().await;
+    for path_name in [
+        "/v1internal:streamGenerateContent",
+        "/v1alpha:streamGenerateContent",
+    ] {
+        Mock::given(path(path_name))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw("data: {}\n\n", "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+    }
+    let profile = profile::Selection::default().resolve("2.43.1", None);
+    let client = ClientPool::default()
+        .client(
+            &server.uri().parse().unwrap(),
+            &super::client_account(None),
+            &profile,
+            &[],
+        )
+        .unwrap();
+    let cascade = "00000000-0000-4000-8000-000000000001";
+    let trajectory = "00000000-0000-4000-8000-000000000002";
+    // 桌面端重试沿用生成标签，轨迹已追加失败步骤
+    for (index, step, generation) in [("0", 1, 0), ("1", 2, 0), ("3", 4, 1)] {
+        let labels = json!({
+            "trajectory_source":"CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
+            "cascade_id":cascade, "trajectory_id":trajectory, "last_step_index":index,
+            "request_id":format!("{trajectory}-{generation}")
+        });
+        let body = serde_json::to_vec(&json!({
+            "contents":[{"role":"user","parts":[{"text":"hello"}]}], "labels":labels
+        }))
+        .unwrap();
+        for prediction_tier in [None, Some("fixture-tier".to_owned())] {
+            client
+                .generate(
+                    &Route::Project {
+                        project: "owned".into(),
+                        prediction_tier,
+                    },
+                    None,
+                    Generation {
+                        model: "model",
+                        token: "fixture",
+                        body: &body,
+                        mode: GenerateMode::Stream,
+                        headers: &[],
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let requests = server.received_requests().await.unwrap();
+        let [cloud, ai] = requests.last_chunk::<2>().unwrap();
+        let cloud: serde_json::Value = cloud.body_json().unwrap();
+        let ai: serde_json::Value = ai.body_json().unwrap();
+        for request in [&cloud["request"], &ai] {
+            assert_eq!(request["sessionId"], "-2808184598273927518");
+            assert_eq!(request["labels"], labels);
+            assert!(request.get("requestId").is_none());
+        }
+        let id = cloud["requestId"].as_str().unwrap();
+        let timestamp = id
+            .strip_prefix(&format!("agent/{cascade}/"))
+            .unwrap()
+            .strip_suffix(&format!("/{trajectory}/{step}"))
+            .unwrap();
+        assert_eq!(timestamp.len(), 13);
+        assert!(timestamp.bytes().all(|b| b.is_ascii_digit()));
+    }
+}
+
+#[tokio::test]
 async fn oauth_filters_local_fingerprint_state_without_changing_business_data_or_key_upstreams() {
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
