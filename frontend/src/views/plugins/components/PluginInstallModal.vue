@@ -15,7 +15,7 @@ import type {
 } from '@/api'
 import { ZButton, ZCheckbox, ZDialog, ZForm, ZFormItem, ZInput, ZSegmented, ZTag, ZUpload } from '@codex-proxy/ui'
 
-import { CheckCircle2, Download, FileArchive, Link, PackageOpen } from '@lucide/vue'
+import { CheckCircle2, Download, FileArchive, Link, PackageOpen, Play } from '@lucide/vue'
 import { useEventListener, useSessionStorage } from '@vueuse/core'
 import { isEqual } from 'es-toolkit'
 
@@ -45,7 +45,7 @@ const props = defineProps<{
   saving: boolean
   querying: boolean
   verifying: boolean
-  verified: { requestKey: string | File, artifact: VerifiedPluginArtifact } | null
+  verified: { requestKey: string | File, artifact: VerifiedPluginArtifact, previouslyInstalled: boolean } | null
 }>()
 
 const emit = defineEmits<{
@@ -191,12 +191,26 @@ const verified = computed<VerifiedPluginArtifact | null>(() => {
     ? props.verified.artifact
     : null
 })
-const previousArtifact = computed(() => props.installedArtifacts
-  .filter(artifact => artifact.acceptedAt && artifact.metadata.pluginId === verified.value?.metadata.pluginId)
-  .sort((left, right) => right.acceptedAt!.localeCompare(left.acceptedAt!))[0])
-const installationLabel = computed(() => previousArtifact.value
-  ? t('plugins.installation.installNewVersion')
-  : t('plugins.details.installation'))
+const initializing = computed(() => Boolean(props.acceptanceArtifact?.acceptedAt))
+const installingNewVersion = computed(() => !initializing.value && verified.value && (props.acceptanceArtifact || props.updateSource
+  ? props.installedArtifacts.some(artifact => artifact.acceptedAt && artifact.metadata.pluginId === verified.value?.metadata.pluginId)
+  : props.verified?.previouslyInstalled))
+const installationLabel = computed(() => {
+  if (initializing.value)
+    return t('plugins.installation.initializePlugin')
+  return installingNewVersion.value
+    ? t('plugins.installation.installNewVersion')
+    : t('plugins.details.installation')
+})
+const description = computed(() => {
+  if (initializing.value)
+    return t('plugins.installation.initializeDescription')
+  if (props.acceptanceArtifact)
+    return t('plugins.installation.installDescription')
+  return props.updateSource
+    ? t('plugins.installation.switchDescription')
+    : t('plugins.installation.sourceHelp')
+})
 const sourceDraft = computed<PluginUpdateSourceBinding | null>(() => {
   const previous = props.updateSource
   if (!previous)
@@ -490,8 +504,8 @@ watch(
   <ZDialog
     v-model="open"
     destroy-on-close
-    :title="updateSource ? t('plugins.installation.updatePlugin') : t('plugins.installation.installPlugin')"
-    :description="acceptanceArtifact ? t('plugins.installation.installDescription') : updateSource ? t('plugins.installation.switchDescription') : t('plugins.installation.sourceHelp')"
+    :title="initializing ? installationLabel : updateSource ? t('plugins.installation.updatePlugin') : t('plugins.installation.installPlugin')"
+    :description="description"
     width="36rem"
     v-bind="dialogBusyProps(busy)"
     @open="reset"
@@ -604,7 +618,7 @@ watch(
       </section>
     </ZForm>
 
-    <section v-if="verified" :aria-label="t('plugins.installation.pendingTitle')" class="rounded-z bg-z-fill-alter p-4">
+    <section v-if="verified" :aria-label="initializing ? installationLabel : t('plugins.installation.pendingTitle')" class="rounded-z bg-z-fill-alter p-4">
       <div class="flex items-start gap-3">
         <div class="flex size-10 shrink-0 items-center justify-center rounded-z bg-z-bg-container text-z-text-secondary">
           <PackageOpen class="size-5" aria-hidden="true" />
@@ -615,7 +629,7 @@ watch(
               {{ verified.metadata.displayName }}
             </h3>
             <ZTag>{{ verified.metadata.version }}</ZTag>
-            <span role="status" class="ml-auto inline-flex shrink-0 items-center gap-1 text-z-xs text-z-success-text">
+            <span v-if="!initializing" role="status" class="ml-auto inline-flex shrink-0 items-center gap-1 text-z-xs text-z-success-text">
               <CheckCircle2 class="size-3.5" aria-hidden="true" />
               {{ t('plugins.installation.parsingCompleted') }}
             </span>
@@ -644,7 +658,7 @@ watch(
       <p class="mt-4 mb-0 text-z-xs leading-relaxed text-z-text-secondary">
         {{ t('plugins.installation.trustNotice') }}
       </p>
-      <div v-if="previousArtifact" class="mt-2 flex items-center gap-1.5 text-z-xs text-z-text-secondary">
+      <div v-if="installingNewVersion" class="mt-2 flex items-center gap-1.5 text-z-xs text-z-text-secondary">
         <span>{{ t('plugins.installation.activateAfterInstall') }}</span>
         <PluginHelpPopover :label="t('plugins.installation.installNewVersionInstructions')">
           {{ t('plugins.installation.configurationHelp') }}
@@ -662,7 +676,7 @@ watch(
       <ZButton :disabled="busy" @click="open = false">
         {{ t('common.actions.cancel') }}
       </ZButton>
-      <ZButton v-if="mode === 'github' && !release" type="primary" :loading="submitting || querying" :disabled="busy || authenticationIncomplete" @click="queryRelease">
+      <ZButton v-if="!verified && mode === 'github' && !release" type="primary" :loading="submitting || querying" :disabled="busy || authenticationIncomplete" @click="queryRelease">
         {{ querying ? t('plugins.installation.queryingVersion') : sourceChanged ? t('plugins.installation.saveSourceAndContinue') : t('common.actions.next') }}
       </ZButton>
       <ZButton
@@ -676,7 +690,8 @@ watch(
       </ZButton>
       <ZButton v-if="verified" type="primary" :loading="saving" :disabled="busy || pendingAuthentication" @click="installSelected">
         <template #icon>
-          <Download class="size-4" />
+          <Play v-if="initializing" class="size-4" />
+          <Download v-else class="size-4" />
         </template>
         {{ installationLabel }}
       </ZButton>

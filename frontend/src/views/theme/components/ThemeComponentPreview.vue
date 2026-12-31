@@ -468,15 +468,9 @@ function statusClass(status: PreviewTableRow['status']) {
     </ZCard>
 
     <section class="grid min-w-0 grid-cols-12 gap-6" :aria-label="t('appearance.preview.components.boundaryStateComponent')">
-      <ZCard padding="compact" class="col-span-4 h-full min-w-0" :header="t('appearance.preview.components.emptyState')" description="ZEmpty · ZButton">
+      <ZCard padding="compact" class="col-span-4 h-full min-w-0" :header="t('appearance.preview.components.emptyState')" description="ZEmpty">
         <template #body>
-          <ZEmpty :title="t('appearance.preview.components.noMatchingAccountYet')" :description="t('appearance.preview.components.emptyHelp')" class="flex-1">
-            <template #action>
-              <ZButton size="small" type="primary">
-                {{ t('appearance.preview.components.addAccount') }}
-              </ZButton>
-            </template>
-          </ZEmpty>
+          <ZEmpty :title="t('appearance.preview.components.noMatchingAccountYet')" :description="t('appearance.preview.components.emptyHelp')" class="flex-1" />
         </template>
       </ZCard>
 

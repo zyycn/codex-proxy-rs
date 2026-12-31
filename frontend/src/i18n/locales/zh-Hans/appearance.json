@@ -82,7 +82,6 @@
         "emptyState": "空状态",
         "noMatchingAccountYet": "暂无匹配账号",
         "emptyHelp": "调整筛选条件，或添加一个新的上游账号",
-        "addAccount": "添加账号",
         "loadingAndSkeleton": "加载与骨架",
         "synchronizingAccountStatus": "正在同步账号状态",
         "overlaysAndMenus": "浮层与菜单",

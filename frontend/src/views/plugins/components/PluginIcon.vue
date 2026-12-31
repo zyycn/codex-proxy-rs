@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import type { PluginArtifact } from '@/api'
+import type { PluginCatalogItem } from '@/api'
 import { Package } from '@lucide/vue'
 import { computed, shallowRef } from 'vue'
 import { pluginArtifactIconPath } from '@/api'
 import { useThemeStore } from '@/stores/modules/theme'
 
 const props = defineProps<{
-  artifact: PluginArtifact
+  metadata: PluginCatalogItem
 }>()
 
 const theme = useThemeStore()
 const failedSource = shallowRef('')
-const source = computed(() => props.artifact.metadata.icon
-  ? pluginArtifactIconPath(props.artifact.metadata.sha256, theme.effectiveTheme)
+const source = computed(() => props.metadata.icon
+  ? pluginArtifactIconPath(props.metadata.sha256, theme.effectiveTheme)
   : '')
 </script>
 

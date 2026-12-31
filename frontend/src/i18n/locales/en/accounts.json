@@ -116,8 +116,6 @@
       "noMatch": "No matching scheduled accounts",
       "emptyGroup": "No schedules for this group",
       "empty": "No schedules yet",
-      "clear": "Clear search",
-      "viewAll": "View all groups",
       "selected": "{count} selected",
       "overlaps": "{incoming} proposed changes overlap {conflicts} existing shifts",
       "removeTitle": "Remove {name}?",

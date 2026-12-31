@@ -109,7 +109,13 @@ const [DefineDetails, VersionDetails] = createReusableTemplate()
       <ZIconButton v-if="!artifact.acceptedAt" :aria-label="t('plugins.install', { version: artifact.metadata.version })" size="small" type="primary" :disabled="busy" @click="$emit('accept', artifact)">
         <ArrowDownToLine class="size-4" />
       </ZIconButton>
-      <ZIconButton v-else :aria-label="t('plugins.configuration.switchTo', { version: artifact.metadata.version })" size="small" :disabled="busy || !current || isCurrent" @click="$emit('switchVersion', artifact)">
+      <ZIconButton
+        v-else
+        :aria-label="current ? t('plugins.configuration.switchTo', { version: artifact.metadata.version }) : t('plugins.initialize', { version: artifact.metadata.version })"
+        size="small"
+        :disabled="busy || isCurrent"
+        @click="current ? $emit('switchVersion', artifact) : $emit('accept', artifact)"
+      >
         <Play class="size-4" />
       </ZIconButton>
       <ZIconButton v-if="artifact.acceptedAt" :aria-label="t('plugins.deleteVersion', { version: artifact.metadata.version })" size="small" class="group" :disabled="busy || uses.length > 0 || artifact.source.kind === 'builtin'" @click="$emit('deleteVersion', artifact)">

@@ -623,7 +623,58 @@ impl PluginStore for LifecycleFixture {
         Err(admin_error(AdminStoreErrorKind::Unavailable))
     }
 
-    async fn list_artifacts(&self) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
+    async fn load_plugin_inventory(
+        &self,
+        scope: gateway_admin::model::plugins::catalog::PluginViewScope<'_>,
+    ) -> AdminStoreResult<gateway_admin::model::plugins::catalog::PluginInventory> {
+        use gateway_admin::model::plugins::catalog::{
+            PluginArtifactGroup, PluginInventory, PluginViewScope,
+        };
+        let mut snapshot = self.load_instances().await?;
+        let plugin_id = match scope {
+            PluginViewScope::Detail(id) => Some(id),
+            _ => None,
+        };
+        let mut artifacts = self.data.lock().unwrap().artifacts.clone();
+        artifacts.retain(|a| plugin_id.is_none_or(|id| id == a.metadata.plugin_id));
+        artifacts.sort_by_key(|a| std::cmp::Reverse(a.installed_at));
+        let mut groups: Vec<PluginArtifactGroup> = vec![];
+        for a in &artifacts {
+            if let Some(g) = groups
+                .iter_mut()
+                .find(|g| g.plugin_id == a.metadata.plugin_id)
+            {
+                g.version_count += 1;
+                g.has_accepted |= a.accepted_at.is_some();
+            } else {
+                groups.push(PluginArtifactGroup {
+                    plugin_id: a.metadata.plugin_id.clone(),
+                    latest_sha256: a.metadata.sha256.clone(),
+                    version_count: 1,
+                    has_accepted: a.accepted_at.is_some(),
+                    has_builtin: false,
+                });
+            }
+        }
+        snapshot.instances.retain(|i| {
+            artifacts
+                .iter()
+                .any(|a| a.metadata.sha256 == i.artifact_sha256)
+        });
+        Ok(PluginInventory {
+            snapshot,
+            groups,
+            artifacts: artifacts
+                .into_iter()
+                .map(|a| (a.metadata.sha256.clone(), a))
+                .collect(),
+        })
+    }
+    async fn query_artifacts(
+        &self,
+        plugin_id: Option<&str>,
+        digests: Option<&[String]>,
+    ) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
         let mut data = self.data.lock().unwrap();
         data.artifact_reads += 1;
         if data.change_during_artifact_read {
@@ -632,7 +683,12 @@ impl PluginStore for LifecycleFixture {
             data.snapshot.instances[0].revision = next;
             data.snapshot.instances[0].name = "concurrent edit".into();
         }
-        Ok(data.artifacts.clone())
+        let mut artifacts = data.artifacts.clone();
+        artifacts.retain(|a| {
+            plugin_id.is_none_or(|id| id == a.metadata.plugin_id)
+                && digests.is_none_or(|d| d.contains(&a.metadata.sha256))
+        });
+        Ok(artifacts)
     }
 
     async fn load_artifact(&self, digest: &str) -> AdminStoreResult<InspectedPluginArtifact> {
@@ -788,7 +844,8 @@ async fn instance_list_checks_shared_artifact_compatibility_once() {
         .unwrap();
     assert_eq!(views.len(), 2);
     assert!(views.iter().all(|view| !view.configuration_required));
-    assert_eq!(fixture.data.lock().unwrap().artifact_reads, 1);
+    assert_eq!(fixture.data.lock().unwrap().artifact_reads, 0);
+    assert_eq!(fixture.data.lock().unwrap().archive_reads, 1);
 }
 
 #[tokio::test]
@@ -1736,4 +1793,67 @@ async fn incompatible_start_rejects_stale_confirmations_and_unloadable_packages(
         assert!(data.prepared_snapshots.is_empty(), "{mismatch}");
         assert!(!data.snapshot.instances[0].enabled);
     }
+}
+
+#[tokio::test]
+async fn catalog_paginates_plugins_after_search_and_status_and_preserves_active_version() {
+    use gateway_admin::model::{PageSize, plugins::catalog::PluginCatalogStatus as Status};
+    let fixture = LifecycleFixture::new(MigrationBehavior::Succeed);
+    {
+        let mut data = fixture.data.lock().unwrap();
+        let mut other = artifact(&"c".repeat(64), "test.other", "1.0.0");
+        other.accepted_at = None;
+        data.artifacts.push(other);
+        data.artifacts
+            .push(artifact(&"d".repeat(64), "test.third", "1.0.0"));
+        for (offset, item) in data.artifacts.iter_mut().enumerate() {
+            item.installed_at += chrono::Duration::seconds(offset as i64);
+        }
+    }
+    let service = service(fixture.clone(), Arc::new(Published::default()));
+    let size = PageSize::new(1).unwrap();
+    let page = service.catalog(1, size, "", None).await.unwrap();
+    assert_eq!(page.total, 3);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.pending_count, 1);
+    assert!(page.items[0].status == Status::Unconfigured);
+    assert_eq!(fixture.data.lock().unwrap().archive_reads, 0);
+    let second = service.catalog(2, size, " TEST. ", None).await.unwrap();
+    assert!(second.items[0].status == Status::Unaccepted);
+    let page = service
+        .catalog(1, size, "lIfEcYcLe", Some(Status::Unknown))
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].version_count, 2);
+    assert_eq!(page.items[0].metadata.sha256, OLD_ARTIFACT);
+    assert_eq!(
+        page.items[0].current.as_ref().unwrap().instance.name,
+        "previous"
+    );
+    assert_eq!(
+        service
+            .catalog(1, size, "other", Some(Status::Unknown))
+            .await
+            .unwrap()
+            .total,
+        0
+    );
+}
+
+#[tokio::test]
+async fn runtime_poll_uses_instance_diagnostics_without_reading_artifacts() {
+    let fixture = LifecycleFixture::new(MigrationBehavior::Succeed);
+    let service = service(fixture.clone(), Arc::new(Published::default()));
+    let runtime = service.runtime().await.unwrap();
+    assert_eq!(runtime.config_revision, 10);
+    assert_eq!(runtime.pending_count, 1);
+    assert_eq!(runtime.instances.len(), 1);
+    assert_eq!(
+        runtime.instances.values().next().unwrap().status,
+        PluginInstanceRuntimeStatus::Unknown
+    );
+    let data = fixture.data.lock().unwrap();
+    assert_eq!(data.artifact_reads, 0);
+    assert_eq!(data.archive_reads, 0);
 }

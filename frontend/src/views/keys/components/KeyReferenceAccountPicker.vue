@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { SelectOption } from '@codex-proxy/ui/select'
-import { ZButton, ZSelect } from '@codex-proxy/ui'
+import { ZSelect } from '@codex-proxy/ui'
 import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getBudgetReferenceAccounts } from '@/api'
@@ -120,11 +120,8 @@ function loadMore(direction: string) {
       <span v-if="option.description" class="min-w-0 flex-1 truncate font-normal text-z-text-tertiary">{{ option.description }}</span>
     </template>
     <template v-if="error" #empty>
-      <div role="status" class="flex items-center justify-between gap-2 p-2 text-z-sm text-z-text-secondary">
+      <div role="status" class="p-2 text-z-sm text-z-text-secondary">
         {{ error }}
-        <ZButton size="small" @click="load">
-          {{ t('common.actions.refresh') }}
-        </ZButton>
       </div>
     </template>
   </ZSelect>

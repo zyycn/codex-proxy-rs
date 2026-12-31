@@ -116,8 +116,6 @@
       "noMatch": "沒有匹配的排班賬號",
       "emptyGroup": "該分組暫無排班賬號",
       "empty": "排班表暫無賬號",
-      "clear": "清除搜索",
-      "viewAll": "查看全部分組",
       "selected": "已選 {count} 項",
       "overlaps": "本次調整 {incoming} 項排班，與 {conflicts} 個現有班次重疊",
       "removeTitle": "移出{name}？",

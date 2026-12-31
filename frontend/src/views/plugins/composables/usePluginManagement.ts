@@ -1,27 +1,15 @@
 import type { PluginUpdateSelection } from './usePluginUpdateCheck'
-import type {
-  PluginArtifact,
-  PluginArtifactMutationResponse,
-  PluginInstance,
-  PluginSourceCredential,
-  PluginUpdateSourceBinding,
-} from '@/api'
+import type { PluginArtifactMutationResponse, PluginInstance } from '@/api'
 import { storeToRefs } from 'pinia'
-
-import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
-import {
-  getPluginArtifacts,
-  getPluginInstances,
-  getPluginSourceCredentials,
-  getPluginUpdateSources,
-} from '@/api'
-import { useRequestState } from '@/composables/useRequestState'
+import { onMounted } from 'vue'
 import { t } from '@/i18n'
 import { usePluginViewsStore } from '@/stores/modules/plugin-views'
 import { notifyPluginError } from '../utils/actions'
-import { currentPluginInstance, groupInstalledPlugins } from '../utils/catalog'
+import { currentPluginInstance } from '../utils/catalog'
 import { usePluginArtifactActions } from './usePluginArtifactActions'
+import { usePluginCatalog } from './usePluginCatalog'
 import { usePluginCredentials } from './usePluginCredentials'
+import { usePluginDetail } from './usePluginDetail'
 import { usePluginInstallation } from './usePluginInstallation'
 import { usePluginInstances } from './usePluginInstances'
 import { usePluginUninstall } from './usePluginUninstall'
@@ -29,66 +17,36 @@ import { usePluginUpdateCheck } from './usePluginUpdateCheck'
 import { usePluginVersions } from './usePluginVersions'
 
 export function usePluginManagement() {
-  const artifacts = shallowRef<PluginArtifact[]>([])
-  const instances = shallowRef<PluginInstance[]>([])
-  const sources = shallowRef<PluginUpdateSourceBinding[]>([])
-  const credentials = shallowRef<PluginSourceCredential[]>([])
+  const detail = usePluginDetail()
+  const { selectedPlugin, showDetail, detailSection, artifacts, instances, credentials } = detail
   const extensionDirectory = usePluginViewsStore()
   const { views: extensions } = storeToRefs(extensionDirectory)
-  const catalogRequest = useRequestState(error => notifyPluginError(t('plugins.management.pluginDataLoadingFailed'), error))
-  const catalog = computed(() => groupInstalledPlugins(artifacts.value, instances.value, sources.value))
-  const selectedPluginId = shallowRef('')
-  const currentPlugin = computed(() => catalog.value.find(plugin => plugin.id === selectedPluginId.value) ?? null)
-  const selectedPlugin = shallowRef<ReturnType<typeof groupInstalledPlugins>[number] | null>(null)
-  const showDetail = shallowRef(false)
-  const detailSection = shallowRef<'configurations' | 'versions'>('configurations')
+  const catalog = usePluginCatalog(selectedPlugin, showDetail, () => refreshRelated(true), () => refreshExtensions(true))
 
-  async function refresh(silent = false, suppressErrors = false) {
-    const id = catalogRequest.start(silent)
+  async function refreshExtensions(silent = false) {
     try {
-      const options = { signal: catalogRequest.signal, silent: true }
-      const extensionRequest = extensionDirectory.refresh(true)
-        .then(items => ({ ok: true as const, items }))
-        .catch((error: unknown) => ({ ok: false as const, error }))
-      const [artifactItems, instanceItems, sourceItems, credentialItems, extensionResult] = await Promise.all([
-        getPluginArtifacts(options),
-        getPluginInstances(options),
-        getPluginUpdateSources(options),
-        getPluginSourceCredentials(options),
-        extensionRequest,
-      ])
-      if (!catalogRequest.isCurrent(id))
-        return
-      artifacts.value = artifactItems
-      instances.value = instanceItems
-      sources.value = sourceItems
-      credentials.value = credentialItems
-      if (!extensionResult.ok && !suppressErrors)
-        notifyPluginError(t('plugins.management.pageLoadFailed'), extensionResult.error)
+      await extensionDirectory.refresh(true)
     }
     catch (error) {
-      catalogRequest.fail(id, error, suppressErrors)
-    }
-    finally {
-      catalogRequest.finish(id)
+      if (!silent)
+        notifyPluginError(t('plugins.management.pageLoadFailed'), error)
     }
   }
 
   const artifactActions = usePluginArtifactActions({ refresh })
-  const credentialActions = usePluginCredentials({ refresh, credentials })
+  const credentialActions = usePluginCredentials({ credentials })
   function showConfigurations() {
     detailSection.value = 'configurations'
-    showDetail.value = true
+    showDetail.value = Boolean(selectedPlugin.value)
   }
   const instanceActions = usePluginInstances({
     refresh,
     artifacts,
-    onEdit: pluginId => selectedPluginId.value = pluginId,
     onSaved: showConfigurations,
   })
   const versionActions = usePluginVersions({
     refresh,
-    catalog,
+    selectedPlugin,
     instances,
     busyInstanceId: instanceActions.busyInstanceId,
     onApplied: showConfigurations,
@@ -100,14 +58,30 @@ export function usePluginManagement() {
 
   const installation = usePluginInstallation({
     onInstalled,
-    onSourceSaved: (source) => {
-      sources.value = [
-        ...sources.value.filter(value => value.pluginId !== source.pluginId),
-        source,
-      ]
-    },
+    onSourceSaved: detail.sourceSaved,
   })
   const updateCheck = usePluginUpdateCheck(credentials)
+
+  async function refreshRelated(silent: boolean) {
+    await Promise.all([
+      refreshExtensions(silent),
+      selectedPlugin.value && (showDetail.value || instanceActions.showInstance.value || instanceActions.busyInstanceId.value)
+        ? detail.loadDetail(selectedPlugin.value.id, { silent })
+        : undefined,
+    ])
+  }
+
+  async function refresh(background = false, silent = false) {
+    await Promise.all([
+      catalog.refresh(background, silent),
+      refreshRelated(silent),
+    ])
+  }
+
+  async function openInstall() {
+    if (await detail.loadInstallCredentials())
+      installation.openInstall('upload')
+  }
 
   async function upgradeCheckedPlugin(selection: PluginUpdateSelection) {
     if (await installation.installUpdate(selection))
@@ -115,14 +89,15 @@ export function usePluginManagement() {
   }
 
   async function onInstalled({ artifact, defaultInstanceId, configurationRequired }: PluginArtifactMutationResponse, switchTarget?: PluginInstance) {
-    const artifactIndex = artifacts.value.findIndex(value => value.metadata.sha256 === artifact.metadata.sha256)
-    artifacts.value = artifactIndex < 0
-      ? [...artifacts.value, artifact]
-      : artifacts.value.map((value, index) => index === artifactIndex
-          ? artifact
-          : value)
-    selectedPluginId.value = artifact.metadata.pluginId
-    await refresh(true)
+    const [plugin] = await Promise.all([
+      detail.loadDetail(artifact.metadata.pluginId, {
+        resetSection: Boolean(defaultInstanceId),
+      }),
+      catalog.refresh(true),
+      refreshExtensions(),
+    ])
+    if (!plugin)
+      return
     if (switchTarget) {
       await versionActions.applyVersionSwitch(switchTarget, artifact)
       return
@@ -134,8 +109,7 @@ export function usePluginManagement() {
         return
       }
     }
-    const plugin = catalog.value.find(plugin => plugin.id === artifact.metadata.pluginId)
-    const current = plugin && currentPluginInstance(plugin)
+    const current = currentPluginInstance(plugin)
     if (current && current.artifactSha256 !== artifact.metadata.sha256) {
       versionActions.requestVersionSwitch(artifact)
       return
@@ -144,50 +118,8 @@ export function usePluginManagement() {
     showDetail.value = true
   }
 
-  function openDetail(pluginId: string) {
-    selectedPluginId.value = pluginId
-    const plugin = catalog.value.find(value => value.id === pluginId)
-    detailSection.value = plugin?.artifacts.some(artifact => artifact.acceptedAt)
-      ? 'configurations'
-      : 'versions'
-    showDetail.value = true
-  }
-
   onMounted(() => void refresh())
   const uninstall = usePluginUninstall(() => refresh(true))
-  let pollTimer: ReturnType<typeof setTimeout> | undefined
-  let disposed = false
-  function schedulePoll() {
-    clearTimeout(pollTimer)
-    if (disposed)
-      return
-    const currentVisible = showDetail.value && currentPlugin.value?.configurations.some(instance => instance.enabled)
-    if (currentVisible || instances.value.some(instance => instance.enabled && [
-      'awaiting_publication',
-      'preparing',
-      'draining',
-      'unknown',
-    ].includes(instance.runtime.status))) {
-      pollTimer = setTimeout(async () => {
-        await refresh(true, true)
-        schedulePoll()
-      }, 3000)
-    }
-  }
-  watch([instances, showDetail, selectedPluginId], schedulePoll)
-  watch([currentPlugin, showDetail], ([plugin, visible]) => {
-    if (!visible)
-      return
-    // 卸载或刷新使条目消失时，保留最后一帧详情直到窗口退场完成。
-    if (plugin)
-      selectedPlugin.value = plugin
-    else
-      showDetail.value = false
-  })
-  onScopeDispose(() => {
-    disposed = true
-    clearTimeout(pollTimer)
-  })
 
   return {
     ...installation,
@@ -201,14 +133,18 @@ export function usePluginManagement() {
     selectedPlugin,
     showDetail,
     detailSection,
-    openDetail,
+    openInstall,
+    openDetail: detail.openDetail,
+    withHistory: detail.withHistory,
+    loadingHistory: detail.loadingHistory,
     uninstall,
     artifacts,
     instances,
-    sources,
     credentials,
     extensions,
-    loading: catalogRequest.loading,
+    loading: catalog.loading,
+    loadingInstall: detail.loadingInstall,
+    loadingPluginId: detail.loadingPluginId,
     refresh,
   }
 }

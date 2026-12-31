@@ -212,7 +212,17 @@ impl PluginStore for Fixture {
         unreachable!()
     }
 
-    async fn list_artifacts(&self) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
+    async fn load_plugin_inventory(
+        &self,
+        _: gateway_admin::model::plugins::catalog::PluginViewScope<'_>,
+    ) -> AdminStoreResult<gateway_admin::model::plugins::catalog::PluginInventory> {
+        unreachable!()
+    }
+    async fn query_artifacts(
+        &self,
+        _: Option<&str>,
+        _: Option<&[String]>,
+    ) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
         unreachable!()
     }
 

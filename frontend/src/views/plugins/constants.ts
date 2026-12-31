@@ -1,5 +1,4 @@
-import type { PluginCatalogStatus } from './utils/catalog'
-import type { PluginObserverEvent } from '@/api'
+import type { PluginCatalogStatus, PluginObserverEvent } from '@/api'
 import { computed } from 'vue'
 import { t } from '@/i18n'
 

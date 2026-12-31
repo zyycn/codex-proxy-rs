@@ -27,7 +27,7 @@ const management = usePluginManagement()
     <ZTabs v-model="activeTab" type="card" class="flex-1" :aria-label="t('plugins.management.tabsLabel')">
       <template #actions>
         <div class="flex shrink-0 items-center gap-1">
-          <ZIconButton :aria-label="t('plugins.installation.installPlugin')" @click="management.openInstall('upload')">
+          <ZIconButton :aria-label="t('plugins.installation.installPlugin')" :loading="management.loadingInstall.value" @click="management.openInstall()">
             <Download class="size-5" />
           </ZIconButton>
           <ZIconButton :aria-label="t('plugins.management.refresh')" :loading="management.loading.value" @click="management.refresh()">
@@ -45,10 +45,16 @@ const management = usePluginManagement()
         </template>
         <PluginCatalogPanel
           v-if="activeTab === 'artifacts'"
+          v-model:search="management.catalog.search.value"
+          v-model:status="management.catalog.status.value"
           class="min-h-0 flex-1"
-          :plugins="management.catalog.value"
+          :plugins="management.catalog.items.value"
+          :loading-plugin-id="management.loadingPluginId.value"
+          :pagination="management.catalog.pagination.value"
           :loading="management.loading.value"
-          @manage="management.openDetail($event.id)"
+          @change-page="management.catalog.changePage"
+          @change-size="management.catalog.changeSize"
+          @manage="management.openDetail"
         />
       </ZTabPane>
       <ZTabPane name="extensions" class="flex flex-col">
@@ -66,11 +72,12 @@ const management = usePluginManagement()
     </ZTabs>
 
     <PluginDetailModal
+      v-model:section="management.detailSection.value"
       :model-value="management.showDetail.value && !management.updateCheck.open.value"
       :plugin="management.selectedPlugin.value"
-      :initial-section="management.detailSection.value"
       :views="management.extensions.value"
-      :busy="management.savingInstance.value || management.uninstall.busy.value || Boolean(management.busyInstanceId.value || management.busyDigest.value)"
+      :loading-history="management.loadingHistory.value"
+      :saving="management.savingInstance.value || management.uninstall.busy.value || Boolean(management.busyInstanceId.value || management.busyDigest.value)"
       @update:model-value="management.showDetail.value = $event"
       @accept="management.openAcceptance"
       @edit="management.openEditInstance"
@@ -79,10 +86,10 @@ const management = usePluginManagement()
       @delete-configuration="management.requestInstanceDelete"
       @delete-version="management.requestArtifactDelete"
       @rollback="management.openRollback"
-      @install-version="management.openVersionInstall"
-      @check-update="management.updateCheck.check"
+      @install-version="management.withHistory(management.openVersionInstall)"
+      @check-update="management.withHistory(management.updateCheck.check)"
       @switch-version="management.requestVersionSwitch"
-      @uninstall="management.uninstall.request"
+      @uninstall="management.withHistory(management.uninstall.request)"
     />
 
     <PluginInstallModal

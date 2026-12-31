@@ -1,5 +1,6 @@
 //! 插件管理 HTTP 测试入口，以及制品、实例与权限合同测试
 
+mod catalog;
 mod usage_data;
 
 use async_trait::async_trait;
@@ -910,8 +911,54 @@ impl PluginStore for TestPluginPorts {
         Err(unavailable())
     }
 
-    async fn list_artifacts(&self) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
-        Ok(vec![accepted_artifact()])
+    async fn load_plugin_inventory(
+        &self,
+        scope: gateway_admin::model::plugins::catalog::PluginViewScope<'_>,
+    ) -> AdminStoreResult<gateway_admin::model::plugins::catalog::PluginInventory> {
+        use gateway_admin::model::plugins::catalog::{
+            PluginArtifactGroup, PluginInventory, PluginViewScope,
+        };
+        let mut snapshot = self.load_instances().await?;
+        let plugin_id = match scope {
+            PluginViewScope::Detail(id) => Some(id),
+            _ => None,
+        };
+        let artifacts = self.query_artifacts(plugin_id, None).await?;
+        let groups = artifacts
+            .iter()
+            .map(|a| PluginArtifactGroup {
+                plugin_id: a.metadata.plugin_id.clone(),
+                latest_sha256: a.metadata.sha256.clone(),
+                version_count: 1,
+                has_accepted: a.accepted_at.is_some(),
+                has_builtin: false,
+            })
+            .collect();
+        snapshot.instances.retain(|i| {
+            artifacts
+                .iter()
+                .any(|a| a.metadata.sha256 == i.artifact_sha256)
+        });
+        Ok(PluginInventory {
+            snapshot,
+            groups,
+            artifacts: artifacts
+                .into_iter()
+                .map(|a| (a.metadata.sha256.clone(), a))
+                .collect(),
+        })
+    }
+    async fn query_artifacts(
+        &self,
+        plugin_id: Option<&str>,
+        digests: Option<&[String]>,
+    ) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
+        let mut artifacts = vec![accepted_artifact()];
+        artifacts.retain(|a| {
+            plugin_id.is_none_or(|id| id == a.metadata.plugin_id)
+                && digests.is_none_or(|d| d.contains(&a.metadata.sha256))
+        });
+        Ok(artifacts)
     }
     async fn load_artifact(&self, digest: &str) -> AdminStoreResult<InspectedPluginArtifact> {
         if digest == "a".repeat(64) {

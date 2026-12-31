@@ -27,7 +27,11 @@ export function useAccountPages(loadPage: SchedulePageLoader, scope: () => Sched
       }
     },
   })
+  function retry() {
+    if (pager.error.value && search.value === query.value)
+      void pager.execute()
+  }
   watch([scope, query, group], () => void pager.reloadFromStart())
   void pager.execute()
-  return { ...pager, search }
+  return { ...pager, search, retry }
 }

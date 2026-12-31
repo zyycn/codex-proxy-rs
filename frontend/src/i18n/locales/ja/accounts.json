@@ -116,8 +116,6 @@
       "noMatch": "一致するシフト登録アカウントがありません",
       "emptyGroup": "このグループにシフト登録アカウントはありません",
       "empty": "シフト表にアカウントがありません",
-      "clear": "検索をクリア",
-      "viewAll": "全グループを表示",
       "selected": "{count} 件選択中",
       "overlaps": "今回変更する {incoming} 件が既存のシフト {conflicts} 件と重複しています",
       "removeTitle": "{name} を外しますか？",

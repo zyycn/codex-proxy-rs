@@ -40,7 +40,12 @@ impl PluginsService {
         if existing.revision.get() != input.expected_revision {
             return Err(AdminError::conflict("插件实例已变更，请重新确认回滚目标"));
         }
-        let artifacts = self.list().await?;
+        let artifacts = self
+            .artifacts_by_digest(&[
+                existing.artifact_sha256.clone(),
+                input.artifact_sha256.clone(),
+            ])
+            .await?;
         let current = artifacts
             .iter()
             .find(|artifact| artifact.metadata.sha256 == existing.artifact_sha256)
@@ -88,16 +93,18 @@ impl PluginsService {
             .iter()
             .find(|instance| instance.id == id)
             .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
-        let artifacts = self.list().await?;
-        let current = artifacts
-            .iter()
-            .find(|artifact| artifact.metadata.sha256 == instance.artifact_sha256)
-            .ok_or_else(|| AdminError::not_found("当前插件制品不存在"))?;
         let saved_versions = self
             .store
             .configuration_versions(id)
             .await
             .map_err(|error| map_store_error(error, "plugin"))?;
+        let mut digests = saved_versions.clone();
+        digests.push(instance.artifact_sha256.clone());
+        let artifacts = self.artifacts_by_digest(&digests).await?;
+        let current = artifacts
+            .iter()
+            .find(|artifact| artifact.metadata.sha256 == instance.artifact_sha256)
+            .ok_or_else(|| AdminError::not_found("当前插件制品不存在"))?;
         let mut targets = Vec::new();
         for artifact in artifacts.iter().filter(|artifact| {
             artifact.accepted_at.is_some() && saved_versions.contains(&artifact.metadata.sha256)
@@ -210,16 +217,24 @@ impl PluginsService {
             .await
     }
 
+    async fn artifacts_by_digest(
+        &self,
+        digests: &[String],
+    ) -> Result<Vec<crate::model::plugins::InstalledPluginArtifact>, AdminError> {
+        self.store
+            .query_artifacts(None, Some(digests))
+            .await
+            .map_err(|error| map_store_error(error, "plugin"))
+    }
+
     async fn version_configuration(
         &self,
         instance: &PluginInstance,
         digest: &str,
     ) -> Result<(PluginVersionConfiguration, bool), AdminError> {
         let artifacts = self
-            .store
-            .list_artifacts()
-            .await
-            .map_err(|error| map_store_error(error, "plugin"))?;
+            .artifacts_by_digest(&[instance.artifact_sha256.clone(), digest.to_owned()])
+            .await?;
         let current = artifacts
             .iter()
             .find(|artifact| artifact.metadata.sha256 == instance.artifact_sha256)

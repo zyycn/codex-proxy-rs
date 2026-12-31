@@ -82,7 +82,6 @@
         "emptyState": "空の状態",
         "noMatchingAccountYet": "一致するアカウントがありません",
         "emptyHelp": "絞り込み条件を変更するか、上流アカウントを追加してください",
-        "addAccount": "アカウントを追加",
         "loadingAndSkeleton": "読み込みとスケルトン",
         "synchronizingAccountStatus": "アカウントの状態を同期中",
         "overlaysAndMenus": "ポップオーバーとメニュー",
