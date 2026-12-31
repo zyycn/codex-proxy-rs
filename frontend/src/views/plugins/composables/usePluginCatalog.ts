@@ -3,7 +3,7 @@ import type { InstalledPlugin } from '../utils/catalog'
 import type { PluginCatalogStatus } from '@/api'
 import { useDocumentVisibility, useTimeoutFn } from '@vueuse/core'
 import { isEqual } from 'es-toolkit'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { getPluginCatalog, getPluginRuntime } from '@/api'
 import { usePagedQuery } from '@/composables/usePagedQuery'
 import { useRequestState } from '@/composables/useRequestState'
@@ -53,6 +53,10 @@ export function usePluginCatalog(
   const shouldPoll = computed(() => visibility.value === 'visible' && !query.loading.value
     && (pendingCount.value > 0 || (showDetail.value && selected.value?.configurations.some(instance => instance.enabled))))
   const timer = useTimeoutFn(poll, 3000, { immediate: false })
+  let disposed = false
+  onScopeDispose(() => {
+    disposed = true
+  })
   watch(shouldPoll, (enabled) => {
     timer.stop()
     runtime.invalidate()
@@ -115,7 +119,7 @@ export function usePluginCatalog(
     }
     finally {
       runtime.finish(id)
-      if (shouldPoll.value)
+      if (!disposed && shouldPoll.value)
         timer.start()
     }
   }
