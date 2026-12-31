@@ -1,5 +1,6 @@
-//! 额度桶重置后的延迟预热、使用证据复核和持久化领取
+//! 额度桶重置后的延迟预热、使用证据复核与一次性请求领取
 
+use super::recovery::exhaustion_time;
 use super::snapshot::BucketTimestamp;
 use super::*;
 use chrono::{DateTime, Utc};
@@ -36,6 +37,9 @@ struct LastRedemption {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct WarmupProgress {
+    // 与预热共用账号级领取版本，记录耗尽批次，不因刷新同一窗口或进程重启重放
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credit_probe_exhausted_at_micros: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_redemption: Option<LastRedemption>,
     // 一次 /usage 返回整个账号的额度，所有长周期窗口共享复查时间
@@ -230,6 +234,64 @@ impl BucketProgress {
 }
 
 impl CodexCredentialQuotaService {
+    pub(crate) async fn claim_credit_probe(
+        &self,
+        account: &ProviderAccount,
+        snapshot_at: SystemTime,
+    ) -> Result<bool, CodexCredentialQuotaError> {
+        let Some((version, mut progress)) = self.read_warmup_progress(account).await? else {
+            return Ok(false);
+        };
+        let exhausted_at = exhaustion_time(account.quota());
+        if progress.credit_probe_exhausted_at_micros == Some(exhausted_at) {
+            return Ok(false);
+        }
+        progress.credit_probe_exhausted_at_micros = Some(exhausted_at);
+        let claimed = self
+            .write_warmup_progress(account, snapshot_at, version, &progress)
+            .await?;
+        if !claimed {
+            // 其他实例可能已刷新同一窗口，重新载入本地快照后再由选号判断资格
+            self.read_snapshot_for(account).await?;
+        }
+        Ok(claimed)
+    }
+
+    // 最终准入未通过时还没有发出推理请求，只撤销当前耗尽批次的领取
+    // 并发刷新可能更新快照或预热进度，按最新版本合并，不能写回领取前的整份进度
+    pub(crate) async fn release_unadmitted_credit_probe(
+        &self,
+        original: &ProviderAccount,
+    ) -> Result<(), CodexCredentialQuotaError> {
+        let exhausted_at = exhaustion_time(original.quota());
+        for attempt in 0..QUOTA_MERGE_ATTEMPTS {
+            let account = self.quota_merge_account(original, attempt).await?;
+            if !account.enabled()
+                || !account.quota().is_exhausted()
+                || exhaustion_time(account.quota()) != exhausted_at
+            {
+                return Ok(());
+            }
+            let Some((version, mut progress)) = self.read_warmup_progress(&account).await? else {
+                return Ok(());
+            };
+            if progress.credit_probe_exhausted_at_micros != Some(exhausted_at) {
+                return Ok(());
+            }
+            let Some(snapshot) = self.read_snapshot_for(&account).await? else {
+                return Ok(());
+            };
+            progress.credit_probe_exhausted_at_micros = None;
+            if self
+                .write_warmup_progress(&account, snapshot.observed_at(), version, &progress)
+                .await?
+            {
+                return Ok(());
+            }
+        }
+        Err(CodexCredentialQuotaError::RevisionConflict)
+    }
+
     async fn read_warmup_progress(
         &self,
         account: &ProviderAccount,
@@ -248,7 +310,7 @@ impl CodexCredentialQuotaService {
     async fn write_warmup_progress(
         &self,
         account: &ProviderAccount,
-        snapshot: &CodexAccountQuotaSnapshot,
+        snapshot_at: SystemTime,
         version: u64,
         progress: &WarmupProgress,
     ) -> Result<bool, CodexCredentialQuotaError> {
@@ -259,7 +321,7 @@ impl CodexCredentialQuotaService {
             .compare_and_swap_quota_warmup_state(QuotaWarmupStateUpdate {
                 account,
                 expected_version: version,
-                expected_quota_observed_at: Some(snapshot.observed_at()),
+                expected_quota_observed_at: Some(snapshot_at),
                 data: data
                     .as_object()
                     .cloned()
@@ -309,7 +371,7 @@ impl CodexCredentialQuotaService {
                 credit_id: credit_id.map(str::to_owned),
             });
             if self
-                .write_warmup_progress(&account, &snapshot, version, &progress)
+                .write_warmup_progress(&account, snapshot.observed_at(), version, &progress)
                 .await?
             {
                 return Ok(());
@@ -387,7 +449,7 @@ impl CodexCredentialQuotaService {
         }
         if progress != previous
             && !self
-                .write_warmup_progress(account, &snapshot, version, &progress)
+                .write_warmup_progress(account, snapshot.observed_at(), version, &progress)
                 .await?
         {
             return Ok(None);
@@ -429,7 +491,7 @@ impl CodexCredentialQuotaService {
                 })
         });
         let Some((_, model, _)) = selected else {
-            self.write_warmup_progress(&current, &snapshot, version, &progress)
+            self.write_warmup_progress(&current, snapshot.observed_at(), version, &progress)
                 .await?;
             return Ok(None);
         };
@@ -444,7 +506,7 @@ impl CodexCredentialQuotaService {
             }
         }
         if !self
-            .write_warmup_progress(&current, &snapshot, version, &progress)
+            .write_warmup_progress(&current, snapshot.observed_at(), version, &progress)
             .await?
         {
             return Ok(None);
@@ -483,7 +545,7 @@ impl CodexCredentialQuotaService {
             }
             progress.reconcile(account, &snapshot);
             if self
-                .write_warmup_progress(account, &snapshot, version, &progress)
+                .write_warmup_progress(account, snapshot.observed_at(), version, &progress)
                 .await?
             {
                 break;

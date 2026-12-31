@@ -440,6 +440,528 @@ fn completed_response() -> String {
     }}))
 }
 
+fn output_and_completion() -> String {
+    sse_event(json!({"type":"response.output_text.delta",
+        "item_id":"msg_1","output_index":0,"content_index":0,"delta":"hello"
+    })) + &completed_response()
+}
+
+async fn exhausted_team(
+    store: &Arc<MemoryAccountStore>,
+    server: &MockServer,
+    reset_at: i64,
+) -> (Arc<CodexProvider>, Arc<CodexCredentialQuotaService>) {
+    let id = "acct_provider_contract";
+    create_account(store, id).await;
+    store.enable_quota_credits(id);
+    let (provider, quota) = provider_and_quota_with_affinity_and_base_url_and_leases(
+        store,
+        Arc::new(MemorySessionAffinity::default()),
+        server.uri(),
+        Arc::new(TestLeaseCoordinator::default()),
+        0,
+    );
+    let window = json!({"used_percent": 100, "limit_window_seconds": 18000, "reset_at": reset_at});
+    Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "plan_type":"team", "rate_limit":{"allowed":false, "limit_reached":true,
+                "primary_window": window}, "credits": {"balance":"500"}
+        })))
+        .mount(server)
+        .await;
+    quota
+        .refresh_account(store.account(id).unwrap().id())
+        .await
+        .unwrap();
+    (provider, quota)
+}
+
+fn credit_confirmation() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .insert_header("x-codex-credits-has-credits", "true")
+        .set_body_string(output_and_completion())
+}
+
+#[tokio::test]
+async fn legacy_subscription_denial_allows_one_probe_but_a_later_spend_denial_blocks_it() {
+    for (refresh, spend_denied) in [(false, false), (true, false), (false, true), (true, true)] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let server = MockServer::start().await;
+        let (_, quota) = exhausted_team(&store, &server, Utc::now().timestamp() + 18000).await;
+        let id = "acct_provider_contract";
+        let account = store.account(id).unwrap();
+        let state = account.quota();
+        // 旧版 /usage 的 allowed=false 与窗口同一次落库，真实支出拒绝单独写入访问状态
+        let denied = if spend_denied {
+            QuotaState::exhausted(QuotaEvidence::ProviderDenied, SystemTime::now(), None)
+        } else {
+            QuotaState::exhausted(
+                QuotaEvidence::ProviderDenied,
+                state.observed_at().unwrap(),
+                state.reset_at(),
+            )
+        };
+        store
+            .apply_quota_access(QuotaAccessChange {
+                account_id: account.id().clone(),
+                expected_revision: account.revision(),
+                state: denied,
+            })
+            .await
+            .unwrap();
+        if refresh {
+            quota.refresh_account(account.id()).await.unwrap();
+            quota.refresh_account(account.id()).await.unwrap();
+        }
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(credit_confirmation())
+            .expect(u64::from(!spend_denied))
+            .mount(&server)
+            .await;
+        let execute = || {
+            provider_with_base_url(&store, server.uri()).execute(
+                planned_request("openai", http_generate_operation()),
+                context("req_legacy", CancellationToken::new()),
+            )
+        };
+        if !spend_denied {
+            let mut stream = execute().await.expect("legacy subscription exhaustion");
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+            assert_eq!(
+                store.account(id).unwrap().quota().evidence(),
+                Some(QuotaEvidence::CreditsAvailable)
+            );
+        } else {
+            let Err(error) = execute().await else {
+                panic!("spend denial bypassed")
+            };
+            assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        }
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn claimed_probe_accepts_credit_confirmation_after_reset_unless_a_new_denial_arrived() {
+    for new_denial in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let server = MockServer::start().await;
+        let reset = Utc::now().timestamp() + 3;
+        let (provider, _) = exhausted_team(&store, &server, reset).await;
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(credit_confirmation())
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut stream = provider
+            .execute(
+                planned_request("openai", http_generate_operation()),
+                context("req_probe_across_reset", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        let id = "acct_provider_contract";
+        let account = store.account(id).unwrap();
+        if new_denial {
+            store
+                .apply_quota_access(QuotaAccessChange {
+                    account_id: account.id().clone(),
+                    expected_revision: account.revision(),
+                    state: QuotaState::exhausted(
+                        QuotaEvidence::UsageLimitReached,
+                        SystemTime::now(),
+                        None,
+                    ),
+                })
+                .await
+                .unwrap();
+        } else {
+            // 选号已领取探测，等原窗口到期后再消费当前请求的响应
+            let reset_at = account.quota().reset_at().unwrap();
+            while let Ok(remaining) = reset_at.duration_since(SystemTime::now()) {
+                tokio::time::sleep(remaining).await;
+            }
+        }
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        let expected = if new_denial {
+            QuotaEvidence::UsageLimitReached
+        } else {
+            QuotaEvidence::CreditsAvailable
+        };
+        assert_eq!(
+            store.account(id).unwrap().quota().evidence(),
+            Some(expected)
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn exhausted_subscription_probes_credits_once_and_observes_the_real_response() {
+    for confirm in [true, false] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let id = "acct_provider_contract";
+        let server = MockServer::start().await;
+        let (provider, quota) =
+            exhausted_team(&store, &server, Utc::now().timestamp() + 18000).await;
+        let account = store.account(id).unwrap();
+        let snapshot = quota.refresh_account(account.id()).await.unwrap();
+        assert!(snapshot.quota().is_exhausted());
+        let response = if confirm {
+            credit_confirmation()
+        } else {
+            ResponseTemplate::new(429).set_body_json(json!({
+                "error":{"type":"usage_limit_reached","message":"usage limit reached",
+                    "resets_at":Utc::now().timestamp() + 18000}
+            }))
+        };
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let other = provider_with_base_url(&store, server.uri());
+        let execute = |provider: Arc<CodexProvider>, request_id| {
+            provider.execute(
+                planned_request("openai", http_generate_operation()),
+                context(request_id, CancellationToken::new()),
+            )
+        };
+        let (a, b) = tokio::join!(
+            execute(provider.clone(), "req_probe_a"),
+            execute(other, "req_probe_b")
+        );
+        let (mut stream, blocked) = match (a, b) {
+            (Ok(stream), Err(error)) | (Err(error), Ok(stream)) => (stream, error),
+            _ => panic!("only one concurrent probe may be admitted"),
+        };
+        assert_eq!(blocked.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+        assert_eq!(blocked.send_state(), UpstreamSendState::NotSent);
+        let mut failure = None;
+        while let Some(event) = stream.next().await {
+            if let Err(error) = event {
+                failure = Some(error.kind());
+                break;
+            }
+        }
+        let current = store.account(id).unwrap();
+        if confirm {
+            assert_eq!(failure, None);
+            assert_eq!(
+                current.quota().evidence(),
+                Some(QuotaEvidence::CreditsAvailable)
+            );
+        } else {
+            assert_eq!(failure, Some(ProviderErrorKind::QuotaExhausted));
+            assert_eq!(
+                current.quota().evidence(),
+                Some(QuotaEvidence::UsageLimitReached)
+            );
+            quota.refresh_account(account.id()).await.unwrap();
+            let Err(blocked) = execute(provider, "req_probe_after_denial").await else {
+                panic!("a denied probe must not be repeated");
+            };
+            assert_eq!(blocked.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+        }
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn credit_probe_survives_round_robin_and_session_admission_conflicts() {
+    use gateway_core::account::{AccountSelectionPolicy, RotationStrategy};
+    use gateway_core::provider_ports::{ProviderAccountAdmission, ProviderSessionAffinityPort};
+
+    for round_robin in [true, false] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let server = MockServer::start().await;
+        let id = "acct_provider_contract";
+        let (_, quota) = exhausted_team(&store, &server, Utc::now().timestamp() + 18000).await;
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(credit_confirmation())
+            .expect(1)
+            .mount(&server)
+            .await;
+        let affinity = Arc::new(MemorySessionAffinity::default());
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let provider = provider_with_affinity_and_base_url_and_leases(
+            &store,
+            affinity.clone(),
+            server.uri(),
+            leases.clone(),
+        );
+        let kind = ProviderKind::new("openai").unwrap();
+        let rotation = AccountSelectionPolicy::new(RotationStrategy::RoundRobin, NonZeroU32::MIN);
+        let policy = if round_robin {
+            rotation
+        } else {
+            account_policy()
+        };
+        let attempt = session_binding::context_with_affinity_policy(
+            "req_probe",
+            contract_account_scope(),
+            policy,
+        );
+        let key = attempt.client_api_key_ref().clone();
+        let (held, resume) = affinity.before_admission.hold();
+        let select = provider.execute(
+            planned_request("openai", http_generate_operation()),
+            attempt,
+        );
+        let peer = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+        let race = async {
+            timeout(Duration::from_secs(5), held)
+                .await
+                .unwrap()
+                .unwrap();
+            let session = affinity.lookup_keys()[0].clone();
+            // 已有请求领取时，另一实例不能提前推进游标或写入会话绑定
+            let other = session_binding::context_with_affinity_policy(
+                "req_contender",
+                contract_account_scope(),
+                rotation,
+            );
+            let Err(error) = peer
+                .clone()
+                .execute(planned_request("openai", http_generate_operation()), other)
+                .await
+            else {
+                panic!("duplicate credit probe")
+            };
+            assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+            assert_eq!(affinity.round_robin_cursor(&kind, &key).await.unwrap(), 0);
+            assert_eq!(affinity.binding_count(), 0);
+            if round_robin {
+                let competing = ProviderAccountAdmission::RoundRobin {
+                    client_key: &key,
+                    cursor: 0,
+                    session: None,
+                };
+                assert!(affinity.admit_account(&kind, competing).await.unwrap());
+            } else {
+                create_account(&store, "acct_affinity").await;
+                affinity.seed_binding(
+                    &kind,
+                    &session,
+                    ProviderAccountId::new("acct_affinity").unwrap(),
+                );
+                // 同一耗尽窗口的刷新改变快照版本，但不能让未发出的请求耗掉资格
+                quota
+                    .refresh_account(store.account(id).unwrap().id())
+                    .await
+                    .unwrap();
+            }
+            resume.send(()).unwrap();
+        };
+        let (selected, ()) = tokio::join!(select, race);
+        let mut stream = selected.expect("retry admission after conflict");
+        if !round_robin {
+            // 原请求改走新绑定的账号，刚才竞争失败的实例仍能接手未使用的机会
+            assert_eq!(
+                stream.metadata().provider_account_id().as_str(),
+                "acct_affinity"
+            );
+            drop(stream);
+            let next = session_binding::affinity_attempt(
+                "req_after_conflict",
+                contract_account_scope(),
+                account_policy(),
+                Some(store.account(id).unwrap().id().clone()),
+            );
+            stream = peer
+                .execute(planned_request("openai", http_generate_operation()), next)
+                .await
+                .expect("another instance can claim the unused attempt");
+        }
+        assert_eq!(stream.metadata().provider_account_id().as_str(), id);
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        assert_eq!(leases.requests.lock().unwrap().len(), 2);
+        assert_eq!(
+            affinity.round_robin_cursor(&kind, &key).await.unwrap(),
+            if round_robin { 2 } else { 0 }
+        );
+        assert_eq!(
+            store.account(id).unwrap().quota().evidence(),
+            Some(QuotaEvidence::CreditsAvailable)
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn credit_probe_waits_for_capacity_and_never_reuses_old_credits() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_provider_contract";
+    create_account(&store, id).await;
+    store.enable_quota_credits(id);
+    let server = MockServer::start().await;
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let (provider, quota) = provider_and_quota_with_affinity_and_base_url_and_leases(
+        &store,
+        Arc::new(MemorySessionAffinity::default()),
+        server.uri(),
+        leases.clone(),
+        0,
+    );
+    for used in ["20", "100"] {
+        let mut headers = vec![
+            ("x-codex-primary-used-percent".into(), used.into()),
+            ("x-codex-primary-window-minutes".into(), "300".into()),
+        ];
+        if used == "20" {
+            headers.extend([
+                ("x-codex-credits-has-credits".into(), "true".into()),
+                ("x-codex-credits-unlimited".into(), "false".into()),
+            ]);
+        }
+        let observations = crate::support::quota_header_observations(&headers, SystemTime::now());
+        quota
+            .synchronize_passive_rate_limits(&store.account(id).unwrap(), &observations)
+            .await
+            .unwrap();
+    }
+    assert!(store.account(id).unwrap().quota().is_exhausted());
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .insert_header("x-codex-primary-used-percent", "100")
+                .insert_header("x-codex-primary-window-minutes", "300")
+                .set_body_string(output_and_completion()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let execute = |provider: Arc<CodexProvider>, request_id, cancel| {
+        provider.execute(
+            planned_request("openai", http_generate_operation()),
+            context(request_id, cancel),
+        )
+    };
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let Err(error) = execute(provider.clone(), "req_cancelled", cancelled).await else {
+        panic!("cancelled request admitted");
+    };
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    *leases.busy.lock().unwrap() = true;
+    let Err(error) = execute(provider.clone(), "req_busy", CancellationToken::new()).await else {
+        panic!("busy account admitted");
+    };
+    assert_eq!(error.kind(), ProviderErrorKind::AccountCapacityUnavailable);
+    *leases.busy.lock().unwrap() = false;
+    let mut stream = execute(provider, "req_available", CancellationToken::new())
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    assert!(store.account(id).unwrap().quota().is_exhausted());
+    let restarted = provider_with_base_url(&store, server.uri());
+    let Err(error) = execute(restarted, "req_repeat", CancellationToken::new()).await else {
+        panic!("success without credit evidence must not enable more requests");
+    };
+    assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn credit_probe_respects_explicit_restrictions_and_account_settings() {
+    use gateway_protocol::openai::events::parse_rate_limits_event;
+    use provider_openai::transport::CodexRateLimitObservation;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    for (enabled, paused, metadata) in [
+        (false, false, json!({})),
+        (true, true, json!({})),
+        (
+            true,
+            false,
+            json!({"credits":{"has_credits":false, "balance":"500"}}),
+        ),
+        (
+            true,
+            false,
+            json!({"credits":{"overage_limit_reached":true}}),
+        ),
+        (true, false, json!({"spend_control":{"reached":true}})),
+        (
+            true,
+            false,
+            json!({"rate_limit_reached_type":{"type":"workspace_limit_reached"}}),
+        ),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let id = "acct_provider_contract";
+        create_account(&store, id).await;
+        if enabled {
+            store.enable_quota_credits(id);
+        }
+        if paused {
+            store.set_quota_settings(
+                id,
+                serde_json::from_value(json!({"codex:18000s":{"limitPercent":95}})).unwrap(),
+            );
+        }
+        let (provider, quota) = provider_and_quota_with_affinity_and_base_url_and_leases(
+            &store,
+            Arc::new(MemorySessionAffinity::default()),
+            server.uri(),
+            Arc::new(TestLeaseCoordinator::default()),
+            0,
+        );
+        let mut event = json!({"type":"codex.rate_limits", "rate_limits":{
+            "primary":{"used_percent":100,"window_minutes":300}
+        }});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(metadata.as_object().unwrap().clone());
+        let observation = CodexRateLimitObservation {
+            rate_limits: parse_rate_limits_event(&event).unwrap(),
+            observed_at: SystemTime::now(),
+        };
+        quota
+            .synchronize_passive_rate_limits(&store.account(id).unwrap(), &[observation])
+            .await
+            .unwrap();
+        let account = store.account(id).unwrap();
+        assert!(account.quota().is_exhausted());
+        assert_eq!(account.quota_paused(), paused);
+        let Err(error) = provider
+            .execute(
+                planned_request("openai", http_generate_operation()),
+                context("req_restricted", CancellationToken::new()),
+            )
+            .await
+        else {
+            panic!("unexpected credit probe for enabled={enabled} paused={paused} {metadata}");
+        };
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    }
+    server.verify().await;
+}
+
 #[tokio::test]
 async fn disconnected_stream_preserves_quota_facts_without_marking_usage() {
     let store = Arc::new(MemoryAccountStore::default());

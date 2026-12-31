@@ -403,6 +403,7 @@ pub(super) async fn apply_failure(
     }
     synchronize_passive_quota_headers(
         context.quota,
+        context.lease,
         account,
         &failure.rate_limit_headers,
         failure.headers_observed_at,

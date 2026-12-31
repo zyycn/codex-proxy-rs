@@ -57,6 +57,38 @@ impl CodexCredentialQuotaService {
             .map_or_else(|| state.reset_at(), |hint| hint.for_state(state))
     }
 
+    pub(crate) fn credit_probe_snapshot(&self, account: &ProviderAccount) -> Option<SystemTime> {
+        if !account.auto_use_quota_credits()
+            || account.quota_paused()
+            || !account.quota().is_exhausted()
+            || account.authentication_kind() != super::super::CODEX_AUTHENTICATION_KIND_OAUTH
+        {
+            return None;
+        }
+        self.scheduling.read_entry(account, |entry| {
+            entry.reset_hint?.probe_snapshot(account.quota())
+        })
+    }
+
+    pub(in crate::credential) fn retire_credit_probe(
+        &self,
+        account: &ProviderAccount,
+        snapshot_at: SystemTime,
+    ) {
+        let mut state = self
+            .scheduling
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = state.entries.get_mut(account.id())
+            && entry.revision == account.revision()
+            && let Some(hint) = &mut entry.reset_hint
+            && hint.probe_snapshot(account.quota()) == Some(snapshot_at)
+        {
+            hint.credit_probe_snapshot = None;
+        }
+    }
+
     pub(crate) fn invalidate_scheduling(&self, account_ids: &[ProviderAccountId]) {
         self.scheduling.invalidate(account_ids);
     }

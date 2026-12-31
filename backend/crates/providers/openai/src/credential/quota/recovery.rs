@@ -230,11 +230,21 @@ impl QuotaRecovery {
     }
 }
 
-fn exhaustion_time(state: QuotaState) -> i64 {
+pub(super) fn exhaustion_time(state: QuotaState) -> i64 {
     DateTime::<Utc>::from(state.observed_at().unwrap_or(SystemTime::UNIX_EPOCH)).timestamp_micros()
 }
 
 impl CodexAccountQuotaSnapshot {
+    // 旧版 /usage 把 allowed=false 与推理支出拒绝都记为 ProviderDenied
+    // 只有拒绝、恢复进度和触顶窗口来自同一次观测，才能排除独立写入的支出拒绝
+    pub(super) fn legacy_subscription_limit(&self) -> bool {
+        let state = self.quota();
+        state.evidence() == Some(QuotaEvidence::ProviderDenied)
+            && state.observed_at() == Some(self.observed_at())
+            && self.recovery_for(state).is_some()
+            && self.general_windows().any(CodexQuotaWindow::limit_reached)
+    }
+
     fn general_windows(&self) -> impl Iterator<Item = &CodexQuotaWindow> + Clone {
         self.windows().iter().filter(|w| w.is_account_wide())
     }
@@ -271,6 +281,7 @@ impl CodexAccountQuotaSnapshot {
 pub(super) struct QuotaResetHint {
     exhausted_at_micros: i64,
     reset_at: Option<SystemTime>,
+    pub(super) credit_probe_snapshot: Option<(SystemTime, QuotaEvidence)>,
 }
 
 impl QuotaResetHint {
@@ -282,6 +293,10 @@ impl QuotaResetHint {
         Some(Self {
             exhausted_at_micros: exhaustion_time(state),
             reset_at: Self::latest_reset(snapshot, state),
+            credit_probe_snapshot: state
+                .evidence()
+                .filter(|_| snapshot.can_probe_credits())
+                .map(|evidence| (snapshot.observed_at(), evidence)),
         })
     }
 
@@ -319,6 +334,12 @@ impl QuotaResetHint {
         } else {
             state.reset_at()
         }
+    }
+
+    pub(super) fn probe_snapshot(&self, state: QuotaState) -> Option<SystemTime> {
+        let (snapshot_at, evidence) = self.credit_probe_snapshot?;
+        (self.exhausted_at_micros == exhaustion_time(state) && state.evidence() == Some(evidence))
+            .then_some(snapshot_at)
     }
 }
 
@@ -389,11 +410,19 @@ pub(super) fn reconcile_refresh(
         .or_else(|| recovery.pending.values().filter_map(|reset| *reset).min())
         .map(SystemTime::from)
         .or(state.reset_at());
+    // 复查确认套餐触顶后只校正来源，沿用原耗尽时间和领取进度
+    let evidence = if refreshed.quota().evidence() == Some(QuotaEvidence::AccountLimitReached)
+        && previous.is_some_and(|old| old.quota() == state && old.legacy_subscription_limit())
+    {
+        QuotaEvidence::AccountLimitReached
+    } else {
+        state
+            .evidence()
+            .unwrap_or(QuotaEvidence::AccountLimitReached)
+    };
     let state = refreshed.access_with_credits(
         QuotaState::exhausted(
-            state
-                .evidence()
-                .unwrap_or(QuotaEvidence::AccountLimitReached),
+            evidence,
             state.observed_at().unwrap_or(refreshed.observed_at()),
             reset_at,
         )

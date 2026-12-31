@@ -10,7 +10,7 @@ use gateway_core::account::{
     AccountCooldownKind, AccountQuotaSignals, AccountRelation, AccountRuntimeSignals,
     AccountSchedulingBlocker, AccountSelection, AccountSelectionContext, AccountSelectionPolicy,
     AccountSelector, AccountStatus, PreferredAccountSelection, ProviderAccount, ProviderAccountId,
-    RotationStrategy,
+    QuotaState, RotationStrategy,
 };
 use gateway_core::concurrency::{
     CapacityWait, ConcurrencyQueuePolicy, QueueRejection, WaitPriority,
@@ -51,6 +51,11 @@ use crate::credential::{
 
 // 限制一次资格复核持有的凭据数量，最终入选账号仍单独重读
 const TRANSPORT_CHECK_BATCH: usize = 128;
+
+struct CreditProbe {
+    account: ProviderAccount,
+    snapshot_at: SystemTime,
+}
 
 struct TransportCheck {
     index: usize,
@@ -868,15 +873,13 @@ impl CodexCredentialSelector {
         &self,
         attempt: &AttemptContext,
         selected: &AccountCandidate,
+        probe: Option<&CreditProbe>,
         context: &mut AccountSelectionContext,
         projection_key: Option<&SchedulingProjectionKey>,
         snapshot_retries: &mut u32,
     ) -> Result<Option<(ProviderAccount, CodexRuntimeCredential)>, CredentialSelectionError> {
-        let (account, runtime) = match self
-            .repository
-            .reload_selected_credential(&selected.account)
-            .await
-        {
+        let original = probe.map_or(&selected.account, |probe| &probe.account);
+        let (account, runtime) = match self.repository.reload_selected_credential(original).await {
             Ok(reloaded) => reloaded,
             Err(CredentialRepositoryError::RevisionConflict(_)) => {
                 if let Some(key) = projection_key {
@@ -889,8 +892,13 @@ impl CodexCredentialSelector {
         };
         // 快照一致仍可能在插件选号或异步重读时跨过凭据到期或排班边界
         context.now = SystemTime::now();
+        let eligibility = if probe.is_some() {
+            &selected.account
+        } else {
+            &account
+        };
         if !context.eligibility.bypasses_local_eligibility()
-            && (account
+            && (eligibility
                 .status_projection(context.now, selected.signals.cooldown)
                 .status
                 != AccountStatus::Normal
@@ -1018,6 +1026,7 @@ impl CodexCredentialSelector {
             _ => None,
         };
         let mut refresh_candidates = false;
+        let mut unavailable_probes = BTreeSet::new();
         let mut queued_binding = None;
         let mut snapshot_retries = 0;
         'capacity: loop {
@@ -1369,6 +1378,33 @@ impl CodexCredentialSelector {
                     .publish(key.clone(), projection_started, &candidates);
             }
             drop(projection_fill);
+            // 只在本次原生推理的候选中暂时移除套餐阻塞，凭据重读与反馈仍使用原始事实
+            // 不把这次许可发布到共享投影，也不绕过排班、限额、冷却或并发准入
+            let mut probes = HashMap::new();
+            if request.managed_upstream && !diagnostic {
+                for candidate in &mut candidates {
+                    let account = &candidate.account;
+                    if let Some(snapshot_at) = self.quota.credit_probe_snapshot(account)
+                        && native_accounts.contains(account.id())
+                        && !unavailable_probes.contains(account.id())
+                    {
+                        let projected = account.clone().with_account_facts(
+                            account.enabled(),
+                            account.credential_state(),
+                            QuotaState::unknown(),
+                            account.last_error_reason(),
+                            account.last_error_message().map(str::to_owned),
+                        );
+                        probes.insert(
+                            account.id().clone(),
+                            CreditProbe {
+                                account: std::mem::replace(&mut candidate.account, projected),
+                                snapshot_at,
+                            },
+                        );
+                    }
+                }
+            }
             if !planned_resets.is_empty() {
                 for candidate in &mut candidates {
                     candidate.planned_weekly_reset =
@@ -1634,11 +1670,13 @@ impl CodexCredentialSelector {
                 };
                 affinity.observe_preferred_selection(selection.preferred());
                 let selected = selection.candidate();
+                let probe = probes.get(selected.account.id());
                 let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
                 let Some((account, runtime)) = self
                     .reload_for_lease(
                         request.attempt,
                         selected,
+                        probe,
                         &mut context,
                         projection_key.as_ref(),
                         &mut snapshot_retries,
@@ -1700,6 +1738,34 @@ impl CodexCredentialSelector {
                     ProviderLeaseAcquisition::Acquired(guard) => guard,
                 };
                 waiting.acquired(account.id());
+                if let Some(probe) = probe {
+                    let claimed = self
+                        .quota
+                        .claim_credit_probe(&account, probe.snapshot_at)
+                        .await;
+                    if !matches!(claimed, Ok(true)) {
+                        guard.release().await?;
+                        claimed.map_err(|error| {
+                            CredentialSelectionError::Store(ErrorSource::new(error))
+                        })?;
+                        if self
+                            .quota
+                            .credit_probe_snapshot(&account)
+                            .is_some_and(|latest| latest != probe.snapshot_at)
+                        {
+                            retry_account_snapshot(
+                                request.attempt,
+                                Some(&account),
+                                &mut snapshot_retries,
+                            )?;
+                        } else {
+                            // 另一实例可能因准入冲突归还机会，领取失败只在本次选号内跳过
+                            unavailable_probes.insert(account.id().clone());
+                        }
+                        refresh_candidates = true;
+                        continue 'capacity;
+                    }
+                }
                 let mut binding_account = image_primary_to_keep.unwrap_or(account.id());
                 if affinity_mode == AccountAffinity::Preferred
                     && !binding_off_shift
@@ -1737,21 +1803,39 @@ impl CodexCredentialSelector {
                     }
                     _ => claim.map(ProviderAccountAdmission::Session),
                 };
-                if let Some(admission) = admission
-                    && !self
-                        .admit_selected_account(
+                let admitted = match admission {
+                    Some(admission) => {
+                        self.admit_selected_account(
                             admission,
                             optional_cache_binding,
                             request.attempt,
                             queue_rejection,
                         )
-                        .await?
-                {
-                    guard.release().await?;
+                        .await
+                    }
+                    None => Ok(true),
+                };
+                if !matches!(admitted, Ok(true)) {
+                    // 先领取才能阻止竞争失败的请求推进游标或绑定会话，准入失败时归还资格
+                    let released = guard.release().await;
+                    if probe.is_some() {
+                        self.quota
+                            .release_unadmitted_credit_probe(&account)
+                            .await
+                            .map_err(|error| {
+                                CredentialSelectionError::Store(ErrorSource::new(error))
+                            })?;
+                        refresh_candidates = true;
+                    }
+                    released?;
+                    admitted?;
                     if request.attempt.deadline().is_elapsed() {
                         return Err(CredentialSelectionError::AccountSnapshotChanged);
                     }
                     continue 'capacity;
+                }
+                if let Some(probe) = probe {
+                    self.quota.retire_credit_probe(&account, probe.snapshot_at);
                 }
                 let affinity_telemetry = affinity.telemetry(account.id(), selection_hint);
                 let affinity_observation = request.session_affinity_observation;
@@ -1800,6 +1884,7 @@ impl CodexCredentialSelector {
                     cloudflare,
                     cyber_policy_scope,
                     allows_account_state_mutation,
+                    credit_probe: probe.is_some(),
                     affinity_telemetry,
                     admitted_session: binding_key.filter(|_| !selection_hint).cloned(),
                     capacity: capacity.map(AccountCapacitySnapshot::with_acquired_request),
@@ -2033,6 +2118,7 @@ pub struct CodexCredentialLease {
     installation_id: String,
     cyber_policy_scope: Option<CodexCyberPolicyScope>,
     allows_account_state_mutation: bool,
+    credit_probe: bool,
     affinity_telemetry: AffinityTelemetry,
     // 已准入请求允许完成；只有中间件改变会话身份时才需要再次认领
     admitted_session: Option<ProviderSessionAffinityKey>,
@@ -2094,6 +2180,10 @@ impl CodexCredentialLease {
     #[must_use]
     pub const fn account(&self) -> &ProviderAccount {
         &self.account
+    }
+
+    pub(crate) fn credit_probe_quota(&self) -> Option<QuotaState> {
+        self.credit_probe.then_some(self.account.quota())
     }
 
     #[must_use]

@@ -73,10 +73,12 @@ pub(super) fn project_quota(
         observed_at: Some(DateTime::<Utc>::from(snapshot.observed_at())),
         refresh_token_expires_at: None,
         windows,
-        credits: snapshot.credits().map(|credits| ProviderQuotaCredits {
-            has_credits: credits.has_credits,
-            unlimited: credits.unlimited,
-            balance: credits.balance.clone(),
+        credits: snapshot.credits().and_then(|credits| {
+            Some(ProviderQuotaCredits {
+                has_credits: credits.has_credits?,
+                unlimited: credits.unlimited?,
+                balance: credits.balance.clone(),
+            })
         }),
         weekly_recovery_pending: snapshot.weekly_recovery_pending(state),
         limit_reached,
