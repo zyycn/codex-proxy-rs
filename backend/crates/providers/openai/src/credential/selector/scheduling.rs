@@ -1026,6 +1026,7 @@ impl CodexCredentialSelector {
             _ => None,
         };
         let mut refresh_candidates = false;
+        let mut unavailable_probes = BTreeSet::new();
         let mut queued_binding = None;
         let mut snapshot_retries = 0;
         'capacity: loop {
@@ -1385,6 +1386,7 @@ impl CodexCredentialSelector {
                     let account = &candidate.account;
                     if let Some(snapshot_at) = self.quota.credit_probe_snapshot(account)
                         && native_accounts.contains(account.id())
+                        && !unavailable_probes.contains(account.id())
                     {
                         let projected = account.clone().with_account_facts(
                             account.enabled(),
@@ -1746,6 +1748,20 @@ impl CodexCredentialSelector {
                         claimed.map_err(|error| {
                             CredentialSelectionError::Store(ErrorSource::new(error))
                         })?;
+                        if self
+                            .quota
+                            .credit_probe_snapshot(&account)
+                            .is_some_and(|latest| latest != probe.snapshot_at)
+                        {
+                            retry_account_snapshot(
+                                request.attempt,
+                                Some(&account),
+                                &mut snapshot_retries,
+                            )?;
+                        } else {
+                            // 另一实例可能因准入冲突归还机会，领取失败只在本次选号内跳过
+                            unavailable_probes.insert(account.id().clone());
+                        }
                         refresh_candidates = true;
                         continue 'capacity;
                     }
@@ -1787,21 +1803,39 @@ impl CodexCredentialSelector {
                     }
                     _ => claim.map(ProviderAccountAdmission::Session),
                 };
-                if let Some(admission) = admission
-                    && !self
-                        .admit_selected_account(
+                let admitted = match admission {
+                    Some(admission) => {
+                        self.admit_selected_account(
                             admission,
                             optional_cache_binding,
                             request.attempt,
                             queue_rejection,
                         )
-                        .await?
-                {
-                    guard.release().await?;
+                        .await
+                    }
+                    None => Ok(true),
+                };
+                if !matches!(admitted, Ok(true)) {
+                    // 先领取才能阻止竞争失败的请求推进游标或绑定会话，准入失败时归还资格
+                    let released = guard.release().await;
+                    if probe.is_some() {
+                        self.quota
+                            .release_unadmitted_credit_probe(&account)
+                            .await
+                            .map_err(|error| {
+                                CredentialSelectionError::Store(ErrorSource::new(error))
+                            })?;
+                        refresh_candidates = true;
+                    }
+                    released?;
+                    admitted?;
                     if request.attempt.deadline().is_elapsed() {
                         return Err(CredentialSelectionError::AccountSnapshotChanged);
                     }
                     continue 'capacity;
+                }
+                if let Some(probe) = probe {
+                    self.quota.retire_credit_probe(&account, probe.snapshot_at);
                 }
                 let affinity_telemetry = affinity.telemetry(account.id(), selection_hint);
                 let affinity_observation = request.session_affinity_observation;

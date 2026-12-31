@@ -1262,6 +1262,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
     resources: Mutex<BTreeMap<String, TestResource>>,
+    pub(crate) before_admission: StorePause,
 
     cursors: Mutex<BTreeMap<(ClientApiKeyId, ProviderKind), u64>>,
     operation_delay: Duration,
@@ -1514,6 +1515,7 @@ impl ProviderSessionAffinityPort for MemorySessionAffinity {
         admission: ProviderAccountAdmission<'a>,
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async move {
+            self.before_admission.wait().await;
             self.delay_operation().await;
             if admission
                 .session()

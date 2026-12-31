@@ -678,6 +678,131 @@ async fn exhausted_subscription_probes_credits_once_and_observes_the_real_respon
 }
 
 #[tokio::test]
+async fn credit_probe_survives_round_robin_and_session_admission_conflicts() {
+    use gateway_core::account::{AccountSelectionPolicy, RotationStrategy};
+    use gateway_core::provider_ports::{ProviderAccountAdmission, ProviderSessionAffinityPort};
+
+    for round_robin in [true, false] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let server = MockServer::start().await;
+        let id = "acct_provider_contract";
+        let (_, quota) = exhausted_team(&store, &server, Utc::now().timestamp() + 18000).await;
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(credit_confirmation())
+            .expect(1)
+            .mount(&server)
+            .await;
+        let affinity = Arc::new(MemorySessionAffinity::default());
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let provider = provider_with_affinity_and_base_url_and_leases(
+            &store,
+            affinity.clone(),
+            server.uri(),
+            leases.clone(),
+        );
+        let kind = ProviderKind::new("openai").unwrap();
+        let rotation = AccountSelectionPolicy::new(RotationStrategy::RoundRobin, NonZeroU32::MIN);
+        let policy = if round_robin {
+            rotation
+        } else {
+            account_policy()
+        };
+        let attempt = session_binding::context_with_affinity_policy(
+            "req_probe",
+            contract_account_scope(),
+            policy,
+        );
+        let key = attempt.client_api_key_ref().clone();
+        let (held, resume) = affinity.before_admission.hold();
+        let select = provider.execute(
+            planned_request("openai", http_generate_operation()),
+            attempt,
+        );
+        let peer = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+        let race = async {
+            timeout(Duration::from_secs(5), held)
+                .await
+                .unwrap()
+                .unwrap();
+            let session = affinity.lookup_keys()[0].clone();
+            // 已有请求领取时，另一实例不能提前推进游标或写入会话绑定
+            let other = session_binding::context_with_affinity_policy(
+                "req_contender",
+                contract_account_scope(),
+                rotation,
+            );
+            let Err(error) = peer
+                .clone()
+                .execute(planned_request("openai", http_generate_operation()), other)
+                .await
+            else {
+                panic!("duplicate credit probe")
+            };
+            assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+            assert_eq!(affinity.round_robin_cursor(&kind, &key).await.unwrap(), 0);
+            assert_eq!(affinity.binding_count(), 0);
+            if round_robin {
+                let competing = ProviderAccountAdmission::RoundRobin {
+                    client_key: &key,
+                    cursor: 0,
+                    session: None,
+                };
+                assert!(affinity.admit_account(&kind, competing).await.unwrap());
+            } else {
+                create_account(&store, "acct_affinity").await;
+                affinity.seed_binding(
+                    &kind,
+                    &session,
+                    ProviderAccountId::new("acct_affinity").unwrap(),
+                );
+                // 同一耗尽窗口的刷新改变快照版本，但不能让未发出的请求耗掉资格
+                quota
+                    .refresh_account(store.account(id).unwrap().id())
+                    .await
+                    .unwrap();
+            }
+            resume.send(()).unwrap();
+        };
+        let (selected, ()) = tokio::join!(select, race);
+        let mut stream = selected.expect("retry admission after conflict");
+        if !round_robin {
+            // 原请求改走新绑定的账号，刚才竞争失败的实例仍能接手未使用的机会
+            assert_eq!(
+                stream.metadata().provider_account_id().as_str(),
+                "acct_affinity"
+            );
+            drop(stream);
+            let next = session_binding::affinity_attempt(
+                "req_after_conflict",
+                contract_account_scope(),
+                account_policy(),
+                Some(store.account(id).unwrap().id().clone()),
+            );
+            stream = peer
+                .execute(planned_request("openai", http_generate_operation()), next)
+                .await
+                .expect("another instance can claim the unused attempt");
+        }
+        assert_eq!(stream.metadata().provider_account_id().as_str(), id);
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        assert_eq!(leases.requests.lock().unwrap().len(), 2);
+        assert_eq!(
+            affinity.round_robin_cursor(&kind, &key).await.unwrap(),
+            if round_robin { 2 } else { 0 }
+        );
+        assert_eq!(
+            store.account(id).unwrap().quota().evidence(),
+            Some(QuotaEvidence::CreditsAvailable)
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
 async fn credit_probe_waits_for_capacity_and_never_reuses_old_credits() {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_provider_contract";

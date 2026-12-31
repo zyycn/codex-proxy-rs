@@ -70,7 +70,11 @@ impl CodexCredentialQuotaService {
         })
     }
 
-    pub(super) fn retire_credit_probe(&self, account: &ProviderAccount, snapshot_at: SystemTime) {
+    pub(in crate::credential) fn retire_credit_probe(
+        &self,
+        account: &ProviderAccount,
+        snapshot_at: SystemTime,
+    ) {
         let mut state = self
             .scheduling
             .state
