@@ -5,7 +5,7 @@ mod models;
 pub(super) use error::project_error_response;
 pub(in crate::data_plane) use error::{error_frame, stream_error};
 
-use std::{borrow::Cow, net::SocketAddr};
+use std::net::SocketAddr;
 
 use axum::{
     Json, Router,
@@ -28,7 +28,7 @@ use crate::{
         auth::{
             ClientKeyHeaders, authenticate_client, client_access_error_response, verify_client,
         },
-        body::decompress_request_body,
+        body::decompress_request_bytes,
         error::gateway_error_response,
         generation::{
             ContinuationIntent, DecodedGenerationRequest, GenerationEndpoint,
@@ -184,13 +184,12 @@ async fn generate(
         Ok(route) => route,
         Err(error) => return gateway_error_response(&error),
     };
-    let body = match decompress_request_body(
-        &body,
+    let body = match decompress_request_bytes(
+        body,
         &headers,
         client.snapshot().responses_max_decompressed_body_bytes(),
     ) {
-        Ok(Cow::Borrowed(_)) => body,
-        Ok(Cow::Owned(bytes)) => Bytes::from(bytes),
+        Ok(body) => body,
         Err(error) => {
             return (
                 StatusCode::BAD_REQUEST,

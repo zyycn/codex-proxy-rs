@@ -79,15 +79,17 @@ impl GenerationInput {
         use gateway_core::engine::middleware::MiddlewareError;
         match self.endpoint {
             GenerationEndpoint::Chat => {
-                super::chat_completions::decode_request(body, headers, maximum).map_err(|error| {
-                    MiddlewareError::Gateway(
-                        gateway_core::error::GatewayError::new(
-                            gateway_core::error::GatewayErrorKind::InvalidRequest,
-                            "The Chat request is invalid.",
+                super::body::decompress_request_bytes(body.clone(), headers, maximum)
+                    .and_then(|body| super::chat_completions::decode_request(&body, headers))
+                    .map_err(|error| {
+                        MiddlewareError::Gateway(
+                            gateway_core::error::GatewayError::new(
+                                gateway_core::error::GatewayErrorKind::InvalidRequest,
+                                "The Chat request is invalid.",
+                            )
+                            .with_source(error),
                         )
-                        .with_source(error),
-                    )
-                })
+                    })
             }
             GenerationEndpoint::GenAi | GenerationEndpoint::GenAiTokenCount => {
                 super::genai::decode(
@@ -104,7 +106,9 @@ impl GenerationInput {
                     .map_err(|_| MiddlewareError::Rejected)
             }
             GenerationEndpoint::Messages | GenerationEndpoint::MessageTokenCount => {
-                super::messages::decode_request(body, headers, maximum, self.endpoint)
+                let body = super::body::decompress_request_bytes(body.clone(), headers, maximum)
+                    .map_err(|_| MiddlewareError::Rejected)?;
+                super::messages::decode_request(&body, headers, self.endpoint)
                     .map_err(|_| MiddlewareError::Rejected)
             }
         }

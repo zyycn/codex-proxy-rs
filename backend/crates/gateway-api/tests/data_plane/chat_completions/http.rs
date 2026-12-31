@@ -50,6 +50,7 @@ use crate::support::generation::{Finish, Session};
 #[derive(Clone, Debug)]
 pub(super) struct Captured {
     pub body: Value,
+    pub raw: Bytes,
     pub protocol: String,
     pub context: Value,
     pub endpoint: String,
@@ -100,6 +101,11 @@ impl ExecutionService for Execution {
             };
             *self.captured.lock().unwrap() = Some(Captured {
                 body: Value::Object(generation.protocol_payload().body().clone()),
+                raw: generation
+                    .protocol_payload()
+                    .raw_json_body()
+                    .unwrap()
+                    .clone(),
                 protocol: generation.protocol_payload().protocol().to_owned(),
                 context: Value::Object(generation.protocol_payload().context().clone()),
                 endpoint: request.metadata.endpoint,
@@ -242,6 +248,25 @@ async fn rejects_missing_authentication_before_decoding_or_execution() {
 }
 
 #[tokio::test]
+async fn invalid_chat_envelopes_keep_distinct_errors_before_execution() {
+    let fixture = Fixture::new(Session::new(Vec::new())).await;
+    for (body, code) in [
+        ("{", "invalid_json"),
+        ("[", "invalid_json"),
+        ("[]", "invalid_request_body"),
+        ("null", "invalid_request_body"),
+        ("{}", "missing_required_parameter"),
+    ] {
+        let mut request = request(chat_request(false));
+        *request.body_mut() = Body::from(body);
+        let response = fixture.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_body(response).await["error"]["code"], code);
+    }
+    assert!(fixture.execution.captured.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn request_middleware_sees_original_chat_and_preserves_the_endpoint() {
     let middleware = Arc::new(InspectMiddleware {
         inner: RequestMiddleware {
@@ -276,6 +301,10 @@ async fn request_middleware_sees_original_chat_and_preserves_the_endpoint() {
         [PATH]
     );
     let captured = fixture.captured();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&captured.raw).unwrap(),
+        captured.body
+    );
     assert_eq!(captured.endpoint, PATH);
     assert_eq!(captured.protocol, "chat_completions");
     assert_eq!(
@@ -339,7 +368,9 @@ async fn gzip_and_headers_reuse_the_responses_ingress_contract() {
         ProviderResponseHeader::new("x-hop-only", Bytes::from_static(b"removed")),
     ];
     let fixture = Fixture::new(session).await;
-    let body = chat_request(false).to_string();
+    let mut body = chat_request(false);
+    body["opaque"] = json!({"extension":"保留"});
+    let body = format!("  {body}\n");
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(body.as_bytes()).unwrap();
     let compressed = encoder.finish().unwrap();
@@ -373,6 +404,7 @@ async fn gzip_and_headers_reuse_the_responses_ingress_contract() {
         "ok"
     );
     let captured = fixture.captured();
+    assert_eq!(captured.raw, body);
     assert_eq!(captured.context["session_id"], "chat-session");
     let headers = captured.context["opaque_request_headers"]
         .as_array()

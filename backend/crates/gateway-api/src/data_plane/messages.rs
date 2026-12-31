@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{
     auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
-    body::decompress_request_body,
+    body::decompress_request_bytes,
     error::gateway_error_response,
     generation::{
         ContinuationIntent, DecodedGenerationRequest, GenerationEndpoint, GenerationHttpRequest,
@@ -77,8 +77,8 @@ async fn execute(
         Err(error) => return project_error_response(client_access_error_response(error)).await,
     };
     let maximum = client.snapshot().responses_max_decompressed_body_bytes();
-    let body = match decompress_request_body(&body, &headers, maximum) {
-        Ok(body) => Bytes::copy_from_slice(&body),
+    let body = match decompress_request_bytes(body, &headers, maximum) {
+        Ok(body) => body,
         Err(error) => {
             return error_response(
                 StatusCode::BAD_REQUEST,
@@ -89,7 +89,7 @@ async fn execute(
     };
     headers.remove(axum::http::header::CONTENT_ENCODING);
     headers.remove(axum::http::header::CONTENT_LENGTH);
-    let decoded = match decode_request(&body, &headers, maximum, protocol) {
+    let decoded = match decode_request(&body, &headers, protocol) {
         Ok(decoded) => decoded,
         Err(error) => return project_error_response(gateway_error_response(&error)).await,
     };
@@ -113,18 +113,14 @@ async fn execute(
 }
 
 pub(super) fn decode_request(
-    body: &[u8],
+    body: &Bytes,
     headers: &HeaderMap,
-    maximum: usize,
     protocol: GenerationEndpoint,
 ) -> Result<DecodedGenerationRequest, GatewayError> {
     let invalid = |message| GatewayError::new(GatewayErrorKind::InvalidRequest, message);
-    let body = decompress_request_body(body, headers, maximum)
-        .map_err(|_| invalid("Request body could not be decoded."))?;
-    let object = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-        .ok_or_else(|| invalid("Request body must be a JSON object."))?;
+    let Ok(Value::Object(object)) = serde_json::from_slice(body) else {
+        return Err(invalid("Request body must be a JSON object."));
+    };
     let counted = protocol == GenerationEndpoint::MessageTokenCount;
     let validation = if counted {
         anthropic::validate_count_request(&object)
@@ -149,7 +145,7 @@ pub(super) fn decode_request(
             .unwrap_or(false);
     let context = session_context(headers);
     let operation = if counted {
-        let payload = RawJsonPayload::new(protocol.wire(), Bytes::copy_from_slice(&body))
+        let payload = RawJsonPayload::new(protocol.wire(), body.clone())
             .map_err(|_| invalid("Request protocol is invalid."))?
             .with_context(context);
         Operation::CountTokens(TokenCountRequest::from_raw_json(payload))

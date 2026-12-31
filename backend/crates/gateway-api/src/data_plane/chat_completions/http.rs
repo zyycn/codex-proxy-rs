@@ -17,7 +17,7 @@ use gateway_protocol::chat_completions::{self, CHAT_PROTOCOL};
 use crate::ApiState;
 use crate::data_plane::{
     auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
-    body::{RequestDecodeError, decompress_request_body},
+    body::{RequestDecodeError, decompress_request_bytes},
     error::{gateway_error_response, protocol_error_response},
     generation::{
         ContinuationIntent, DecodedGenerationRequest, GenerationEndpoint, GenerationHttpRequest,
@@ -39,15 +39,15 @@ pub(in crate::data_plane) async fn chat_completions(
         Err(error) => return client_access_error_response(error),
     };
     let maximum = client.snapshot().responses_max_decompressed_body_bytes();
-    let body = match decompress_request_body(&body, &headers, maximum) {
-        Ok(body) => Bytes::copy_from_slice(&body),
+    let body = match decompress_request_bytes(body, &headers, maximum) {
+        Ok(body) => body,
         Err(error) => {
             return protocol_error_response(StatusCode::BAD_REQUEST, error.protocol_body());
         }
     };
     headers.remove(CONTENT_ENCODING);
     headers.remove(CONTENT_LENGTH);
-    let decoded = match decode_request(&body, &headers, maximum) {
+    let decoded = match decode_request(&body, &headers) {
         Ok(decoded) => decoded,
         Err(error) => {
             return protocol_error_response(StatusCode::BAD_REQUEST, error.protocol_body());
@@ -73,12 +73,19 @@ pub(in crate::data_plane) async fn chat_completions(
 }
 
 pub(in crate::data_plane) fn decode_request(
-    body: &[u8],
+    body: &Bytes,
     headers: &HeaderMap,
-    maximum: usize,
 ) -> Result<DecodedGenerationRequest, RequestDecodeError> {
-    let body = decompress_request_body(body, headers, maximum)?;
-    let parsed = chat_completions::parse_request(&body)?;
+    let Ok(payload) = ProtocolPayload::from_json_bytes(CHAT_PROTOCOL, body.clone()) else {
+        // Core 只接受对象，失败时仍由 Chat 区分 JSON 损坏和顶层类型错误
+        chat_completions::parse_request(body)?;
+        return Err(RequestDecodeError::CanonicalContract {
+            field: "chat request".to_owned(),
+        });
+    };
+    let payload = payload.with_context(session_context(headers));
+    let parsed = payload.body();
+    chat_completions::validate_request(parsed)?;
     let model = parsed
         .get("model")
         .and_then(serde_json::Value::as_str)
@@ -88,11 +95,6 @@ pub(in crate::data_plane) fn decode_request(
         .get("stream")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let payload = ProtocolPayload::from_json_bytes(CHAT_PROTOCOL, Bytes::copy_from_slice(&body))
-        .map_err(|_| RequestDecodeError::CanonicalContract {
-            field: "chat request".to_owned(),
-        })?
-        .with_context(session_context(headers));
     Ok(DecodedGenerationRequest {
         operation: Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
         metadata: GenerationRequestMetadata {

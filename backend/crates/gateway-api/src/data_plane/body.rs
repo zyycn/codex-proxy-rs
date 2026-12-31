@@ -1,7 +1,7 @@
 //! 数据面请求正文的有界解压与解码错误
 
 use crate::client_error::{ProtocolError, ProtocolErrorBody};
-use axum::http::HeaderMap;
+use axum::{body::Bytes, http::HeaderMap};
 use std::borrow::Cow;
 use thiserror::Error;
 
@@ -234,6 +234,18 @@ pub(super) fn decompress_request_body<'a>(
     max_decompressed_bytes: usize,
 ) -> Result<Cow<'a, [u8]>, RequestDecodeError> {
     RequestEncoding::from_headers(headers)?.decompress(body, max_decompressed_bytes)
+}
+
+/// 中间件和原文透传共用解压后的缓冲区
+pub(super) fn decompress_request_bytes(
+    body: Bytes,
+    headers: &HeaderMap,
+    max_decompressed_bytes: usize,
+) -> Result<Bytes, RequestDecodeError> {
+    match decompress_request_body(&body, headers, max_decompressed_bytes)? {
+        Cow::Borrowed(_) => Ok(body),
+        Cow::Owned(bytes) => Ok(bytes.into()),
+    }
 }
 
 fn read_bounded<R: std::io::Read>(
