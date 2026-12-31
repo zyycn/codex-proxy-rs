@@ -328,6 +328,7 @@ async fn connect(
             ),
             Arc::new(redis::RedisRuntimeChangeRepository::new(
                 redis_client,
+                redis_connection.clone(),
                 redis_namespace,
             )?),
         ),

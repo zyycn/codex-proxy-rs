@@ -8,7 +8,7 @@ use gateway_core::{
     routing::ConfigRevision,
     runtime::{SnapshotRevisionStream, SnapshotSubscriptionError, SnapshotSubscriptionPort},
 };
-use redis::AsyncCommands;
+use redis::{AsyncCommands, aio::ConnectionManager};
 use serde::{Deserialize, Serialize};
 
 use crate::{Revision, StoreError, StoreResult, redis_unavailable};
@@ -32,13 +32,19 @@ pub trait RuntimeChangeRepository: Send + Sync {
 #[derive(Clone)]
 pub struct RedisRuntimeChangeRepository {
     client: redis::Client,
+    publisher: ConnectionManager,
     channel: String,
 }
 
 impl RedisRuntimeChangeRepository {
-    pub fn new(client: redis::Client, key_namespace: &str) -> StoreResult<Self> {
+    pub fn new(
+        client: redis::Client,
+        publisher: ConnectionManager,
+        key_namespace: &str,
+    ) -> StoreResult<Self> {
         Ok(Self {
             client,
+            publisher,
             channel: format!("{}:runtime-change:v1", namespace(key_namespace)?),
         })
     }
@@ -50,11 +56,7 @@ impl RuntimeChangeRepository for RedisRuntimeChangeRepository {
         let payload = RuntimeChangeWire::from(change);
         let payload =
             serde_json::to_string(&payload).map_err(|error| invalid(&error.to_string()))?;
-        let mut connection = self
-            .client
-            .get_connection_manager()
-            .await
-            .map_err(|source| redis_unavailable("connect runtime change publisher", source))?;
+        let mut connection = self.publisher.clone();
         connection
             .publish::<_, _, i64>(&self.channel, payload)
             .await
