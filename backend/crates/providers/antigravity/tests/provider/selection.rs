@@ -236,7 +236,7 @@ async fn mixed_rules_acquire_and_send_only_on_the_immediately_available_account(
         .execute(request(false), ctx)
         .await
         .unwrap();
-    let selected = stream.metadata().provider_account_id();
+    let selected = stream.metadata().account_id().unwrap();
     assert_eq!(selected.as_str(), "acct_third");
     assert_eq!(
         fixture.store.lease_attempts.lock().unwrap().as_slice(),

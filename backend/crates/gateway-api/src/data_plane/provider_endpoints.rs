@@ -454,7 +454,7 @@ fn invalid_request(message: &'static str) -> Response {
     .into_response()
 }
 
-fn invalid_upstream_response() -> Response {
+pub(super) fn invalid_upstream_response() -> Response {
     openai_error_response(
         StatusCode::BAD_GATEWAY,
         "The gateway could not forward the provider response.",

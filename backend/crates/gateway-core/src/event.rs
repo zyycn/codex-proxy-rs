@@ -805,6 +805,12 @@ pub enum GatewayEvent {
     Completed(ResponseMeta),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct EndpointResponseHead {
+    status: u16,
+    headers: Vec<ProviderResponseHeader>,
+}
+
 /// Provider 单个上游事件产生的事实与可选协议原生表达
 ///
 /// 一个值至少包含一个 canonical fact 或一条 wire event
@@ -814,6 +820,7 @@ pub enum GatewayEvent {
 pub struct ProviderEvent {
     canonical: Vec<GatewayEvent>,
     wire: Option<Box<ProtocolWireEvent>>,
+    endpoint_head: Option<Arc<EndpointResponseHead>>,
     observation: Option<Box<ProviderResponseObservation>>,
     session_update: Option<Box<ProviderSessionState>>,
     reconnect_websocket: bool,
@@ -829,6 +836,7 @@ impl ProviderEvent {
         Self {
             canonical: vec![event],
             wire: None,
+            endpoint_head: None,
             observation: None,
             session_update: None,
             reconnect_websocket: false,
@@ -851,6 +859,7 @@ impl ProviderEvent {
         Self {
             canonical: Vec::new(),
             wire: Some(Box::new(wire)),
+            endpoint_head: None,
             observation: None,
             session_update: None,
             reconnect_websocket: false,
@@ -866,6 +875,7 @@ impl ProviderEvent {
         Self {
             canonical,
             wire: Some(Box::new(wire)),
+            endpoint_head: None,
             observation: None,
             session_update: None,
             reconnect_websocket: false,
@@ -881,6 +891,7 @@ impl ProviderEvent {
         Self {
             canonical: Vec::new(),
             wire: None,
+            endpoint_head: None,
             observation: Some(Box::new(observation)),
             session_update: None,
             reconnect_websocket: false,
@@ -888,6 +899,20 @@ impl ProviderEvent {
             replayable_prelude: false,
             middleware_origin_wire: None,
         }
+    }
+
+    /// 动态端点的客户端响应头随事件交付，不能被 Core 消费上游观测时移除
+    #[must_use]
+    pub fn with_endpoint_head(mut self, status: u16, headers: Vec<ProviderResponseHeader>) -> Self {
+        self.endpoint_head = Some(Arc::new(EndpointResponseHead { status, headers }));
+        self
+    }
+
+    #[must_use]
+    pub fn endpoint_head(&self) -> Option<(u16, &[ProviderResponseHeader])> {
+        self.endpoint_head
+            .as_ref()
+            .map(|head| (head.status, head.headers.as_slice()))
     }
 
     /// 提示下游在本次成功终态交付后重连，不创建下一轮的 Provider 会话状态
@@ -1016,7 +1041,7 @@ impl ProviderEvent {
     /// 返回该封套是否仍包含可交付客户端的表达
     #[must_use]
     pub fn has_client_event(&self) -> bool {
-        !self.canonical.is_empty() || self.wire.is_some()
+        !self.canonical.is_empty() || self.wire.is_some() || self.endpoint_head.is_some()
     }
 }
 

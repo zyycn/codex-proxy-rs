@@ -168,6 +168,13 @@ impl UpstreamAdapterEvent {
         }
     }
 
+    /// 独立 Provider 在标准完成事件上报告本次美元费用，免费时显式传入 `"0"`
+    #[must_use]
+    pub fn report_cost_usd(mut self, cost: impl Into<String>) -> Self {
+        self.cost_usd = Some(cost.into());
+        self
+    }
+
     /// 编码有界事件，wire 原字节仍使用 GPE2 二进制段
     pub fn encode(self) -> Result<Vec<u8>, super::model::ExecutionEncodingError> {
         codec::encode(self)

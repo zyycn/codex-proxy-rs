@@ -215,7 +215,7 @@ impl gateway_core::engine::upstream_adapter::UpstreamAdapter for AdapterProbe {
                 "acct_provider_contract"
             );
             assert_eq!(
-                invocation.metadata.provider_account_id(),
+                invocation.metadata.account_id().unwrap(),
                 invocation.account.account_id()
             );
             assert_eq!(invocation.account.authentication_kind(), "oauth");
@@ -483,7 +483,7 @@ async fn upstream_adapter_reuses_session_account_and_isolates_client_keys() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+            assert_eq!(stream.metadata().account_id().unwrap().as_str(), expected);
         }
         assert_eq!(affinity.binding_count(), 2);
         store
@@ -498,7 +498,7 @@ async fn upstream_adapter_reuses_session_account_and_isolates_client_keys() {
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_b"
         );
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -601,7 +601,7 @@ async fn upstream_adapter_preserves_plugin_rewrites_without_changing_admitted_af
             "adapter must stay cold"
         );
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_a"
         );
         assert_eq!(
@@ -615,7 +615,7 @@ async fn upstream_adapter_preserves_plugin_rewrites_without_changing_admitted_af
             .expect("adapter was polled");
         assert_eq!(invocation.account.account_id().as_str(), "acct_subagent_a");
         assert_eq!(
-            invocation.metadata.provider_account_id(),
+            invocation.metadata.account_id().unwrap(),
             invocation.account.account_id()
         );
         assert_eq!(invocation.headers, headers);
@@ -862,7 +862,7 @@ async fn account_scoped_adapter_selection_reuses_native_pool_and_filters_ineligi
                 .await
                 .unwrap();
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_subagent_a"
             );
             assert_eq!(
@@ -884,7 +884,7 @@ async fn account_scoped_adapter_selection_reuses_native_pool_and_filters_ineligi
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_b"
         );
         while let Some(event) = stream.next().await {
@@ -972,7 +972,7 @@ async fn account_scoped_adapter_preselection_keeps_extension_continuations_out_o
         } else {
             let mut stream = result.unwrap();
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_subagent_a"
             );
             assert_eq!(

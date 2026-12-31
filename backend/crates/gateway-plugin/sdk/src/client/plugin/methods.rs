@@ -102,6 +102,15 @@ required_methods! {
     }
 }
 
+/// 自定义 HTTP 与 WebSocket 端点可独立执行，也可与标准模型执行共存
+pub const PROVIDER_SERVE: Method<provider::EndpointRequest, Empty> = Method::new(
+    provider::SERVE_METHOD,
+    Some(Capability::Provider),
+    &[Stage::Upstream],
+    decode_upstream,
+    encode_stream,
+);
+
 /// 登录回调只随显式注册的回调路由启用，不能接收管理 API 的请求体
 pub const MANAGEMENT_CALLBACK: Method<
     management::ManagementRequest,

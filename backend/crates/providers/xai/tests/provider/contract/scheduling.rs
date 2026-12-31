@@ -393,7 +393,7 @@ async fn delayed_accounts_must_wait_again_when_the_scheduler_repeats_the_delay()
             let stream = pending.await.unwrap();
             assert!(started.elapsed() >= Duration::from_millis(60));
             assert_eq!(
-                stream.metadata().provider_account_id(),
+                stream.metadata().account_id().unwrap(),
                 &account_id("delay-a")
             );
             assert_eq!(scheduler.0.load(Ordering::SeqCst), 3);
@@ -463,7 +463,7 @@ async fn mixed_rules_only_attempt_the_remaining_account_and_recheck_after_conten
             *leases.denied.lock().unwrap() = None;
         }
         let stream = pending.await.unwrap();
-        assert_eq!(stream.metadata().provider_account_id(), &chosen);
+        assert_eq!(stream.metadata().account_id().unwrap(), &chosen);
         let attempts = if contend { 2 } else { 1 };
         assert_eq!(*leases.attempted.lock().unwrap(), vec![chosen; attempts]);
         assert!(stream.collect::<Vec<_>>().await.iter().all(Result::is_ok));
@@ -557,7 +557,7 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
         } else {
             let stream = result.expect("allowed account");
             assert_ne!(
-                stream.metadata().provider_account_id(),
+                stream.metadata().account_id().unwrap(),
                 &account_id("filter-a")
             );
             assert!(
@@ -570,7 +570,7 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
             );
             if mode == "retry" {
                 assert_eq!(
-                    stream.metadata().provider_account_id(),
+                    stream.metadata().account_id().unwrap(),
                     &account_id("filter-c")
                 );
                 assert!(
@@ -704,7 +704,7 @@ async fn account_scoped_adapter_filters_candidates_by_adapter_and_native_request
             "adapter-filter-b"
         });
         assert_eq!(
-            stream.metadata().provider_account_id(),
+            stream.metadata().account_id().unwrap(),
             &selected_account,
             "{state:?}"
         );
@@ -807,7 +807,7 @@ async fn assert_spillover(session: Option<&str>) {
             .execute(fixture.request(operation), attempt)
             .await
             .unwrap();
-        let selected = stream.metadata().provider_account_id();
+        let selected = stream.metadata().account_id().unwrap();
         let owner = primary.as_ref().filter(|_| session.is_some());
         let expected = if session.is_some() {
             [Unknown, Different, Same][index]

@@ -21,7 +21,9 @@ use crate::{
 };
 use async_trait::async_trait;
 use gateway_core::{
-    account::ProviderAccountId, policy::ClientApiKeyId, routing::AccountGroupId,
+    account::ProviderAccountId,
+    policy::ClientApiKeyId,
+    routing::{AccountGroupId, UpstreamModelId},
     runtime::SnapshotControl,
 };
 use std::{collections::BTreeSet, sync::Arc};
@@ -138,13 +140,47 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
         owner: &PluginResourceOwner,
         check: &ProviderExecutionCheck,
     ) -> Result<(), AdminError> {
-        if check.group_ids.is_empty() || !valid_provider_id(&check.provider_id) {
+        if check.group_ids.is_empty()
+            || !valid_provider_id(&check.provider_id)
+            || check
+                .model_id
+                .as_deref()
+                .is_some_and(|model| UpstreamModelId::new(model).is_err())
+        {
             return Err(AdminError::invalid("没有可用的插件平台授权"));
         }
         self.store
             .authorize_provider_execution(owner, check)
             .await
             .map_err(|error| super::map_store_error(error, "plugin provider"))
+    }
+
+    async fn endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+    ) -> Result<Option<String>, AdminError> {
+        validate_binding(key_id, task)?;
+        self.store
+            .endpoint_account(owner, key_id, task)
+            .await
+            .map_err(|error| super::map_store_error(error, "plugin provider task"))
+    }
+
+    async fn bind_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        account_id: &str,
+    ) -> Result<(), AdminError> {
+        validate_binding(key_id, task)?;
+        ProviderAccountId::new(account_id).map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
+        self.store
+            .bind_endpoint_account(owner, key_id, task, account_id)
+            .await
+            .map_err(|error| super::map_store_error(error, "plugin provider task"))
     }
 
     async fn provider_models(
@@ -246,6 +282,14 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
         self.publish(self.store.change_members(owner, command, context).await)
             .await
     }
+}
+
+fn validate_binding(key_id: &str, task: &str) -> Result<(), AdminError> {
+    ClientApiKeyId::new(key_id).map_err(|_| AdminError::invalid("客户端 Key ID 不合法"))?;
+    if task.trim().is_empty() || task.chars().any(char::is_control) {
+        return Err(AdminError::invalid("任务 ID 不合法"));
+    }
+    Ok(())
 }
 
 fn validate_account_revision(account_id: &str, revision: u64) -> Result<(), AdminError> {

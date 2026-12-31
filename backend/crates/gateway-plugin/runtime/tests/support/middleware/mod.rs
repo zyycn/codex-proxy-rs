@@ -703,7 +703,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap();
                     // 修改快照不能替换原执行的账号或费用
                     response.metadata.as_mut().unwrap().provider_account_id =
-                        "changed-snapshot".into();
+                        Some("changed-snapshot".into());
                     response.body = response.body.with_facts()?.map_frames(move |mut frame| {
                         use std::io::Write;
                         let facts = frame.facts.as_mut().unwrap();

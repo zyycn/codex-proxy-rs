@@ -60,3 +60,32 @@ create view routing_provider_accounts as
     from provider_accounts a
     where plugin_instance_id is null
        or (enabled and exists (select 1 from active_plugin_providers p where p.instance_id = a.plugin_instance_id));
+
+-- 任务绑定由宿主持有，独立于可被插件覆盖或迁移的私有状态
+create table plugin_endpoint_accounts (
+    instance_id uuid not null references plugin_instances(id) on delete cascade,
+    client_api_key_id text not null references client_api_keys(id) on delete cascade,
+    task_digest bytea not null check (octet_length(task_digest) = 32),
+    provider_account_id text not null references provider_accounts(id) on delete cascade,
+    primary key (instance_id, client_api_key_id, task_digest)
+);
+
+create index plugin_endpoint_accounts_key_idx on plugin_endpoint_accounts (client_api_key_id);
+create index plugin_endpoint_accounts_account_idx on plugin_endpoint_accounts (provider_account_id);
+
+-- 仅插件平台的原生端点可选择不使用账号，仍然要求真实平台及传输事实
+alter table model_requests
+    drop constraint model_requests_send_state_ck,
+    add constraint model_requests_send_state_ck check (
+        upstream_send_state in ('not_sent', 'sent', 'ambiguous')
+        and (
+            (attempt_count = 0 and upstream_send_state = 'not_sent')
+            or (
+                attempt_count > 0
+                and provider_kind is not null
+                and (provider_account_ref is not null
+                     or (operation = 'provider_http' and provider_kind like 'p-%'))
+                and upstream_transport is not null
+            )
+        )
+    );

@@ -304,7 +304,10 @@ async fn provider_publishes_custom_protocol_operations_and_pricing_without_a_man
     .with_feature(Feature::Tools, SupportLevel::Native)
     .with_feature(Feature::Vision, SupportLevel::Native)
     .with_feature(Feature::Reasoning, SupportLevel::Native)
-    .with_feature(Feature::JsonSchema, SupportLevel::Native);
+    .with_feature(Feature::JsonSchema, SupportLevel::Native)
+    .with_endpoint_operations(
+        ["generate", "generate_image", "search", "count_tokens"].map(String::from),
+    );
     assert_eq!(model.capabilities, expected);
 }
 
@@ -915,4 +918,88 @@ async fn an_existing_failed_plugin_does_not_prevent_editing_an_unrelated_instanc
     assert!(candidate.can_serve());
     drop(candidate);
     super::wait_until_empty(cache.path()).await;
+}
+
+#[tokio::test]
+async fn endpoint_publication_tracks_the_active_directory_and_keeps_the_old_lease() {
+    let mut config = super::provider_config("https://example.invalid");
+    let registration = &mut config["provider_registration"];
+    registration["endpoints"] = json!([
+        {"method":"POST","path":"/work","operation":"vendor.index","model":"$model"},
+        {"method":"PATCH","path":"/work/{id}","operation":"vendor.update"},
+        {"method":"GET","path":"/socket","operation":"vendor.relay","websocket":true}
+    ]);
+    registration["models"][0]["operations"] = json!(["vendor.index"]);
+    let (_cache, store, runtime, _ports) = super::setup_provider(config).await;
+    let mut snapshot = store.snapshot.lock().unwrap().clone();
+    let active = PluginPreparation::prepare(&runtime, snapshot.clone())
+        .await
+        .unwrap();
+    let first = active.endpoints().unwrap();
+    assert!(first.requires_model("POST", "/work", false));
+    assert!(first.contains("PATCH", "/work/1", false));
+    assert!(!first.contains("GET", "/socket", false));
+    assert!(first.contains("GET", "/socket", true));
+
+    // 只改目录，进程配置原样复用，纯服务入口不依赖目录
+    store.snapshot.lock().unwrap().instances[0].configuration["provider_catalog"] =
+        json!({"revision":1, "models":[]});
+    snapshot.config_revision = Revision::new(2).unwrap();
+    let withdrawn = PluginPreparation::prepare(&runtime, snapshot.clone())
+        .await
+        .unwrap();
+    let second = withdrawn.endpoints().unwrap();
+    assert!(!second.contains("POST", "/work", false));
+    assert!(second.contains("PATCH", "/work/2", false));
+    snapshot.instances[0].enabled = false;
+    snapshot.config_revision = Revision::new(3).unwrap();
+    let disabled = PluginPreparation::prepare(&runtime, snapshot)
+        .await
+        .unwrap();
+    assert!(disabled.endpoints().is_none());
+    assert!(first.contains("POST", "/work", false));
+    assert!(second.contains("GET", "/socket", true));
+}
+
+#[tokio::test]
+async fn invalid_endpoint_templates_and_prices_do_not_replace_a_live_service() {
+    let config = json!({
+        "provider_id":"p-team-a",
+        "provider_registration":{
+            "provider_id":"p-team-a","display_name":"Team A","protocol":"service",
+            "endpoints":[{"method":"POST","path":"/jobs","operation":"lab.run"}]
+        },
+        "management_registration":{"routes":[{"method":"GET","path":"facts","request_content_types":[],"response_content_types":["application/json"]}]}
+    });
+    let (_cache, store, runtime, _ports) = super::setup_provider_pool(config, 0).await;
+    let snapshot = store.snapshot.lock().unwrap().clone();
+    let active = PluginPreparation::prepare(&runtime, snapshot.clone())
+        .await
+        .unwrap();
+    assert!(active.models().is_empty());
+    for bad in [
+        json!({"method":"POST","path":"/jobs","operation":"duplicate"}),
+        json!({"method":"GET","path":"/jobs/{id}","operation":" "}),
+        json!({"method":"GET","path":"jobs/{id}","operation":"lookup"}),
+        json!({"method":"GET","path":"/jobs/{id}","operation":"lookup",
+               "price":{"kind":"tokens","input_per_million":"bad","output_per_million":"0"}}),
+        json!({"method":"GET","path":"/jobs/{id}","operation":"lookup",
+               "account":{"bound":{"parameter":"missing"}}}),
+    ] {
+        let mut candidate = snapshot.clone();
+        candidate.config_revision = Revision::new(2).unwrap();
+        candidate.instances[0].revision = candidate.config_revision;
+        let registration = &mut candidate.instances[0].configuration["provider_registration"];
+        registration["authentication_kinds"] = json!(["example"]);
+        registration["endpoints"]
+            .as_array_mut()
+            .unwrap()
+            .push(bad.clone());
+        let Err(error) = PluginPreparation::prepare(&runtime, candidate).await else {
+            panic!("invalid endpoint was published: {bad}");
+        };
+        assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+        assert!(active.is_ready());
+        assert!(active.endpoints().unwrap().contains("POST", "/jobs", false));
+    }
 }

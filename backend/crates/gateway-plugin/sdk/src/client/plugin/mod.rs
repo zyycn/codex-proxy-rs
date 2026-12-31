@@ -17,7 +17,7 @@ use crate::{
             CommandInvocation, CommandRegistration, CommandResult, ManagementRegistration,
             ManagementRequest, ManagementResponse,
         },
-        provider::{ProviderRegistration, ProviderRequest},
+        provider::{EndpointRequest, ProviderRegistration, ProviderRequest},
         registration::{REGISTER_METHOD, Registration},
         upstream_adapter::{UpstreamAdapterRegistration, UpstreamAdapterRequest},
     },
@@ -44,6 +44,7 @@ pub enum AuthorError {
 pub struct PluginBuilder {
     manifest: Manifest,
     handlers: BTreeMap<&'static str, Handler>,
+    declares_endpoints: bool,
 }
 
 impl PluginBuilder {
@@ -71,6 +72,7 @@ impl PluginBuilder {
         Self {
             manifest,
             handlers: BTreeMap::new(),
+            declares_endpoints: false,
         }
     }
 
@@ -159,7 +161,19 @@ impl PluginBuilder {
             .on(methods::FRONTEND_AUTHENTICATE, handler)
     }
 
-    /// 绑定独立平台声明及事件流处理器，插件可自行执行或使用托管出站
+    /// 仅绑定独立平台声明，可配合 [`Self::provider_endpoints`] 实现纯端点插件
+    ///
+    /// # Errors
+    /// 未声明平台能力或重复注册时失败
+    pub fn provider_registration(
+        mut self,
+        registration: ProviderRegistration,
+    ) -> Result<Self, AuthorError> {
+        self.declares_endpoints = !registration.endpoints.is_empty();
+        self.register(methods::PROVIDER_REGISTER, registration)
+    }
+
+    /// 绑定独立平台声明及标准模型执行处理器
     ///
     /// # Errors
     /// 未声明平台能力或重复注册时失败
@@ -172,8 +186,20 @@ impl PluginBuilder {
         F: Fn(TypedCall<ProviderRequest>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<TypedReply<Empty>, PluginFault>> + Send + 'static,
     {
-        self.register(methods::PROVIDER_REGISTER, registration)?
+        self.provider_registration(registration)?
             .on(methods::PROVIDER_EXECUTE, handler)
+    }
+
+    /// 绑定自定义端点处理器，返回由 [`crate::call::provider::EndpointEvent`] 编码的事件流
+    ///
+    /// # Errors
+    /// 未声明平台能力或重复注册处理器时失败
+    pub fn provider_endpoints<F, Fut>(self, handler: F) -> Result<Self, AuthorError>
+    where
+        F: Fn(TypedCall<EndpointRequest>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<TypedReply<Empty>, PluginFault>> + Send + 'static,
+    {
+        self.on(methods::PROVIDER_SERVE, handler)
     }
 
     /// 冻结上游适配器声明，执行处理器必须返回事件流
@@ -247,7 +273,7 @@ impl PluginBuilder {
     ///
     /// 声明缺少处理器时失败
     pub fn build(self) -> Result<ComposedPlugin, AuthorError> {
-        validation::validate(&self.manifest, &self.handlers)?;
+        validation::validate(&self)?;
         Ok(ComposedPlugin {
             registration: Registration {
                 contributes: self.manifest.contributes,

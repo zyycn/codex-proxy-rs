@@ -385,6 +385,11 @@ pub trait ExecutionSession: Send {
 }
 
 pub trait ExecutionService: Send + Sync {
+    /// 仅供入口判断是否存在动态端点。认证后仍须从本次请求的冻结快照解析目标。
+    fn has_endpoint(&self, _method: &str, _path: &str, _websocket: bool) -> bool {
+        false
+    }
+
     /// 在冻结入口中间件与每轮长连接设置前核对配置
     fn confirm_configuration(&self) -> BoxFuture<'_, Result<(), GatewayError>> {
         Box::pin(async { Ok(()) })

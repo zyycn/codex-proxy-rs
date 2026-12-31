@@ -2,7 +2,7 @@
 
 use gateway_admin::model::plugin_provider::ProviderExecutionCheck;
 use gateway_core::{
-    engine::upstream_adapter::UpstreamAdapterInvocation,
+    engine::{AttemptContext, upstream_adapter::UpstreamAdapterInvocation},
     error::{ProviderError, ProviderErrorKind},
     upstream::UpstreamSendState,
 };
@@ -26,7 +26,7 @@ use super::{
 /// 从本次租约取得的身份和定价，不得进入诊断或调用追踪
 pub(crate) struct ProviderCall {
     pub(crate) check: ProviderExecutionCheck,
-    pub(crate) operation: provider::ProviderOperation,
+    pub(crate) operation: provider::OperationId,
     pub(crate) credential: SecretString,
     pub(crate) price: Option<provider::ProviderPrice>,
     pub(crate) multiplier_bps: u32,
@@ -80,7 +80,7 @@ impl Endpoint<'_> {
         let invalid = || invalid(UpstreamSendState::NotSent);
         let upstream_model = invocation.metadata.upstream_model().ok_or_else(invalid)?;
         if invocation.operation.protocol() != self.protocol
-            || invocation.metadata.provider_account_id() != invocation.account.account_id()
+            || invocation.metadata.account_id() != Some(invocation.account.account_id())
         {
             return Err(invalid());
         }
@@ -101,7 +101,7 @@ impl Endpoint<'_> {
             Origin::Provider(call) => {
                 let check = &call.check;
                 check.provider_id == invocation.metadata.provider().as_str()
-                    && check.model_id == upstream_model.as_str()
+                    && check.model_id.as_deref() == Some(upstream_model.as_str())
                     && invocation.context.continuation().is_none()
                     && invocation
                         .operation
@@ -114,24 +114,7 @@ impl Endpoint<'_> {
         }
         // 准入后流可能长期未被轮询，首次交付凭据前重新确认冻结账号和分组授权
         if let Origin::Provider(call) = self.origin {
-            if invocation.context.deadline().is_elapsed() {
-                return Err(ProviderError::new(
-                    ProviderErrorKind::Timeout,
-                    UpstreamSendState::NotSent,
-                ));
-            }
-            let access = self
-                .callbacks
-                .provider_access()
-                .map_err(|error| fault_error(error, UpstreamSendState::NotSent))?;
-            let authorize =
-                access.authorize_provider_execution(self.callbacks.provider_owner(), &call.check);
-            tokio::select! {
-                biased;
-                () = invocation.context.cancellation().cancelled() => return Err(ProviderError::new(ProviderErrorKind::Cancelled, UpstreamSendState::NotSent)),
-                () = invocation.context.deadline().wait() => return Err(ProviderError::new(ProviderErrorKind::Timeout, UpstreamSendState::NotSent)),
-                result = authorize => result.map_err(|_| ProviderError::new(ProviderErrorKind::PermissionDenied, UpstreamSendState::NotSent))?,
-            }
+            authorize_provider_execution(self.callbacks, &invocation.context, &call.check).await?;
         }
         Ok(())
     }
@@ -202,7 +185,7 @@ impl Endpoint<'_> {
             Origin::Provider(call) => {
                 let request = provider::ProviderRequest {
                     provider_id: call.check.provider_id.clone(),
-                    operation: call.operation,
+                    operation: call.operation.clone(),
                     authentication_kind: invocation.account.authentication_kind().to_owned(),
                     credential: serde_json::from_str(call.credential.expose_secret())
                         .map_err(|_| invalid())?,
@@ -221,6 +204,7 @@ impl Endpoint<'_> {
                     "plugin.provider",
                     serde_json::json!({
                         "instanceId": self.instance_id, "providerId": request.provider_id,
+                        "operation": request.operation,
                         "generation": context.generation, "transport": self.transport_name()
                     }),
                 );
@@ -230,4 +214,28 @@ impl Endpoint<'_> {
         let payload = payload.map_err(|source| invalid().with_source(source))?;
         Ok((method, payload))
     }
+}
+
+pub(in crate::adapter) async fn authorize_provider_execution(
+    callbacks: &crate::callback::PluginCallbacks,
+    context: &AttemptContext,
+    check: &ProviderExecutionCheck,
+) -> Result<(), ProviderError> {
+    if context.deadline().is_elapsed() {
+        return Err(ProviderError::new(
+            ProviderErrorKind::Timeout,
+            UpstreamSendState::NotSent,
+        ));
+    }
+    let access = callbacks
+        .provider_access()
+        .map_err(|error| fault_error(error, UpstreamSendState::NotSent))?;
+    let authorize = access.authorize_provider_execution(callbacks.provider_owner(), check);
+    tokio::select! {
+        biased;
+        () = context.cancellation().cancelled() => return Err(ProviderError::new(ProviderErrorKind::Cancelled, UpstreamSendState::NotSent)),
+        () = context.deadline().wait() => return Err(ProviderError::new(ProviderErrorKind::Timeout, UpstreamSendState::NotSent)),
+        result = authorize => result.map_err(|_| ProviderError::new(ProviderErrorKind::PermissionDenied, UpstreamSendState::NotSent))?,
+    }
+    Ok(())
 }

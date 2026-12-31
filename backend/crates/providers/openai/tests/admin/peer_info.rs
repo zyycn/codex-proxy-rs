@@ -933,7 +933,7 @@ async fn peer_sync_excludes_budget_exhausted_accounts_without_pool_disclosure() 
     );
     let mut response = execute_peer_request(&bundle, "smart").await.unwrap();
     assert_eq!(
-        response.metadata().provider_account_id().as_str(),
+        response.metadata().account_id().unwrap().as_str(),
         "acct_available"
     );
     while let Some(event) = response.next().await {

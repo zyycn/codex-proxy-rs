@@ -104,7 +104,8 @@ async fn explicit_session_headers_keep_migration_protection_even_with_a_cache_ke
             .await
             .unwrap()
             .metadata()
-            .provider_account_id()
+            .account_id()
+            .unwrap()
             .clone();
         store.set_enabled(&primary, false).await.unwrap();
         create_account(&store, "acct_subagent_b").await;
@@ -372,7 +373,7 @@ async fn cache_hints_can_change_accounts_when_session_migration_is_disabled() {
             assert!(affinity.lookup_keys().is_empty());
             assert_eq!(affinity.binding_count(), 0);
             assert_eq!(
-                select(None).await.unwrap().metadata().provider_account_id(),
+                select(None).await.unwrap().metadata().account_id().unwrap(),
                 &primary
             );
             let key = gateway_core::provider_ports::ProviderSessionAffinityKey::try_new(
@@ -437,7 +438,7 @@ async fn cache_preference_storage_timeouts_follow_the_affinity_mode() {
                 .await;
             if mode == AccountAffinity::Preferred {
                 assert_eq!(
-                    result.unwrap().metadata().provider_account_id().as_str(),
+                    result.unwrap().metadata().account_id().unwrap().as_str(),
                     "acct_affinity"
                 );
             } else {
@@ -472,7 +473,7 @@ async fn round_robin_retains_the_assignment_when_a_cache_preference_cannot_be_sa
         .await
         .unwrap();
     assert_eq!(
-        result.metadata().provider_account_id().as_str(),
+        result.metadata().account_id().unwrap().as_str(),
         "acct_affinity"
     );
     assert_eq!(affinity.binding_count(), 0);
@@ -592,7 +593,8 @@ async fn strict_cache_preference_waits_and_preserves_binding_on_rejected_waits()
                     .await
                     .unwrap()
                     .metadata()
-                    .provider_account_id()
+                    .account_id()
+                    .unwrap()
                     .as_str(),
                 expected
             );
@@ -602,7 +604,8 @@ async fn strict_cache_preference_waits_and_preserves_binding_on_rejected_waits()
                     .await
                     .unwrap()
                     .metadata()
-                    .provider_account_id()
+                    .account_id()
+                    .unwrap()
                     .as_str(),
                 expected
             );

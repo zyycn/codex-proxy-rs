@@ -1639,7 +1639,7 @@ impl RuntimeSnapshot {
     }
 
     // 只核对声明来源的账号归属和目标型号授权，操作能力由目录或执行入口另行判断
-    fn authorized_source_accounts<'a>(
+    pub(super) fn authorized_source_accounts<'a>(
         provider: &'a ProviderKind,
         target: &'a str,
         accounts: &'a BTreeSet<ProviderAccountId>,
@@ -1715,6 +1715,16 @@ impl RuntimeSnapshot {
             })
     }
 
+    pub(super) fn qualified_model<'a>(
+        &'a self,
+        requested: &'a str,
+    ) -> Option<super::extensions::QualifiedModel<'a>> {
+        match self.model_target(requested)? {
+            ModelTarget::Plugin(platform) => Some(platform),
+            ModelTarget::Builtin(_) => None,
+        }
+    }
+
     // 先解析当前请求的映射，再按限定名绑定平台，实际型号不参与第二轮全局查找
     fn model_target<'a>(&'a self, requested: &'a str) -> Option<ModelTarget<'a>> {
         if self.unavailable_models.contains_key(requested) {
@@ -1777,14 +1787,19 @@ impl RuntimeSnapshot {
         account_scope: &'a FrozenAccountScope,
         context: &'a RoutingContext,
     ) -> impl Iterator<Item = &'a ProviderKind> {
-        account_scope.provider_kinds().iter().filter(|provider| {
-            self.providers.contains(*provider)
-                && context
-                    .required_provider
-                    .as_ref()
-                    .is_none_or(|required| required == *provider)
-                && !context.blocked_providers.contains(*provider)
-        })
+        account_scope
+            .provider_kinds()
+            .iter()
+            .filter(|provider| self.provider_available(provider, context))
+    }
+
+    fn provider_available(&self, provider: &ProviderKind, context: &RoutingContext) -> bool {
+        self.providers.contains(provider)
+            && context
+                .required_provider
+                .as_ref()
+                .is_none_or(|required| required == provider)
+            && !context.blocked_providers.contains(provider)
     }
 
     #[must_use]
@@ -1900,6 +1915,14 @@ impl RuntimeSnapshot {
         enforce_routing_policy: bool,
         direct_model: Option<&UpstreamModelId>,
     ) -> Result<RoutingPlan, RoutingError> {
+        // 注册请求只能由端点路由核对模板、操作和代次，不得转成模型透传
+        if let Operation::ProviderHttp(request) = operation
+            && let Some(matched) = request.matched_endpoint()
+        {
+            return Err(RoutingError::NoCapableProviderEndpoint {
+                provider: matched.provider.as_str().to_owned(),
+            });
+        }
         let requirements = operation.capability_requirements();
         let mut candidates = Vec::new();
 
@@ -2386,7 +2409,7 @@ impl RuntimeSnapshot {
         &self,
         operation: &Operation,
         account_scope: Arc<FrozenAccountScope>,
-        candidates: Vec<ProviderCandidate>,
+        candidates: impl Into<Arc<[ProviderCandidate]>>,
     ) -> RoutingPlan {
         RoutingPlan {
             request_body_limit: self.responses_max_decompressed_body_bytes(),
@@ -2415,15 +2438,14 @@ impl RuntimeSnapshot {
             max_attempts: NonZeroU32::new(crate::settings::MAX_REQUEST_ATTEMPTS)
                 .expect("constant request attempt limit is non-zero"),
             account_scope,
-            candidates: Arc::from(candidates),
+            candidates: candidates.into(),
         }
     }
 
     /// 为 Provider 自有端点冻结请求计划
     ///
-    /// 端点 adapter 已经确定 Provider
-    /// 非模型 HTTP 端点不读取文本模型目录；Token
-    /// 计数端点仍必须匹配冻结账号范围及该模型声明的计数能力
+    /// 注册端点按发布代次复核操作与账号授权，原生端点按 Provider 目录校验
+    /// 两种端点都只产生一个目标，注册端点禁止重放
     pub fn plan_provider_endpoint(
         &self,
         provider: &ProviderKind,
@@ -2432,6 +2454,50 @@ impl RuntimeSnapshot {
         account_scope: Arc<FrozenAccountScope>,
         context: &RoutingContext,
     ) -> Result<RoutingPlan, RoutingError> {
+        let unavailable = || RoutingError::NoCapableProviderEndpoint {
+            provider: provider.as_str().to_owned(),
+        };
+        if !self.provider_available(provider, context) {
+            return Err(unavailable());
+        }
+        let registered = match operation {
+            Operation::ProviderHttp(request) => request.matched_endpoint(),
+            _ => None,
+        };
+        let candidate_scope = if let Some(matched) = registered {
+            if provider != &matched.provider
+                || upstream_model != matched.upstream_model.as_ref()
+                || operation.protocol() != "provider-http"
+            {
+                return Err(unavailable());
+            }
+            self.endpoint_scope(matched, &account_scope)?
+        } else {
+            self.native_endpoint_scope(provider, upstream_model, operation, &account_scope)?
+        };
+        let candidate = ProviderCandidate {
+            dedicated_web_search: false,
+            requires_direct_authentication: false,
+            provider: provider.clone(),
+            upstream_model: upstream_model.cloned(),
+            emulated_features: BTreeSet::new(),
+            account_scope: candidate_scope,
+        };
+        let mut plan = self.model_plan(operation, account_scope, [candidate]);
+        if registered.is_some() {
+            plan.max_attempts = NonZeroU32::MIN;
+            plan.max_same_account_retries = 0;
+        }
+        Ok(plan)
+    }
+
+    fn native_endpoint_scope(
+        &self,
+        provider: &ProviderKind,
+        upstream_model: Option<&UpstreamModelId>,
+        operation: &Operation,
+        account_scope: &Arc<FrozenAccountScope>,
+    ) -> Result<Arc<FrozenAccountScope>, RoutingError> {
         let available = !provider.is_plugin()
             && upstream_model.is_none_or(|model| {
                 matches!(
@@ -2439,14 +2505,7 @@ impl RuntimeSnapshot {
                     Some(ModelTarget::Builtin(_))
                 )
             })
-            && !account_scope.provider_kinds().is_empty()
-            && account_scope.provider_kinds().contains(provider)
-            && self.providers.contains(provider)
-            && context
-                .required_provider
-                .as_ref()
-                .is_none_or(|required| required == provider)
-            && !context.blocked_providers.contains(provider);
+            && account_scope.provider_kinds().contains(provider);
         if available
             && upstream_model
                 .is_some_and(|model| account_scope.groups_deny_model(Some(model.as_str())))
@@ -2468,7 +2527,7 @@ impl RuntimeSnapshot {
         } else {
             true
         };
-        let mut candidate_scope = Arc::clone(&account_scope);
+        let mut candidate_scope = Arc::clone(account_scope);
         let model_capable = upstream_model.is_none_or(|model| {
             let Some(capabilities) = self
                 .provider_models
@@ -2496,42 +2555,6 @@ impl RuntimeSnapshot {
                 operation: operation.kind().as_str(),
             });
         }
-        let candidate = ProviderCandidate {
-            dedicated_web_search: false,
-            requires_direct_authentication: false,
-            provider: provider.clone(),
-            upstream_model: upstream_model.cloned(),
-            emulated_features: BTreeSet::new(),
-            account_scope: candidate_scope,
-        };
-        Ok(RoutingPlan {
-            request_body_limit: self.responses_max_decompressed_body_bytes(),
-            max_same_account_retries: self.settings.values.max_same_account_retries,
-            overload_wait_action: self.settings.values.overload_wait_action,
-            overload_retry_delays_seconds: Arc::clone(
-                &self.settings.values.overload_retry_delays_seconds,
-            ),
-            max_retry_after: std::time::Duration::from_secs(u64::from(
-                self.settings.values.max_retry_after_seconds,
-            )),
-            config_revision: self.revision,
-            prompt_rewrite: Arc::clone(&self.settings.prompt_rewrite),
-            pricing: Arc::clone(&self.settings.values.pricing),
-            openai_websocket_pool: *self.settings.values.openai_websocket_pool(),
-            openai_request_settings: self.settings.values.openai_request_settings().clone(),
-            request_location: self.settings.request_location.clone(),
-            privacy: self.settings.privacy.clone(),
-            account_error_protection: Arc::clone(&self.settings.account_error_protection),
-            account_error_protection_revision: self
-                .settings
-                .values
-                .account_error_protection_revision,
-            account_selection_policy: self.settings.account_selection_policy,
-            operation: operation.kind(),
-            max_attempts: NonZeroU32::new(crate::settings::MAX_REQUEST_ATTEMPTS)
-                .expect("constant request attempt limit is non-zero"),
-            account_scope,
-            candidates: Arc::from([candidate]),
-        })
+        Ok(candidate_scope)
     }
 }

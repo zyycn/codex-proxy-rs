@@ -177,7 +177,7 @@ async fn unresolved_image_models_only_use_unrestricted_accounts_without_rewritin
                 if unrestricted {
                     let mut stream = result.expect("unrestricted account accepts opaque payloads");
                     assert_eq!(
-                        stream.metadata().provider_account_id().as_str(),
+                        stream.metadata().account_id().unwrap().as_str(),
                         IMAGE_ACCOUNT
                     );
                     while let Some(event) = stream.next().await {
@@ -239,7 +239,7 @@ async fn image_model_access_overrides_existing_session_affinity() {
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             CPA_ACCOUNT
         );
         drop(stream);
@@ -262,7 +262,7 @@ async fn image_model_access_overrides_existing_session_affinity() {
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             IMAGE_ACCOUNT
         );
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -490,7 +490,7 @@ async fn images_filter_mixed_accounts_by_model_before_weight_and_preserve_wire()
                 .await
                 .unwrap();
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 IMAGE_ACCOUNT
             );
             while let Some(event) = stream.next().await {

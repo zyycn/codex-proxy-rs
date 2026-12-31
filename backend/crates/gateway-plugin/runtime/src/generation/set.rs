@@ -30,6 +30,7 @@ pub(super) struct PreparedSet {
     pub(super) commands: Vec<Arc<crate::adapter::command_line::PluginCommand>>,
     pub(super) management: Vec<crate::adapter::management::ManagementEntry>,
     pub(super) providers: Vec<gateway_core::routing::ContributedProvider>,
+    pub(super) endpoints: Option<gateway_core::routing::EndpointRegistry>,
     pub(super) model_aliases: Vec<gateway_core::routing::ContributedModelAlias>,
     pub(super) models: Vec<gateway_core::routing::ContributedModel>,
 }
@@ -97,6 +98,10 @@ impl ExtensionSetLease for PreparedSet {
 
     fn providers(&self) -> &[gateway_core::routing::ContributedProvider] {
         &self.providers
+    }
+
+    fn endpoints(&self) -> Option<&gateway_core::routing::EndpointRegistry> {
+        self.endpoints.as_ref()
     }
 
     fn failed_owners(&self) -> std::collections::BTreeSet<&str> {

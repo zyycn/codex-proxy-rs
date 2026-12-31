@@ -172,6 +172,7 @@ impl PluginRuntime {
         let mut contributions = PreparedContributions::default();
         let mut sessions = Vec::new();
         let mut providers = Vec::new();
+        let mut endpoints = Vec::new();
         let mut executors = Vec::<Arc<dyn gateway_core::engine::provider::Provider>>::new();
         let mut failures = BTreeMap::new();
         let mut identities = BTreeSet::new();
@@ -244,6 +245,7 @@ impl PluginRuntime {
                 Ok((candidate, provider)) => {
                     if let Some((declaration, executor)) = provider {
                         contributions.models.extend(executor.models.iter().cloned());
+                        endpoints.extend(executor.endpoints());
                         providers.push(declaration);
                         executors.push(Arc::new(executor));
                     }
@@ -315,6 +317,10 @@ impl PluginRuntime {
             models,
         } = contributions;
         crate::adapter::catalog::validate_models(&model_aliases, &models)?;
+        let endpoints = (!endpoints.is_empty())
+            .then(|| gateway_core::routing::EndpointRegistry::new(endpoints))
+            .transpose()
+            .map_err(|_| AdminError::invalid("Provider 端点注册冲突，请检查已启用的实例"))?;
         let id = ExtensionSetId::new(uuid::Uuid::new_v4().to_string())
             .map_err(|_| AdminError::internal("插件集合 ID 无效"))?;
         let observers = crate::adapter::observer::PluginObserverPlan::compile(
@@ -383,6 +389,7 @@ impl PluginRuntime {
             management,
             failures,
             providers,
+            endpoints,
             model_aliases,
             models,
             shutting_down: self.shutting_down.clone(),

@@ -1113,7 +1113,7 @@ impl ExtensionSetLease for PlatformLease {
     }
 }
 
-fn platform_snapshot() -> gateway_core::routing::RuntimeSnapshot {
+pub(super) fn platform_snapshot() -> gateway_core::routing::RuntimeSnapshot {
     use gateway_core::{
         account::{AccountModelAccess, AccountModelAccessMode, ProviderAccountId},
         routing::AccountGroupId,

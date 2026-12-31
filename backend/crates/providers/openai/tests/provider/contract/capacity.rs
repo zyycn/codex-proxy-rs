@@ -124,7 +124,7 @@ async fn queued_root_and_new_child_both_observe_the_same_account_capacity() {
     let mut resumed = waiting.await.unwrap();
     assert!(!leases.waiting.has_waiters(&owner));
     assert_eq!(
-        resumed.metadata().provider_account_id().as_str(),
+        resumed.metadata().account_id().unwrap().as_str(),
         "acct_subagent_a"
     );
     while let Some(event) = resumed.next().await {

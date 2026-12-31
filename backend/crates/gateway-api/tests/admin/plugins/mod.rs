@@ -1191,6 +1191,25 @@ impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginP
         unreachable!("resource port is not used by this fixture")
     }
 
+    async fn endpoint_account(
+        &self,
+        _: &PluginResourceOwner,
+        _: &str,
+        _: &str,
+    ) -> AdminStoreResult<Option<String>> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
+    async fn bind_endpoint_account(
+        &self,
+        _: &PluginResourceOwner,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> AdminStoreResult<()> {
+        unreachable!("resource port is not used by this fixture")
+    }
+
     async fn provider_models(&self, _: &PluginResourceOwner) -> AdminStoreResult<ProviderCatalog> {
         unreachable!("resource port is not used by this fixture")
     }

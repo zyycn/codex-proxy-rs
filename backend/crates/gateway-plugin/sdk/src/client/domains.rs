@@ -32,5 +32,10 @@ domain!(backups, Backups, "业务归档");
 domain!(proxies, Proxies, "代理目录");
 domain!(http, Http, "受管 HTTP 出站，不携带宿主管理身份");
 domain!(upstream, Upstream, "已选账号的受管上游 HTTP 与 WebSocket");
+domain!(
+    endpoints,
+    Endpoints,
+    "自定义端点的 HTTP 正文与 WebSocket 消息"
+);
 domain!(admin, Admin, "宿主内部 HTTP 分派");
 domain!(logs, Logs, "受管日志");

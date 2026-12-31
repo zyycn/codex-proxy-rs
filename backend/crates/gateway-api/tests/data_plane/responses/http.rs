@@ -1261,7 +1261,7 @@ async fn run_attempt_middleware(
             transport,
             provider: Some(metadata.provider().clone()),
             model: Some("public-model".to_owned()),
-            account_id: Some(metadata.provider_account_id().clone()),
+            account_id: metadata.account_id().cloned(),
         },
         MiddlewareAuthority {
             client_key_id: ClientApiKeyId::new("key_attempt").unwrap(),

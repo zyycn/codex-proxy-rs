@@ -3,6 +3,7 @@
 use axum::{
     Router,
     extract::DefaultBodyLimit,
+    response::IntoResponse,
     routing::{get, post},
 };
 
@@ -76,12 +77,22 @@ impl DataPlaneNamespace {
     }
 }
 
-/// 模型数据面的未知路径由协议答复，其余未匹配路径交给静态资源服务
+/// 固定路由优先，仅在未命中时查找当前代次的动态端点
 pub(crate) async fn fallback(
+    axum::extract::State(service): axum::extract::State<super::service::DataPlaneService>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use crate::client_error::{ProtocolError, ProtocolErrorBody};
+    let websocket = super::endpoints::is_websocket(&request);
+    if service
+        .execution()
+        .has_endpoint(request.method().as_str(), request.uri().path(), websocket)
+    {
+        return super::endpoints::serve(&service, request, websocket)
+            .await
+            .into_response();
+    }
     let Some(namespace) = DataPlaneNamespace::for_path(request.uri().path()) else {
         return next.run(request).await;
     };

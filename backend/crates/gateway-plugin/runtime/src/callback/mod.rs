@@ -8,6 +8,7 @@ mod call_resources;
 mod client;
 mod data;
 mod dispatch;
+mod endpoint;
 pub(crate) mod error;
 mod facts;
 pub(crate) mod http;
@@ -35,6 +36,7 @@ pub(crate) use affinity::PluginAffinityPortSlot;
 use call_resources::{CallResources, HttpStream};
 pub(crate) use client::PluginClientIdentityPortSlot;
 use gateway_plugin_sdk::{ErrorCode, PluginFault};
+pub(crate) use invocation::EndpointInvocation;
 pub(crate) use keys::PluginClientKeyPortSlot;
 pub(crate) use middleware::{
     MiddlewareBinding, MiddlewareBodyAuthority, MiddlewareCallback, MiddlewareCompletionBody,

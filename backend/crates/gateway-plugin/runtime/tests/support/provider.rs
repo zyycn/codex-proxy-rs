@@ -43,6 +43,8 @@ use gateway_core::{
 pub const ACCOUNT_ID: &str = "acct_one";
 pub const GROUP_ID: &str = "grp_11111111111111111111111111111111";
 
+type TaskBindings = BTreeMap<(String, String, String), String>;
+
 pub struct ProviderPorts {
     store: Arc<super::store::Store>,
     pub accounts: Mutex<Vec<ProviderAccount>>,
@@ -53,6 +55,7 @@ pub struct ProviderPorts {
     pub credential_reads: AtomicUsize,
     leases: BTreeMap<ProviderAccountId, Arc<AtomicU32>>,
     cooldowns: Mutex<BTreeMap<ProviderAccountId, ProviderCooldown>>,
+    bindings: Mutex<TaskBindings>,
 }
 
 impl ProviderPorts {
@@ -97,6 +100,7 @@ impl ProviderPorts {
             credential_reads: AtomicUsize::new(0),
             leases,
             cooldowns: Mutex::default(),
+            bindings: Mutex::default(),
         }
     }
 
@@ -105,6 +109,10 @@ impl ProviderPorts {
             .values()
             .map(|count| count.load(Ordering::SeqCst) as usize)
             .sum()
+    }
+
+    pub fn binding_count(&self) -> usize {
+        self.bindings.lock().unwrap().len()
     }
 
     async fn account_ids(&self, owner: &PluginResourceOwner) -> BTreeSet<String> {
@@ -120,6 +128,40 @@ impl ProviderPorts {
 
 #[async_trait]
 impl PluginResourceAccess for ProviderPorts {
+    async fn endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+    ) -> Result<Option<String>, AdminError> {
+        let key = (
+            owner.instance_id.clone(),
+            key_id.to_owned(),
+            task.to_owned(),
+        );
+        Ok(self.bindings.lock().unwrap().get(&key).cloned())
+    }
+
+    async fn bind_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        account_id: &str,
+    ) -> Result<(), AdminError> {
+        assert!(self.account_ids(owner).await.contains(account_id));
+        let key = (
+            owner.instance_id.clone(),
+            key_id.to_owned(),
+            task.to_owned(),
+        );
+        let mut bindings = self.bindings.lock().unwrap();
+        if bindings.entry(key).or_insert_with(|| account_id.to_owned()) != account_id {
+            return Err(AdminError::conflict("task belongs to another account"));
+        }
+        Ok(())
+    }
+
     async fn list_provider_accounts(
         &self,
         owner: &PluginResourceOwner,

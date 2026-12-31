@@ -268,7 +268,7 @@ fn save_command(
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Definition {
-    operations: Vec<wire::ProviderOperation>,
+    operations: Vec<wire::OperationId>,
     features: Vec<RequestFeature>,
     max_output_tokens: Option<u64>,
     presentation: ModelPresentation,

@@ -15,7 +15,7 @@ use gateway_plugin_sdk::{
     call::upstream_adapter::{UpstreamFailure, UpstreamFailureKind},
 };
 
-pub(super) fn rpc_error(error: RpcError, sent: UpstreamSendState) -> ProviderError {
+pub(in crate::adapter) fn rpc_error(error: RpcError, sent: UpstreamSendState) -> ProviderError {
     let (code, message) = error.diagnostic();
     let kind = match error {
         RpcError::Remote(fault) => return fault_error(fault, sent),
@@ -28,7 +28,10 @@ pub(super) fn rpc_error(error: RpcError, sent: UpstreamSendState) -> ProviderErr
         .with_source(error)
 }
 
-pub(super) fn fault_error(fault: PluginFault, sent: UpstreamSendState) -> ProviderError {
+pub(in crate::adapter) fn fault_error(
+    fault: PluginFault,
+    sent: UpstreamSendState,
+) -> ProviderError {
     let kind = match fault.code {
         ErrorCode::Timeout => ProviderErrorKind::Timeout,
         ErrorCode::Cancelled => ProviderErrorKind::Cancelled,
@@ -116,7 +119,7 @@ pub(super) fn failure_error(
     Ok(error)
 }
 
-pub(super) fn invalid(sent: UpstreamSendState) -> ProviderError {
+pub(in crate::adapter) fn invalid(sent: UpstreamSendState) -> ProviderError {
     ProviderError::new(ProviderErrorKind::Protocol, sent).with_diagnostic(
         ProviderDiagnostic::new("Plugin upstream adapter returned an invalid event")
             .with_classification("plugin_protocol", "invalid_event"),

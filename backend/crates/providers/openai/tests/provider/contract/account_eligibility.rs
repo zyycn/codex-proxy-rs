@@ -114,7 +114,7 @@ async fn images_and_live_use_plus_in_a_pool_with_higher_weight_free_accounts() {
             )
             .await
             .unwrap();
-        assert_eq!(stream.metadata().provider_account_id().as_str(), PLUS);
+        assert_eq!(stream.metadata().account_id().unwrap().as_str(), PLUS);
         while let Some(event) = stream.next().await {
             event.unwrap();
         }
@@ -212,7 +212,7 @@ async fn images_and_live_escape_free_session_bindings_while_search_remains_avail
             )
             .await
             .unwrap();
-        assert_eq!(stream.metadata().provider_account_id().as_str(), FREE[0]);
+        assert_eq!(stream.metadata().account_id().unwrap().as_str(), FREE[0]);
         drop(stream);
         assert_eq!(affinity.binding_count(), 1);
         for request in plan_restricted_requests(json!({
@@ -236,7 +236,7 @@ async fn images_and_live_escape_free_session_bindings_while_search_remains_avail
                 )
                 .await
                 .unwrap();
-            assert_eq!(stream.metadata().provider_account_id().as_str(), PLUS);
+            assert_eq!(stream.metadata().account_id().unwrap().as_str(), PLUS);
             drop(stream);
             assert_eq!(affinity.binding_count(), 1);
         }

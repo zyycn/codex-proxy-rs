@@ -9,31 +9,11 @@ use std::{
 use futures::future::BoxFuture;
 
 use crate::routing::{
-    ConfigRevision, ContributedModel, ContributedModelAlias, ContributedProvider, ProviderKind,
-    UpstreamModelId,
+    ConfigRevision, ContributedModel, ContributedModelAlias, ContributedProvider, EndpointRegistry,
+    ProviderKind, UpstreamModelId,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExtensionSetId(Arc<str>);
-
-impl ExtensionSetId {
-    pub fn new(value: String) -> Result<Self, ExtensionPreparationError> {
-        if value.is_empty()
-            || value.len() > 128
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-        {
-            return Err(ExtensionPreparationError);
-        }
-        Ok(Self(value.into()))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
+pub use crate::identity::{ExtensionPreparationError, ExtensionSetId};
 
 /// 发布视图及在途请求持有引用；准备器只能用非拥有索引查找代次
 pub trait ExtensionSetLease: Send + Sync {
@@ -50,6 +30,10 @@ pub trait ExtensionSetLease: Send + Sync {
 
     fn providers(&self) -> &[ContributedProvider] {
         &[]
+    }
+
+    fn endpoints(&self) -> Option<&EndpointRegistry> {
+        None
     }
 
     /// 本次仍启用但准备失败的实例，用于隔离上次发布的目录名称
@@ -179,6 +163,11 @@ impl ExtensionSetReference {
         self.lease.providers()
     }
 
+    #[must_use]
+    pub fn endpoints(&self) -> Option<&EndpointRegistry> {
+        self.lease.endpoints()
+    }
+
     pub(super) fn qualified_model(&self, id: &str) -> Option<QualifiedModel<'_>> {
         let positions = self.provider_models.get(id)?;
         let platform = &self.providers()[positions.provider];
@@ -199,10 +188,6 @@ impl fmt::Debug for ExtensionSetReference {
             .finish_non_exhaustive()
     }
 }
-
-#[derive(Debug, Clone, Copy, thiserror::Error)]
-#[error("extension preparation is unavailable")]
-pub struct ExtensionPreparationError;
 
 /// 准备阶段读取与请求快照相同的持久 revision；不得自行发布当前代次
 pub trait ExtensionPreparationPort: Send + Sync {

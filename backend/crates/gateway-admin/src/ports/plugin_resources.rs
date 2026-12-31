@@ -62,6 +62,23 @@ pub trait PluginResourceAccess: Send + Sync {
         check: &ProviderExecutionCheck,
     ) -> Result<(), AdminError>;
 
+    /// 任务绑定仅定位原账号，执行时仍须通过当前授权
+    async fn endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+    ) -> Result<Option<String>, AdminError>;
+
+    /// 同实例和客户端 Key 下的任务只允许原账号重复确认
+    async fn bind_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        account_id: &str,
+    ) -> Result<(), AdminError>;
+
     async fn provider_models(
         &self,
         owner: &PluginResourceOwner,
@@ -140,6 +157,23 @@ pub trait PluginResourceStore: Send + Sync {
         &self,
         owner: &PluginResourceOwner,
         check: &ProviderExecutionCheck,
+    ) -> AdminStoreResult<()>;
+
+    /// 任务绑定仅定位原账号，执行时仍须通过当前授权
+    async fn endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+    ) -> AdminStoreResult<Option<String>>;
+
+    /// 同实例和客户端 Key 下的任务只允许原账号重复确认
+    async fn bind_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        account_id: &str,
     ) -> AdminStoreResult<()>;
 
     async fn provider_models(

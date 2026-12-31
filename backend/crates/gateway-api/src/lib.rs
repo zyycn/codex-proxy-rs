@@ -243,7 +243,10 @@ pub fn initialize(
                     ServeDir::new(config.asset_directory).fallback(ServeFile::new(index)),
                 )
                 .layer(axum::middleware::map_response(static_cache_control))
-                .layer(axum::middleware::from_fn(data_plane::router::fallback)),
+                .layer(axum::middleware::from_fn_with_state(
+                    state.data_plane().clone(),
+                    data_plane::router::fallback,
+                )),
         );
     if !config.cors_allowed_origins.is_empty() {
         let origins = config

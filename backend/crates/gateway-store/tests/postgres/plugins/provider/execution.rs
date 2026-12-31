@@ -17,7 +17,7 @@ use gateway_store::postgres::{
 };
 
 pub(super) const GROUP: &str = "grp_22222222222222222222222222222222";
-const KEY: &str = "client-key-provider";
+pub(super) const KEY: &str = "client-key-provider";
 
 pub(super) async fn configure_group(f: &Fixture) {
     let pool = &f.db.pool;
@@ -94,7 +94,7 @@ async fn clients_require_current_explicit_membership_and_model_access() {
         credential_revision: account.credential_revision,
         client_key_id: KEY.into(),
         account_revision: account.revision,
-        model_id: "chat".into(),
+        model_id: Some("chat".into()),
         provider_id: "p-test".into(),
         group_ids: account.group_ids.clone(),
         catalog_revision: 0,
@@ -102,6 +102,14 @@ async fn clients_require_current_explicit_membership_and_model_access() {
     };
     store
         .authorize_provider_execution(owner, &check)
+        .await
+        .unwrap();
+    let unidentified = ProviderExecutionCheck {
+        model_id: None,
+        ..check.clone()
+    };
+    store
+        .authorize_provider_execution(owner, &unidentified)
         .await
         .unwrap();
     for stale in [
@@ -145,12 +153,54 @@ async fn clients_require_current_explicit_membership_and_model_access() {
             .await
             .is_err()
     );
+    // 无模型端点不能凭空绕过刚生效的分组拒绝列表
+    assert!(
+        store
+            .authorize_provider_execution(owner, &unidentified)
+            .await
+            .is_err()
+    );
     let other = ProviderExecutionCheck {
-        model_id: "other".into(),
+        model_id: Some("other".into()),
         ..check.clone()
     };
     store
         .authorize_provider_execution(owner, &other)
+        .await
+        .unwrap();
+    sqlx::query("update account_groups set model_access_json=$1 where id=$2")
+        .bind(serde_json::json!({"mode":"all","models":[]}))
+        .bind(GROUP)
+        .execute(pool)
+        .await
+        .unwrap();
+    store
+        .authorize_provider_execution(owner, &unidentified)
+        .await
+        .unwrap();
+    sqlx::query("update provider_accounts set model_access_json=$1 where id=$2")
+        .bind(serde_json::json!({"mode":"allowlist","models":["chat"]}))
+        .bind(&account.account_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    store
+        .authorize_provider_execution(owner, &check)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .authorize_provider_execution(owner, &unidentified)
+            .await
+            .is_err()
+    );
+    sqlx::query("update provider_accounts set model_access_json=default where id=$1")
+        .bind(&account.account_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    store
+        .authorize_provider_execution(owner, &unidentified)
         .await
         .unwrap();
     sqlx::query("delete from client_api_key_groups where client_api_key_id=$1")
@@ -161,6 +211,12 @@ async fn clients_require_current_explicit_membership_and_model_access() {
     assert!(
         store
             .authorize_provider_execution(owner, &other)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .authorize_provider_execution(owner, &unidentified)
             .await
             .is_err()
     );

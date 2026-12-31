@@ -5,7 +5,7 @@
 | 任务 | 入口 |
 | --- | --- |
 | 选择凭据与处理响应 | [Client Key 鉴权](#数据面客户端接口) · [管理鉴权](#管理接口) · [错误码](#管理响应与错误码) · [浏览器会话](#统一登录与会话) · [Key 自助页](#key-用量与客户端配置) |
-| 选择模型与协议 | [路由与上游支持矩阵](#3-模型数据面与模型目录) · [模型目录](#模型目录) · [Provider 自有操作](#provider-自有操作) |
+| 选择模型与协议 | [路由与上游支持矩阵](#3-模型数据面与模型目录) · [模型目录](#模型目录) · [Provider 自有操作](#provider-自有操作) · [独立 Provider 端点](#独立-provider-端点) |
 | 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [视频直传与读取](#视频直传与读取) · [Sound](#sound-声音生成) · [语音听写](#语音听写) · [Live](#codex-live-语音通话) |
 | 处理断线与失败 | [请求 ID 与错误头](#响应标识与错误头) · [WebSocket 与续接](#websocket-与上游传输) · [透传与重试](#透传与错误恢复) · [额度耗尽](#额度耗尽与续写) |
 | 管理账号与授权 | [账号](#5-账号) · [导入与 OAuth](#账号能力导入与-oauth) · [代理](#独立代理管理--managed-proxies) · [分组](#6-账号分组) · [Client Key](#7-client-key) |
@@ -19,7 +19,7 @@
 
 ### 数据面客户端接口
 
-`/v1/*` 默认使用管理端创建的 Client Key
+`/v1/*` 和[独立 Provider 端点](#独立-provider-端点)默认使用管理端创建的 Client Key
 
 ```http
 Authorization: Bearer sk_...
@@ -36,11 +36,11 @@ Authorization: Bearer sk_...
 
 - [入口认证插件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#数据面入口认证)可校验 `Authorization`，宿主按绑定映射外部身份。账号、模型、并发与预算仍由 Key 决定。管理员及 Key 自助登录不受影响
 - Codex 原生生图的 `X-OpenAI-Actor-Authorization: proxy-managed` 仅标记托管认证。网关与 OpenAI Provider 均过滤此头，不能替代 Key，勿填真实 token
-- 未绑分组可用全部内置账号。独立 Provider 必须显式授权。已绑定时，账号须属于至少一个同时允许模型及[请求功能](#分组功能权限)的已启用绑定组。分组可跨 Provider，切换须支持目标模型和操作且可安全重放
+- 未绑分组可用全部内置账号。独立 Provider 的账号和模型须显式授权。已绑定时，账号须属于至少一个同时允许模型及[请求功能](#分组功能权限)的已启用绑定组。分组可跨 Provider，切换须支持目标模型和操作且可安全重放
 
 #### Codex 客户端版本检查
 
-只检查 OpenAI。Key 鉴权后，专属端点和仅限 OpenAI 的 Key 在入口检查，含新 Responses WebSocket 握手。多平台 Key 的目录只列获准模型，共享入口按原规则选路，WebSocket 逐轮选路。首次、续接或重试选中 OpenAI 时，出站前检查，失败不改道。`/v1/usage`、`/v1/cpr/link` 按各自权限读取
+只检查 OpenAI。Key 鉴权后，专属端点和仅限 OpenAI 的 Key 在入口检查，含新 Responses WebSocket 握手。多平台 Key 的目录只列获准模型，共享入口按原规则选路，Responses WebSocket 逐轮选路。首次、续接或重试选中 OpenAI 时，出站前检查，失败不改道。`/v1/usage`、`/v1/cpr/link` 按各自权限读取
 
 | 设置 | 生效条件 | 拒绝结果 |
 | --- | --- | --- |
@@ -193,8 +193,7 @@ Codex PAT 验证服务不可用和身份响应无效分别返回 `50301`、`5020
 
 按客户端协议选择[请求路径](architecture.md#数据面路径命名)。OpenAI SDK 的基础地址以 `/v1` 结尾，调用[语音听写](#语音听写)时 SDK 会追加 `/audio/transcriptions`。通过网关调用 ChatGPT 的 [MCP 工具](#视频直传与读取)时，直接请求 `POST /v1/openai/backend-api/ps/mcp`
 
-除[入站解压保护](#请求解压)外，Responses、Chat Completions、Messages、Images 和 standalone Search HTTP body、
-WebSocket message 和 frame 不设置网关私有长度上限；请求字段与协议限制见各入口说明
+除[入站解压保护](#请求解压)外，网关不额外限制 Responses、Chat Completions、Messages、Images 和 standalone Search 的 HTTP 正文长度，也不额外限制 Responses WebSocket 的消息和帧长度。请求字段与协议限制见各入口说明
 
 | 方法 | 路由 | 说明 |
 | --- | --- | --- |
@@ -214,6 +213,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `GET` | `/v1/models/{model_id}` | 返回当前 Client Key 可见的单个模型，支持 OpenAI 和 Messages 格式 |
 | `POST` | `/v1/providers/{provider}/models/{model}/count_tokens` | 调用指定 Provider/model 声明的 Token 计数；请求和响应均为 JSON，计数方式由 Provider 决定 |
 | `GET` / `POST` | `/v1/providers/{provider}/http/{endpoint}` | 调用指定 Provider 预先声明的固定 HTTP 操作；不是任意 URL 代理 |
+| 按插件声明 | 插件注册的路径 | [独立 Provider 端点](#独立-provider-端点)，支持 HTTP 和 WebSocket |
 | `GET` | `/v1/usage` | 查询当前 Client Key 的[日与周额度](#api-key-额度查询)，仅使用网关已结算的 USD 账本 |
 | `GET` | `/v1/cpr/link` | 按 [CPR 互联协议](#cpr-互联只读协议)返回当前 Key 获准公开的预算及直连账号池观测 |
 
@@ -530,6 +530,38 @@ multipart 的 `image` 和 `image[]` 上传按出现顺序组成 `images` 数组�
 
 Codex 的 review 等子代理请求仍使用 `/v1/responses`，并通过 `x-openai-subagent` 请求头携带子代理类型；
 网关不提供独立的子代理请求路径
+
+### 独立 Provider 端点
+
+调用标准模型接口时，用 `GET /v1/models` 查看当前 Key 可用的模型。将完整名称（如 `p-team-a/chat`）或[显式别名](#模型映射)传给该模型支持的接口，例如 `POST /v1/responses`。实例不可用时，限定名不会转给其他平台
+
+调用插件自定义服务时，按插件说明选择 HTTP 方法、路径和传输方式，使用 [Client Key](#数据面客户端接口) 鉴权。宿主优先匹配固定路由。HTTP 与 WebSocket 分开匹配，路径参数占一个非空路径段，保留原始百分号编码。查询参数不参与路径模板匹配
+
+| 端点如何确定模型 | 客户端要求 |
+| --- | --- |
+| 无模型 | 按插件协议发送正文或消息，无需提供模型名 |
+| 固定模型 | 目标由端点指定，客户端传入的 `model` 不改变路由 |
+| 按 HTTP 正文分派 | JSON 对象顶层须有且仅有一个字符串 `model`，填写限定名或显式别名 |
+| 按 WebSocket 握手分派 | 在握手 URL 中提供一个 `model` 查询参数，填写 URL 编码的限定名或显式别名，如 `?model=p-team-a%2Fchat` |
+
+多个实例共享同一入口时，模型决定目标平台。例如，启用 Provider 示例并发布 `p-team-a/chat` 后，用获授权的 Key 向 `POST /v1/sample/inspect` 提交 `{"model":"p-team-a/chat"}`，可查看选中的平台和上游型号
+
+**授权与任务归属**
+
+- 所有端点都受 [Key 并发、频率与预算](#限额与调度)约束。有金额限额的 Key 需要[可用价目](#费用与服务档位)
+- 指定模型时，模型须支持该操作。即使执行时不使用账号，Key 也须获准访问支持该操作的来源账号和实际型号
+- 无模型但需要账号时，账号和至少一个包含它的启用绑定组均须允许全部模型。无模型且无需账号时，不要求账号分组授权
+- 查询或下载绑定账号的任务时，沿用创建任务的实例和 Client Key，将任务 ID 填入插件指定的路径段。宿主重新检查原账号的权限和可用性，不能换号读取
+
+**传输与错误处理**
+
+- HTTP 按原始字节传递正文，过滤客户端认证头、Cookie 和逐跳头。上传受[请求解压上限](#请求解压上限)约束，预先发现超限时返回 `413`
+- 按正文分派时，宿主先完整读取并按编码解压检查。缺少、重复或非字符串的 `model` 返回 `400 invalid_model`。其余上传按需读取，中途超限时插件可能已收到部分数据
+- HTTP 响应支持流式原始字节。业务状态码由插件指定，默认为 200。宿主保留 `Content-Type`、`Content-Encoding` 及允许的业务头，过滤 `Set-Cookie` 等敏感头和逐跳头。已开始交付时发生故障，响应流可能提前中断
+- WebSocket 在握手时鉴权并选定目标。按握手分派时，解码后缺少、重复或全为空白的 `model` 返回 `400 invalid_model`，找不到目标模型时返回 `404`。插件收到原始查询串
+- 一条 WebSocket 连接对应一次请求。按插件协议收发文本或二进制消息，保留消息边界，每条消息的载荷上限为 8 MiB 减 64 字节
+
+宿主不会自动重放自定义端点请求。连接中断、超时或响应不完整时，操作可能已经生效，已收到的费用仍参与结算。再次提交创建任务等写入请求前，先按插件提供的查询方式确认结果
 
 ### Responses 请求与传输
 
@@ -1876,6 +1908,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 | Images、Search | 取原始正文模型 ID，不查目录或全局映射，可手填未收录的 ID。缺失、重复或不可识别时，账号须为 `all`，若 Key 已绑定分组，至少一个启用组须包含该账号且允许全部模型。Search 选号不约束插件后续主动改写 |
 | Live | 归一后的语音模型 |
 | 听写、无模型的 MCP 及媒体文件 | [分组功能权限](#分组功能权限)，无需 `all` |
+| [独立 Provider 端点](#独立-provider-端点) | 按目标模型和操作检查授权。无模型但使用账号时，账号与授权组都须为 `all` |
 | 管理员连接测试 | 候选取目录和账号白名单。跳过普通模型政策、目录资格与模型拒绝冷却。成功仅证明指定账号可用所测端点和模型 |
 | `/v1/models` 及单模型查询 | OpenAI、xAI、Antigravity 至少一个实际发现模型的来源账号须在 Key 范围且政策允许。同平台未发现该模型的 `all` 账号无效。原生目录保留来源选择及完整对象 |
 
@@ -2789,7 +2822,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 
 批量更新只提交要修改的字段，各密钥保留其余配置。任一密钥或分组不存在、任一密钥的最终配置无效时，整批回滚
 
-- `enabled` 设置启用状态。`groupIds` 替换全部分组，显式传空数组授权全部当前及未来内置账号，并移除对独立 Provider 的授权
+- `enabled` 设置启用状态。`groupIds` 替换全部分组，显式传空数组授权全部当前及未来内置账号，并移除对独立 Provider 账号和模型的授权
 - `dailyLimitUsd`、`weeklyLimitUsd`、`maxConcurrency`、`requestsPerMinute` 可独立修改，零表示不限。修改限额保留已用金额及重置时间
 - `peerSharing` 可单独修改 `enabled`、`sharePool`、`shareQuota`、`sharePlans`。开启互联需要绑定分组，共享套餐构成需要开启账号池概览
 - `providerRequestProfileOverrides` 按 Provider 更新，显式传入某个 Provider 为 `null` 时恢复其全局配置。`installationSeed` 单独接受 UUID；仅修改身份配置时保留各密钥原有种子，仅修改种子时保留各自的身份配置
@@ -2859,7 +2892,7 @@ OpenAI Key 的 `installationSeed` 接受带连字符的 UUID，保存时规范�
 
 换时区不改已开窗口及金额，续开不重叠。手动重置保留限额、历史费用和审计，不改上游额度。费用按完成时间归属，重置前已完成的迟到费用排除，重置后完成的在途请求计入
 
-同 Key 的 SSE 及每次 WebSocket `response.create` 均计并发，空闲连接和内部重试不另占名额。策略更新在既有 WS 下一请求生效，在途保留原快照
+同 Key 的 SSE 及每次 Responses WebSocket `response.create` 均计并发，空闲连接和内部重试不另占名额。策略更新在既有 Responses WS 下一请求生效，在途保留原快照。[独立 Provider 的 WebSocket 端点](#独立-provider-端点)按连接计并发
 
 #### 并发排队与选号失败
 
@@ -3287,13 +3320,14 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 | --- | --- |
 | [生成与 Messages 输入计数](#请求解压) | 解压输出总量 |
 | [语音听写](#语音听写) | 完整表单 |
+| [独立 Provider 的 HTTP 端点](#独立-provider-端点) | 原始上传总量，按正文分派时还限制解压输出总量 |
 | 插件受管 HTTP | 实际出站正文，含账号请求及压缩正文 |
 | 插件[受管上游 WebSocket](../backend/crates/gateway-plugin/sdk/docs/upstream-adapters.md#websocket-连接) | 单条发送消息，复用时逐轮取预算 |
 | [插件模型调用](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#key模型与模型调用) | 派生内部请求编码预算 |
 
 发布后新请求生效。在途请求、路由、调度、attempt 及重试沿用原预算。显式 Key 随父调用绑定，结束后重绑取新值。无模型上下文的受管 HTTP 读当前值，无需重启
 
-调低可能导致上传或转发返回 413，出站未发送。调高会增加大请求内存。模型 Token、接收消息及响应缓冲上限独立
+调低可能导致上传或转发返回 413。流式上传途中超限时，接收方可能已收到部分正文。调高会增加大请求内存。模型 Token、接收消息及响应缓冲上限独立
 
 ### 智能调度
 
@@ -4226,6 +4260,8 @@ OAuth 字段依据 CPR 导出结构及官方 Codex `TokenData`，不按 `token /
 
 ### 费用与服务档位
 
+独立 Provider 先采用管理员对实际型号配置的标准档价格，其次采用端点价目，再采用模型价目。按 Token 计价时根据用量计算，不叠加插件上报金额。由插件定价时，完成请求须上报美元总额，免费操作显式上报 `0`。无价目也无上报金额时费用未知。有金额限额的 Key 缺少价目时拒绝执行
+
 内置 Provider 的本地费用估算按实际发送给上游的请求模型（`upstreamModel`）查价，结合响应中的实际
 用量计算；客户端请求 A、路由后发送 B 时按 B 计价，响应返回 C 不改变计价模型。实际发送模型缺少
 定价时不估算，也不借用响应模型的价格。Provider 明确上报的已计费金额仍优先于本地估算
@@ -4528,7 +4564,9 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 放入 `secrets`，按字段更新：字符串设置对应值，`null` 清除对应字段，未出现的字段保留。省略 `secrets` 或传空对象均不修改密钥
 同版本编辑以当前值为基础；跨版本编辑优先以目标版本快照的密钥为基础，没有快照则使用当前值。创建以空集合为基础，密钥值不会返回给管理端
 
-声明 `provider` 的制品还在 `metadata` 同级返回 `configurationDefaults`，仅包含可公开的 schema 默认值。创建新实例时以此为起点，不复制其他实例的地址、密钥或资源。启用、更换版本或回退前，宿主会验证已有账号材料能否解密、目标版本是否支持原认证方式。校验失败时保留已发布的版本
+声明 `provider` 的制品还在 `metadata` 同级返回 `configurationDefaults`，仅包含可公开的 schema 默认值。创建新实例时以此为起点，不复制其他实例的地址、密钥或资源
+
+启用、更换版本或回退时，目标版本须支持该实例所有账号使用的认证方式，包括停用账号。宿主只核对认证方式，不读取凭据正文来判断版本兼容性。校验失败时保留已发布的版本
 
 创建可传 `creationId`（标准小写 UUID），同一草稿重试复用该 ID，已保存且内容不同则返回 409，不创建副本或覆盖旧配置。
 相同内容的重试仍会重新准备并发布，不保证配置 revision 不变。更新可传 `expectedRevision`，与实例列表的 `revision`
@@ -4684,7 +4722,7 @@ CLI 插件也须在具体调用中选择当前 Key。管理员身份本身不提
 
 独立平台复用这些实例级入口。插件自行定义管理路由，通过 [provider v1](../backend/crates/gateway-plugin/sdk/docs/providers.md) 的领域方法读写自己的账号、凭据版本和模型目录。普通账号列表、详情、批量操作及导出只操作内置账号。分组列表中的 `pluginMemberCount` 单列插件成员数量，编辑内置成员保留插件授权。停用或删除整个分组会使对应授权失效
 
-客户端按接口协议和操作使用独立平台。例如，通过 `GET /v1/models` 获取可用的限定名 `p-team-a/chat`，并将完整名称传给 `POST /v1/responses`。注册协议或模型操作不会自动新增 HTTP 端点。账号范围和费用按解析出的平台与实际型号计算。模型可声明按 Token 计价或由插件自行计算总价。实例不可用时，限定名不会透传给其他平台
+使用 Client Key 调用模型与自定义服务见[独立 Provider 端点](#独立-provider-端点)
 
 `GET /api/admin/plugins/extensions` 需要管理身份，返回统一信封，`data` 为当前已发布的扩展数组。
 每项包含 `target: { instanceId, artifactSha256, revision }`、`name`、`configurationSchema`、

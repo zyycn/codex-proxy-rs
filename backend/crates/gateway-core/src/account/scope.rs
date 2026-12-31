@@ -636,11 +636,29 @@ impl FrozenAccountScope {
         account_id: &ProviderAccountId,
         upstream_model: &'a str,
     ) -> impl Iterator<Item = &'a AccountGroupId> {
+        self.groups_for_target(account_id, Some(upstream_model))
+    }
+
+    /// 无模型端点与原生账号检查共用同一未指定型号授权规则
+    pub fn groups_for_unidentified_model(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> impl Iterator<Item = &AccountGroupId> {
+        self.groups_for_target(account_id, None)
+    }
+
+    fn groups_for_target<'a>(
+        &'a self,
+        account_id: &ProviderAccountId,
+        upstream_model: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a AccountGroupId> {
         self.allowed_account(account_id)
-            .filter(|account| account.model_access().allows(upstream_model))
+            .filter(|account| account.model_access().allows_optional_model(upstream_model))
             .into_iter()
             .flat_map(move |account| {
-                self.matching_groups(account, move |access| access.allows(upstream_model))
+                self.matching_groups(account, move |access| {
+                    access.allows_optional_model(upstream_model)
+                })
             })
     }
 

@@ -1,6 +1,7 @@
 //! 插件平台持久化测试通过真实制品和实例建立访问身份
 
 mod accounts;
+mod bindings;
 mod catalog;
 mod credential;
 mod execution;

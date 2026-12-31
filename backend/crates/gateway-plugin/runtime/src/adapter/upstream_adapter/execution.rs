@@ -55,7 +55,7 @@ struct ActiveCall {
 }
 
 // 自行执行的插件一旦收到 RPC，宿主无法判断其是否已访问上游
-fn send_state(managed: Option<&ManagedUpstream>) -> UpstreamSendState {
+pub(in crate::adapter) fn send_state(managed: Option<&ManagedUpstream>) -> UpstreamSendState {
     managed.map_or(UpstreamSendState::Ambiguous, |upstream| {
         upstream.send_state.get()
     })

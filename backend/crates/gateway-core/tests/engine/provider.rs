@@ -203,6 +203,48 @@ fn provider_stream_should_release_owned_lease_on_drop() {
 }
 
 #[test]
+fn accountless_stream_keeps_endpoint_headers_and_skips_account_feedback() {
+    use bytes::Bytes;
+    use gateway_core::event::{ProviderResponseHeader, ProviderResponseObservation};
+    use std::time::{Instant, SystemTime};
+
+    for model in [None, Some(UpstreamModelId::new("render").unwrap())] {
+        let feedback = Arc::new(AccountFeedbackStats::default());
+        let transport = UpstreamTransport::new("http").unwrap();
+        let metadata = ProviderCallMetadata::without_account(
+            ProviderKind::new("p-example").unwrap(),
+            model.clone(),
+            transport.clone(),
+        );
+        assert_eq!(metadata.account_id(), None);
+        assert_eq!(metadata.upstream_model(), model.as_ref());
+        let headers = vec![
+            ProviderResponseHeader::new("x-endpoint", Bytes::from_static(b"first")),
+            ProviderResponseHeader::new("x-endpoint", Bytes::from_static(b"second")),
+        ];
+        let mut event = ProviderEvent::wire(
+            ProtocolWireEvent::raw_http_body("provider-http", Bytes::new()).unwrap(),
+        )
+        .with_endpoint_head(202, headers.clone());
+        event.attach_observation(ProviderResponseObservation::new(transport));
+        let mut stream = ProviderStream::new(metadata, stream::iter([Ok(event)]), ())
+            .with_account_feedback(feedback.clone());
+        let mut event = futures::executor::block_on(stream.next()).unwrap().unwrap();
+        assert!(event.take_observation().is_some());
+        assert_eq!(event.endpoint_head(), Some((202, headers.as_slice())));
+        event.replace_wire(None);
+        assert!(event.has_client_event());
+        assert!(futures::executor::block_on(stream.next()).is_none());
+        assert!(
+            feedback
+                .snapshot_recent_requests_at(Instant::now(), SystemTime::now())
+                .windows
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn provider_stream_should_report_common_account_success_and_first_output() {
     let feedback = Arc::new(AccountFeedbackStats::default());
     let provider = ProviderKind::new("openai").expect("valid provider");

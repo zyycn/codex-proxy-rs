@@ -26,15 +26,9 @@ impl<'a> Scheduler<'a> {
         now: SystemTime,
     ) -> Result<Option<(ProviderAccount, Eligibility)>, ProviderError> {
         let id = ProviderAccountId::new(&facts.account_id).map_err(|_| reject(Kind::Protocol))?;
-        let model = self.model_id.as_str();
         if !facts.enabled
-            || !self.model.accounts.contains(&id)
             || self.scope.account_provider(&id) != Some(&self.provider.provider)
-            || !self.scope.allows_model(&id, model)
-            || self
-                .context
-                .required_account()
-                .is_some_and(|pinned| pinned != &id)
+            || self.pinned.is_some_and(|pinned| pinned != &id)
             || self.context.excluded_accounts().contains(&id)
             || !self
                 .provider
@@ -44,12 +38,25 @@ impl<'a> Scheduler<'a> {
         {
             return Ok(None);
         }
-        let group_ids: Vec<_> = self
-            .scope
-            .groups_for_model(&id, model)
-            .filter(|group| facts.group_ids.iter().any(|live| live == group.as_str()))
-            .map(ToString::to_string)
-            .collect();
+        // 当前账号、冻结目录与客户端 Key 的分组授权必须存在同一交集
+        let live = |group: &&gateway_core::account::scope::AccountGroupId| {
+            facts.group_ids.iter().any(|value| value == group.as_str())
+        };
+        let group_ids: Vec<_> = match self.model {
+            Some((model_id, model)) if model.accounts.contains(&id) => self
+                .scope
+                .groups_for_model(&id, model_id.as_str())
+                .filter(live)
+                .map(ToString::to_string)
+                .collect(),
+            Some(_) => return Ok(None),
+            None => self
+                .scope
+                .groups_for_unidentified_model(&id)
+                .filter(live)
+                .map(ToString::to_string)
+                .collect(),
+        };
         if group_ids.is_empty() {
             return Ok(None);
         }
@@ -202,7 +209,7 @@ impl<'a> Scheduler<'a> {
                 planned_weekly_reset: None,
             });
         }
-        let pinned = ctx.required_account();
+        let pinned = self.pinned;
         let cursor = if pinned.is_none() && policy.strategy() == RotationStrategy::RoundRobin {
             Some(
                 provider

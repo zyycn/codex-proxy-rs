@@ -1,13 +1,80 @@
-//! 独立平台在无 IO 特性下的目录、执行载荷及受限资源合同
+//! 独立平台在无 IO 特性下的目录、端点、执行载荷及资源合同
+
+mod endpoint;
 
 use gateway_plugin_sdk::call::{
     provider::{
-        ProviderCatalog, ProviderCredential, ProviderOperation, ProviderPrice,
+        EndpointAccount, OperationId, ProviderCatalog, ProviderCredential, ProviderPrice,
         ProviderRegistration, ProviderRequest, SaveProviderAccount,
     },
     upstream_adapter::UpstreamAdapterRequest,
 };
 use serde_json::json;
+
+#[test]
+fn operation_identifiers_use_the_same_validation_in_rust_and_json() {
+    for valid in [
+        "team.expand:V2",
+        " 生成 v2 ",
+        &"名".repeat(42),
+        &"a".repeat(128),
+    ] {
+        let id = OperationId::new(valid).unwrap();
+        assert_eq!(serde_json::to_value(&id).unwrap(), valid);
+        assert_eq!(
+            serde_json::from_value::<OperationId>(json!(valid)).unwrap(),
+            id
+        );
+    }
+    for invalid in [
+        "",
+        " ",
+        "　",
+        "\n",
+        "team\u{7f}",
+        &"名".repeat(43),
+        &"a".repeat(129),
+    ] {
+        assert!(OperationId::new(invalid).is_err());
+        assert!(serde_json::from_value::<OperationId>(json!(invalid)).is_err());
+    }
+    assert!(serde_json::from_value::<OperationId>(json!(["custom"])).is_err());
+}
+
+#[test]
+fn endpoint_declarations_preserve_model_scope_and_account_selection() {
+    let source = json!({
+        "provider_id":"p-team","display_name":"Team","protocol":"team",
+        "endpoints":[
+            {"method":"GET","path":"/v1/jobs","operation":"jobs.list"},
+            {"method":"POST","path":"/v1/jobs","operation":"jobs.create","model":"$model",
+             "account":"schedule","price":{"kind":"plugin","configuration":{"unit":"0.01"}}},
+            {"method":"GET","path":"/v1/jobs/{id}","operation":"jobs.watch","websocket":true,
+             "account":{"bound":{"parameter":"id"}}}
+        ]
+    });
+    let registration: ProviderRegistration = serde_json::from_value(source.clone()).unwrap();
+    assert!(registration.models.is_empty() && registration.authentication_kinds.is_empty());
+    let entries = &registration.endpoints;
+    assert_eq!(entries[0].account, EndpointAccount::None);
+    assert!(!entries[0].websocket && entries[0].model.is_none() && entries[0].price.is_none());
+    assert_eq!(entries[1].account, EndpointAccount::Schedule);
+    assert_eq!(entries[1].model.as_deref(), Some("$model"));
+    assert!(entries[2].websocket);
+    assert_eq!(
+        entries[2].account,
+        EndpointAccount::Bound {
+            parameter: "id".into()
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&entries[2].account).unwrap(),
+        source["endpoints"][2]["account"]
+    );
+    let mut invalid = source;
+    invalid["endpoints"][2]["account"] = json!({"bound":{}});
+    assert!(serde_json::from_value::<ProviderRegistration>(invalid).is_err());
+}
 
 #[test]
 fn request_preserves_ordered_headers_and_body_and_rejects_adapter_identity() {
@@ -17,7 +84,7 @@ fn request_preserves_ordered_headers_and_body_and_rejects_adapter_identity() {
     ];
     let request = ProviderRequest {
         provider_id: "p-team".into(),
-        operation: ProviderOperation::Search,
+        operation: OperationId::new(OperationId::SEARCH).unwrap(),
         upstream_model: "chat-v2".into(),
         client_key_id: "key".into(),
         account_id: "account".into(),
@@ -38,7 +105,7 @@ fn request_preserves_ordered_headers_and_body_and_rejects_adapter_identity() {
     let (metadata, body) = ProviderRequest::decode(&wire).unwrap();
     assert_eq!(metadata.headers, headers);
     assert_eq!(metadata.provider_id, "p-team");
-    assert_eq!(metadata.operation, ProviderOperation::Search);
+    assert_eq!(metadata.operation.as_str(), OperationId::SEARCH);
     assert_eq!(metadata.authentication_kind, "team-custom");
     assert_eq!(metadata.credential.schema_version, 7);
     assert_eq!(metadata.credential.material["handles"], json!([1, 2]));
@@ -99,21 +166,24 @@ fn independent_execution_accepts_custom_protocol_operations_and_price_configurat
     );
     let model = &registration.models[0];
     assert_eq!(
-        model.operations,
+        model
+            .operations
+            .iter()
+            .map(OperationId::as_str)
+            .collect::<Vec<_>>(),
         [
-            ProviderOperation::Generate,
-            ProviderOperation::GenerateImage,
-            ProviderOperation::Search,
-            ProviderOperation::CountTokens,
+            OperationId::GENERATE,
+            OperationId::GENERATE_IMAGE,
+            OperationId::SEARCH,
+            OperationId::COUNT_TOKENS,
         ]
     );
     assert_eq!(
         serde_json::to_value(&model.price).unwrap(),
         source["models"][0]["price"]
     );
-    let mut invalid = source.clone();
-    invalid["base_url"] = json!("https://example.invalid");
-    assert!(serde_json::from_value::<ProviderRegistration>(invalid).is_err());
+    assert!(registration.endpoints.is_empty());
+    super::assert_rejects_unknown_field::<ProviderRegistration>(source.clone());
     let mut managed = source.clone();
     managed["upstream"] = json!({"base_url":"https://example.invalid","transport":"http_json"});
     let registration = serde_json::from_value::<ProviderRegistration>(managed).unwrap();

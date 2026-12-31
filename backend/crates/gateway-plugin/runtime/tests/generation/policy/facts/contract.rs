@@ -224,7 +224,7 @@ async fn facts_are_readable_without_replacing_or_duplicating_the_original_execut
     .await
     .unwrap();
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_original"
     );
     let mut events = Vec::new();

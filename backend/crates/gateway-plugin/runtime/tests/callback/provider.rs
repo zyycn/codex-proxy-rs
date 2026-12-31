@@ -113,7 +113,13 @@ async fn management_round_trips_accounts_groups_and_catalog_with_revision_checks
     let mut model = config["provider_registration"]["models"][0].clone();
     model["id"] = json!("renamed");
     model["max_output_tokens"] = json!(900);
-    model["operations"] = json!(["generate", "search", "generate_image", "count_tokens"]);
+    model["operations"] = json!([
+        "generate",
+        "search",
+        "generate_image",
+        "count_tokens",
+        "vendor.Render-v2"
+    ]);
     model["price"] = json!({"kind":"plugin","configuration":{"per_operation":"0.003"}});
     config["data_queries"] = json!([
         {"method":provider::SAVE_PROVIDER_ACCOUNT,"query":create},
@@ -246,6 +252,7 @@ async fn self_managed_execution_uses_normal_http_without_a_managed_connection() 
         "https://unused.invalid",
         "http_json",
         json!([
+            {"method":provider::ENDPOINT_READ,"params":{},"expected_error_code":"permission_denied"},
             {"method":upstream_adapter::HTTP_DO,"params":{"method":"POST","path":"/generate","headers":[]},"expected_error_code":"permission_denied"},
             {"method":host::HTTP_DO_STREAM,"params":{"method":"POST","url":format!("{}/generate",server.uri()),
                 "headers":[["x-custom",STANDARD.encode("signed")]]},"body":"self-managed"}

@@ -1,6 +1,7 @@
 //! Provider、模型目录、精确模型映射与请求级候选计划
 
 mod catalog;
+mod endpoints;
 pub mod extensions;
 pub mod request_settings;
 pub mod snapshot;
@@ -9,135 +10,24 @@ pub use crate::account::scope::{
     AccountGroupId, AccountRoutingScopeKind, AccountRoutingSnapshot, ClientRoutingScope,
     FrozenAccountScope, RoutingGroupSnapshot, RuntimeAccount, RuntimeAccountDirectory,
 };
-pub use crate::identity::ProviderKind;
+pub use crate::identity::{ProviderKind, PublicModelId, UpstreamModelId};
+pub use crate::operation::{EndpointAccount, EndpointMatch, ProviderEndpoint};
 pub use catalog::{
     AccountModelMetadata, AgentModelListing, ContributedModel, ContributedModelAlias,
     ContributedProvider, ExecutableModelMetadata, ModelMetadataSource, ProviderCatalogGeneration,
     ProviderCatalogPort, ProviderCatalogUnavailable, ProviderModelCapabilities,
     ProviderModelContent, ProviderModelDescriptor, PublicModelDescriptor, ReasoningModelVariant,
 };
+pub use endpoints::EndpointRegistry;
 pub use snapshot::RuntimeSnapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use crate::account::AccountSelectionPolicy;
 use crate::operation::{CapabilityRequirements, Feature, OperationKind};
-use crate::validation::{IdentifierError, RoutingError, validate_text};
-
-/// 客户端请求中的模型名称
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
-#[serde(transparent)]
-pub struct PublicModelId(String);
-
-impl<'de> serde::Deserialize<'de> for PublicModelId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::new(<String as serde::Deserialize>::deserialize(deserializer)?)
-            .map_err(serde::de::Error::custom)
-    }
-}
-
-impl PublicModelId {
-    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
-        let value = value.into();
-        validate_text(&value, 256, true, None)?;
-        Ok(Self(value))
-    }
-
-    /// 从客户端 OpenAI wire 读取模型名
-    ///
-    /// 该值只作为路由查询键；具体模型字符串能否被上游接受由 Provider 决定，
-    /// 因而不能把内部标识长度或控制字符规则当作入站 schema gate
-    ///
-    /// # Errors
-    ///
-    /// 空模型名无法参与路由时返回错误
-    pub fn from_client_wire(value: impl Into<String>) -> Result<Self, IdentifierError> {
-        let value = value.into();
-        if value.is_empty() {
-            return Err(IdentifierError::Empty);
-        }
-        Ok(Self(value))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// 已卸载平台的限定名同样保留，禁止作为内置平台未知型号透传
-    #[must_use]
-    pub fn is_plugin_qualified(&self) -> bool {
-        Self::qualified(self.as_str())
-    }
-
-    fn qualified(name: &str) -> bool {
-        ProviderKind::plugin_namespace(name) && name.contains('/')
-    }
-}
-
-impl std::borrow::Borrow<str> for PublicModelId {
-    fn borrow(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl fmt::Display for PublicModelId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-/// Provider 实际接收的模型名称
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
-#[serde(transparent)]
-pub struct UpstreamModelId(String);
-
-impl<'de> serde::Deserialize<'de> for UpstreamModelId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::new(<String as serde::Deserialize>::deserialize(deserializer)?)
-            .map_err(serde::de::Error::custom)
-    }
-}
-
-impl UpstreamModelId {
-    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
-        let value = value.into();
-        validate_text(&value, 256, true, None)?;
-        Ok(Self(value))
-    }
-
-    /// 从未命中显式映射的客户端模型名构造同名上游模型
-    ///
-    /// 目录和配置仍使用 [`Self::new`] 的内部标识约束；客户端 wire 只要求非空，
-    /// 具体模型字符串是否可用由绑定 Provider 决定
-    pub fn from_client_wire(value: impl Into<String>) -> Result<Self, IdentifierError> {
-        let value = value.into();
-        if value.is_empty() {
-            return Err(IdentifierError::Empty);
-        }
-        Ok(Self(value))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for UpstreamModelId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::borrow::Borrow<str> for UpstreamModelId {
-    fn borrow(&self) -> &str {
-        self.as_str()
-    }
-}
+use crate::validation::RoutingError;
 
 /// `runtime_settings.config_revision`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -169,6 +59,7 @@ pub enum SupportLevel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelCapabilities {
     operations: BTreeMap<OperationKind, Option<BTreeSet<crate::account::ProviderAccountId>>>,
+    endpoint_operations: BTreeSet<String>,
     features: BTreeMap<Feature, SupportLevel>,
     max_output_tokens: Option<u64>,
     upstream_validates_features: bool,
@@ -473,6 +364,7 @@ impl ModelCapabilities {
     ) -> Self {
         Self {
             operations,
+            endpoint_operations: BTreeSet::new(),
             features: BTreeMap::new(),
             max_output_tokens,
             upstream_validates_features: false,
@@ -483,6 +375,15 @@ impl ModelCapabilities {
             dedicated_web_search: None,
             native_web_search_helper: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_endpoint_operations(
+        mut self,
+        operations: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.endpoint_operations = operations.into_iter().collect();
+        self
     }
 
     #[must_use]

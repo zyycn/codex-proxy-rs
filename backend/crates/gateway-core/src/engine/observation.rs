@@ -712,7 +712,7 @@ impl RequestObservationDispatch {
             operation: self.state.context.operation,
             requested_model: self.state.context.requested_model.clone(),
             provider,
-            account_id: attempt.map(|attempt| attempt.provider_account_id().clone()),
+            account_id: attempt.and_then(|metadata| metadata.account_id()).cloned(),
             upstream_model: attempt.and_then(|attempt| attempt.upstream_model().cloned()),
             service_tier: finalization.service_tier.clone(),
             outcome,

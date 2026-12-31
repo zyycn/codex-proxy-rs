@@ -24,6 +24,7 @@ use gateway_plugin_sdk::call::{
     upstream_adapter::{UpstreamAdapterEvent, UpstreamAdapterRequest},
 };
 
+mod endpoint;
 mod scheduled;
 
 type CallbackResult = Result<(Value, Vec<u8>), PluginFault>;
@@ -702,8 +703,13 @@ impl Peer {
                 .await;
                 return;
             }
-            provider::EXECUTE_METHOD => {
-                if let Err(error) = self.execute_provider(id, &payload).await {
+            provider::EXECUTE_METHOD | provider::SERVE_METHOD => {
+                let result = if method == provider::SERVE_METHOD {
+                    self.serve_endpoint(id, &payload).await
+                } else {
+                    self.execute_provider(id, &payload).await
+                };
+                if let Err(error) = result {
                     self.send(
                         Message::End {
                             id,
@@ -1772,7 +1778,7 @@ async fn main() {
                         assert_eq!(params, json!({}));
                         assert!(frame.payload.is_empty());
                     }
-                    provider::EXECUTE_METHOD => {
+                    provider::EXECUTE_METHOD | provider::SERVE_METHOD => {
                         assert_eq!(context.stage, Stage::Upstream);
                         assert!(context.resource_stream);
                         assert_eq!(params, json!({}));
@@ -1830,7 +1836,10 @@ async fn main() {
                 if method.starts_with("stream")
                     || matches!(
                         method.as_str(),
-                        "middleware.handle" | "upstream_adapter.execute" | provider::EXECUTE_METHOD
+                        "middleware.handle"
+                            | "upstream_adapter.execute"
+                            | provider::EXECUTE_METHOD
+                            | provider::SERVE_METHOD
                     )
                 {
                     peer.streams

@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod endpoint;
+pub use endpoint::{EndpointChunk, EndpointCredential, EndpointEvent, EndpointRequest};
+
 use super::{
     catalog::ModelPresentation, middleware::RequestFeature, model::ExecutionEncodingError,
     upstream_adapter,
@@ -13,6 +16,8 @@ pub use super::upstream_adapter::{
 
 pub const REGISTER_METHOD: &str = "provider.register";
 pub const EXECUTE_METHOD: &str = "provider.execute";
+pub const SERVE_METHOD: &str = "provider.serve";
+pub const ENDPOINT_READ: &str = "host.endpoints.read";
 
 pub const LIST_PROVIDER_ACCOUNTS: &str = "host.accounts.list_provider_accounts";
 pub const SAVE_PROVIDER_ACCOUNT: &str = "host.accounts.save_provider_account";
@@ -29,13 +34,18 @@ pub const PUBLISH_PROVIDER_MODELS: &str = "host.models.publish_provider_models";
 pub struct ProviderRegistration {
     pub provider_id: String,
     pub display_name: String,
+    #[serde(default)]
     pub authentication_kinds: Vec<String>,
     /// 需要宿主托管出站时填写，省略时由插件自行执行
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<ProviderUpstream>,
     pub protocol: String,
     /// 首次发布自有目录之前使用的注册目录
+    #[serde(default)]
     pub models: Vec<ProviderModel>,
+    /// 由本实例处理的 HTTP 与 WebSocket 端点
+    #[serde(default)]
+    pub endpoints: Vec<ProviderEndpoint>,
 }
 
 /// 使用宿主托管出站时的传输配置
@@ -49,14 +59,75 @@ pub struct ProviderUpstream {
     pub transport: UpstreamTransport,
 }
 
-/// 目录声明和实际执行共用的操作标识
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderOperation {
-    Generate,
-    GenerateImage,
-    Search,
-    CountTokens,
+/// 模型目录、端点声明与实际执行共用的操作标识
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct OperationId(String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("operation must be a nonblank string of at most 128 bytes without control characters")]
+pub struct InvalidOperationId;
+
+impl OperationId {
+    pub const GENERATE: &str = "generate";
+    pub const GENERATE_IMAGE: &str = "generate_image";
+    pub const SEARCH: &str = "search";
+    pub const COUNT_TOKENS: &str = "count_tokens";
+
+    /// 保留插件声明的操作名，不转换大小写或裁剪空格
+    ///
+    /// # Errors
+    /// 标识仅含空白、为空、超过 128 字节或含控制字符时返回错误
+    pub fn new(value: impl Into<String>) -> Result<Self, InvalidOperationId> {
+        let value = value.into();
+        if value.trim().is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+            return Err(InvalidOperationId);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for OperationId {
+    type Error = InvalidOperationId;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+/// 一条按 HTTP 方法和路径模板分派的插件路由
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderEndpoint {
+    pub method: String,
+    pub path: String,
+    pub operation: OperationId,
+    /// 省略时不解析模型，也可填写平台内短名或 `$model`
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub account: EndpointAccount,
+    #[serde(default)]
+    pub websocket: bool,
+    #[serde(default)]
+    pub price: Option<ProviderPrice>,
+}
+
+/// 无账号、调度新账号或按任务标识使用绑定账号
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum EndpointAccount {
+    #[default]
+    None,
+    Schedule,
+    Bound {
+        parameter: String,
+    },
 }
 
 /// 平台模型的可见名称、实际发送目标与资格约束
@@ -68,7 +139,7 @@ pub struct ProviderModel {
     pub upstream_model: String,
     /// 空列表允许本实例内所有满足其他条件的账号
     pub account_ids: Vec<String>,
-    pub operations: Vec<ProviderOperation>,
+    pub operations: Vec<OperationId>,
     pub features: Vec<RequestFeature>,
     pub max_output_tokens: Option<u64>,
     pub presentation: ModelPresentation,
@@ -95,7 +166,7 @@ pub enum ProviderPrice {
 #[serde(deny_unknown_fields)]
 pub struct ProviderRequest {
     pub provider_id: String,
-    pub operation: ProviderOperation,
+    pub operation: OperationId,
     pub upstream_model: String,
     pub client_key_id: String,
     pub account_id: String,

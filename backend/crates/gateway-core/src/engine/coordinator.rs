@@ -44,7 +44,7 @@ use crate::event::{
 };
 use crate::lifecycle::{CancellationToken, Deadline, LeaseGuard, REQUEST_LEASE_TTL};
 use crate::operation::{Operation, ProviderSessionState};
-use crate::routing::{ProviderCandidate, RoutingPlan};
+use crate::routing::{EndpointAccount, ProviderCandidate, ProviderEndpoint, RoutingPlan};
 use futures::future::{BoxFuture, Fuse};
 use futures::{FutureExt, StreamExt, pin_mut, select_biased};
 use futures_timer::Delay;
@@ -989,7 +989,7 @@ where
         if state.provider() != provider.as_str() {
             return None;
         }
-        let account = current.metadata.provider_account_id().clone();
+        let account = current.metadata.account_id()?.clone();
         let response_id = self.observation.upstream_response_id.as_deref()?;
         let previous_response_id = PreviousResponseId::new(response_id.to_owned());
         let upstream_response_id = PreviousResponseId::new(response_id.to_owned());
@@ -1105,7 +1105,9 @@ where
                     for fact in event.canonical_facts() {
                         self.observe_event(fact).await;
                     }
-                    if event.wire_event().is_some() && !event.has_canonical_facts() {
+                    if (event.wire_event().is_some() || event.endpoint_head().is_some())
+                        && !event.has_canonical_facts()
+                    {
                         self.observe_wire_event().await;
                     }
                     if self.request_observation.is_some() && event.wire_event().is_some() {
@@ -1157,6 +1159,13 @@ where
                 }
             }
         }
+    }
+
+    fn matched_endpoint(&self) -> Option<&ProviderEndpoint> {
+        let Operation::ProviderHttp(request) = &self.operation else {
+            return None;
+        };
+        request.matched_endpoint().map(|matched| &matched.endpoint)
     }
 
     fn remaining_routing_attempts(&self) -> u32 {
@@ -1461,7 +1470,13 @@ where
                 }
             },
         };
-        if !stream.metadata().confirms(&candidate) {
+        // 只有显式声明无需账号的端点可以省略账号，普通调用不得借此跳过授权复核
+        let accountless = self
+            .matched_endpoint()
+            .is_some_and(|endpoint| matches!(endpoint.account, EndpointAccount::None));
+        if !stream.metadata().confirms(&candidate)
+            || stream.metadata().account_id().is_none() != accountless
+        {
             drop(stream);
             self.record_provider_failure(candidate.provider().clone());
             let error = GatewayError::new(
@@ -1485,17 +1500,18 @@ where
 
         let metadata = stream.metadata().clone();
         self.connection_rotation = None;
-        attempt_trace.record("account.selected", json!({
-            "provider": metadata.provider().as_str(), "accountId": metadata.provider_account_id().as_str(),
-            "transport": metadata.transport().as_str(),
-            "selectionMs": metadata.selection_observation().map(|o| o.account_selection_wait_ms()),
-        }));
+        let account = metadata.account_id();
+        if let Some(account) = account {
+            attempt_trace.record("account.selected", json!({
+                "provider": metadata.provider().as_str(), "accountId": account.as_str(),
+                "transport": metadata.transport().as_str(),
+                "selectionMs": metadata.selection_observation().map(|o| o.account_selection_wait_ms()),
+            }));
+        }
         let selection_observation = metadata.selection_observation();
         let capacity = selection_observation.and_then(|observation| observation.capacity());
         if !self.account_selection.is_diagnostic()
-            && !candidate
-                .account_scope()
-                .allows(metadata.provider_account_id())
+            && account.is_some_and(|account| !candidate.account_scope().allows(account))
         {
             drop(stream);
             let error = GatewayError::new(
@@ -1518,7 +1534,7 @@ where
         }
         if pinned_account
             .as_ref()
-            .is_some_and(|required| metadata.provider_account_id() != required)
+            .is_some_and(|required| account != Some(required))
         {
             drop(stream);
             let error = GatewayError::new(
@@ -1544,7 +1560,7 @@ where
             .as_ref()
             .and_then(ContinuationBinding::pinned)
             && self.continuation_attempt == ContinuationAttempt::Native
-            && !pin.matches(metadata.provider(), metadata.provider_account_id())
+            && !account.is_some_and(|account| pin.matches(metadata.provider(), account))
         {
             drop(stream);
             let error = GatewayError::new(
@@ -1566,11 +1582,9 @@ where
             return Err(EngineError::ContinuationPinMismatch);
         }
         // 仅在新账号选中后按上次失败原因记账，排除首次选号、同号恢复和资格重选
-        if self.last_attempt_account.as_ref() != Some(metadata.provider_account_id())
-            && self
-                .last_attempt_account
-                .replace(metadata.provider_account_id().clone())
-                .is_some()
+        if let Some(account) = account
+            && self.last_attempt_account.as_ref() != Some(account)
+            && self.last_attempt_account.replace(account.clone()).is_some()
             && !self
                 .last_retryable_failure
                 .as_ref()
@@ -1578,10 +1592,12 @@ where
         {
             self.account_rotations = self.account_rotations.saturating_add(1);
         }
-        if self.account_state_owner.is_none() {
+        if let Some(account) = account
+            && self.account_state_owner.is_none()
+        {
             self.account_state_owner = Some(ProviderAccountStateOwner::new(
                 metadata.provider().clone(),
-                metadata.provider_account_id().clone(),
+                account.clone(),
             ));
         }
         let attempt_record = AttemptRecord {
@@ -1594,7 +1610,7 @@ where
             attempt_count: next_attempt,
             trigger,
             provider_kind: metadata.provider().clone(),
-            provider_account_ref: Some(metadata.provider_account_id().clone()),
+            provider_account_ref: account.cloned(),
             upstream_model_id: metadata.upstream_model().cloned(),
             upstream_transport: metadata.transport().as_str().to_owned(),
             http_version: None,
@@ -1655,6 +1671,10 @@ where
         next_attempt: NonZeroU32,
         attempt_trace: TraceContext,
     ) {
+        // 动态端点可能持有一次性上传流，准备失败也不允许重新执行
+        if self.matched_endpoint().is_some() {
+            error = error.with_retry_prohibited();
+        }
         attempt_trace.record_provider_failure(&error);
         let session_feedback = self
             .session_protection
@@ -1874,6 +1894,9 @@ where
 
     /// 失败可重试时要求丢弃本 attempt；预算耗尽时可返回最后一批原始失败事件
     fn begin_stream_failure(&mut self, mut error: ProviderError) -> Result<(), EngineError> {
+        if self.matched_endpoint().is_some() {
+            error = error.with_retry_prohibited();
+        }
         // 原始 wire 只活在 request-local 决策状态；clone、attempt 记录与持久化终态
         // 均只接触已剥离的稳定错误字段
         self.trace
@@ -1917,7 +1940,7 @@ where
         }
         let execution_effect_observed = self.execution_effect_observed();
         let send_state = self.raise_send_watermark(attempt_send_state);
-        let account = current.metadata.provider_account_id();
+        let account = current.metadata.account_id();
         let failure = StreamFailure {
             attempt_send: attempt_send_state,
             request_send: send_state,
@@ -1932,17 +1955,17 @@ where
                     .is_some(),
             connection_rotation_reserved: current.connection_rotation_reserved,
         };
-        let transient_retries = self
-            .transient_retry_counts
-            .get(account)
+        let transient_retries = account
+            .and_then(|account| self.transient_retry_counts.get(account))
             .copied()
             .unwrap_or_default();
         let budget = RetryBudget {
             routing: self.routing_budget(&error),
             max_same_account_retries: self.plan.max_same_account_retries(),
-            credential_recovery_attempted: self
-                .credential_recovery_attempted_accounts
-                .contains(account),
+            credential_recovery_attempted: account.is_some_and(|account| {
+                self.credential_recovery_attempted_accounts
+                    .contains(account)
+            }),
             transient_retries,
             overload_wait_action: self.plan.overload_wait_action,
             configured_backoff: self.plan.overload_retry_delay(transient_retries),
@@ -2026,7 +2049,7 @@ where
                 attempt_index: current.index,
                 trigger: current.trigger,
                 provider_kind: current.metadata.provider().clone(),
-                account_id: Some(current.metadata.provider_account_id().clone()),
+                account_id: account.cloned(),
                 upstream_model_id: current.metadata.upstream_model().cloned(),
                 upstream_status_code: error.upstream_status().or_else(|| {
                     current
@@ -2120,7 +2143,10 @@ where
         pending.trace["retryable"] = json!(retry.is_some());
         let outcome = if let Some(retry) = retry {
             let current = self.current.take().ok_or(EngineError::NoActiveAttempt)?;
-            let account = current.metadata.provider_account_id();
+            let account = current
+                .metadata
+                .account_id()
+                .ok_or(EngineError::ProviderMetadataMismatch)?;
             // 只有确认恢复后才推进续接、账号排除和退避次数
             if let Some(next) = pending.continuation {
                 self.continuation_attempt = next;
@@ -2932,10 +2958,11 @@ async fn poll_provider(
 }
 
 fn websocket_observation_attempt(current: &CurrentAttempt) -> Option<WebSocketResponseAttempt> {
+    let account = current.metadata.account_id()?;
     (current.upstream_transport().as_str() == "websocket").then(|| {
         WebSocketResponseAttempt::new(
             current.metadata.provider().clone(),
-            current.metadata.provider_account_id().clone(),
+            account.clone(),
             current.index,
         )
     })

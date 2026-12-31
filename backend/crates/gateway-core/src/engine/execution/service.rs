@@ -159,7 +159,7 @@ impl PendingStartExecution {
             endpoint: metadata.endpoint,
             client_transport: metadata.transport.as_str().to_owned(),
             requested_model: target
-                .into_public_model()
+                .into_public_model(&operation)
                 .or(provider_observation.requested_model),
             client_ip: metadata.client_ip,
             user_agent: metadata.user_agent,
@@ -607,7 +607,7 @@ impl DefaultExecutionService {
                         account_group_ids.clone(),
                     ),
                     request.operation.kind(),
-                    request.target.public_model().cloned(),
+                    request.target.public_model(&request.operation).cloned(),
                     authorization.extension_scope.clone(),
                 ),
             ))
@@ -1773,6 +1773,14 @@ impl DefaultExecutionService {
 }
 
 impl ExecutionService for DefaultExecutionService {
+    fn has_endpoint(&self, method: &str, path: &str, websocket: bool) -> bool {
+        self.snapshots.acquire().is_ok_and(|snapshot| {
+            snapshot
+                .endpoints()
+                .is_some_and(|endpoints| endpoints.contains(method, path, websocket))
+        })
+    }
+
     fn confirm_configuration(&self) -> BoxFuture<'_, Result<(), GatewayError>> {
         Box::pin(async move {
             self.confirm_revision()

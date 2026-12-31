@@ -446,7 +446,7 @@ async fn split_groups_never_borrow_another_groups_account() {
             .execute(req, split_attempt())
             .await
             .unwrap();
-        assert_eq!(stream.metadata().provider_account_id().as_str(), owner);
+        assert_eq!(stream.metadata().account_id().unwrap().as_str(), owner);
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
@@ -695,7 +695,7 @@ async fn file_confirmation_never_uses_spare_capacity_on_another_account() {
         .execute(confirm(), attempt(KEY, cancel.clone()))
         .await
         .unwrap();
-    assert_eq!(stream.metadata().provider_account_id().as_str(), FIRST);
+    assert_eq!(stream.metadata().account_id().unwrap().as_str(), FIRST);
     cancel.cancel();
     assert_eq!(
         stream.next().await.unwrap().unwrap_err().kind(),
@@ -707,7 +707,7 @@ async fn file_confirmation_never_uses_spare_capacity_on_another_account() {
         .execute(confirm(), attempt(KEY, CancellationToken::new()))
         .await
         .unwrap();
-    assert_eq!(stream.metadata().provider_account_id().as_str(), FIRST);
+    assert_eq!(stream.metadata().account_id().unwrap().as_str(), FIRST);
     assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
 }
 

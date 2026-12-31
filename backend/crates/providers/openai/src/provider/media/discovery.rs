@@ -55,9 +55,10 @@ impl CodexProvider {
             Err(error) => return Err(error),
         };
         let metadata = first.metadata().clone();
+        let account = metadata.account_id().ok_or_else(protocol)?;
         if video_context
             .account_scope()
-            .is_none_or(|scope| scope.allows(metadata.provider_account_id()))
+            .is_none_or(|scope| scope.allows(account))
         {
             return Ok(first);
         }

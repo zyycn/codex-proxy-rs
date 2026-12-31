@@ -2,18 +2,27 @@
 
 `provider` v1 让一个插件实例拥有自己的平台标识、账号和模型目录。插件定义协议、认证方式和操作，自行执行或选择托管出站。宿主负责分组授权、调度、排队、租约、限流、取消和结算。只替换内置 OpenAI 或 xAI 的上游协议时，使用[受管上游适配器](upstream-adapters.md)
 
-插件运行在[完整信任](manifest.md#完整信任)的独立进程中。执行时会收到所选账号的完整凭据。插件崩溃或退出时，宿主终止受影响的调用并回收资源，其他进程可以继续工作
+插件运行在[完整信任](manifest.md#完整信任)的独立进程中。有账号的调用会收到所选账号的完整凭据。插件崩溃或退出时，宿主终止受影响的调用并回收资源，其他进程可以继续工作
 
 ## 注册平台
 
 在[作者清单](manifest.md#扩展项简写)的 `contributes` 中声明 `"provider": {}`。需要管理页面时另声明 `"management": {"version": 2}`，需要后台对账时另声明 `"maintenance": {}`，并分别注册处理器
 
-`PluginSession::accept` 后，从 `session.handshake().configuration` 读取管理员填写的 `provider_id`。据此构造 `call::provider::ProviderRegistration`，通过 `PluginBuilder::provider(registration, execute)` 同时绑定两项方法。也可用 `on` 分别绑定 `methods::PROVIDER_REGISTER` 与 `methods::PROVIDER_EXECUTE`，缺任一项都会使 `build()` 失败
+`PluginSession::accept` 后，从 `session.handshake().configuration` 读取管理员填写的 `provider_id`。据此构造 `call::provider::ProviderRegistration`，按插件用途选择 `PluginBuilder` 的绑定方式
+
+| 用途 | 绑定方式 |
+| --- | --- |
+| 仅标准模型 | `builder.provider(registration, execute)?` |
+| 仅自定义端点 | `builder.provider_registration(registration)?.provider_endpoints(serve)?` |
+| 两者并用 | `builder.provider(registration, execute)?.provider_endpoints(serve)?` |
+
+也可用 `on` 分别绑定 `methods::PROVIDER_REGISTER`、`methods::PROVIDER_EXECUTE` 和 `methods::PROVIDER_SERVE`。`build()` 要求注册处理器和至少一个执行处理器。通过构建器静态声明端点时必须绑定 `provider.serve`，动态返回的声明由插件保证与实际处理器一致
 
 | RPC | 阶段 | 输入和输出 |
 | --- | --- | --- |
 | `provider.register` | `registration` | 输入 `{}`，返回 `ProviderRegistration` 的 JSON 载荷，最多 64 KiB。仅返回本地声明，避免在启动时访问上游 |
-| `provider.execute` | `upstream` | 输入 `TypedCall<ProviderRequest>`，返回 `TypedReply<Empty>` 及事件流。宿主按目标平台调用，无需配置请求匹配顺序 |
+| `provider.execute` | `upstream` | 输入 `TypedCall<ProviderRequest>`，返回 `TypedReply<Empty>` 和标准 `ProviderEvent` 流 |
+| `provider.serve` | `upstream` | 输入 `TypedCall<EndpointRequest>`，返回 `TypedReply<Empty>` 和原始响应的 `EndpointEvent` 流 |
 
 以下声明将 `p-team/chat` 映射到上游 `chat-v2`。插件自行执行，模型支持生成和 token 计数
 
@@ -37,7 +46,7 @@
 ```
 
 - `provider_id` 与实例配置一致且全局唯一，含 `p-` 前缀最多 64 字节。后缀非空，只用小写英文字母、数字和连字符，首尾不能是连字符。`display_name` 填 1～128 个字符的展示名
-- `authentication_kinds` 至少声明一个自定义认证标识，不能重复。每个标识最多 128 字节。升级时须覆盖已有账号使用的认证方式
+- 仅提供无账号端点时，`authentication_kinds` 可为空。使用账号时至少声明一个自定义认证标识，不能重复。每个标识最多 128 字节。升级时须覆盖已有账号使用的认证方式
 - `protocol` 用来匹配客户端请求，最多 64 字节，不能以 `__` 开头。可以自定义协议名，实际请求仍须由对应入口产生。展示名、认证标识和协议均不接受纯空白或控制字符
 - `upstream` 可省略。需要托管出站时，在注册对象中加入 `"upstream":{"base_url":"https://api.example.invalid/","transport":"http_sse"}`。配置说明见[执行请求](#执行请求)
 
@@ -47,23 +56,98 @@
 
 `account_ids` 必填，只能引用本实例账号且不重复。空数组表示本实例所有满足条件的账号，仍需通过分组授权和运行时资格检查
 
-`operations` 至少声明一个操作。`features` 从 `tools`、`vision`、`reasoning`、`json_schema` 选取，无附加特性时填 `[]`。两个数组分别去重。`presentation` 使用 `ModelPresentation`，设置 `max_output_tokens` 时必须大于零
+`operations` 至少声明一个操作。每项是 `OperationId`，以 JSON 字符串传输，长度 1～128 字节，禁止纯空白或控制字符。`OperationId::new("jobs.submit")?` 创建自定义操作，`as_str()` 取原值。标准模型操作使用下表的字符串常量，例如 `OperationId::new(OperationId::GENERATE)?`。`features` 从 `tools`、`vision`、`reasoning`、`json_schema` 选取，无附加特性时填 `[]`。两个数组分别去重。`presentation` 使用 `ModelPresentation`，设置 `max_output_tokens` 时必须大于零
 
-| 操作 | `ProviderOperation` | 用途 |
+| 操作 | `OperationId` 常量 | 用途 |
 | --- | --- | --- |
-| `generate` | `Generate` | 生成内容 |
-| `generate_image` | `GenerateImage` | 生成图像 |
-| `search` | `Search` | 搜索 |
-| `count_tokens` | `CountTokens` | 计算 token 数量 |
+| `generate` | `GENERATE` | 生成内容 |
+| `generate_image` | `GENERATE_IMAGE` | 生成图像 |
+| `search` | `SEARCH` | 搜索 |
+| `count_tokens` | `COUNT_TOKENS` | 计算 token 数量 |
 
 ### 计价
 
-`price` 可省略。请求中的 `ProviderRequest.price` 传递本次价目，按 `kind` 区分两种计价方式
+`price` 可省略。`ProviderRequest.price` 或 `EndpointRequest.price` 传递本次价目。端点价目优先于模型价目，按 `kind` 区分两种计价方式
 
 - `tokens` 指定每百万 token 的美元单价，使用十进制字符串。`cached_input_per_million` 省略时按输入价计。插件报告实际用量，由宿主结算
-- `plugin` 传入自定义 JSON，例如 `{"kind":"plugin","configuration":{"per_image":"0.01"}}`。插件在成功的 `Completed` 事件上填写 `ProviderEvent.cost_usd`，金额用美元十进制字符串，免费时明确填写 `"0"`
+- `plugin` 传入自定义 JSON，例如 `{"kind":"plugin","configuration":{"per_image":"0.01"}}`。插件在完成时填报美元十进制字符串，免费时明确填写 `"0"`。标准模型用 `ProviderEvent::new(completed).report_cost_usd("0")`，端点用 `EndpointEvent::complete().report_cost_usd("0")?`
 
 管理员为实际型号设置的标准档覆盖价优先，倍率由宿主应用。省略价目时插件仍可上报金额，未上报表示未知。要求计价的 Key 须在请求前已有有效价目
+
+## 自定义端点
+
+`ProviderRegistration.endpoints` 声明客户端可以调用的 HTTP 和 WebSocket 路由。标准模型入口和内置接口仍由宿主处理。`models`、`endpoints` 均可省略，默认空列表。以下平台只提供一个统计上传字节数的 HTTP 接口，无需模型或上游账号
+
+```json
+{
+  "provider_id": "p-team",
+  "display_name": "Team",
+  "protocol": "team",
+  "endpoints": [{
+    "method": "POST",
+    "path": "/v1/team/size",
+    "operation": "team.size",
+    "price": { "kind": "plugin", "configuration": {} }
+  }]
+}
+```
+
+每个 `ProviderEndpoint` 的 `method` 是 HTTP 方法，`path` 从 `/` 开始，不含查询串或片段。写入 `/v1/team/jobs/{task}` 时，`{task}` 匹配一个非空路径段，同一模板的参数名不可重复。WebSocket 端点声明 `"method":"GET","websocket":true`
+
+| `model` | 模型来源 |
+| --- | --- |
+| 省略 | 无模型，`request.upstream_model` 为 `None` |
+| `"chat"` | 固定为本实例目录内的短名 `chat` |
+| `"$model"` | HTTP 从 JSON 顶层唯一的 `model` 字段读取限定名或显式别名，例如 `p-team/chat`。WebSocket 从握手地址的唯一 `model` 查询参数读取，例如 `?model=p-team%2Fchat` |
+
+使用模型时，当前目录中的目标模型须在 `operations` 中声明端点操作。多实例共用同一方法和路径时，各实例都要使用 `"$model"`，宿主按模型确定唯一目标，拒绝有歧义的匹配
+
+| `account` | 账号选择 |
+| --- | --- |
+| 省略或 `"none"` | 跳过账号调度，`request.account` 为 `None`。客户端 Key 的鉴权、限流、预算和计费仍生效 |
+| `"schedule"` | 宿主按当前授权、模型和账号状态调度账号并获取租约 |
+| `{"bound":{"parameter":"task"}}` | 从路径参数 `task` 取得任务 ID，只能使用同一实例、同一客户端 Key 下该任务绑定的原账号，调用时重新检查授权 |
+
+例如，创建任务的 `POST /v1/team/jobs` 使用 `"schedule"`。插件将任务 ID 写入响应正文供客户端保存，同时在完成事件的 `binding` 中填写同一 ID。宿主确认正常结束后记录绑定。后续查询的 `GET /v1/team/jobs/{task}` 使用上表的 `bound` 声明，绑定失效时不会另选账号
+
+### 收发端点数据
+
+`call.request` 携带 `provider_id`、`operation`、`method`、实际 `path`、模板参数 `parameters`、查询串 `query`、有序字节头 `headers`、`websocket`、`client_key_id`、`upstream_model`、`price` 和 `account`。存在账号时，`EndpointCredential` 提供账号 ID、认证方式、凭据版本及完整凭据。只有声明 `upstream` 且选定了账号的调用才有 `host.upstream()` 托管通道
+
+先处理 `call.payload` 中已读的字节。若 `call.request.streaming` 为真，再按需调用 `call.host.endpoints().read().await?`。下面的 `serve` 配合上面的注册声明使用，边读边计数，响应正文为十进制字节数
+
+```rust
+use gateway_plugin_sdk::{
+    ErrorCode, PluginFault,
+    call::provider::{EndpointChunk, EndpointEvent, EndpointRequest},
+    client::{Empty, ResponseStream, TypedCall, TypedReply},
+};
+
+async fn serve(call: TypedCall<EndpointRequest>) -> Result<TypedReply<Empty>, PluginFault> {
+    let mut bytes = call.payload.len() as u64;
+    if call.request.streaming {
+        while let Some(chunk) = call.host.endpoints().read().await? {
+            let EndpointChunk::Data(data) = chunk else {
+                return Err(PluginFault::new(ErrorCode::InvalidInput, "仅接受 HTTP 正文"));
+            };
+            bytes += data.len() as u64;
+        }
+    }
+    let fault = |_| PluginFault::new(ErrorCode::Fault, "端点响应编码失败");
+    let body = EndpointEvent::Chunk(EndpointChunk::Data(bytes.to_string().into_bytes()));
+    let done = EndpointEvent::complete().report_cost_usd("0").map_err(fault)?;
+    let events = vec![body.encode().map_err(fault)?, done.encode().map_err(fault)?];
+    Ok(TypedReply::new(Empty {}).with_stream(ResponseStream::from_chunks(events)))
+}
+```
+
+返回 `TypedReply<Empty>`，首结果不带正文，流中每项用 `EndpointEvent::encode()` 编码一个完整事件。长流可用 `ResponseStream::pull` 按需生成
+
+1. `Head { status, headers }` 可省略，若发送必须排在最前且只发一次。HTTP 默认 200，可设为 200～599。WebSocket 省略或填写 101
+2. `Chunk(EndpointChunk)` 可发多次。HTTP 使用 `Data(Vec<u8>)`，WebSocket 使用 `Text(String)` 或 `Binary(Vec<u8>)`。收发共用 `EndpointChunk::MAX_BYTES` 的单块净荷限制，较大的 HTTP 正文分块处理
+3. `Complete { cost_usd, binding, usage }` 必须唯一且在最后。按[计价](#计价)上报费用或用量，需要保留任务与账号的对应关系时填写 `binding`
+
+自定义 RPC 客户端用 `EndpointRequest::encode(body)` 和 `EndpointRequest::decode(bytes)` 处理请求。`host.endpoints.read` 的请求和响应控制对象均为 `{}`，请求载荷为空。响应载荷有字节时用 `EndpointChunk::decode` 解码，编码后的空消息仍是 `Some(chunk)`。仅零字节载荷表示结束，对应 `None`。取消、超时、协议错误或插件退出时，宿主终止受影响的端点调用，不重放请求
 
 ## 管理账号和目录
 
@@ -88,6 +172,8 @@
 底层 RPC 名由 `call::provider` 常量提供，例如 `SAVE_PROVIDER_ACCOUNT` 对应 `host.accounts.save_provider_account`。参数控制对象为 `{}`，请求与结果的 JSON 放在二进制载荷中。无参请求传 `{}` 载荷，成功删除返回 `null`
 
 ## 执行请求
+
+以下为标准模型的 `provider.execute` 合同。自定义 HTTP 或 WebSocket 请求使用[端点处理器](#自定义端点)
 
 `call.request` 包含平台、操作、上游模型、价目、客户端 Key ID、所选账号 ID、认证方式、凭据及其版本、协议、客户端传输、Fast 策略、已耗毫秒和有序请求头。`call.payload` 是原始正文字节。按 `operation` 和 `upstream_model` 编码本次请求，用 `authentication_kind` 和 `credential` 构造上游认证，按 `request_elapsed_ms` 对齐耗时
 

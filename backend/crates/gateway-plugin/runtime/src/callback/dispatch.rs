@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use futures::future::BoxFuture;
 use gateway_plugin_sdk::{
     CallContext, ErrorCode, PluginFault,
-    call::{host, middleware as middleware_wire, services},
+    call::{host, middleware as middleware_wire, provider::ENDPOINT_READ, services},
     client::CallDeadline,
 };
 
@@ -120,6 +120,9 @@ impl CallbackHandler for PluginCallbacks {
             };
             if let Some(middleware) = middleware {
                 return middleware.invoke(method, params, payload).await;
+            }
+            if method == ENDPOINT_READ {
+                return super::endpoint::read(&call, params, &payload).await;
             }
             if let Some(operation) = super::provider::Method::parse(&method) {
                 return self

@@ -89,6 +89,9 @@ impl CallResources {
 
     pub(super) fn close(&self) {
         self.cancellation.cancel();
+        if let Some(input) = &self.scope.endpoint {
+            input.close();
+        }
         if let Some(slot) = self.backup.get()
             && let Ok(mut archive) = slot.try_lock()
         {

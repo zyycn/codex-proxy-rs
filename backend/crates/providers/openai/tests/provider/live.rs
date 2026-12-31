@@ -252,7 +252,7 @@ async fn live_create_uses_outbound_rewrite_without_changing_call_ownership() {
     while let Some(event) = stream.next().await {
         event.unwrap();
     }
-    assert_eq!(stream.metadata().provider_account_id().as_str(), ACCOUNT);
+    assert_eq!(stream.metadata().account_id().unwrap().as_str(), ACCOUNT);
     let requests = server.received_requests().await.unwrap();
     let metadata: serde_json::Value = serde_json::from_str(
         requests[0].headers["x-codex-turn-metadata"]
@@ -1145,7 +1145,7 @@ async fn descendant_live_creation_waits_and_follows_root_account_migration() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_subagent_b"
     );
     while let Some(event) = stream.next().await {

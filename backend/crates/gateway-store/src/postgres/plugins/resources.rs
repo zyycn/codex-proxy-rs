@@ -185,6 +185,25 @@ impl PluginResourceStore for PgPluginStore {
         provider::authorize(&self.pool, owner, check).await
     }
 
+    async fn endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+    ) -> AdminStoreResult<Option<String>> {
+        provider::endpoint_account(&self.pool, owner, key_id, task).await
+    }
+
+    async fn bind_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        account_id: &str,
+    ) -> AdminStoreResult<()> {
+        provider::bind_endpoint_account(&self.pool, owner, key_id, task, account_id).await
+    }
+
     async fn provider_models(
         &self,
         owner: &PluginResourceOwner,

@@ -743,6 +743,7 @@ enum Script {
         account_id: &'static str,
         items: Vec<Result<ProviderEvent, ProviderError>>,
     },
+    WithoutAccount,
     Error(ProviderError),
     Pending,
 }
@@ -852,6 +853,15 @@ impl Provider for ScriptedProvider {
         let protected = matches!(script, Script::ProtectedStream { .. });
         match script {
             Script::Error(error) => Err(error),
+            Script::WithoutAccount => {
+                let candidate = request.candidate();
+                let metadata = ProviderCallMetadata::without_account(
+                    candidate.provider().clone(),
+                    candidate.upstream_model().cloned(),
+                    UpstreamTransport::new("http").unwrap(),
+                );
+                Ok(ProviderStream::new(metadata, futures::stream::empty(), ()))
+            }
             Script::Pending => futures::future::pending().await,
             Script::Stream { account_id, items }
             | Script::ProtectedStream { account_id, items } => {
@@ -3112,6 +3122,35 @@ fn recovery_probe_reaches_provider_with_read_only_account() {
         !contexts[0]
             .account_eligibility()
             .allows_account_state_mutation(true)
+    );
+}
+
+#[test]
+fn model_calls_cannot_skip_account_scope_by_omitting_metadata() {
+    let operation = generate_operation();
+    let route_plan = plan(&operation);
+    let (coordinator, store, provider) = coordinator(vec![Script::WithoutAccount]);
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        route_plan,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    assert!(matches!(
+        block_on(session.next_event()),
+        Err(EngineError::ProviderMetadataMismatch)
+    ));
+    assert_eq!(provider.contexts.lock().unwrap().len(), 1);
+    let state = store.state.lock().unwrap();
+    assert!(state.attempts.is_empty());
+    assert_eq!(state.finalizations.len(), 1);
+    assert_eq!(state.finalizations[0].attempt_count, 0);
+    assert_eq!(
+        state.finalizations[0].send_state,
+        UpstreamSendState::NotSent
     );
 }
 

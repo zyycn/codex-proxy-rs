@@ -1,26 +1,23 @@
 //! 把本代独立平台的模型、可用账号和执行绑定到同一次尝试
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use gateway_core::{
-    account::AccountHistorySnapshot,
     engine::{
         AttemptContext,
-        provider::{
-            Provider, ProviderCallMetadata, ProviderRequest, ProviderSelectionObservation,
-            ProviderStream,
-        },
+        provider::{Provider, ProviderRequest, ProviderStream},
         upstream_adapter::UpstreamAdapterInvocation,
     },
-    error::{ProviderDiagnostic, ProviderError, ProviderErrorKind as Kind},
+    error::{ProviderError, ProviderErrorKind as Kind},
     operation::Operation,
-    routing::{ProviderCatalogGeneration, ProviderModelCapabilities, UpstreamModelId},
-    upstream::UpstreamTransport,
+    routing::{
+        ContributedModel, ProviderCatalogGeneration, ProviderModelCapabilities, UpstreamModelId,
+    },
 };
-use gateway_plugin_sdk::call::provider::ProviderOperation;
+use gateway_plugin_sdk::call::provider::{OperationId, ProviderModel};
 
-use super::{PluginProvider, account::Connection, pricing::Pricing, reject};
+use super::{PluginProvider, pricing::Pricing, reject};
 use crate::adapter::upstream_adapter::{self, Endpoint, ManagedExecution, Origin, ProviderCall};
 
 struct Call {
@@ -45,6 +42,22 @@ impl ManagedExecution for Call {
             target: provider.target.as_ref(),
             connections: &provider.connections,
         }
+    }
+}
+
+impl PluginProvider {
+    pub(super) fn model_for_operation(
+        &self,
+        id: &UpstreamModelId,
+        operation: &OperationId,
+    ) -> Option<(&ProviderModel, &ContributedModel)> {
+        self.registration
+            .models
+            .iter()
+            .zip(&self.models)
+            .find(|(declared, _)| {
+                declared.upstream_model == id.as_str() && declared.operations.contains(operation)
+            })
     }
 }
 
@@ -90,13 +103,17 @@ impl Provider for PluginProvider {
         {
             return Err(reject(Kind::PermissionDenied));
         }
+        if context.continuation().is_some() {
+            return Err(reject(Kind::Unsupported));
+        }
         let (operation, session) = match request.operation() {
-            Operation::Generate(request) => {
-                (ProviderOperation::Generate, request.client_session_id())
+            Operation::ProviderHttp(http) => {
+                return self.serve(http, request.candidate(), context).await;
             }
-            Operation::GenerateImage(_) => (ProviderOperation::GenerateImage, None),
-            Operation::Search(_) => (ProviderOperation::Search, None),
-            Operation::CountTokens(_) => (ProviderOperation::CountTokens, None),
+            Operation::Generate(request) => (OperationId::GENERATE, request.client_session_id()),
+            Operation::GenerateImage(_) => (OperationId::GENERATE_IMAGE, None),
+            Operation::Search(_) => (OperationId::SEARCH, None),
+            Operation::CountTokens(_) => (OperationId::COUNT_TOKENS, None),
             _ => return Err(reject(Kind::Unsupported)),
         };
         if request.operation().protocol() != self.registration.protocol
@@ -104,24 +121,17 @@ impl Provider for PluginProvider {
                 .operation()
                 .provider_session_state(self.name())
                 .is_some()
-            || context.continuation().is_some()
         {
             return Err(reject(Kind::Unsupported));
         }
+        let operation = OperationId::new(operation).map_err(|_| reject(Kind::Protocol))?;
         let model_id = request
             .candidate()
             .upstream_model()
             .ok_or_else(|| reject(Kind::Unsupported))?;
         let requirements = request.operation().capability_requirements();
         let (declared, model) = self
-            .registration
-            .models
-            .iter()
-            .zip(&self.models)
-            .find(|(declared, _)| {
-                declared.upstream_model == model_id.as_str()
-                    && declared.operations.contains(&operation)
-            })
+            .model_for_operation(model_id, &operation)
             .filter(|(_, model)| {
                 model
                     .capabilities
@@ -129,58 +139,26 @@ impl Provider for PluginProvider {
                     .is_some()
             })
             .ok_or_else(|| reject(Kind::Unsupported))?;
-        let pricing = Pricing::resolve(
+        let pricing = Pricing::for_request(
+            &context,
+            self.name(),
+            Some(model_id),
             declared.price.as_ref(),
-            context
-                .pricing()
-                .get(self.name())
-                .and_then(|prices| prices.get(model_id.as_str())),
         )?;
-        if context.requires_pricing() && pricing.price.is_none() {
-            return Err(reject(Kind::RequestPolicyDenied).with_diagnostic(
-                ProviderDiagnostic::new("使用有预算限制的密钥前，请先配置此模型的价目")
-                    .with_classification("pricing", "provider_price_missing"),
-            ));
-        }
-        let start = Instant::now();
-        let admitted = self
-            .select_account(
+        let selected = self
+            .admit_account(
                 &context,
                 request.candidate().account_scope(),
-                model_id,
-                model,
+                Some((model_id, model)),
                 session,
+                None,
+                pricing.tokens,
             )
             .await?;
-        let selected = admitted.value;
-        let account_id = selected.account.id().clone();
-        let metadata = ProviderCallMetadata::new(
-            self.provider.clone(),
-            model_id.clone(),
-            account_id.clone(),
-            UpstreamTransport::new(
-                self.registration
-                    .upstream
-                    .as_ref()
-                    .map_or("plugin", |upstream| upstream.transport.as_str()),
-            )
-            .map_err(|_| reject(Kind::Protocol))?,
-        )
-        .with_credential_revision(selected.account.revision())
-        .with_account_snapshot(Some(AccountHistorySnapshot::from_account(
-            &selected.account,
-        )))
-        .with_selection_observation(ProviderSelectionObservation::new(
-            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-            selected.capacity,
-        ));
         let context = context.with_account_relation(selected.relation);
-        let connection = Arc::new(Connection {
-            account: selected.account,
-            pricing: pricing.tokens,
-            cooldowns: Arc::clone(&self.cooldowns),
-            _lease: admitted.guard,
-        });
+        let connection = selected.connection;
+        let account_id = connection.account.id().clone();
+        let metadata = selected.metadata;
         let provider = self.provider.clone();
         let call = Arc::new(Call {
             provider: self,

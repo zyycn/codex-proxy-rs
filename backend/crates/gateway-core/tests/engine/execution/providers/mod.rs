@@ -1,7 +1,11 @@
 //! 插件平台从目录、策略、观测到实际尝试均使用请求冻结的执行器
 
+mod endpoints;
+
 use super::*;
-use gateway_core::routing::ContributedProvider;
+use gateway_core::routing::{
+    ContributedProvider, EndpointAccount, EndpointRegistry, ProviderEndpoint,
+};
 
 const PLATFORM: &str = "p-example";
 const MODEL: &str = "p-example/chat";
@@ -9,7 +13,8 @@ const MODEL: &str = "p-example/chat";
 struct Published {
     _plans: Arc<ExecutionExtensionPlans>,
     platform: ContributedProvider,
-    model: ContributedModel,
+    model: Option<ContributedModel>,
+    endpoints: EndpointRegistry,
 }
 
 impl ExtensionSetLease for Published {
@@ -22,7 +27,11 @@ impl ExtensionSetLease for Published {
     }
 
     fn models(&self) -> &[ContributedModel] {
-        std::slice::from_ref(&self.model)
+        self.model.as_slice()
+    }
+
+    fn endpoints(&self) -> Option<&EndpointRegistry> {
+        Some(&self.endpoints)
     }
 }
 
@@ -66,7 +75,11 @@ impl Provider for Executor {
         let error = ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
             .with_replay_safe();
         let error = if self.replay_first && calls.len() == 1 {
-            error
+            // 同账号传输回退有独立预算，可暴露仅限制路由尝试次数的错误实现。
+            match request.operation() {
+                Operation::ProviderHttp(_) => error.with_pre_delivery_transport_fallback(),
+                _ => error,
+            }
         } else {
             error.with_retry_prohibited()
         };
@@ -85,14 +98,13 @@ impl Provider for Executor {
     }
 }
 
-fn published(
+fn registration(
     index: &ExecutionExtensionIndex,
-    upstream: &str,
-    executor: Option<Arc<Executor>>,
-) -> RuntimeSnapshot {
-    let id = ExtensionSetId::new(upstream.to_owned()).unwrap();
-    let providers =
-        ProviderRegistry::new(executor.into_iter().map(|e| e as Arc<dyn Provider>)).unwrap();
+    generation: &str,
+    executor: Option<Arc<dyn Provider>>,
+) -> (ExtensionSetId, Arc<ExecutionExtensionPlans>) {
+    let id = ExtensionSetId::new(generation.to_owned()).unwrap();
+    let providers = ProviderRegistry::new(executor).unwrap();
     let plans = index
         .register(
             id.clone(),
@@ -102,6 +114,15 @@ fn published(
             }),
         )
         .unwrap();
+    (id, plans)
+}
+
+fn published(
+    index: &ExecutionExtensionIndex,
+    upstream: &str,
+    executor: Option<Arc<Executor>>,
+) -> RuntimeSnapshot {
+    let (id, plans) = registration(index, upstream, executor.map(|e| e as Arc<dyn Provider>));
     let native = ProviderKind::new("openai").unwrap();
     let plugin = ProviderKind::new(PLATFORM).unwrap();
     let account = ProviderAccountId::new("acct_plugin").unwrap();
@@ -136,7 +157,8 @@ fn published(
         id: PublicModelId::new(MODEL).unwrap(),
         provider: plugin.clone(),
         accounts: [account].into(),
-        capabilities: ModelCapabilities::new([OperationKind::Generate].into(), None),
+        capabilities: ModelCapabilities::new([OperationKind::Generate].into(), None)
+            .with_endpoint_operations(["render".into()]),
         presentation: Default::default(),
     };
     let platform = ContributedProvider {
@@ -151,8 +173,20 @@ fn published(
             id,
             Arc::new(Published {
                 _plans: plans,
+                endpoints: EndpointRegistry::new([(
+                    platform.provider.clone(),
+                    ProviderEndpoint {
+                        method: "POST".into(),
+                        path: "/v1/render".into(),
+                        operation: "render".into(),
+                        model: Some("$model".into()),
+                        account: EndpointAccount::Schedule,
+                        websocket: false,
+                    },
+                )])
+                .unwrap(),
                 platform,
-                model,
+                model: Some(model),
             }),
         )))
 }
@@ -162,9 +196,18 @@ fn execution(
     index: ExecutionExtensionIndex,
     admissions: Arc<Admissions>,
 ) -> DefaultExecutionService {
+    execution_with_store(snapshots, index, admissions, Arc::default())
+}
+
+fn execution_with_store(
+    snapshots: RuntimeSnapshotHandle,
+    index: ExecutionExtensionIndex,
+    admissions: Arc<Admissions>,
+    store: Arc<TrackingExecutionStore>,
+) -> DefaultExecutionService {
     DefaultExecutionService::new(
         snapshots,
-        Arc::new(TrackingExecutionStore::default()),
+        store,
         ProviderRegistry::new([
             Arc::new(CatalogProvider::Generic) as Arc<dyn Provider>,
             // 固定表即使存在同名执行器也不能接管请求

@@ -206,3 +206,93 @@ async fn published_platform_requires_group_access_and_uses_the_frozen_catalog() 
     runtime.shutdown().await;
     environment.close().await;
 }
+
+#[tokio::test]
+async fn service_without_a_model_or_an_account_charges_the_bound_key_once() {
+    use gateway_core::{
+        engine::execution::StartProviderExecution,
+        operation::{ProviderHttpRequest, RawHttpPayload},
+    };
+
+    let Some(mut environment) = Environment::create_command().await else {
+        eprintln!("SKIP: plugin integration environment absent");
+        return;
+    };
+    let client_id = "key_service";
+    let key = "sk-endpoint-fixture";
+    environment.client_key(client_id, key).await;
+    environment.seed_client_key_budget(client_id).await;
+    let path = "/custom/parse";
+    let config = json!({
+        "provider_id":"p-service",
+        "provider_registration":{
+            "provider_id":"p-service","display_name":"Parser","protocol":"service",
+            "endpoints":[{"method":"POST","path":path,"operation":"content.parse",
+                "price":{"kind":"plugin","configuration":{"unit":"document"}}}]
+        },
+        "endpoint_results":{"content.parse":{"status":202,"body":"accepted","cost_usd":"0.052"}}
+    });
+    let (runtime, core) = environment.plugin(config).await;
+    environment.store.start_command_line_writes().unwrap();
+    let execution = core.execution_service();
+    assert!(execution.has_endpoint("POST", path, false));
+    let client = execution.authenticate(key).unwrap();
+    let matched = client
+        .snapshot()
+        .resolve_endpoint("POST", path, false, None)
+        .unwrap();
+    let provider = matched.provider.clone();
+    let request = ProviderHttpRequest::for_endpoint(
+        matched,
+        None,
+        vec![],
+        RawHttpPayload::new("provider-http", bytes::Bytes::from_static(b"document")).unwrap(),
+    )
+    .unwrap();
+    let mut started = execution
+        .start_provider_endpoint(StartProviderExecution {
+            client,
+            provider,
+            upstream_model: None,
+            operation: Operation::ProviderHttp(request),
+            metadata: ExecutionRequestMetadata {
+                protocol: "provider-http".into(),
+                endpoint: path.into(),
+                transport: ClientTransport::HttpJson,
+                stream: false,
+                client_ip: None,
+                user_agent: None,
+                previous_response_id: None,
+            },
+        })
+        .await
+        .unwrap();
+    let events = started.session.collect_uncommitted().await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .find_map(|event| event.endpoint_head())
+            .unwrap()
+            .0,
+        202
+    );
+    let body: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.wire_event()?.raw_http_body_bytes())
+        .flat_map(|chunk| chunk.iter().copied())
+        .collect();
+    assert_eq!(body, b"accepted");
+    started.session.commit_downstream(Some(202)).await.unwrap();
+    started.session.detach_finalize().await;
+    environment
+        .store
+        .shutdown_command_line_writes()
+        .await
+        .unwrap();
+    environment.assert_endpoint_charge(client_id).await;
+    drop(execution);
+    environment.release_plugin_accounts(&runtime);
+    drop(core);
+    runtime.shutdown().await;
+    environment.close().await;
+}

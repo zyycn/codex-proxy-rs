@@ -48,12 +48,12 @@ pub struct LocalWebSocketPrewarm {
     pub completed: ProtocolWireEvent,
 }
 
-/// Provider 选定单个 credential 后返回的调用事实
+/// Provider 在冷流激活前返回的调用事实，无账号端点不产生账号身份
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderCallMetadata {
     provider: ProviderKind,
     upstream_model: Option<UpstreamModelId>,
-    provider_account_id: ProviderAccountId,
+    account_id: Option<ProviderAccountId>,
     upstream_request_id: Option<OpaqueUpstreamValue>,
     transport: UpstreamTransport,
     selection_observation: Option<ProviderSelectionObservation>,
@@ -101,17 +101,12 @@ impl ProviderCallMetadata {
         provider_account_id: ProviderAccountId,
         transport: UpstreamTransport,
     ) -> Self {
-        Self {
+        Self::from_target(
             provider,
-            upstream_model: Some(upstream_model),
-            provider_account_id,
-            upstream_request_id: None,
+            Some(upstream_model),
+            Some(provider_account_id),
             transport,
-            selection_observation: None,
-            account_snapshot: None,
-            credential_revision: None,
-            default_reasoning_effort: None,
-        }
+        )
     }
 
     /// 创建一次不声明模型的 Provider 原生端点调用事实
@@ -121,10 +116,29 @@ impl ProviderCallMetadata {
         provider_account_id: ProviderAccountId,
         transport: UpstreamTransport,
     ) -> Self {
+        Self::from_target(provider, None, Some(provider_account_id), transport)
+    }
+
+    /// 无账号端点可以声明模型以供路由和计费，不占用账号或凭据
+    #[must_use]
+    pub const fn without_account(
+        provider: ProviderKind,
+        upstream_model: Option<UpstreamModelId>,
+        transport: UpstreamTransport,
+    ) -> Self {
+        Self::from_target(provider, upstream_model, None, transport)
+    }
+
+    const fn from_target(
+        provider: ProviderKind,
+        upstream_model: Option<UpstreamModelId>,
+        account_id: Option<ProviderAccountId>,
+        transport: UpstreamTransport,
+    ) -> Self {
         Self {
             provider,
-            upstream_model: None,
-            provider_account_id,
+            upstream_model,
+            account_id,
             upstream_request_id: None,
             transport,
             selection_observation: None,
@@ -201,10 +215,10 @@ impl ProviderCallMetadata {
         self.upstream_model.as_ref()
     }
 
-    /// 返回 live Provider account ID
+    /// 仅实际选定账号的调用才有账号 ID
     #[must_use]
-    pub const fn provider_account_id(&self) -> &ProviderAccountId {
-        &self.provider_account_id
+    pub const fn account_id(&self) -> Option<&ProviderAccountId> {
+        self.account_id.as_ref()
     }
 
     /// 返回安全上游 request ID
@@ -229,6 +243,10 @@ impl ProviderCallMetadata {
     pub fn confirms(&self, candidate: &ProviderCandidate) -> bool {
         candidate.provider() == &self.provider
             && candidate.upstream_model() == self.upstream_model.as_ref()
+            && (self.account_id.is_some()
+                || (self.account_snapshot.is_none()
+                    && self.credential_revision.is_none()
+                    && self.selection_observation.is_none()))
     }
 }
 
@@ -572,10 +590,13 @@ impl ProviderStream {
         stats: Arc<AccountFeedbackStats>,
         failure_filter: fn(&ProviderError) -> bool,
     ) {
+        let Some(account_id) = self.metadata.account_id() else {
+            return;
+        };
         self.account_feedback = Some(ProviderStreamAccountFeedback {
             stats,
             provider_kind: self.metadata.provider().clone(),
-            account_id: self.metadata.provider_account_id().clone(),
+            account_id: account_id.clone(),
             failure_filter,
             upstream_model: self.metadata.upstream_model().cloned(),
             request_recorded: false,

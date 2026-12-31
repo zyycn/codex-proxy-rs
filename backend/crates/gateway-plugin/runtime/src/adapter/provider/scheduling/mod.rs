@@ -62,8 +62,8 @@ struct Scheduler<'a> {
     access: Arc<dyn PluginResourceAccess>,
     context: &'a AttemptContext,
     scope: &'a Arc<FrozenAccountScope>,
-    model_id: &'a UpstreamModelId,
-    model: &'a ContributedModel,
+    model: Option<(&'a UpstreamModelId, &'a ContributedModel)>,
+    pinned: Option<&'a ProviderAccountId>,
     key: Option<&'a ProviderSessionAffinityKey>,
 }
 
@@ -72,20 +72,26 @@ impl PluginProvider {
         &self,
         context: &AttemptContext,
         scope: &Arc<FrozenAccountScope>,
-        model_id: &UpstreamModelId,
-        model: &ContributedModel,
+        model: Option<(&UpstreamModelId, &ContributedModel)>,
         session: Option<&str>,
+        bound: Option<&ProviderAccountId>,
     ) -> Result<Admitted<Selected>, ProviderError> {
+        if let (Some(required), Some(bound)) = (context.required_account(), bound)
+            && required != bound
+        {
+            return Err(reject(Kind::NoEligibleAccount));
+        }
         let input = ScheduleInput::from_attempt(
             context,
             &self.provider,
-            Some(model_id.as_str()),
+            model.map(|(id, _)| id.as_str()),
             self.leases.as_ref(),
             &self.queue,
         );
         let key = session
+            .zip(model)
             .filter(|_| !context.is_diagnostic_required_account())
-            .map(|session| {
+            .map(|(session, (model_id, _))| {
                 let mut hash = Sha256::new();
                 for part in [
                     &self.instance_id,
@@ -105,8 +111,8 @@ impl PluginProvider {
             provider: self,
             context,
             scope,
-            model_id,
             model,
+            pinned: bound.or(context.required_account()),
             key: key.as_ref(),
             access: self
                 .callbacks
@@ -143,7 +149,7 @@ impl<'a> ScheduleAdapter for Scheduler<'a> {
                 account_revision: access.revision,
                 client_key_id: self.context.client_api_key_ref().as_str().to_owned(),
                 provider_id: self.provider.provider.as_str().to_owned(),
-                model_id: self.model_id.as_str().to_owned(),
+                model_id: self.model.map(|(id, _)| id.as_str().to_owned()),
                 catalog_revision: self.provider.catalog_revision,
                 proxy_id: access.proxy_id,
                 group_ids: access.group_ids,
@@ -174,11 +180,7 @@ impl<'a> ScheduleAdapter for Scheduler<'a> {
             .await
             .map_err(resource_error)?;
         let claim = state.affinity.as_ref().map(|state_affinity| {
-            state_affinity.claim(
-                account.id(),
-                state.binding_eligible,
-                self.context.required_account().is_some(),
-            )
+            state_affinity.claim(account.id(), state.binding_eligible, self.pinned.is_some())
         });
         let assignment = match state.cursor {
             Some(cursor)

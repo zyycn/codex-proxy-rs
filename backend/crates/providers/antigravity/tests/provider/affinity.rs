@@ -80,7 +80,7 @@ async fn each_inbound_protocol_reuses_its_explicit_session_and_renews_ttl() {
                 .await
                 .unwrap();
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_fixture"
             );
             drop(stream);
@@ -158,7 +158,7 @@ async fn genai_body_session_aliases_keep_the_primary_and_share_one_binding() {
     ] {
         let stream = select_genai_session(&fixture, "key_one", body, json!({})).await;
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_fixture"
         );
         drop(stream);
@@ -172,7 +172,7 @@ async fn genai_body_session_aliases_keep_the_primary_and_share_one_binding() {
     )
     .await;
     assert_eq!(
-        other.metadata().provider_account_id().as_str(),
+        other.metadata().account_id().unwrap().as_str(),
         "acct_standby",
         "affinity hits must leave the next account for a new session"
     );
@@ -187,8 +187,8 @@ async fn genai_body_session_is_isolated_between_client_keys() {
     let first = select_genai_session(&fixture, "key_one", body.clone(), json!({})).await;
     let second = select_genai_session(&fixture, "key_two", body, json!({})).await;
     assert_ne!(
-        first.metadata().provider_account_id(),
-        second.metadata().provider_account_id()
+        first.metadata().account_id().unwrap(),
+        second.metadata().account_id().unwrap()
     );
     assert_eq!(fixture.store.bindings.lock().unwrap().len(), 2);
     drop((first, second));
@@ -209,7 +209,7 @@ async fn genai_session_headers_take_precedence_over_body_aliases() {
         ] {
             let stream = select_genai_session(&fixture, "key_one", body, metadata.clone()).await;
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_fixture"
             );
             drop(stream);
@@ -349,18 +349,18 @@ async fn strict_session_waits_for_its_primary_while_another_session_uses_the_spa
     let fixture = Fixture::with_two_accounts("http://127.0.0.1:1");
     let select = |session| select_session(&fixture, session, AccountAffinity::Strict);
     let holder = select("session-a").await;
-    let primary = holder.metadata().provider_account_id().clone();
+    let primary = holder.metadata().account_id().unwrap().clone();
     let waiting = select("session-a");
     tokio::pin!(waiting);
     assert!(futures::poll!(&mut waiting).is_pending());
 
     let other = select("session-b").await;
-    assert_ne!(other.metadata().provider_account_id(), &primary);
+    assert_ne!(other.metadata().account_id().unwrap(), &primary);
     assert_eq!(fixture.store.active_leases(), 2);
     drop(holder);
 
     let resumed = waiting.await;
-    assert_eq!(resumed.metadata().provider_account_id(), &primary);
+    assert_eq!(resumed.metadata().account_id().unwrap(), &primary);
     drop((resumed, other));
     assert_eq!(fixture.store.active_leases(), 0);
 }
@@ -384,10 +384,10 @@ async fn preferred_session_can_send_with_the_spare_then_returns_to_its_primary()
     let fixture = Fixture::with_two_accounts(&upstream.uri());
     let select = || select_session(&fixture, "session-a", AccountAffinity::Preferred);
     let holder = select().await;
-    let primary = holder.metadata().provider_account_id().clone();
+    let primary = holder.metadata().account_id().unwrap().clone();
 
     let overflow = select().await;
-    assert_ne!(overflow.metadata().provider_account_id(), &primary);
+    assert_ne!(overflow.metadata().account_id().unwrap(), &primary);
     assert!(
         overflow
             .try_collect::<Vec<_>>()
@@ -412,7 +412,7 @@ async fn preferred_session_can_send_with_the_spare_then_returns_to_its_primary()
 
     drop(holder);
     let recovered = select().await;
-    assert_eq!(recovered.metadata().provider_account_id(), &primary);
+    assert_eq!(recovered.metadata().account_id().unwrap(), &primary);
     assert!(
         recovered
             .try_collect::<Vec<_>>()
@@ -441,7 +441,7 @@ async fn disabled_primary_migrates_the_session_binding() {
     let fixture = Fixture::with_two_accounts(&upstream.uri());
     let select = || select_session(&fixture, "session-a", AccountAffinity::Strict);
     let first = select().await;
-    let primary = first.metadata().provider_account_id().clone();
+    let primary = first.metadata().account_id().unwrap().clone();
     drop(first);
 
     fixture.store.set_enabled(&primary, false).await.unwrap();
@@ -458,13 +458,13 @@ async fn disabled_primary_migrates_the_session_binding() {
     assert!(error.retry_is_prohibited());
     assert_eq!(fixture.store.active_leases(), 0);
     let replacement = select().await;
-    let account = replacement.metadata().provider_account_id().clone();
+    let account = replacement.metadata().account_id().unwrap().clone();
     assert_ne!(account, primary);
     replacement.try_collect::<Vec<_>>().await.unwrap();
 
     fixture.store.set_enabled(&primary, true).await.unwrap();
     let same_account = select().await;
-    assert_eq!(same_account.metadata().provider_account_id(), &account);
+    assert_eq!(same_account.metadata().account_id().unwrap(), &account);
     same_account.try_collect::<Vec<_>>().await.unwrap();
     assert_eq!(
         fixture

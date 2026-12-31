@@ -877,6 +877,21 @@ impl Environment {
         .unwrap()
     }
 
+    pub async fn assert_endpoint_charge(&self, key: &str) {
+        let rows: Vec<(String, bool, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select outcome, provider_account_ref is null and upstream_model_id is null,
+                    cost_amount = 0.052, daily_used_usd = 3.052 and weekly_used_usd = 4.052
+             from {0}.model_requests mr join {0}.client_api_key_budget_windows bw
+             on mr.client_api_key_ref=bw.client_api_key_id where mr.client_api_key_ref=$1",
+            self.schema
+        )))
+        .bind(key)
+        .fetch_all(&self.admin)
+        .await
+        .unwrap();
+        assert_eq!(rows, vec![("succeeded".into(), true, true, true)]);
+    }
+
     pub async fn assert_upstream_accounting(&self, key: &str, account: &str) {
         let rows: Vec<(String, String, i32, i64, i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select outcome, provider_account_ref, attempt_count, input_tokens, output_tokens, cost_amount > 0 from {}.model_requests where client_api_key_ref=$1", self.schema,

@@ -1,5 +1,6 @@
 //! 独立平台的冻结执行器、受管与自主调用、计价及冷流生命周期
 
+pub(crate) mod endpoints;
 mod registration;
 
 use std::{
@@ -10,7 +11,7 @@ use std::{
 
 use futures::StreamExt as _;
 use gateway_core::{
-    account::{AccountSelectionPolicy, RotationStrategy},
+    account::{AccountSelectionPolicy, ProviderAccountId, RotationStrategy},
     engine::{
         AccountAttemptContext, AttemptContext, ModelRequestId, RequestAttemptContext,
         provider::{ProviderRequest, ProviderStream},
@@ -75,32 +76,17 @@ pub(crate) async fn execute_in_generation(
     .await
 }
 
-async fn execute_model(
-    runtime: &PluginRuntime,
-    generation: ExtensionSetReference,
-    provider_id: &str,
-    pricing: PricingOverrides,
-    operation: Option<Operation>,
-) -> Result<ProviderStream, ProviderError> {
-    let kind = ProviderKind::new(provider_id).unwrap();
-    let id = PublicModelId::new(format!("{provider_id}/chat")).unwrap();
-    let model = generation
-        .models()
-        .iter()
-        .find(|model| model.provider == kind && model.id == id)
-        .expect("published platform model");
-    let provider = runtime
-        .execution_registry()
-        .provider(&generation, &kind)
-        .unwrap();
+fn request_snapshot(
+    generation: &ExtensionSetReference,
+    kind: ProviderKind,
+    accounts: impl Iterator<Item = ProviderAccountId>,
+) -> (RuntimeSnapshot, Arc<FrozenAccountScope>) {
     let group = AccountGroupId::new(GROUP_ID).unwrap();
     let directory = Arc::new(RuntimeAccountDirectory::new(
-        model
-            .accounts
-            .iter()
+        accounts
             .map(|id| {
                 (
-                    id.clone(),
+                    id,
                     RuntimeAccount::new(kind.clone(), [group.clone()].into()),
                 )
             })
@@ -125,6 +111,24 @@ async fn execute_model(
     .unwrap()
     .with_account_directory(directory)
     .with_extensions(Some(generation.clone()));
+    (snapshot, scope)
+}
+
+async fn execute_model(
+    runtime: &PluginRuntime,
+    generation: ExtensionSetReference,
+    provider_id: &str,
+    pricing: PricingOverrides,
+    operation: Option<Operation>,
+) -> Result<ProviderStream, ProviderError> {
+    let kind = ProviderKind::new(provider_id).unwrap();
+    let id = PublicModelId::new(format!("{provider_id}/chat")).unwrap();
+    let model = generation
+        .models()
+        .iter()
+        .find(|model| model.provider == kind && model.id == id)
+        .expect("published platform model");
+    let (snapshot, scope) = request_snapshot(&generation, kind, model.accounts.iter().cloned());
     let operation = operation.unwrap_or_else(|| {
         Operation::Generate(GenerateRequest::from_protocol_payload(
             ProtocolPayload::json_object(
@@ -145,11 +149,33 @@ async fn execute_model(
     let [candidate] = plan.candidates() else {
         panic!("expected one platform")
     };
+    execute_request(
+        runtime,
+        generation,
+        "key-one",
+        ProviderRequest::new(operation, candidate.clone()),
+        pricing,
+    )
+    .await
+}
+
+async fn execute_request(
+    runtime: &PluginRuntime,
+    generation: ExtensionSetReference,
+    key_id: &str,
+    request: ProviderRequest,
+    pricing: PricingOverrides,
+) -> Result<ProviderStream, ProviderError> {
+    let candidate = request.candidate();
+    let provider = runtime
+        .execution_registry()
+        .provider(&generation, candidate.provider())
+        .unwrap();
     let one = NonZeroU32::new(1).unwrap();
     let context = AttemptContext::new(
         RequestAttemptContext::new(
             ModelRequestId::new("req_one").unwrap(),
-            ClientApiKeyId::new("key-one").unwrap(),
+            ClientApiKeyId::new(key_id).unwrap(),
         )
         .with_request_body_limit(1024 * 1024)
         .with_pricing(Arc::new(pricing)),
@@ -161,9 +187,7 @@ async fn execute_model(
         None,
         CancellationToken::new(),
     );
-    let stream = provider
-        .execute(ProviderRequest::new(operation, candidate.clone()), context)
-        .await?;
+    let stream = provider.execute(request, context).await?;
     // 独立驱动 Provider 的夹具与实际请求一样持有发布代次
     Ok(ProviderStream::new(
         stream.metadata().clone(),
@@ -203,7 +227,7 @@ async fn unpolled_stream_releases_the_only_lease_without_a_business_call() {
         stream.metadata().upstream_model().unwrap().as_str(),
         "chat-v2"
     );
-    assert_eq!(stream.metadata().provider_account_id().as_str(), ACCOUNT_ID);
+    assert_eq!(stream.metadata().account_id().unwrap().as_str(), ACCOUNT_ID);
     drop(stream);
     assert_eq!(ports.active_leases(), 0);
     runtime.shutdown().await;
@@ -255,7 +279,7 @@ async fn selected_account_is_rechecked_and_charged_using_the_frozen_actual_model
             let checks = ports.checks.lock().unwrap();
             assert_eq!(checks.len(), 2);
             for check in &*checks {
-                assert_eq!(check.model_id, "chat-v2");
+                assert_eq!(check.model_id.as_deref(), Some("chat-v2"));
                 assert_eq!(check.group_ids, [GROUP_ID]);
                 assert_eq!(check.client_key_id, "key-one");
                 assert_eq!(check.catalog_revision, 0);
@@ -351,7 +375,7 @@ async fn account_pool_size_does_not_multiply_plugin_calls_or_credential_reads() 
         let start = Instant::now();
         let mut stream = execute(&runtime).await.unwrap();
         let prepared = start.elapsed();
-        let selected = stream.metadata().provider_account_id().as_str().to_owned();
+        let selected = stream.metadata().account_id().unwrap().as_str().to_owned();
         assert_eq!(ports.accounts.lock().unwrap().len(), size);
         assert_eq!(ports.lease_batches.lock().unwrap().as_slice(), [size]);
         assert_eq!(ports.account_reads.load(Ordering::SeqCst), 1);

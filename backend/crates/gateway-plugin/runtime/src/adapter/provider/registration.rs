@@ -5,7 +5,7 @@ use crate::{
     RpcSession,
     adapter::{catalog, read_registration},
     callback::PluginCallbacks,
-    provider_catalog::validate_models,
+    provider_catalog::{validate_models, validate_price},
     upstream_target::UpstreamTarget,
 };
 use gateway_admin::model::{
@@ -19,12 +19,13 @@ use gateway_core::{
     operation::OperationKind,
     provider_ports::{ProviderCooldownPort, ProviderLeasePort, ProviderSessionAffinityPort},
     routing::{
-        ContributedModel, ContributedProvider, ProviderKind, PublicModelId, UpstreamModelId,
+        ContributedModel, ContributedProvider, EndpointAccount, EndpointRegistry, ProviderEndpoint,
+        ProviderKind, PublicModelId, UpstreamModelId,
     },
 };
 use gateway_plugin_sdk::{
     Capability, Manifest,
-    call::provider::{ProviderOperation, ProviderRegistration, REGISTER_METHOD},
+    call::provider::{self, OperationId, ProviderRegistration, REGISTER_METHOD},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -73,7 +74,12 @@ pub(crate) async fn prepare(
         || registration.protocol.len() > 64
         || registration.protocol.starts_with("__")
         || registration.protocol.chars().any(char::is_control)
-        || registration.authentication_kinds.is_empty()
+        || (registration.authentication_kinds.is_empty()
+            && (registration.endpoints.is_empty()
+                || registration
+                    .endpoints
+                    .iter()
+                    .any(|route| route.account != provider::EndpointAccount::None)))
         || registration
             .authentication_kinds
             .iter()
@@ -87,6 +93,21 @@ pub(crate) async fn prepare(
         .map(|upstream| UpstreamTarget::new(&upstream.base_url, &upstream.paths).map(Arc::new))
         .transpose()?;
     validate_models(&registration.models)?;
+    let provider = ProviderKind::new(registration.provider_id.clone())
+        .map_err(|_| AdminError::invalid("Provider 平台标识无效"))?;
+    for endpoint in &registration.endpoints {
+        validate_price(endpoint.price.as_ref())?;
+    }
+    // 单实例的声明错误在挂载前暴露，避免一条坏模板拖垮整份恢复快照
+    EndpointRegistry::new(
+        registration
+            .endpoints
+            .iter()
+            .map(|route| (provider.clone(), endpoint(route))),
+    )
+    .map_err(|_| {
+        AdminError::invalid("Provider 端点声明无效或冲突，请检查请求方法、路径模板和账号绑定参数")
+    })?;
     callbacks.set_provider_registration(&registration)?;
     Ok(Some(RegisteredProvider {
         instance_id: instance.id.clone(),
@@ -181,15 +202,11 @@ impl RegisteredProvider {
                 id,
                 accounts,
                 capabilities: catalog::capabilities(
-                    model.operations.iter().map(|operation| match operation {
-                        ProviderOperation::Generate => OperationKind::Generate,
-                        ProviderOperation::GenerateImage => OperationKind::GenerateImage,
-                        ProviderOperation::Search => OperationKind::Search,
-                        ProviderOperation::CountTokens => OperationKind::CountTokens,
-                    }),
+                    model.operations.iter().filter_map(standard_operation),
                     &model.features,
                     model.max_output_tokens,
-                ),
+                )
+                .with_endpoint_operations(model.operations.iter().map(|id| id.as_str().to_owned())),
                 presentation: catalog::presentation(model.presentation.clone()),
             });
         }
@@ -217,5 +234,51 @@ impl RegisteredProvider {
                 catalog_revision: snapshot.catalog.revision,
             },
         ))
+    }
+}
+
+// 只有标准协议转换需要识别操作，端点按作者的完整标识分派
+fn standard_operation(id: &OperationId) -> Option<OperationKind> {
+    match id.as_str() {
+        OperationId::GENERATE => Some(OperationKind::Generate),
+        OperationId::GENERATE_IMAGE => Some(OperationKind::GenerateImage),
+        OperationId::SEARCH => Some(OperationKind::Search),
+        OperationId::COUNT_TOKENS => Some(OperationKind::CountTokens),
+        _ => None,
+    }
+}
+
+pub(super) fn endpoint(route: &provider::ProviderEndpoint) -> ProviderEndpoint {
+    ProviderEndpoint {
+        method: route.method.clone(),
+        path: route.path.clone(),
+        operation: route.operation.as_str().to_owned(),
+        model: route.model.clone(),
+        account: match &route.account {
+            provider::EndpointAccount::None => EndpointAccount::None,
+            provider::EndpointAccount::Schedule => EndpointAccount::Schedule,
+            provider::EndpointAccount::Bound { parameter } => EndpointAccount::Bound {
+                parameter: parameter.clone(),
+            },
+        },
+        websocket: route.websocket,
+    }
+}
+
+impl PluginProvider {
+    /// 目录重发可以单独下架操作。只给当前有目标的端点发布入口，纯服务不依赖目录
+    pub(crate) fn endpoints(&self) -> impl Iterator<Item = (ProviderKind, ProviderEndpoint)> {
+        self.registration
+            .endpoints
+            .iter()
+            .filter(|route| {
+                route.model.as_deref().is_none_or(|name| {
+                    self.registration.models.iter().any(|model| {
+                        (name == "$model" || name == model.id)
+                            && model.operations.contains(&route.operation)
+                    })
+                })
+            })
+            .map(|route| (self.provider.clone(), endpoint(route)))
     }
 }

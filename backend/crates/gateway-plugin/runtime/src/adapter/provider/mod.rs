@@ -5,6 +5,8 @@ mod execution;
 mod pricing;
 mod registration;
 mod scheduling;
+mod serve;
+mod stream;
 
 use std::sync::Arc;
 

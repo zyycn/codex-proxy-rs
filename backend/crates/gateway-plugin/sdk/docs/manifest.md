@@ -91,7 +91,7 @@ ID 默认 `<publisher>.<name>.<capability-kebab>`。除 `middleware` 外，工�
 
 `scheduler` 只支持 v6。调度插件须同时更新清单和[调度处理器](capabilities.md#账号调度)，重新构建并打包。确认兼容性风险不会转换旧版决定
 
-`provider` 按实例注册，无需请求绑定。实例配置须提供 `provider_id`。宿主在 `upstream` 阶段调用处理器，插件可以自行执行，也可以在[注册平台](providers.md#注册平台)时声明托管出站
+`provider` 按实例注册，无需请求绑定。实例配置须提供 `provider_id`。宿主在 `upstream` 阶段调用标准模型或[自定义端点](providers.md#自定义端点)处理器，插件可自行执行或在[注册平台](providers.md#注册平台)时声明托管出站
 
 `observer` 共用一个处理器，按实例绑定的 `event` 订阅[完成及上游 WebSocket 事件](capabilities.md#请求观察)
 

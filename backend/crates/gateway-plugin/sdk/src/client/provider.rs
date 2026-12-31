@@ -1,7 +1,30 @@
-//! 独立平台实例的管理回调，账号材料和目录通过二进制 JSON 传输
+//! 独立平台实例的端点读取与管理回调
 
-use super::{Accounts, Credentials, Empty, Groups, Models, callback::payload_call};
+use super::{
+    Accounts, Credentials, Empty, Endpoints, Groups, Models,
+    callback::{self, payload_call},
+};
 use crate::{PluginFault, call::provider};
+
+impl Endpoints<'_> {
+    /// 按需读取当前端点的下一个输入块，宿主返回空载荷表示输入结束
+    ///
+    /// # Errors
+    /// 调用已取消、输入读取失败或收到无效响应时返回错误
+    pub async fn read(self) -> Result<Option<provider::EndpointChunk>, PluginFault> {
+        let (metadata, bytes): (serde_json::Value, _) =
+            callback::callback(self.0, provider::ENDPOINT_READ, Empty {}, Vec::new()).await?;
+        if !metadata.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err(callback::invalid());
+        }
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        provider::EndpointChunk::decode(&bytes)
+            .map(Some)
+            .map_err(|_| callback::invalid())
+    }
+}
 
 impl Accounts<'_> {
     /// 列出本实例账号的非敏感视图

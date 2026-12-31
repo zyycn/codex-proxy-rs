@@ -1,5 +1,6 @@
 //! 验证执行记录端口的请求、尝试、恢复租约与快照持久化
 
+mod endpoints;
 mod source_governance;
 
 use std::time::{Duration as StdDuration, SystemTime};

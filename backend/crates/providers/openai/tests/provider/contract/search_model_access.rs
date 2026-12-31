@@ -130,7 +130,7 @@ async fn search_respects_group_models_during_selection_and_retry() {
         )
     };
     let stream = execute(BODY, BTreeSet::new(), 1).await.unwrap();
-    assert_eq!(stream.metadata().provider_account_id().as_str(), SECOND);
+    assert_eq!(stream.metadata().account_id().unwrap().as_str(), SECOND);
     drop(stream);
     let retry = execute(BODY, [ProviderAccountId::new(SECOND).unwrap()].into(), 2)
         .await
@@ -202,7 +202,7 @@ async fn search_filters_oauth_and_api_key_accounts_before_weight_and_preserves_w
                 )
                 .await
                 .unwrap();
-            assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+            assert_eq!(stream.metadata().account_id().unwrap().as_str(), expected);
             while let Some(event) = stream.next().await {
                 event.unwrap();
             }
@@ -327,7 +327,7 @@ async fn unresolved_search_models_only_use_unrestricted_accounts_and_preserve_wi
                     .await;
                 if unrestricted {
                     let mut stream = result.expect("unrestricted account accepts opaque search");
-                    assert_eq!(stream.metadata().provider_account_id().as_str(), SECOND);
+                    assert_eq!(stream.metadata().account_id().unwrap().as_str(), SECOND);
                     while let Some(event) = stream.next().await {
                         event.unwrap();
                     }
@@ -394,7 +394,7 @@ async fn search_model_policy_overrides_existing_session_affinity() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+            assert_eq!(stream.metadata().account_id().unwrap().as_str(), expected);
             drop(stream);
         }
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -503,5 +503,5 @@ async fn search_reuses_protocol_projection_until_credential_revision_changes() {
     .preserving_profile();
     store.compare_and_swap_credential(update).await.unwrap();
     let stream = provider.execute(search(BODY), ctx()).await.unwrap();
-    assert_eq!(stream.metadata().provider_account_id(), &id);
+    assert_eq!(stream.metadata().account_id().unwrap(), &id);
 }

@@ -45,6 +45,12 @@ fn shared_scope_intersects_groups_models_and_request_restrictions() {
     )
     .requiring_groups();
     assert!(scope.allows_model(&direct, "gpt-5"));
+    assert!(
+        scope
+            .groups_for_unidentified_model(&direct)
+            .next()
+            .is_none()
+    );
     assert!(!scope.allows_model(&direct, "unshared-model"));
     assert!(scope.allows(&forwarded));
     assert!(!scope.allows(&unshared));
@@ -143,6 +149,13 @@ fn feature_filter_keeps_the_model_and_fast_policy_in_the_granting_group() {
             .is_none()
     );
     assert!(!selected.allows_unidentified_model(&shared));
+    assert!(
+        selected
+            .groups_for_unidentified_model(&shared)
+            .next()
+            .is_none()
+    );
+    assert!(scope.groups_for_unidentified_model(&shared).eq([&chat]));
     assert!(selected.groups_deny_model(Some("chat-model")));
     assert_eq!(
         selected.fast_mode_for_account(&shared, "image-model"),

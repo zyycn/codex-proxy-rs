@@ -34,17 +34,25 @@ pub(super) enum ExecutionTarget {
 }
 
 impl ExecutionTarget {
-    pub(super) fn public_model(&self) -> Option<&PublicModelId> {
+    pub(super) fn public_model<'a>(
+        &'a self,
+        operation: &'a Operation,
+    ) -> Option<&'a PublicModelId> {
         match self {
             Self::Model(model) => Some(model),
-            Self::ProviderEndpoint { .. } => None,
+            Self::ProviderEndpoint { .. } => match operation {
+                Operation::ProviderHttp(request) => {
+                    request.matched_endpoint()?.requested_model.as_ref()
+                }
+                _ => None,
+            },
         }
     }
 
-    pub(super) fn into_public_model(self) -> Option<PublicModelId> {
+    pub(super) fn into_public_model(self, operation: &Operation) -> Option<PublicModelId> {
         match self {
             Self::Model(model) => Some(model),
-            Self::ProviderEndpoint { .. } => None,
+            Self::ProviderEndpoint { .. } => self.public_model(operation).cloned(),
         }
     }
 }

@@ -40,7 +40,7 @@ async fn session_affinity_storage_tolerates_delays_but_rejects_expired_requests_
         if should_succeed {
             let mut stream = result.expect("delayed binding and turn association must succeed");
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_subagent_a"
             );
             assert_eq!(affinity.binding_count(), 1);
@@ -179,7 +179,7 @@ async fn cyber_policy_session_exclusion_has_actionable_non_retryable_error() {
         .await
         .unwrap();
     assert_eq!(
-        available.metadata().provider_account_id().as_str(),
+        available.metadata().account_id().unwrap().as_str(),
         "acct_subagent_b"
     );
     drop(available);
@@ -264,7 +264,7 @@ async fn chat_session_follows_the_bound_account_and_only_the_root_migrates_on_mo
         let result = provider.clone().execute(request, attempt).await;
         if let Some(expected) = expected {
             let mut stream = result.unwrap();
-            assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+            assert_eq!(stream.metadata().account_id().unwrap().as_str(), expected);
             while let Some(event) = stream.next().await {
                 event.unwrap();
             }
@@ -452,7 +452,7 @@ async fn assert_independent_session_can_claim(source: Option<&str>) {
         .expect("independent request must not wait for a nonexistent root")
         .expect("independent request obtains an account");
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_a"
         );
         assert_eq!(affinity.binding_count(), 1);
@@ -509,8 +509,8 @@ async fn concurrent_root_and_child_requests_claim_one_session_account() {
     let first = first.unwrap();
     let second = second.unwrap();
     assert_eq!(
-        first.metadata().provider_account_id(),
-        second.metadata().provider_account_id()
+        first.metadata().account_id().unwrap(),
+        second.metadata().account_id().unwrap()
     );
     assert_eq!(affinity.binding_count(), 1);
 }
@@ -547,7 +547,7 @@ async fn parent_metadata_without_a_session_does_not_invent_a_binding() {
     .unwrap()
     .unwrap();
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_subagent_a"
     );
     assert_eq!(affinity.binding_count(), 0);
@@ -569,7 +569,7 @@ async fn final_middleware_child_identity_can_claim_a_missing_binding() {
         ),
     ).await.expect("final child identity can atomically claim its session");
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_subagent_a"
     );
     drop(stream);
@@ -584,7 +584,7 @@ async fn final_middleware_child_identity_can_claim_a_missing_binding() {
         .await
         .unwrap();
     assert_eq!(
-        follow.metadata().provider_account_id().as_str(),
+        follow.metadata().account_id().unwrap().as_str(),
         "acct_subagent_a"
     );
     assert_eq!(affinity.lookup_keys().last(), claimed.last());
@@ -635,7 +635,7 @@ async fn official_image_turn_uses_current_session_owner_even_after_migration() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+            assert_eq!(stream.metadata().account_id().unwrap().as_str(), expected);
         }
         assert_eq!(affinity.binding_count(), 1);
     }
@@ -697,7 +697,7 @@ async fn child_claims_before_root_and_then_follows_the_bound_account() {
     .expect("child can claim before the root arrives")
     .unwrap();
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_subagent_a"
     );
     drop(stream);
@@ -713,7 +713,7 @@ async fn child_claims_before_root_and_then_follows_the_bound_account() {
         .await
         .unwrap();
     assert_eq!(
-        root.metadata().provider_account_id().as_str(),
+        root.metadata().account_id().unwrap().as_str(),
         "acct_subagent_a"
     );
     drop(root);
@@ -757,7 +757,7 @@ async fn child_claims_before_root_and_then_follows_the_bound_account() {
         .await
         .unwrap();
     assert_eq!(
-        root.metadata().provider_account_id().as_str(),
+        root.metadata().account_id().unwrap().as_str(),
         "acct_subagent_b"
     );
     drop(root);
@@ -766,7 +766,7 @@ async fn child_claims_before_root_and_then_follows_the_bound_account() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        resumed.metadata().provider_account_id().as_str(),
+        resumed.metadata().account_id().unwrap().as_str(),
         "acct_subagent_b"
     );
     assert_eq!(affinity.binding_count(), 1);
@@ -866,7 +866,7 @@ async fn descendant_images_wait_for_the_owner_even_when_ordinary_queues_are_disa
             .unwrap()
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_a"
         );
         drop(stream);
@@ -939,7 +939,7 @@ async fn strict_child_waits_for_quota_recovery_or_parent_migration() {
                 ),
             )
             .await
-            .map(|stream| stream.metadata().provider_account_id().clone())
+            .map(|stream| stream.metadata().account_id().unwrap().clone())
     };
     drop(root("req_seed").await.unwrap());
     create_account(&store, spare).await;
@@ -968,7 +968,7 @@ async fn strict_child_waits_for_quota_recovery_or_parent_migration() {
     let mut waiting = std::pin::pin!(child("req_follow", Duration::from_secs(3)));
     assert!(futures::FutureExt::now_or_never(waiting.as_mut()).is_none());
     let migrated = root("req_migrate").await.unwrap();
-    assert_eq!(migrated.metadata().provider_account_id().as_str(), spare);
+    assert_eq!(migrated.metadata().account_id().unwrap().as_str(), spare);
     assert_eq!(waiting.await.unwrap().as_str(), spare);
     assert!(server.received_requests().await.unwrap().is_empty());
 }
@@ -1231,7 +1231,7 @@ async fn scheduler_distinguishes_session_bindings_from_cache_preferences_and_kee
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_subagent_b"
             );
         } else {
@@ -1246,7 +1246,7 @@ async fn scheduler_distinguishes_session_bindings_from_cache_preferences_and_kee
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_subagent_a"
             );
         }
@@ -1383,7 +1383,7 @@ async fn connection_local_replay_does_not_claim_or_migrate_a_session() {
                         .await
                         .unwrap();
                     assert_eq!(
-                        child.metadata().provider_account_id().as_str(),
+                        child.metadata().account_id().unwrap().as_str(),
                         "acct_subagent_a"
                     );
                 }
@@ -1462,7 +1462,7 @@ async fn old_native_continuation_cannot_restore_the_pre_migration_account() {
         .await
         .unwrap();
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_subagent_b"
     );
     assert!(server.received_requests().await.unwrap().is_empty());
@@ -1633,7 +1633,7 @@ async fn preferred_session_requests_return_to_primary_after_spillover() {
                         .expect("an idle fallback must be admitted without waiting for the primary")
                         .unwrap();
                 assert_eq!(
-                    stream.metadata().provider_account_id().as_str(),
+                    stream.metadata().account_id().unwrap().as_str(),
                     if busy {
                         "acct_subagent_b"
                     } else {
@@ -1760,7 +1760,7 @@ async fn child_model_mismatch_waits_for_the_parent_or_splits_by_affinity_mode() 
         .await
         .unwrap();
     assert_eq!(
-        child.metadata().provider_account_id().as_str(),
+        child.metadata().account_id().unwrap().as_str(),
         "acct_subagent_b"
     );
     drop(child);
@@ -1769,7 +1769,8 @@ async fn child_model_mismatch_waits_for_the_parent_or_splits_by_affinity_mode() 
             .await
             .unwrap()
             .metadata()
-            .provider_account_id()
+            .account_id()
+            .unwrap()
             .as_str(),
         "acct_subagent_a"
     );
@@ -1842,7 +1843,7 @@ async fn preferred_image_turn_prefers_the_session_primary_and_accepts_matching_r
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_a"
         );
     }
@@ -1865,7 +1866,7 @@ async fn preferred_image_turn_prefers_the_session_primary_and_accepts_matching_r
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_a"
         );
     }
@@ -2002,7 +2003,7 @@ async fn preferred_final_thread_rewrite_within_the_session_preserves_the_primary
     );
     let stream = provider.execute(request("root"), attempt).await.unwrap();
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_subagent_a"
     );
     assert!(server.received_requests().await.unwrap().is_empty());
@@ -2154,7 +2155,8 @@ async fn disabled_account_blocks_only_bound_sessions_until_reenabled() {
             .await
             .unwrap()
             .metadata()
-            .provider_account_id()
+            .account_id()
+            .unwrap()
             .clone();
         store.set_enabled(&primary, false).await.unwrap();
         create_account(&store, "acct_subagent_b").await;
@@ -2168,11 +2170,11 @@ async fn disabled_account_blocks_only_bound_sessions_until_reenabled() {
         }
         assert!(server.received_requests().await.unwrap().is_empty());
         let other = select("other", "new", None).await.unwrap();
-        assert_ne!(other.metadata().provider_account_id(), &primary);
+        assert_ne!(other.metadata().account_id().unwrap(), &primary);
         drop(other);
         store.set_enabled(&primary, true).await.unwrap();
         let recovered = select("original", "recovered", None).await.unwrap();
-        assert_eq!(recovered.metadata().provider_account_id(), &primary);
+        assert_eq!(recovered.metadata().account_id().unwrap(), &primary);
     }
 }
 
@@ -2225,7 +2227,8 @@ async fn preferred_session_migrates_when_the_primary_leaves_the_last_authorized_
             .await
             .unwrap()
             .metadata()
-            .provider_account_id()
+            .account_id()
+            .unwrap()
             .clone()
     };
     assert_eq!(select(scope(&first), policy).await, primary);
@@ -2375,7 +2378,7 @@ async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unav
         } else {
             let stream = select(protected).await.unwrap();
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_subagent_b",
                 "{reason}"
             );
@@ -2385,7 +2388,7 @@ async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unav
             .unwrap()
             .unwrap();
         assert_eq!(
-            fallback.metadata().provider_account_id().as_str(),
+            fallback.metadata().account_id().unwrap().as_str(),
             "acct_subagent_b",
             "{reason}"
         );
@@ -2419,7 +2422,8 @@ async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unav
                 .await
                 .unwrap()
                 .metadata()
-                .provider_account_id()
+                .account_id()
+                .unwrap()
                 .as_str(),
             if migrated {
                 "acct_subagent_b"
@@ -2477,12 +2481,13 @@ async fn preferred_spillover_stays_stable_and_concurrent_migration_claims_one_pr
         .await
         .unwrap()
         .metadata()
-        .provider_account_id()
+        .account_id()
+        .unwrap()
         .clone();
     assert_ne!(fallback, primary);
     for _ in 0..4 {
         assert_eq!(
-            select().await.unwrap().metadata().provider_account_id(),
+            select().await.unwrap().metadata().account_id().unwrap(),
             &fallback
         );
     }
@@ -2495,29 +2500,30 @@ async fn preferred_spillover_stays_stable_and_concurrent_migration_claims_one_pr
         .await
         .unwrap()
         .metadata()
-        .provider_account_id()
+        .account_id()
+        .unwrap()
         .clone();
     assert_ne!(alternate, fallback);
     assert_ne!(alternate, primary);
     leases.busy_accounts.lock().unwrap().clear();
     assert_eq!(
-        select().await.unwrap().metadata().provider_account_id(),
+        select().await.unwrap().metadata().account_id().unwrap(),
         &fallback
     );
     leases.signals.lock().unwrap().clear();
     assert_eq!(
-        select().await.unwrap().metadata().provider_account_id(),
+        select().await.unwrap().metadata().account_id().unwrap(),
         &primary
     );
 
     store.set_enabled(&primary, false).await.unwrap();
     let (first, second) = tokio::join!(select(), select());
-    let migrated = first.unwrap().metadata().provider_account_id().clone();
+    let migrated = first.unwrap().metadata().account_id().unwrap().clone();
     assert_ne!(migrated, primary);
-    assert_eq!(second.unwrap().metadata().provider_account_id(), &migrated);
+    assert_eq!(second.unwrap().metadata().account_id().unwrap(), &migrated);
     store.set_enabled(&primary, true).await.unwrap();
     assert_eq!(
-        select().await.unwrap().metadata().provider_account_id(),
+        select().await.unwrap().metadata().account_id().unwrap(),
         &migrated
     );
     assert_eq!(affinity.binding_count(), 1);
@@ -2583,7 +2589,7 @@ async fn preferred_native_continuation_keeps_its_actual_owner_without_rebinding_
         } else {
             let stream = result.unwrap();
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_subagent_b"
             );
         }
@@ -2597,7 +2603,8 @@ async fn preferred_native_continuation_keeps_its_actual_owner_without_rebinding_
                 .await
                 .unwrap()
                 .metadata()
-                .provider_account_id()
+                .account_id()
+                .unwrap()
                 .as_str(),
             "acct_subagent_a"
         );
@@ -2674,7 +2681,7 @@ async fn legacy_thread_turn_alias_resumes_on_the_session_primary_without_rewriti
         .await
         .unwrap();
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_subagent_a"
     );
     drop(stream);
@@ -2694,7 +2701,7 @@ async fn legacy_thread_turn_alias_resumes_on_the_session_primary_without_rewriti
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_a"
         );
     }

@@ -644,7 +644,7 @@ async fn disabled_account_probe_uses_its_own_license_on_first_poll() {
         )
         .await
         .unwrap();
-    assert_eq!(stream.metadata().provider_account_id(), &selected);
+    assert_eq!(stream.metadata().account_id().unwrap(), &selected);
     assert_eq!(fixture.store.active_leases(), 1);
     assert!(upstream.received_requests().await.unwrap().is_empty());
     let events = stream.try_collect::<Vec<_>>().await.unwrap();

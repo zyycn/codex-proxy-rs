@@ -1,6 +1,7 @@
 //! 插件平台的事务登记、账号所有权、目录与执行授权
 
 mod accounts;
+mod bindings;
 mod catalog;
 mod credential;
 mod execution;
@@ -16,6 +17,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 pub(super) use accounts::{change_groups, delete, list_accounts, list_groups, save};
+pub(super) use bindings::{bind_endpoint_account, endpoint_account};
 pub(super) use catalog::{catalog, publish, snapshot};
 pub(super) use credential::{authentication_kinds, read_credential};
 pub(super) use execution::authorize;

@@ -91,7 +91,8 @@ pub struct ProviderExecutionCheck {
     pub credential_revision: u64,
     pub client_key_id: String,
     pub account_revision: u64,
-    pub model_id: String,
+    /// 实际上游模型，无模型端点须同时满足账号和分组的无限制策略
+    pub model_id: Option<String>,
     pub provider_id: String,
     pub group_ids: Vec<String>,
     pub catalog_revision: u64,

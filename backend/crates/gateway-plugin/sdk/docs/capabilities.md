@@ -56,7 +56,7 @@ session.run(plugin).await?;
 | --- | --- |
 | `middleware` | `PluginBuilder::middleware` / `middleware.handle` |
 | `upstream_adapter` | `PluginBuilder::upstream_adapter` / `methods::UPSTREAM_ADAPTER_REGISTER`、`methods::UPSTREAM_ADAPTER_EXECUTE`，见[受管上游](upstream-adapters.md) |
-| [`provider`](providers.md) | `PluginBuilder::provider` / `methods::PROVIDER_REGISTER`、`methods::PROVIDER_EXECUTE`，每实例注册一个独立平台 |
+| [`provider`](providers.md) | `provider_registration` 注册独立平台，`provider` 一并绑定标准执行，`provider_endpoints` 绑定[自定义端点](providers.md#自定义端点) |
 | `model_router` | `methods::ROUTE_MODEL` |
 | `model_catalog` | `PluginBuilder::model_catalog` / `methods::MODEL_CATALOG_REGISTER_V2` |
 | `retry_policy` | `methods::RETRY_DECISION` |
@@ -79,9 +79,10 @@ session.run(plugin).await?;
 | `queues()`、`admin()` | [实时队列与内部 HTTP 分派](#调用宿主管理接口) |
 | `models()`、`affinity()` | [模型目录、执行与亲和查询](#key模型与模型调用) |
 | `proxies()`、`http()`、`upstream()` | [代理目录与受管 HTTP 出站](#网络)、[上游适配器的 HTTP 与 WebSocket](upstream-adapters.md#执行与受管出站) |
+| `endpoints()` | [按需读取 HTTP 正文与 WebSocket 消息](providers.md#收发端点数据) |
 | `state()`、`logs()`、`backups()` | [私有状态与日志](#状态日志与迁移)、[业务归档](#业务归档) |
 
-独立平台的账号、凭据、分组和模型使用[实例资源回调](providers.md#管理账号和目录)。`provider.execute` 可自行执行，使用普通宿主服务，或选择[托管出站](providers.md#执行请求)
+独立平台的账号、凭据、分组和模型使用[实例资源回调](providers.md#管理账号和目录)。`provider.execute` 和 `provider.serve` 均可自行执行或使用普通宿主服务。声明 `upstream` 后，有账号的调用也可使用[托管出站](providers.md#执行请求)
 
 下文 `host.accounts().facts(query)` 等为 Rust 调用，`host.data.accounts.list` 等为 RPC 方法名。底层可用 `host.call(method, params, payload)` 发送回调，或用 `host.service::<O>(input)` 调用公开服务。领域方法各自固定回调、服务或内部 HTTP 路径，失败不切换路径或自动重试
 
@@ -686,7 +687,7 @@ Header 修改采用增量 remove/append，保留合法多值。`MiddlewareBody::
 
 改写后的 `SseEvent` 必须恰好包含一个完整 UTF-8 SSE 帧，直到结束空行。一个事件可以有多行 `data:`。单次返回多个事件、缺少帧边界或带有下一帧的部分字节，都会在交付前被拒绝。
 
-`response.metadata` 提供 Provider、实际模型、账号、上游请求 ID 和账号选择观测。
+`response.metadata` 提供 Provider、实际模型、账号、上游请求 ID 和账号选择观测。无账号端点的 `provider_account_id` 为 `None`。
 `response.body.with_facts()?.inspect_frames(...)` 或 `.map_frames(...)` 通过 `frame.facts` 读取完整事件快照；纯事实帧可没有正文。
 快照按需读取，未开启读取或未消费正文时不复制事件载荷；来源帧完成后对应句柄失效。
 修改快照不会改变宿主确认的原执行事实，响应改写仍通过 headers、正文和受管调用完成
@@ -731,7 +732,7 @@ restore_and_validate_response(response).await
 | 响应逐帧转换、观察 | 返回惰性 `map_frames` / `inspect_frames`，不能在 `next` 返回时就把流视为结束 |
 | Provider 已生成请求的最终 URL、头部或字节改写 | `outbound` 返回最终请求，Provider 随后发送 |
 | 内置上游的路径、协议编码、错误及用量解析 | `upstream_adapter` 终端，复用已选账号和原生结算 |
-| 独立平台的账号、目录与协议处理 | [`provider`](providers.md) 终端，插件按所选账号凭据执行，可选择托管出站 |
+| 独立平台的账号、目录、协议与自定义端点 | [`provider`](providers.md) 终端，插件处理标准模型调用或 HTTP 与 WebSocket 请求 |
 | 账号代理、默认凭据注入、网络发送状态 | 宿主网络外层，普通 HTTP 与账号 HTTP 共用发送和正文资源实现 |
 | 路由、调度、重试决策 | 各自的决策端口，Core 保持最终裁决和预算 |
 | RPC Credit、取消、流关闭、WebSocket 续接 | 会话及资源生命周期，不作为可重排的中间件 |

@@ -170,7 +170,7 @@ fn rejecting_metadata_drops_the_unactivated_handler_and_account_lease() {
         .await
         .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_middleware"
         );
         drop(stream);

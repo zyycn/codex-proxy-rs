@@ -1,7 +1,7 @@
 //! 校验插件流式事件，生成领域事件并保持序列约束
 
 use super::{
-    endpoint::{Endpoint, Origin, ProviderCall},
+    endpoint::{Endpoint, Origin},
     failure::{failure_error, invalid},
 };
 
@@ -40,34 +40,65 @@ pub(super) struct DecodedEvent {
     pub(super) continuation: Option<UpstreamContinuation>,
 }
 
-impl ProviderCall {
-    fn reported_cost(
-        &self,
-        amount: Option<&str>,
-        sent: UpstreamSendState,
-    ) -> Result<Option<CalculatedCost>, ProviderError> {
-        // 已冻结的按量价目（含宿主覆盖）优先，不能再累加插件自报金额
-        if matches!(self.price, Some(ProviderPrice::Tokens { .. })) {
-            return Ok(None);
-        }
-        let Some(amount) = amount else {
-            if self.price.is_some() {
-                return Err(invalid(sent));
-            }
-            return Ok(None);
-        };
-        let ticks = amount
-            .parse::<Decimal>()
-            .map_err(|_| invalid(sent))?
-            .scaled()
-            .checked_mul(u128::from(self.multiplier_bps))
-            .and_then(|total| total.checked_add(5_000))
-            .ok_or_else(|| invalid(sent))?
-            / 10_000;
-        CalculatedCost::from_usd_ticks(ticks)
-            .map(Some)
-            .map_err(|_| invalid(sent))
+pub(in crate::adapter) fn reported_cost(
+    price: Option<&ProviderPrice>,
+    multiplier_bps: u32,
+    amount: Option<&str>,
+    sent: UpstreamSendState,
+) -> Result<Option<CalculatedCost>, ProviderError> {
+    // 已冻结的按量价目（含宿主覆盖）优先，不能再累加插件自报金额
+    if matches!(price, Some(ProviderPrice::Tokens { .. })) {
+        return Ok(None);
     }
+    let Some(amount) = amount else {
+        if price.is_some() {
+            return Err(invalid(sent));
+        }
+        return Ok(None);
+    };
+    let ticks = amount
+        .parse::<Decimal>()
+        .map_err(|_| invalid(sent))?
+        .scaled()
+        .checked_mul(u128::from(multiplier_bps))
+        .and_then(|total| total.checked_add(5_000))
+        .ok_or_else(|| invalid(sent))?
+        / 10_000;
+    CalculatedCost::from_usd_ticks(ticks)
+        .map(Some)
+        .map_err(|_| invalid(sent))
+}
+
+pub(in crate::adapter) fn decode_usage(
+    usage: gateway_plugin_sdk::call::model::Usage,
+    sent: UpstreamSendState,
+) -> Result<Usage, ProviderError> {
+    if [
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cached_tokens,
+        usage.cache_write_tokens,
+        usage.reasoning_tokens,
+        usage.image_input_tokens,
+        usage.image_output_tokens,
+        usage.total_tokens,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|count| count > i64::MAX as u64)
+    {
+        return Err(invalid(sent));
+    }
+    Ok(Usage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cached_input_tokens: usage.cached_tokens,
+        cache_write_input_tokens: usage.cache_write_tokens,
+        reasoning_output_tokens: usage.reasoning_tokens,
+        image_input_tokens: usage.image_input_tokens,
+        image_output_tokens: usage.image_output_tokens,
+        total_tokens: usage.total_tokens,
+    })
 }
 
 impl EventDecoder {
@@ -190,32 +221,7 @@ impl EventDecoder {
                     })
                 }
                 CanonicalEvent::Usage { usage } => {
-                    if [
-                        usage.input_tokens,
-                        usage.output_tokens,
-                        usage.cached_tokens,
-                        usage.cache_write_tokens,
-                        usage.reasoning_tokens,
-                        usage.image_input_tokens,
-                        usage.image_output_tokens,
-                        usage.total_tokens,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(|count| count > i64::MAX as u64)
-                    {
-                        return Err(invalid(sent));
-                    }
-                    let usage = Usage {
-                        input_tokens: usage.input_tokens,
-                        output_tokens: usage.output_tokens,
-                        cached_input_tokens: usage.cached_tokens,
-                        cache_write_input_tokens: usage.cache_write_tokens,
-                        reasoning_output_tokens: usage.reasoning_tokens,
-                        image_input_tokens: usage.image_input_tokens,
-                        image_output_tokens: usage.image_output_tokens,
-                        total_tokens: usage.total_tokens,
-                    };
+                    let usage = decode_usage(usage, sent)?;
                     self.usage.merge(&usage);
                     GatewayEvent::Usage(usage)
                 }
@@ -225,9 +231,12 @@ impl EventDecoder {
                         return Err(invalid(sent));
                     }
                     let reported = match endpoint.origin {
-                        Origin::Provider(call) => {
-                            call.reported_cost(message.cost_usd.as_deref(), sent)?
-                        }
+                        Origin::Provider(call) => reported_cost(
+                            call.price.as_ref(),
+                            call.multiplier_bps,
+                            message.cost_usd.as_deref(),
+                            sent,
+                        )?,
                         Origin::Adapter(_) => None,
                     };
                     if let Some(cost) = reported

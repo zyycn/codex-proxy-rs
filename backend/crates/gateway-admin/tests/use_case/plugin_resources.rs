@@ -108,6 +108,32 @@ impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginP
         Ok(())
     }
 
+    async fn endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+    ) -> AdminStoreResult<Option<String>> {
+        assert_eq!(owner.instance_id, "owned");
+        assert_eq!((key_id, task), ("key_a", "task_a"));
+        Ok(Some("acct_sample".into()))
+    }
+
+    async fn bind_endpoint_account(
+        &self,
+        owner: &PluginResourceOwner,
+        key_id: &str,
+        task: &str,
+        account_id: &str,
+    ) -> AdminStoreResult<()> {
+        assert_eq!(owner.instance_id, "owned");
+        assert_eq!(
+            (key_id, task, account_id),
+            ("key_a", "task_a", "acct_sample")
+        );
+        Ok(())
+    }
+
     async fn provider_models(
         &self,
         owner: &PluginResourceOwner,
@@ -377,7 +403,7 @@ async fn execution_requires_an_authorized_group_and_current_credentials() {
         credential_revision: 4,
         client_key_id: "key_a".into(),
         account_revision: 8,
-        model_id: "chat-v2".into(),
+        model_id: Some("chat-v2".into()),
         provider_id: "p-team-a".into(),
         group_ids: vec![],
         catalog_revision: 2,
@@ -398,6 +424,20 @@ async fn execution_requires_an_authorized_group_and_current_credentials() {
         .authorize_provider_execution(&owner(), &check)
         .await
         .unwrap();
+    check.model_id = Some(String::new());
+    assert_eq!(
+        access
+            .authorize_provider_execution(&owner(), &check)
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminErrorKind::Invalid
+    );
+    check.model_id = None;
+    access
+        .authorize_provider_execution(&owner(), &check)
+        .await
+        .unwrap();
     check.credential_revision = 3;
     assert_eq!(
         access
@@ -406,5 +446,50 @@ async fn execution_requires_an_authorized_group_and_current_credentials() {
             .unwrap_err()
             .kind(),
         AdminErrorKind::Conflict
+    );
+}
+
+#[tokio::test]
+async fn endpoint_tasks_validate_identity_and_forward_the_original_binding() {
+    let access =
+        initialize_plugin_resources(Arc::new(TestPluginPorts), Arc::new(super::NoopSnapshot));
+    let id = owner();
+    for (key, task) in [("", "task_a"), ("key_a", "   "), ("key_a", "task\n")] {
+        assert_eq!(
+            access
+                .endpoint_account(&id, key, task)
+                .await
+                .unwrap_err()
+                .kind(),
+            AdminErrorKind::Invalid
+        );
+        assert_eq!(
+            access
+                .bind_endpoint_account(&id, key, task, "acct_sample")
+                .await
+                .unwrap_err()
+                .kind(),
+            AdminErrorKind::Invalid
+        );
+    }
+    assert_eq!(
+        access
+            .bind_endpoint_account(&id, "key_a", "task_a", "")
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminErrorKind::Invalid
+    );
+    access
+        .bind_endpoint_account(&id, "key_a", "task_a", "acct_sample")
+        .await
+        .unwrap();
+    assert_eq!(
+        access
+            .endpoint_account(&id, "key_a", "task_a")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("acct_sample")
     );
 }

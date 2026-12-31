@@ -21,6 +21,7 @@ pub(crate) struct CallbackScope {
     pub(super) execution_effects: Option<Arc<ExecutionEffects>>,
     pub(super) settings: Option<gateway_core::routing::request_settings::RequestSettings>,
     pub(super) upstream: Option<Arc<super::upstream::ManagedUpstream>>,
+    pub(super) endpoint: Option<Box<super::endpoint::EndpointInput>>,
 }
 
 impl CallbackScope {
@@ -62,6 +63,7 @@ impl CallbackScope {
             execution_effects: None,
             settings: None,
             upstream: None,
+            endpoint: None,
         }
     }
 

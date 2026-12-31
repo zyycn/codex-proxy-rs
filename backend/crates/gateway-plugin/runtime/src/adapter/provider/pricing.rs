@@ -1,15 +1,19 @@
 //! 按实际型号冻结插件计费规则和宿主标准档覆盖，用量计费保留定点精度
 
 use gateway_core::{
-    error::{ProviderError, ProviderErrorKind},
+    engine::AttemptContext,
+    error::{ProviderDiagnostic, ProviderError, ProviderErrorKind},
     metering::{
         CalculatedCost, CalculatedCostAmounts, CalculatedCostBreakdown, CalculatedCostRates,
         CurrencyCode, Decimal, ModelPriceOverride, Money, TokenPrice, TokenPriceOverride, Usage,
     },
+    routing::UpstreamModelId,
+    upstream::UpstreamSendState,
 };
 use gateway_plugin_sdk::call::provider::ProviderPrice;
 
 use super::reject;
+use crate::adapter::upstream_adapter::reported_cost;
 
 pub(super) struct Pricing {
     pub(super) price: Option<ProviderPrice>,
@@ -23,7 +27,47 @@ pub(super) struct TokenPricing {
 }
 
 impl Pricing {
-    pub(super) fn resolve(
+    pub(super) fn for_request(
+        context: &AttemptContext,
+        provider: &str,
+        model: Option<&UpstreamModelId>,
+        declared: Option<&ProviderPrice>,
+    ) -> Result<Self, ProviderError> {
+        let settings = model.and_then(|model| {
+            context
+                .pricing()
+                .get(provider)
+                .and_then(|prices| prices.get(model.as_str()))
+        });
+        let pricing = Self::resolve(declared, settings)?;
+        if context.requires_pricing() && pricing.price.is_none() {
+            return Err(
+                reject(ProviderErrorKind::RequestPolicyDenied).with_diagnostic(
+                    ProviderDiagnostic::new("使用有预算限制的密钥前，请先配置相应价目")
+                        .with_classification("pricing", "provider_price_missing"),
+                ),
+            );
+        }
+        Ok(pricing)
+    }
+
+    pub(super) fn calculate(
+        &self,
+        cost_usd: Option<&str>,
+        usage: &Usage,
+    ) -> Result<Option<CalculatedCost>, ProviderError> {
+        if let Some(tokens) = &self.tokens {
+            return Ok(tokens.calculate(usage));
+        }
+        reported_cost(
+            self.price.as_ref(),
+            self.multiplier_bps,
+            cost_usd,
+            UpstreamSendState::Ambiguous,
+        )
+    }
+
+    fn resolve(
         declared: Option<&ProviderPrice>,
         settings: Option<&ModelPriceOverride>,
     ) -> Result<Self, ProviderError> {

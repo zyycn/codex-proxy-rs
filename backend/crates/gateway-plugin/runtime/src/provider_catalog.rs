@@ -41,18 +41,23 @@ pub(crate) fn validate_models(models: &[ProviderModel]) -> Result<(), AdminError
                 "Provider 模型缺少操作、声明重复或输出上限无效",
             ));
         }
-        if let Some(ProviderPrice::Tokens {
-            input_per_million,
-            output_per_million,
-            cached_input_per_million,
-        }) = &model.price
+        validate_price(model.price.as_ref())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_price(price: Option<&ProviderPrice>) -> Result<(), AdminError> {
+    if let Some(ProviderPrice::Tokens {
+        input_per_million,
+        output_per_million,
+        cached_input_per_million,
+    }) = price
+    {
+        for value in [input_per_million, output_per_million]
+            .into_iter()
+            .chain(cached_input_per_million)
         {
-            for value in [input_per_million, output_per_million]
-                .into_iter()
-                .chain(cached_input_per_million)
-            {
-                TokenPrice::try_from(value.clone()).map_err(AdminError::invalid)?;
-            }
+            TokenPrice::try_from(value.clone()).map_err(AdminError::invalid)?;
         }
     }
     Ok(())

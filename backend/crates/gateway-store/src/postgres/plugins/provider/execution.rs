@@ -47,10 +47,10 @@ pub(in crate::postgres::plugins) async fn authorize(
     .fetch_all(pool)
     .await
     .map_err(|_| unavailable())?;
-    if !rows
-        .iter()
-        .any(|(account, group)| account.allows(&check.model_id) && group.allows(&check.model_id))
-    {
+    if !rows.iter().any(|(account, group)| {
+        account.allows_optional_model(check.model_id.as_deref())
+            && group.allows_optional_model(check.model_id.as_deref())
+    }) {
         return Err(denied());
     }
     Ok(())

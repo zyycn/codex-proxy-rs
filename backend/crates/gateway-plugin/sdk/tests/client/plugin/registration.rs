@@ -8,9 +8,9 @@ use gateway_plugin_sdk::{
         frontend_authentication::{FrontendAuthenticationIdentifier, FrontendAuthenticationResult},
         policy::{AccountScheduleDecision, ModelRouteDecision, RetryDecision},
         provider::{
-            ProviderCredential, ProviderEvent, ProviderOperation, ProviderPrice,
-            ProviderRegistration, ProviderRequest, ProviderUpstream, UpstreamPath,
-            UpstreamPathPurpose, UpstreamTransport,
+            OperationId, ProviderCredential, ProviderEvent, ProviderPrice, ProviderRegistration,
+            ProviderRequest, ProviderUpstream, UpstreamPath, UpstreamPathPurpose,
+            UpstreamTransport,
         },
         registration::REGISTER_METHOD,
         upstream_adapter::UpstreamAdapterRegistration,
@@ -112,6 +112,7 @@ fn standalone_and_composed_middleware_require_the_same_mounts() {
 fn provider_registration() -> ProviderRegistration {
     ProviderRegistration {
         provider_id: "p-demo".into(),
+        endpoints: vec![],
         display_name: "Demo".into(),
         protocol: "openai".into(),
         authentication_kinds: vec!["bearer".into()],
@@ -355,7 +356,7 @@ async fn independent_provider_requires_both_handlers_and_emits_standard_events()
         .unwrap()
         .provider(provider_registration(), |call| async move {
             assert_eq!(call.request.provider_id, "p-demo");
-            assert_eq!(call.request.operation, ProviderOperation::Generate);
+            assert_eq!(call.request.operation.as_str(), OperationId::GENERATE);
             assert_eq!(call.request.account_id, "acct");
             assert_eq!(call.request.credential_revision, 9);
             assert_eq!(call.request.authentication_kind, "bearer");
@@ -364,7 +365,7 @@ async fn independent_provider_requires_both_handlers_and_emits_standard_events()
                 panic!("应收到插件计价配置");
             };
             assert_eq!(call.payload, [0, 255]);
-            let mut event = ProviderEvent::new(ExecutionEvent {
+            let event = ProviderEvent::new(ExecutionEvent {
                 facts: vec![CanonicalEvent::Completed {
                     id: "r".into(),
                     model: Some(call.request.upstream_model),
@@ -372,7 +373,7 @@ async fn independent_provider_requires_both_handlers_and_emits_standard_events()
                 }],
                 ..Default::default()
             });
-            event.cost_usd = Some(configuration["unit"].as_str().unwrap().to_owned());
+            let event = event.report_cost_usd(configuration["unit"].as_str().unwrap());
             Ok(TypedReply::new(Empty {})
                 .with_stream(ResponseStream::from_chunks(vec![event.encode().unwrap()])))
         })
@@ -397,7 +398,7 @@ async fn independent_provider_requires_both_handlers_and_emits_standard_events()
     );
     let request = ProviderRequest {
         provider_id: "p-demo".into(),
-        operation: ProviderOperation::Generate,
+        operation: OperationId::new(OperationId::GENERATE).unwrap(),
         upstream_model: "actual".into(),
         client_key_id: "key".into(),
         account_id: "acct".into(),
