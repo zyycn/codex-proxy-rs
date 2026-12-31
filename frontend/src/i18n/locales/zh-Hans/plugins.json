@@ -209,6 +209,10 @@
       "githubRepositoryRequired": "请输入 GitHub 仓库链接或 owner/repo",
       "prereleaseTagRequired": "查询预发行版需要明确填写 tag",
       "updatePlugin": "更新插件",
+      "initializePlugin": "初始化插件",
+      "initializeDescription": "为所选版本创建默认配置，配置完整且版本兼容时自动启用",
+      "initialized": "插件已初始化",
+      "initializationFailed": "插件初始化失败",
       "installPlugin": "安装插件",
       "installDescription": "确认来源与版本后安装",
       "switchDescription": "检查设置兼容性后切换版本",
@@ -239,7 +243,7 @@
       "parsingCompleted": "解析完成",
       "publisher": "发布者",
       "applicablePlatforms": "适用平台",
-      "trustNotice": "插件可访问全部网关数据与配置，安装前请确认来源可信",
+      "trustNotice": "插件可访问全部网关数据与配置，请确认来源可信",
       "activateAfterInstall": "安装后确认切换到新版本",
       "installNewVersionInstructions": "安装新版本说明",
       "configurationHelp": "沿用设置并补充新版本默认值，需要调整时会打开设置，已使用版本保留恢复设置",
@@ -448,6 +452,7 @@
       "detailsLabel": "{version} 版本详情",
       "historicalVersion": "历史版本"
     },
+    "initialize": "初始化 {version}",
     "install": "安装 {version}",
     "deleteVersion": "删除版本 {version}",
     "credentials": {

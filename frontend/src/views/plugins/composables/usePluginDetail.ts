@@ -20,7 +20,7 @@ export function usePluginDetail() {
   const artifacts = computed(() => selectedPlugin.value?.artifacts ?? [])
   const instances = computed(() => selectedPlugin.value?.configurations ?? [])
 
-  async function loadDetail(pluginId: string, silent = false) {
+  async function loadDetail(pluginId: string, { silent = false, resetSection = false }: { silent?: boolean, resetSection?: boolean } = {}) {
     const id = detail.start()
     loadingPluginId.value = pluginId
     history.invalidate()
@@ -51,6 +51,9 @@ export function usePluginDetail() {
         artifact,
         source: sources.find(value => value.pluginId === pluginId),
       }
+      // 详情和初始页签一起更新，避免新建配置后按旧页签再次加载版本历史。
+      if (resetSection)
+        detailSection.value = current ? 'configurations' : 'versions'
       selectedPlugin.value = plugin
       return plugin
     }
@@ -125,13 +128,8 @@ export function usePluginDetail() {
   }
 
   async function openDetail(pluginId: string) {
-    const plugin = await loadDetail(pluginId)
-    if (!plugin)
-      return
-    detailSection.value = plugin.artifacts.some(artifact => artifact.acceptedAt)
-      ? 'configurations'
-      : 'versions'
-    showDetail.value = true
+    if (await loadDetail(pluginId, { resetSection: true }))
+      showDetail.value = true
   }
 
   function sourceSaved(source: PluginUpdateSourceBinding) {

@@ -66,7 +66,7 @@ export function usePluginManagement() {
     await Promise.all([
       refreshExtensions(silent),
       selectedPlugin.value && (showDetail.value || instanceActions.showInstance.value || instanceActions.busyInstanceId.value)
-        ? detail.loadDetail(selectedPlugin.value.id, silent)
+        ? detail.loadDetail(selectedPlugin.value.id, { silent })
         : undefined,
     ])
   }
@@ -90,7 +90,9 @@ export function usePluginManagement() {
 
   async function onInstalled({ artifact, defaultInstanceId, configurationRequired }: PluginArtifactMutationResponse, switchTarget?: PluginInstance) {
     const [plugin] = await Promise.all([
-      detail.loadDetail(artifact.metadata.pluginId),
+      detail.loadDetail(artifact.metadata.pluginId, {
+        resetSection: Boolean(defaultInstanceId),
+      }),
       catalog.refresh(true),
       refreshExtensions(),
     ])

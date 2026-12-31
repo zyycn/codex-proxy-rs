@@ -26,7 +26,9 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
   const release = shallowRef<PluginRelease | null>(null)
   const action = useAsyncAction({
     errorText: false,
-    onError: error => notifyPluginError(t('plugins.installation.pluginInstallationFailed'), error),
+    onError: error => notifyPluginError(acceptanceArtifact.value?.acceptedAt
+      ? t('plugins.installation.initializationFailed')
+      : t('plugins.installation.pluginInstallationFailed'), error),
   })
   const installing = action.loading
   const releaseQuery = useRequestState(error => notifyPluginError(t('plugins.installation.githubReleaseQueryFailed'), error))
@@ -118,6 +120,24 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
     }
   }
 
+  function installationMessage(result: PluginArtifactMutationResponse) {
+    if (result.configurationRequired)
+      return t('plugins.installation.installedNeedsConfiguration')
+    if (result.defaultInstanceId && acceptanceArtifact.value?.acceptedAt)
+      return t('plugins.installation.initialized')
+    return result.defaultInstanceId
+      ? t('plugins.installation.preparing')
+      : t('plugins.installation.pluginVersionInstalled')
+  }
+
+  function finishInstallation(result: PluginArtifactMutationResponse) {
+    showInstall.value = false
+    ZNotification.success({
+      message: installationMessage(result),
+    })
+    return onInstalled(result)
+  }
+
   async function installArtifact(request: PluginInstallSelection) {
     const verified = verifiedArtifact.value
     if (!verified || verified.requestKey !== pluginInstallSelectionKey(request)) {
@@ -141,17 +161,8 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
         }, { silent: true })
       }
     })
-    if (!result)
-      return
-    showInstall.value = false
-    ZNotification.success({
-      message: result.configurationRequired
-        ? t('plugins.installation.installedNeedsConfiguration')
-        : result.defaultInstanceId
-          ? t('plugins.installation.preparing')
-          : t('plugins.installation.pluginVersionInstalled'),
-    })
-    await onInstalled(result)
+    if (result)
+      await finishInstallation(result)
   }
 
   async function installUpdate(selection: PluginUpdateSelection) {
@@ -187,17 +198,8 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
       return
     }
     const result = await action.run(() => acceptPluginArtifact({ sha256: artifact.metadata.sha256 }, { silent: true }))
-    if (!result)
-      return
-    showInstall.value = false
-    ZNotification.success({
-      message: result.configurationRequired
-        ? t('plugins.installation.installedNeedsConfiguration')
-        : result.defaultInstanceId
-          ? t('plugins.installation.preparing')
-          : t('plugins.installation.pluginVersionInstalled'),
-    })
-    await onInstalled(result)
+    if (result)
+      await finishInstallation(result)
   }
 
   function resetArtifactVerification() {

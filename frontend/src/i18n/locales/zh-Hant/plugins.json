@@ -209,6 +209,10 @@
       "githubRepositoryRequired": "請輸入 GitHub 倉庫鏈接或 owner/repo",
       "prereleaseTagRequired": "查詢預發行版需要明確填寫 tag",
       "updatePlugin": "更新插件",
+      "initializePlugin": "初始化插件",
+      "initializeDescription": "為所選版本建立預設配置，配置完整且版本相容時自動啟用",
+      "initialized": "插件已初始化",
+      "initializationFailed": "插件初始化失敗",
       "installPlugin": "安裝插件",
       "installDescription": "確認來源與版本後安裝",
       "switchDescription": "檢查設置兼容性後切換版本",
@@ -239,7 +243,7 @@
       "parsingCompleted": "解析完成",
       "publisher": "發佈者",
       "applicablePlatforms": "適用平臺",
-      "trustNotice": "插件可訪問全部網關數據與配置，安裝前請確認來源可信",
+      "trustNotice": "插件可訪問全部網關數據與配置，請確認來源可信",
       "activateAfterInstall": "安裝後確認切換到新版本",
       "installNewVersionInstructions": "安裝新版本說明",
       "configurationHelp": "沿用設置並補充新版本默認值，需要調整時會打開設置，已使用版本保留恢復設置",
@@ -448,6 +452,7 @@
       "detailsLabel": "{version} 版本詳情",
       "historicalVersion": "歷史版本"
     },
+    "initialize": "初始化 {version}",
     "install": "安裝 {version}",
     "deleteVersion": "刪除版本 {version}",
     "credentials": {
