@@ -547,12 +547,14 @@ async fn dashboard_summary_should_observe_current_accounts_for_a_historical_rang
 }
 
 #[tokio::test]
-async fn dashboard_should_preserve_provider_plan_names() {
+async fn dashboard_preserves_plan_names_and_only_loads_usage_for_quota_consumers() {
+    use crate::use_case::accounts::{FakeAccountStore, FakeProviderAdmin, events};
+
     let now = Utc::now();
     let range = observation_range(now);
     let store = Arc::new(FixtureObservabilityStore::new(range));
     let plans = [("prolite", "ProLite"), ("pro", "Pro"), ("promax", "ProMax")];
-    *store.account_usage.lock().unwrap() = plans
+    let mut rows: Vec<_> = plans
         .iter()
         .map(|(plan, _)| DashboardAccountUsage {
             platform_icon: None,
@@ -586,16 +588,22 @@ async fn dashboard_should_preserve_provider_plan_names() {
             models: Vec::new(),
         })
         .collect();
-    let provider = crate::use_case::accounts::FakeProviderAdmin::new(
-        "openai",
-        Arc::new(Mutex::new(Vec::new())),
-    );
+    rows.push(DashboardAccountUsage {
+        account_id: "daily".into(),
+        provider_kind: "xai".into(),
+        plan_type: None,
+        ..rows[0].clone()
+    });
+    *store.account_usage.lock().unwrap() = rows;
+    let accounts = FakeAccountStore::new("openai", events());
     let services = crate::use_case::AdminHarness::new()
+        .accounts(accounts.clone())
         .observability(store)
         .settings(Arc::new(FixtureSettingsStore {
             max_concurrent_per_account: 1,
         }))
-        .provider(provider)
+        .provider(FakeProviderAdmin::new("openai", events()))
+        .provider(FakeProviderAdmin::new("xai", events()))
         .build()
         .await;
     let result = services
@@ -603,7 +611,11 @@ async fn dashboard_should_preserve_provider_plan_names() {
         .dashboard_summary(range, TrendKind::Usage)
         .await
         .unwrap();
-    assert_eq!(result.observation.account_usage.len(), plans.len());
+    let usage = accounts.usage_queries.lock().unwrap();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].1, ["daily"]);
+    assert_eq!(usage[0].0.end - usage[0].0.start, Duration::hours(24));
+    assert_eq!(result.observation.account_usage.len(), plans.len() + 1);
     for (account, (raw, display)) in result.observation.account_usage.iter().zip(plans) {
         assert_eq!(account.plan_type.as_deref(), Some(raw));
         assert_eq!(account.plan_type_display.as_deref(), Some(display));

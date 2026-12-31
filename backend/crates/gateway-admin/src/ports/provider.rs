@@ -205,6 +205,11 @@ pub trait PrivacyPolicyAdmin: PrivacyPolicyCompiler {
 /// 运行时资源通知只在事务成功后发生
 #[async_trait]
 pub trait ProviderAdmin: Send + Sync {
+    /// 额度窗口需要展示本地滚动用量与小时图时才预读，其他账号按需回退到本地统计
+    fn needs_rolling_usage_for_quota(&self, _authentication_kind: &str) -> bool {
+        false
+    }
+
     /// 独立本地统计不借用模型分组额度的重置时间
     fn account_usage_lookback(&self) -> crate::model::provider_credentials::AccountUsageLookback {
         Default::default()

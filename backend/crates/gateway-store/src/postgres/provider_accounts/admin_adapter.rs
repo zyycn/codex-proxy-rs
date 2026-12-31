@@ -79,27 +79,31 @@ impl PgAdminAccountStore {
         }
     }
 
-    async fn usage_observations(
+    async fn account_usage(
         &self,
-        range: ObservabilityRange,
+        range: TimeRange,
         account_ids: &[String],
-    ) -> AdminStoreResult<Vec<ProviderAccountUsageObservation>> {
-        if account_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut observations = Vec::with_capacity(account_ids.len());
+        hourly_buckets: bool,
+    ) -> AdminStoreResult<Vec<AccountUsage>> {
+        let range = ObservabilityRange::new(range.start, range.end)
+            .map_err(|error| admin_store_error(ENTITY, error))?;
+        let mut usage = Vec::with_capacity(account_ids.len());
         for account_ids in account_ids.chunks(ADMIN_USAGE_CHUNK_SIZE) {
-            let query = ProviderAccountUsageQuery::for_accounts(range, account_ids.to_vec())
-                .and_then(ProviderAccountUsageQuery::with_hourly_request_buckets)
+            let mut query = ProviderAccountUsageQuery::for_accounts(range, account_ids.to_vec())
                 .map_err(|error| admin_store_error(ENTITY, error))?;
-            observations.extend(
-                self.observability
-                    .provider_account_usage(query)
-                    .await
-                    .map_err(|error| admin_store_error(ENTITY, error))?,
-            );
+            if hourly_buckets {
+                query = query
+                    .with_hourly_request_buckets()
+                    .map_err(|error| admin_store_error(ENTITY, error))?;
+            }
+            let observations = self
+                .observability
+                .provider_account_usage(query)
+                .await
+                .map_err(|error| admin_store_error(ENTITY, error))?;
+            usage.extend(observations.into_iter().map(admin_account_usage));
         }
-        Ok(observations)
+        Ok(usage)
     }
 
     async fn usage_by_windows(
@@ -502,14 +506,15 @@ impl AccountStore for PgAdminAccountStore {
         range: TimeRange,
         account_ids: &[String],
     ) -> AdminStoreResult<Vec<AccountUsage>> {
-        let range = ObservabilityRange::new(range.start, range.end)
-            .map_err(|error| admin_store_error(ENTITY, error))?;
-        Ok(self
-            .usage_observations(range, account_ids)
-            .await?
-            .into_iter()
-            .map(admin_account_usage)
-            .collect())
+        self.account_usage(range, account_ids, true).await
+    }
+
+    async fn load_account_usage_summary(
+        &self,
+        range: TimeRange,
+        account_ids: &[String],
+    ) -> AdminStoreResult<Vec<AccountUsage>> {
+        self.account_usage(range, account_ids, false).await
     }
 
     async fn load_account_usage_by_windows(

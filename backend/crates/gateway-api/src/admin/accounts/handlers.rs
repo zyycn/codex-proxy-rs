@@ -137,16 +137,10 @@ where
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
     let account_id = query.into_id().map_err(map_wire_error)?;
-    let result = state
+    let (result, configuration) = state
         .admin_services()
         .accounts()
-        .quota(&account_id, false)
-        .await
-        .map_err(map_service_error)?;
-    let configuration = state
-        .admin_services()
-        .accounts()
-        .account_configuration(&account_id)
+        .detail(&account_id)
         .await
         .map_err(map_service_error)?;
     let data = AccountDetailData {

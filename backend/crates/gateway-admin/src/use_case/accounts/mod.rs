@@ -9,7 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
 use gateway_core::{
     account::{ProviderAccountId, duty::ScheduleDuty},
@@ -32,10 +32,11 @@ use crate::{
         provider_credentials::{
             AccountDirectoryItem, AccountDirectoryPage, AccountExportBundle, AccountPersonalInfo,
             AccountRefreshResult, AccountUsageLookback, AccountUsagePeriod,
-            ConsumeProviderResetCredit, PrepareCredentialRefresh, ProviderModelCatalogDocument,
-            ProviderModels, ProviderProfileAvatar, ProviderQuota, ProviderQuotaReadRequest,
-            ProviderQuotaRequest, ProviderQuotaWindow, ProviderResetCreditResult,
-            ProviderResetCredits, ProviderSubscription, QuotaLocalUsageAttribution,
+            ConsumeProviderResetCredit, PrepareCredentialRefresh, ProviderDocument,
+            ProviderModelCatalogDocument, ProviderModels, ProviderProfileAvatar, ProviderQuota,
+            ProviderQuotaReadRequest, ProviderQuotaRequest, ProviderQuotaWindow,
+            ProviderResetCreditResult, ProviderResetCredits, ProviderSubscription,
+            QuotaLocalUsageAttribution,
         },
         quota_forecast::{
             AccountQuotaForecastReport, account_quota_forecasts, quota_forecast_source_window,
@@ -101,12 +102,10 @@ pub trait AccountsService: Send + Sync {
         command: BatchUpdateAccounts,
     ) -> Result<AccountsUpdateResult, AdminError>;
 
-    async fn account_configuration(
+    async fn detail(
         &self,
-        _account_id: &ProviderAccountId,
-    ) -> Result<Option<crate::model::provider_credentials::ProviderDocument>, AdminError> {
-        Ok(None)
-    }
+        account_id: &ProviderAccountId,
+    ) -> Result<(AccountDirectoryItem, Option<ProviderDocument>), AdminError>;
 
     async fn quota(
         &self,
@@ -261,6 +260,52 @@ impl DefaultAccountsService {
             probe,
             upstream_info,
         }
+    }
+
+    async fn load_rolling_usage(
+        &self,
+        items: &[AccountPageItem],
+        now: DateTime<Utc>,
+        quotas: Option<&[ProviderQuota]>,
+    ) -> Result<BTreeMap<String, AccountUsage>, AdminError> {
+        let mut groups = BTreeMap::<AccountUsageLookback, Vec<String>>::new();
+        for (index, item) in items.iter().enumerate() {
+            let account = &item.account;
+            let provider = self.providers.require(&account.provider_kind).ok();
+            let needed_for_quota = provider.as_ref().is_some_and(|provider| {
+                provider.needs_rolling_usage_for_quota(&account.authentication_kind)
+            });
+            // 额度投影前只查 Provider 要求的输入，投影后仅补缺少整号窗口的用量
+            if let Some(quotas) = quotas {
+                if needed_for_quota
+                    || account.authentication_kind == "api_key"
+                    || quotas[index].usage_window().is_some()
+                {
+                    continue;
+                }
+            } else if !needed_for_quota {
+                continue;
+            }
+            let lookback = provider
+                .as_deref()
+                .map(ProviderAdmin::account_usage_lookback)
+                .unwrap_or_default();
+            groups.entry(lookback).or_default().push(account.id.clone());
+        }
+        let mut usage = BTreeMap::new();
+        for (lookback, ids) in groups {
+            let range = lookback
+                .range(now, self.timezone)
+                .map_err(|_| AdminError::internal("时间超出支持范围"))?;
+            let rows = if quotas.is_none() {
+                self.accounts.load_account_usage(range, &ids).await
+            } else {
+                self.accounts.load_account_usage_summary(range, &ids).await
+            }
+            .map_err(|error| map_store_error(error, "local account usage"))?;
+            usage.extend(rows.into_iter().map(|row| (row.account_id.clone(), row)));
+        }
+        Ok(usage)
     }
 
     async fn read_quotas(
@@ -498,17 +543,10 @@ impl DefaultAccountsService {
             return Err(AdminError::invalid("该账号不支持刷新额度"));
         }
         let now = Utc::now();
-        let lookback = provider.account_usage_lookback();
-        let rolling_range = lookback
-            .range(now, self.timezone)
-            .map_err(|_| AdminError::internal("时间超出支持范围"))?;
-        let ids = vec![account.id.clone()];
         let rolling_usage = self
-            .accounts
-            .load_account_usage(rolling_range, &ids)
-            .await
-            .map_err(|error| map_store_error(error, "rolling account usage"))?;
-        let rolling_usage = rolling_usage.into_iter().next();
+            .load_rolling_usage(std::slice::from_ref(&stored), now, None)
+            .await?
+            .remove(&account.id);
         let mut quota = match super::peer_link::upstream::read_quota(
             self.upstream_info.as_deref(),
             provider.as_ref(),
@@ -537,16 +575,24 @@ impl DefaultAccountsService {
         } else {
             stored
         };
-        self.attach_quota_local_usage(
-            std::slice::from_ref(&stored),
-            std::slice::from_mut(&mut quota),
-        )
-        .await?;
+        let items = std::slice::from_ref(&stored);
+        self.attach_quota_local_usage(items, std::slice::from_mut(&mut quota))
+            .await?;
+        let quotas = std::slice::from_ref(&quota);
         let api_key_usage = self
-            .load_api_key_usage(std::slice::from_ref(&stored), std::slice::from_ref(&quota))
+            .load_api_key_usage(items, quotas)
             .await?
             .remove(&stored.account.id);
-        let usage = resolve_account_usage(&quota, rolling_usage, api_key_usage, lookback);
+        let fallback = self
+            .load_rolling_usage(items, now, Some(quotas))
+            .await?
+            .remove(&stored.account.id);
+        let usage = resolve_account_usage(
+            &quota,
+            rolling_usage.or(fallback),
+            api_key_usage,
+            provider.account_usage_lookback(),
+        );
         let schedule_duty = self
             .published
             .snapshot_for_diagnostics()
@@ -671,44 +717,22 @@ impl AccountsService for DefaultAccountsService {
         let in_flight = if ids.is_empty() {
             None
         } else {
-            match self.account_runtime.account_runtime(&ids).await {
-                Ok(runtime) => runtime.in_flight,
+            match self.account_runtime.account_in_flight(&ids).await {
+                Ok(counts) => counts,
                 Err(error) => {
                     tracing::warn!(error = %error, "account capacity projection is unavailable");
                     None
                 }
             }
         };
-        let mut usage_groups = BTreeMap::<AccountUsageLookback, Vec<String>>::new();
-        for item in &page.items {
-            let lookback = providers
-                .require(&item.account.provider_kind)
-                .map(|provider| provider.account_usage_lookback())
-                .unwrap_or_default();
-            usage_groups
-                .entry(lookback)
-                .or_default()
-                .push(item.account.id.clone());
-        }
-        let mut rolling_usage = BTreeMap::new();
-        for (lookback, ids) in usage_groups {
-            let range = lookback
-                .range(now, self.timezone)
-                .map_err(|_| AdminError::internal("时间超出支持范围"))?;
-            let usages = self
-                .accounts
-                .load_account_usage(range, &ids)
-                .await
-                .map_err(|error| map_store_error(error, "local account usage"))?;
-            rolling_usage.extend(
-                usages
-                    .into_iter()
-                    .map(|usage| (usage.account_id.clone(), usage)),
-            );
-        }
+        let mut rolling_usage = self.load_rolling_usage(&page.items, now, None).await?;
         let mut quotas = self.read_quotas(&page.items, &rolling_usage).await;
         self.attach_quota_local_usage(&page.items, &mut quotas)
             .await?;
+        rolling_usage.extend(
+            self.load_rolling_usage(&page.items, now, Some(&quotas))
+                .await?,
+        );
         let mut api_key_usage = self.load_api_key_usage(&page.items, &quotas).await?;
         let published = self.published.snapshot_for_diagnostics();
         let mut items = Vec::with_capacity(page.items.len());
@@ -1069,15 +1093,19 @@ impl AccountsService for DefaultAccountsService {
         Ok(result)
     }
 
-    async fn account_configuration(
+    async fn detail(
         &self,
         account_id: &ProviderAccountId,
-    ) -> Result<Option<crate::model::provider_credentials::ProviderDocument>, AdminError> {
-        let (_, provider) = self.provider_for_account(account_id).await?;
-        provider
+    ) -> Result<(AccountDirectoryItem, Option<ProviderDocument>), AdminError> {
+        let item = self.load_directory_item(account_id, false).await?;
+        let configuration = self
+            .providers
+            .require(&item.account.provider_kind)
+            .map_err(|error| map_provider_error(error, "provider account"))?
             .account_configuration(account_id)
             .await
-            .map_err(|error| map_provider_error(error, "provider account configuration"))
+            .map_err(|error| map_provider_error(error, "provider account configuration"))?;
+        Ok((item, configuration))
     }
 
     async fn quota(

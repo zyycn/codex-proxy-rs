@@ -506,33 +506,40 @@ impl DefaultObservabilityService {
         if accounts.is_empty() {
             return;
         }
-        let now = Utc::now();
-        let ids = accounts
-            .iter()
-            .map(|account| account.account_id.clone())
-            .collect::<Vec<_>>();
-        let mut rolling_usage = self
-            .accounts
-            .load_account_usage(
-                TimeRange {
-                    start: now - Duration::hours(24),
-                    end: now,
-                },
-                &ids,
-            )
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|usage| (usage.account_id.clone(), usage))
-            .collect::<HashMap<_, _>>();
-        let providers = self.providers.clone();
-        let peer = self.upstream_info.as_deref();
-        let quota_reads = accounts.iter().map(|account| {
-            let rolling_usage = rolling_usage.remove(&account.account_id);
-            let account_id = ProviderAccountId::new(account.account_id.clone()).ok();
+        let mut providers = Vec::with_capacity(accounts.len());
+        let mut ids = Vec::new();
+        for account in accounts.iter() {
             let provider = ProviderKind::new(account.provider_kind.clone())
                 .ok()
-                .and_then(|kind| providers.require(&kind).ok());
+                .and_then(|kind| self.providers.require(&kind).ok());
+            if provider.as_ref().is_some_and(|provider| {
+                provider.needs_rolling_usage_for_quota(&account.authentication_kind)
+            }) {
+                ids.push(account.account_id.clone());
+            }
+            providers.push(provider);
+        }
+        let mut rolling_usage = HashMap::new();
+        if !ids.is_empty() {
+            let now = Utc::now();
+            let range = TimeRange {
+                start: now - Duration::hours(24),
+                end: now,
+            };
+            let rows = self
+                .accounts
+                .load_account_usage(range, &ids)
+                .await
+                .unwrap_or_default();
+            rolling_usage.extend(
+                rows.into_iter()
+                    .map(|usage| (usage.account_id.clone(), usage)),
+            );
+        }
+        let peer = self.upstream_info.as_deref();
+        let quota_reads = accounts.iter().zip(providers).map(|(account, provider)| {
+            let rolling_usage = rolling_usage.remove(&account.account_id);
+            let account_id = ProviderAccountId::new(account.account_id.clone()).ok();
             async move {
                 let (Some(account_id), Some(provider)) = (account_id, provider) else {
                     return None;

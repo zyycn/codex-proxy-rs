@@ -1370,14 +1370,13 @@ async fn terminal_admin_usage_chunks_large_selections_and_preserves_exact_costs(
     account_ids.extend((0..200).map(|index| format!("missing_account_{index}")));
 
     super::drain_analytics(&database.pool).await;
-    let usage = admin_account_store(&database.pool)
-        .load_account_usage(
-            TimeRange {
-                start: now - TimeDelta::hours(1),
-                end: now + TimeDelta::hours(1),
-            },
-            &account_ids,
-        )
+    let store = admin_account_store(&database.pool);
+    let range = TimeRange {
+        start: now - TimeDelta::hours(1),
+        end: now + TimeDelta::hours(1),
+    };
+    let mut usage = store
+        .load_account_usage(range, &account_ids)
         .await
         .expect("load account usage in bounded chunks");
     assert_eq!(usage.len(), 1);
@@ -1399,6 +1398,12 @@ async fn terminal_admin_usage_chunks_large_selections_and_preserves_exact_costs(
     assert_eq!(usage[0].models.len(), 1);
     assert_eq!(usage[0].models[0].model, "gpt-exact");
     assert_eq!(usage[0].models[0].costs[0].amount.as_str(), "1.2345678901");
+    let summary = store
+        .load_account_usage_summary(range, &account_ids)
+        .await
+        .expect("load directory usage without the hourly timeline");
+    usage[0].request_buckets.clear();
+    assert_eq!(summary, usage);
 
     database.close().await;
 }

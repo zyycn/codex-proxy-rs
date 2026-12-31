@@ -305,6 +305,10 @@ impl FakeProviderAdmin {
 
 #[async_trait]
 impl ProviderAdmin for FakeProviderAdmin {
+    fn needs_rolling_usage_for_quota(&self, authentication_kind: &str) -> bool {
+        self.kind.as_str() == "xai" && authentication_kind == "oauth"
+    }
+
     fn account_usage_lookback(
         &self,
     ) -> gateway_admin::model::provider_credentials::AccountUsageLookback {
@@ -527,6 +531,13 @@ impl ProviderAdmin for FakeProviderAdmin {
         Ok(self.prepared_rotation(&command.account))
     }
 
+    async fn account_configuration(
+        &self,
+        _: &ProviderAccountId,
+    ) -> Result<Option<ProviderDocument>, ProviderAdminError> {
+        Ok(Some(document()))
+    }
+
     async fn read_quotas(
         &self,
         requests: &[ProviderQuotaReadRequest<'_>],
@@ -669,7 +680,7 @@ pub(super) struct FakeAccountStore {
     import_settings: Mutex<Vec<Option<gateway_admin::model::accounts::AccountImportSettings>>>,
     quota_window_usage: Mutex<Vec<AccountUsageWindowResult>>,
     rolling_usage: Mutex<Vec<AccountUsage>>,
-    usage_queries: Mutex<Vec<(TimeRange, Vec<String>)>>,
+    pub(super) usage_queries: Mutex<Vec<(TimeRange, Vec<String>)>>,
     quota_window_queries: Mutex<Vec<AccountUsageWindowQuery>>,
     quota_forecast_history: Mutex<QuotaForecastHistory>,
     update_commands: Mutex<Vec<UpdateAccount>>,
@@ -2237,6 +2248,7 @@ fn account_list_query(page_size: u16) -> AccountListQuery {
 
 #[tokio::test]
 async fn accounts_list_should_return_complete_directory_semantics() {
+    let reads = events();
     let provider = FakeProviderAdmin::new("openai", events());
     let capabilities = gateway_admin::model::accounts::ProviderAccountCapabilities {
         quota: true,
@@ -2247,7 +2259,7 @@ async fn accounts_list_should_return_complete_directory_semantics() {
     *provider.capabilities.lock().unwrap() = capabilities;
     let mut stored = account_record("openai");
     stored.plan_type = Some("  self_serve_business_prolite  ".to_owned());
-    let store = FakeAccountStore::with_account(stored, events());
+    let store = FakeAccountStore::with_account(stored, reads.clone());
     let services = accounts_service(provider, store).await;
     let page = services
         .accounts()
@@ -2275,15 +2287,17 @@ async fn accounts_list_should_return_complete_directory_semantics() {
         )
     );
 
-    let detail = services
+    let (detail, configuration) = services
         .accounts()
-        .quota(
-            &ProviderAccountId::new("acct_test").expect("account ID"),
-            false,
-        )
+        .detail(&ProviderAccountId::new("acct_test").expect("account ID"))
         .await
         .expect("account detail");
     assert_eq!(&detail, account);
+    assert_eq!(configuration, Some(document()));
+    assert_eq!(
+        recorded(&reads),
+        ["store.list_accounts", "store.load_account"]
+    );
 }
 
 #[tokio::test]
@@ -2392,6 +2406,8 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     healthy_xai.id = "acct_healthy_xai".to_owned();
     let mut second_openai = account_record("openai");
     second_openai.id = "acct_second_openai".to_owned();
+    let daily = quota_local_usage("acct_bad_xai", 91);
+    *store.rolling_usage.lock().unwrap() = vec![daily.clone()];
     store.set_accounts(vec![
         account_record("openai"),
         xai_account,
@@ -2424,8 +2440,10 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     assert!(openai.quota_requests().is_empty());
     assert!(failing.quota_requests().is_empty());
     let queries = store.usage_queries.lock().unwrap();
-    assert_eq!(queries.len(), 1);
-    assert_eq!(queries[0].1.len(), 4);
+    assert_eq!(queries.len(), 2);
+    assert_eq!(queries[0].1, ["acct_bad_xai", "acct_healthy_xai"]);
+    assert_eq!(queries[1].1, ["acct_test", "acct_second_openai"]);
+    assert_eq!(queries[0].0, queries[1].0);
     assert_eq!(store.quota_window_queries().len(), 2);
     assert_eq!(
         page.items
@@ -2448,6 +2466,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     assert_eq!(healthy.quota.windows.len(), 1);
     assert_eq!(healthy.quota.windows[0].key, "primary");
     let degraded = by_id.get("acct_bad_xai").expect("degraded account item");
+    assert_eq!(degraded.usage.as_ref(), Some(&daily));
     assert!(degraded.quota.windows.is_empty());
     assert!(degraded.quota.observed_at.is_none());
     assert!(degraded.quota.provider_data.is_none());
@@ -3165,6 +3184,7 @@ async fn api_key_list_and_detail_accumulate_usage_since_creation() {
     assert_eq!(detail.usage_period, AccountUsagePeriod::General);
     assert!(detail.quota.windows.is_empty());
     assert_eq!(store.quota_window_queries()[0].range.start, added_at);
+    assert!(store.usage_queries.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -3402,6 +3422,7 @@ async fn accounts_list_and_quota_refresh_should_select_the_same_weekly_or_monthl
             .expect("selected query");
         assert_eq!(selected.range.start, reset_at - TimeDelta::days(duration));
         assert_eq!(selected.range.end, reset_at);
+        assert!(store.usage_queries.lock().unwrap().is_empty());
     }
 }
 
@@ -4332,16 +4353,19 @@ impl AccountRuntimeStore for CapacityRuntime {
         Ok(AccountRuntimeSnapshot::default())
     }
 
-    async fn account_runtime(&self, ids: &[String]) -> AdminStoreResult<AccountRuntimeSnapshot> {
+    async fn account_runtime(&self, _: &[String]) -> AdminStoreResult<AccountRuntimeSnapshot> {
+        panic!("列表已查询全局限流状态，分页后只需要在途租约")
+    }
+
+    async fn account_in_flight(
+        &self,
+        ids: &[String],
+    ) -> AdminStoreResult<Option<BTreeMap<String, u64>>> {
         self.reads.lock().unwrap().push(ids.to_vec());
         if self.fail {
             return Err(store_unavailable());
         }
-        Ok(AccountRuntimeSnapshot {
-            protection_rules: std::collections::BTreeMap::new(),
-            in_flight: self.counts.clone(),
-            ..Default::default()
-        })
+        Ok(self.counts.clone())
     }
 
     async fn active_freezes(

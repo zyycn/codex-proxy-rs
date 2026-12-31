@@ -250,6 +250,10 @@ impl XaiAdminProvider {
 
 #[async_trait]
 impl ProviderAdmin for XaiAdminProvider {
+    fn needs_rolling_usage_for_quota(&self, authentication_kind: &str) -> bool {
+        authentication_kind == crate::credential::XAI_AUTHENTICATION_KIND_OAUTH
+    }
+
     fn peer_model_eligible(&self, account: &AccountRecord, _model: &str) -> Option<bool> {
         Some(crate::credential::is_direct_account_kind(
             &account.authentication_kind,

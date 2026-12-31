@@ -57,7 +57,15 @@ impl AccountRuntimeStore for RedisAdminAccountRuntimeStore {
         account_ids: &[String],
     ) -> AdminStoreResult<AccountRuntimeSnapshot> {
         let mut snapshot = self.account_rate_limits(account_ids).await?;
-        snapshot.in_flight = self
+        snapshot.in_flight = self.account_in_flight(account_ids).await?;
+        Ok(snapshot)
+    }
+
+    async fn account_in_flight(
+        &self,
+        account_ids: &[String],
+    ) -> AdminStoreResult<Option<BTreeMap<String, u64>>> {
+        Ok(self
             .leases
             .credential_runtime_signals(account_ids)
             .await
@@ -67,8 +75,7 @@ impl AccountRuntimeStore for RedisAdminAccountRuntimeStore {
                     .into_iter()
                     .map(|signal| (signal.resource_id, u64::from(signal.in_flight)))
                     .collect()
-            });
-        Ok(snapshot)
+            }))
     }
 
     async fn account_rate_limits(

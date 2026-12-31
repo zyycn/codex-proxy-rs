@@ -486,6 +486,8 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
         Some(true)
     );
 
+    assert!(admin.needs_rolling_usage_for_quota(account.authentication_kind()));
+    assert!(!admin.needs_rolling_usage_for_quota("api_key"));
     let rolling_usage = AccountUsage {
         account_id: account.id().to_string(),
         request_count: 5,

@@ -191,6 +191,15 @@ pub trait AccountStore:
         account_ids: &[String],
     ) -> AdminStoreResult<Vec<AccountUsage>>;
 
+    /// 账号目录独立回退的本地统计无需请求小时图
+    async fn load_account_usage_summary(
+        &self,
+        range: TimeRange,
+        account_ids: &[String],
+    ) -> AdminStoreResult<Vec<AccountUsage>> {
+        self.load_account_usage(range, account_ids).await
+    }
+
     async fn load_account_usage_by_windows(
         &self,
         windows: &[AccountUsageWindowQuery],
@@ -336,6 +345,14 @@ pub trait AccountRuntimeStore: Send + Sync {
         &self,
         account_ids: &[String],
     ) -> AdminStoreResult<AccountRuntimeSnapshot>;
+
+    /// 目录分页前已取得限流状态，当前页只需在途租约
+    async fn account_in_flight(
+        &self,
+        account_ids: &[String],
+    ) -> AdminStoreResult<Option<BTreeMap<String, u64>>> {
+        Ok(self.account_runtime(account_ids).await?.in_flight)
+    }
 
     /// 只需账号可用状态时不读取在途租约，避免池规模放大容量查询
     async fn account_rate_limits(
