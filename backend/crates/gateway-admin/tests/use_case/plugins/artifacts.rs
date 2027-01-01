@@ -355,6 +355,7 @@ impl PluginStore for Fixture {
 
 #[tokio::test]
 async fn acceptance_creates_one_stable_default_instance_with_defaults_and_bindings() {
+    use gateway_admin::model::plugins::instances::PluginFailurePolicy;
     let fixture = Fixture::new(metadata(true), None);
     let service = fixture.service();
 
@@ -390,20 +391,65 @@ async fn acceptance_creates_one_stable_default_instance_with_defaults_and_bindin
         [
             (
                 "test.example.middleware",
-                "observation",
-                &gateway_admin::model::plugins::instances::PluginFailurePolicy::Observe,
+                "request",
+                &PluginFailurePolicy::Reject
             ),
             (
-                "test.example.middleware",
-                "request",
-                &gateway_admin::model::plugins::instances::PluginFailurePolicy::Reject,
+                "test.example.observer",
+                "observation",
+                &PluginFailurePolicy::Observe
             ),
+            (
+                "test.example.observer",
+                "observation",
+                &PluginFailurePolicy::Observe
+            ),
+            ("test.example.retry", "retry", &PluginFailurePolicy::Reject),
         ]
+    );
+    assert_eq!(
+        instance
+            .bindings
+            .iter()
+            .filter_map(|entry| entry.event.as_deref())
+            .collect::<Vec<_>>(),
+        ["request_completed", "websocket_response"]
     );
     assert!(instance.bindings.iter().all(|binding| !matches!(
         binding.contribution.as_str(),
         "test.example.auth" | "test.example.cli" | "test.example.management"
     )));
+}
+
+#[tokio::test]
+async fn provider_install_registers_with_the_instance_without_a_request_binding() {
+    let mut metadata = metadata(true);
+    metadata.contributes = BTreeMap::from([
+        (
+            "provider".into(),
+            contribution("test.example.provider", &["registration"]),
+        ),
+        (
+            "management".into(),
+            contribution("test.example.management", &["management"]),
+        ),
+    ]);
+    metadata.configuration_schema["properties"]["provider_id"] = json!({"default":"p-team-a"});
+    let defaults = PluginsService::configuration_defaults(&metadata);
+    assert!(defaults.get("token").is_none());
+    let fixture = Fixture::new(metadata, None);
+    fixture
+        .service()
+        .accept_artifact(DIGEST, &context())
+        .await
+        .unwrap();
+    let data = fixture.data.lock().unwrap();
+    let instance = &data.snapshot.instances[0];
+    assert!(instance.enabled);
+    assert_eq!(instance.configuration, defaults);
+    assert_eq!(instance.configuration["provider_id"], "p-team-a");
+    assert!(instance.configuration.get("base_url").is_none());
+    assert!(instance.bindings.is_empty());
 }
 
 #[tokio::test]
@@ -545,7 +591,15 @@ fn metadata(with_required_default: bool) -> PluginArtifactMetadata {
             ),
             (
                 "middleware".into(),
-                contribution("test.example.middleware", &["observation", "request"]),
+                contribution("test.example.middleware", &["request"]),
+            ),
+            (
+                "observer".into(),
+                contribution("test.example.observer", &["observation"]),
+            ),
+            (
+                "retry_policy".into(),
+                contribution("test.example.retry", &["retry"]),
             ),
         ]),
 

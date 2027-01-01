@@ -471,22 +471,16 @@ async fn old_weekly_quota_should_outweigh_one_in_flight_title_request() {
         })
         .collect::<Vec<_>>();
     for cursor in 0..20 {
-        let context = AccountSelectionContext {
-            policy: AccountSelectionPolicy::new(
+        let mut context = AccountSelectionContext::new(
+            AccountSelectionPolicy::new(
                 RotationStrategy::Smart,
                 NonZeroU32::new(3).expect("default concurrency"),
             ),
-            now,
-            excluded_accounts: BTreeSet::new(),
-            busy_accounts: Default::default(),
-            preferred_account: None,
-            bound_session_account: None,
-            preferred_account_overrides_weight: true,
-            round_robin_cursor: cursor,
-            eligibility: AccountEligibilityPolicy::Enforce,
-            account_scope: None,
-            reserved_concurrency: 0,
-        };
+            AccountEligibilityPolicy::Enforce,
+        );
+        context.now = now;
+        context.preferred_account_overrides_weight = true;
+        context.round_robin_cursor = cursor;
         let selected = AccountSelector
             .select(&candidates, &context)
             .expect("available account");
@@ -727,19 +721,11 @@ async fn weekly_window_prefers_the_first_weekly_reset_independently_of_short_res
         AccountSelectionPolicy::new(strategy, NonZeroU32::new(3).unwrap())
             .with_smart_scheduling(serde_json::from_value(config.clone()).unwrap())
     };
-    let mut context = AccountSelectionContext {
-        policy: policy(RotationStrategy::Smart, &config),
-        now,
-        excluded_accounts: Default::default(),
-        busy_accounts: Default::default(),
-        preferred_account: None,
-        bound_session_account: None,
-        preferred_account_overrides_weight: false,
-        round_robin_cursor: 0,
-        eligibility: AccountEligibilityPolicy::Enforce,
-        account_scope: None,
-        reserved_concurrency: 0,
-    };
+    let mut context = AccountSelectionContext::new(
+        policy(RotationStrategy::Smart, &config),
+        AccountEligibilityPolicy::Enforce,
+    );
+    context.now = now;
     let selected = |pool: &[AccountCandidate], context: &AccountSelectionContext| {
         AccountSelector
             .select(pool, context)

@@ -1,16 +1,15 @@
-//! 请求与尝试中间件的 RPC 调用、失败回退和响应正文生命周期
+//! 请求与尝试中间件的 RPC 调用与响应正文生命周期
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use gateway_admin::model::plugins::instances::PluginFailurePolicy;
 use gateway_core::engine::middleware::{
     MiddlewareBody, MiddlewareContext, MiddlewareError, MiddlewareFrame, MiddlewareFraming,
     MiddlewareMount, MiddlewareNext, MiddlewareRequest, MiddlewareResponse,
 };
 use gateway_plugin_sdk::{
-    ErrorCode, SendState, Stage,
+    Stage,
     call::middleware::{
         HANDLE_METHOD, MiddlewareBodyDisposition, MiddlewareBodyFrame,
         MiddlewareMount as WireMiddlewareMount, MiddlewareRequestHead, MiddlewareResponseHead,
@@ -35,39 +34,22 @@ pub(super) async fn invoke(
     request: MiddlewareRequest,
     next: MiddlewareNext,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
-    let Some(invocation_ports) = &entry.invocation else {
-        return if entry.failure_policy
-            == gateway_admin::model::plugins::instances::PluginFailurePolicy::Delegate
-        {
-            next.run(request).await
-        } else {
-            Err(MiddlewareError::Fault)
-        };
-    };
+    let ports = entry.invocation.as_ref().ok_or(MiddlewareError::Fault)?;
     if context.deadline().is_elapsed() || context.cancellation().is_cancelled() {
         return Err(MiddlewareError::Fault);
     }
-    let parts = MiddlewareInvocation::request_parts(&request, entry.omit_body);
+    let (protocol, headers, payload) =
+        MiddlewareInvocation::request_parts(&request, ports.omit_body)
+            .map_err(|_| MiddlewareError::InvalidState)?;
     let invocation = MiddlewareInvocation::new(&context, request, next, entry.instance_id.clone());
-    let (protocol, headers, payload) = match parts {
-        Ok(projection) => projection,
-        Err(_) => return recover_rpc(&entry, &invocation, RpcError::Context(None)).await,
+    let (stage, mount) = match entry.mount {
+        MiddlewareMount::Request => (Stage::Request, WireMiddlewareMount::Request),
+        MiddlewareMount::Attempt => (Stage::Attempt, WireMiddlewareMount::Attempt),
+        _ => return Err(MiddlewareError::InvalidState),
     };
-    let stage = match entry.mount {
-        MiddlewareMount::Http
-        | MiddlewareMount::WebSocket
-        | MiddlewareMount::Service
-        | MiddlewareMount::Outbound => {
-            return Err(MiddlewareError::InvalidState);
-        }
-        MiddlewareMount::Request => Stage::Request,
-        MiddlewareMount::Attempt => Stage::Attempt,
-    };
-    let mut call_context = invocation_ports.session.context(
+    let mut call_context = ports.session.context(
         stage,
-        context
-            .deadline()
-            .bounded(invocation_ports.session.budget(stage)),
+        context.deadline().bounded(ports.session.budget(stage)),
     );
     call_context.resource_stream = true;
     call_context.request = crate::adapter::request_context(context.extension_scope().request());
@@ -78,7 +60,7 @@ pub(super) async fn invoke(
     call_context.account_id = context
         .account_id()
         .map(|account| account.as_str().to_owned());
-    let scope = invocation_ports
+    let scope = ports
         .callbacks
         .prepare_data_plane(
             &call_context,
@@ -89,13 +71,13 @@ pub(super) async fn invoke(
             context.request_body_limit(),
         )
         .map_err(|_| MiddlewareError::Fault)?;
-    let _binding = invocation_ports.callbacks.bind_middleware(
+    let _binding = ports.callbacks.bind_middleware(
         call_context.resource_scope_id.clone(),
         invocation.clone(),
         scope,
     )?;
     let head = MiddlewareRequestHead {
-        body_omitted: entry.omit_body,
+        body_omitted: ports.omit_body,
         settings_sources: invocation.settings_sources(),
         settings: invocation
             .settings()
@@ -107,16 +89,7 @@ pub(super) async fn invoke(
             .map(|id| id.as_str().to_owned())
             .collect(),
         request_id: context.request_id().as_str().to_owned(),
-        mount: match context.mount() {
-            MiddlewareMount::Http
-            | MiddlewareMount::WebSocket
-            | MiddlewareMount::Service
-            | MiddlewareMount::Outbound => {
-                return Err(MiddlewareError::InvalidState);
-            }
-            MiddlewareMount::Request => WireMiddlewareMount::Request,
-            MiddlewareMount::Attempt => WireMiddlewareMount::Attempt,
-        },
+        mount,
         attempt_index: context.attempt_index().map(std::num::NonZeroU32::get),
         operation: context.operation().map_or_else(
             || "query".to_owned(),
@@ -135,42 +108,28 @@ pub(super) async fn invoke(
             .map(|account| account.as_str().to_owned()),
         headers,
     };
-    let mut stream = tokio::select! {
+    let result = tokio::select! {
         biased;
         () = context.cancellation().cancelled() => return Err(MiddlewareError::Fault),
         () = context.deadline().wait() => return Err(gateway_core::error::GatewayError::new(
             gateway_core::error::GatewayErrorKind::Timeout,
             "Request deadline elapsed.",
         ).into()),
-        result = invocation_ports.session.call_stream(
+        result = ports.session.call_stream(
             HANDLE_METHOD,
             call_context,
             serde_json::to_value(head).map_err(|_| MiddlewareError::InvalidState)?,
             payload,
-        ) => match result {
-            Ok(stream) => stream,
-            Err(error) => return recover_rpc(&entry, &invocation, error).await,
-        }
+        ) => result,
     };
-    stream.initial.payload = Vec::new();
-    let response: MiddlewareResponseHead =
-        match serde_json::from_value(std::mem::take(&mut stream.initial.result)) {
-            Ok(response) => response,
-            Err(_) => {
-                drop(stream);
-                return recover_invalid(&entry, &invocation).await;
-            }
-        };
-    if let Some(error) = invocation.take_downstream_error() {
-        return Err(error);
+    let mut stream = invocation.downstream_error.resolve(result)?;
+    if !stream.initial.payload.is_empty() {
+        return Err(MiddlewareError::InvalidState);
     }
-    let completion = match invocation.resolve_response(response).await {
-        Ok(completion) => completion,
-        Err(error) => {
-            drop(stream);
-            return Err(error);
-        }
-    };
+    let response: MiddlewareResponseHead =
+        serde_json::from_value(std::mem::take(&mut stream.initial.result))
+            .map_err(|_| MiddlewareError::InvalidState)?;
+    let completion = invocation.resolve_response(response).await?;
     let body: Box<dyn MiddlewareBody> = match completion.body {
         MiddlewareCompletionBody::PassThrough(body) => {
             drain_empty_stream(stream, &invocation).await?;
@@ -186,15 +145,13 @@ pub(super) async fn invoke(
         } => Box::new(PluginMiddlewareBody {
             stream: Some(stream),
             framing,
-            terminal_seen: false,
             next_source_id: 0,
             active_source: None,
             active_output_count: 0,
             active_output_bytes: 0,
             pending_transformed: false,
-            downstream_error: invocation.downstream_error_slot(),
             downstream,
-            _invocation: Arc::clone(&invocation),
+            invocation,
         }),
     };
     let response = MiddlewareResponse::new(
@@ -209,67 +166,11 @@ pub(super) async fn invoke(
     })
 }
 
-async fn recover_rpc(
-    entry: &MiddlewareEntry,
-    invocation: &MiddlewareInvocation,
-    error: RpcError,
-) -> Result<MiddlewareResponse, MiddlewareError> {
-    if let Some(error) = invocation.take_downstream_error() {
-        return Err(error);
-    }
-    let rejected = matches!(
-        &error,
-        RpcError::Remote(fault) if fault.code == ErrorCode::Rejected
-    );
-    let delegate_safe = !rejected
-        && !error.is_overloaded()
-        && !matches!(
-            &error,
-            RpcError::Remote(fault) if fault.send_state != SendState::NotSent
-        );
-    if delegate_safe
-        && entry.failure_policy == PluginFailurePolicy::Delegate
-        && let Some((next, request)) = invocation.take_delegate()
-    {
-        tracing::warn!(
-            plugin_id = entry.plugin_id,
-            instance_id = entry.instance_id,
-            "插件中间件在调用 next 前失败，按绑定委托下游"
-        );
-        return next.run(request).await;
-    }
-    Err(crate::callback::error::rpc_middleware(error))
-}
-
-async fn recover_invalid(
-    entry: &MiddlewareEntry,
-    invocation: &MiddlewareInvocation,
-) -> Result<MiddlewareResponse, MiddlewareError> {
-    if entry.failure_policy == PluginFailurePolicy::Delegate
-        && let Some((next, request)) = invocation.take_delegate()
-    {
-        tracing::warn!(
-            plugin_id = entry.plugin_id,
-            instance_id = entry.instance_id,
-            "插件中间件在调用 next 前返回无效结果，按绑定委托下游"
-        );
-        next.run(request).await
-    } else {
-        Err(MiddlewareError::InvalidState)
-    }
-}
-
 async fn drain_empty_stream(
     mut stream: RpcStream,
     invocation: &MiddlewareInvocation,
 ) -> Result<(), MiddlewareError> {
-    match stream.next().await {
-        Ok(None) => invocation.take_downstream_error().map_or(Ok(()), Err),
-        Ok(Some(_)) => Err(MiddlewareError::InvalidState),
-        Err(error) => invocation
-            .take_downstream_error()
-            .map_or_else(|| Err(crate::callback::error::rpc_middleware(error)), Err),
-    }
+    validate_terminal_end(stream.next().await, invocation)
 }
 
 struct EmptyMiddlewareBody;
@@ -287,21 +188,19 @@ impl MiddlewareBody for EmptyMiddlewareBody {
 struct PluginMiddlewareBody {
     stream: Option<RpcStream>,
     framing: MiddlewareFraming,
-    terminal_seen: bool,
     next_source_id: u64,
     active_source: Option<u64>,
     active_output_count: usize,
     active_output_bytes: usize,
     pending_transformed: bool,
-    downstream_error: Arc<Mutex<Option<MiddlewareError>>>,
     downstream: Option<MiddlewareBodyAuthority>,
-    _invocation: Arc<MiddlewareInvocation>,
+    invocation: Arc<MiddlewareInvocation>,
 }
 
 impl MiddlewareBody for PluginMiddlewareBody {
     fn next_frame(&mut self) -> BoxFuture<'_, Result<Option<MiddlewareFrame>, MiddlewareError>> {
         Box::pin(async move {
-            if let Some(error) = take_error(&self.downstream_error) {
+            if let Some(error) = self.invocation.downstream_error.take() {
                 self.stream.take();
                 return Err(error);
             }
@@ -309,12 +208,15 @@ impl MiddlewareBody for PluginMiddlewareBody {
                 let Some(stream) = self.stream.as_mut() else {
                     return Ok(None);
                 };
-                let chunk = match stream.next().await {
+                let chunk = match self
+                    .invocation
+                    .downstream_error
+                    .resolve(stream.next().await)
+                {
                     Ok(chunk) => chunk,
                     Err(error) => {
                         self.stream.take();
-                        return Err(take_error(&self.downstream_error)
-                            .unwrap_or_else(|| crate::callback::error::rpc_middleware(error)));
+                        return Err(error);
                     }
                 };
                 let Some(chunk) = chunk else {
@@ -328,12 +230,8 @@ impl MiddlewareBody for PluginMiddlewareBody {
                     {
                         return Err(MiddlewareError::InvalidState);
                     }
-                    return take_error(&self.downstream_error).map_or(Ok(None), Err);
+                    return Ok(None);
                 };
-                if self.terminal_seen {
-                    self.stream.take();
-                    return Err(MiddlewareError::InvalidState);
-                }
                 let wire_frame = MiddlewareBodyFrame::decode(&chunk)
                     .map_err(|_| MiddlewareError::InvalidState)?;
                 let source_id = wire_frame.source_id();
@@ -474,10 +372,9 @@ impl MiddlewareBody for PluginMiddlewareBody {
                         self.stream.take();
                         return Err(MiddlewareError::InvalidState);
                     }
-                    self.terminal_seen = true;
                     let terminal = stream.next().await;
                     self.stream.take();
-                    validate_terminal_end(terminal, &self.downstream_error)?;
+                    validate_terminal_end(terminal, &self.invocation)?;
                 }
                 return Ok(Some(frame));
             }
@@ -520,23 +417,13 @@ impl MiddlewareBody for PluginMiddlewareBody {
     }
 }
 
-fn take_error(slot: &Mutex<Option<MiddlewareError>>) -> Option<MiddlewareError> {
-    slot.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-}
-
 fn validate_terminal_end(
     terminal: Result<Option<Vec<u8>>, RpcError>,
-    downstream_error: &Mutex<Option<MiddlewareError>>,
+    invocation: &MiddlewareInvocation,
 ) -> Result<(), MiddlewareError> {
-    // 只有插件在终帧后继续输出才属于状态无效；RPC 传输失败保持为调用故障，
-    // 两条失败路径都不能覆盖已经记录的下游域错误
-    match terminal {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) => Err(take_error(downstream_error).unwrap_or(MiddlewareError::InvalidState)),
-        Err(error) => Err(take_error(downstream_error)
-            .unwrap_or_else(|| crate::callback::error::rpc_middleware(error))),
+    match invocation.downstream_error.resolve(terminal)? {
+        None => Ok(()),
+        Some(_) => Err(MiddlewareError::InvalidState),
     }
 }
 

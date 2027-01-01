@@ -5,7 +5,7 @@
 | 任务 | 入口 |
 | --- | --- |
 | 选择凭据与处理响应 | [Client Key 鉴权](#数据面客户端接口) · [管理鉴权](#管理接口) · [错误码](#管理响应与错误码) · [浏览器会话](#统一登录与会话) · [Key 自助页](#key-用量与客户端配置) |
-| 选择模型与协议 | [路由与上游支持矩阵](#3-模型数据面与模型目录) · [模型目录](#模型目录) · [Provider 自有操作](#provider-自有操作) |
+| 选择模型与协议 | [路由与上游支持矩阵](#3-模型数据面与模型目录) · [模型目录](#模型目录) · [Provider 自有操作](#provider-自有操作) · [独立 Provider 端点](#独立-provider-端点) |
 | 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [视频直传与读取](#视频直传与读取) · [Sound](#sound-声音生成) · [语音听写](#语音听写) · [Live](#codex-live-语音通话) |
 | 处理断线与失败 | [请求 ID 与错误头](#响应标识与错误头) · [WebSocket 与续接](#websocket-与上游传输) · [透传与重试](#透传与错误恢复) · [额度耗尽](#额度耗尽与续写) |
 | 管理账号与授权 | [账号](#5-账号) · [导入与 OAuth](#账号能力导入与-oauth) · [代理](#独立代理管理--managed-proxies) · [分组](#6-账号分组) · [Client Key](#7-client-key) |
@@ -19,7 +19,7 @@
 
 ### 数据面客户端接口
 
-`/v1/*` 默认使用管理端创建的 Client Key
+`/v1/*` 和[独立 Provider 端点](#独立-provider-端点)默认使用管理端创建的 Client Key
 
 ```http
 Authorization: Bearer sk_...
@@ -36,11 +36,11 @@ Authorization: Bearer sk_...
 
 - [入口认证插件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#数据面入口认证)可校验 `Authorization`，宿主按绑定映射外部身份。账号、模型、并发与预算仍由 Key 决定。管理员及 Key 自助登录不受影响
 - Codex 原生生图的 `X-OpenAI-Actor-Authorization: proxy-managed` 仅标记托管认证。网关与 OpenAI Provider 均过滤此头，不能替代 Key，勿填真实 token
-- 未绑分组可用全部账号。已绑定时，账号须属于至少一个同时允许模型及[请求功能](#分组功能权限)的已启用绑定组。分组可跨 Provider，切换须支持目标模型和操作且可安全重放
+- 未绑分组可用全部内置账号。独立 Provider 的账号和模型须显式授权。已绑定时，账号须属于至少一个同时允许模型及[请求功能](#分组功能权限)的已启用绑定组。分组可跨 Provider，切换须支持目标模型和操作且可安全重放
 
 #### Codex 客户端版本检查
 
-只检查 OpenAI。Key 鉴权后，专属端点和仅限 OpenAI 的 Key 在入口检查，含新 Responses WebSocket 握手。多平台 Key 的目录只列获准模型，共享入口按原规则选路，WebSocket 逐轮选路。首次、续接或重试选中 OpenAI 时，出站前检查，失败不改道。`/v1/usage`、`/v1/cpr/link` 按各自权限读取
+只检查 OpenAI。Key 鉴权后，专属端点和仅限 OpenAI 的 Key 在入口检查，含新 Responses WebSocket 握手。多平台 Key 的目录只列获准模型，共享入口按原规则选路，Responses WebSocket 逐轮选路。首次、续接或重试选中 OpenAI 时，出站前检查，失败不改道。`/v1/usage`、`/v1/cpr/link` 按各自权限读取
 
 | 设置 | 生效条件 | 拒绝结果 |
 | --- | --- | --- |
@@ -193,8 +193,7 @@ Codex PAT 验证服务不可用和身份响应无效分别返回 `50301`、`5020
 
 按客户端协议选择[请求路径](architecture.md#数据面路径命名)。OpenAI SDK 的基础地址以 `/v1` 结尾，调用[语音听写](#语音听写)时 SDK 会追加 `/audio/transcriptions`。通过网关调用 ChatGPT 的 [MCP 工具](#视频直传与读取)时，直接请求 `POST /v1/openai/backend-api/ps/mcp`
 
-除[入站解压保护](#请求解压)外，Responses、Chat Completions、Messages、Images 和 standalone Search HTTP body、
-WebSocket message 和 frame 不设置网关私有长度上限；请求字段与协议限制见各入口说明
+除[入站解压保护](#请求解压)外，网关不额外限制 Responses、Chat Completions、Messages、Images 和 standalone Search 的 HTTP 正文长度，也不额外限制 Responses WebSocket 的消息和帧长度。请求字段与协议限制见各入口说明
 
 | 方法 | 路由 | 说明 |
 | --- | --- | --- |
@@ -214,6 +213,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `GET` | `/v1/models/{model_id}` | 返回当前 Client Key 可见的单个模型，支持 OpenAI 和 Messages 格式 |
 | `POST` | `/v1/providers/{provider}/models/{model}/count_tokens` | 调用指定 Provider/model 声明的 Token 计数；请求和响应均为 JSON，计数方式由 Provider 决定 |
 | `GET` / `POST` | `/v1/providers/{provider}/http/{endpoint}` | 调用指定 Provider 预先声明的固定 HTTP 操作；不是任意 URL 代理 |
+| 按插件声明 | 插件注册的路径 | [独立 Provider 端点](#独立-provider-端点)，支持 HTTP 和 WebSocket |
 | `GET` | `/v1/usage` | 查询当前 Client Key 的[日与周额度](#api-key-额度查询)，仅使用网关已结算的 USD 账本 |
 | `GET` | `/v1/cpr/link` | 按 [CPR 互联协议](#cpr-互联只读协议)返回当前 Key 获准公开的预算及直连账号池观测 |
 
@@ -530,6 +530,39 @@ multipart 的 `image` 和 `image[]` 上传按出现顺序组成 `images` 数组�
 
 Codex 的 review 等子代理请求仍使用 `/v1/responses`，并通过 `x-openai-subagent` 请求头携带子代理类型；
 网关不提供独立的子代理请求路径
+
+### 独立 Provider 端点
+
+调用标准模型接口时，用 `GET /v1/models` 查看当前 Key 可用的模型。将完整名称（如 `p-team-a/chat`）或[显式别名](#模型映射)传给该模型支持的接口，例如 `POST /v1/responses`。实例不可用时，限定名不会转给其他平台
+
+调用插件自定义服务时，按插件说明选择 HTTP 方法、路径和传输方式，使用 [Client Key](#数据面客户端接口) 鉴权。宿主优先匹配固定路由。HTTP 与 WebSocket 分开匹配，路径参数占一个非空路径段，保留原始百分号编码。查询参数不参与路径模板匹配
+
+| 端点如何确定模型 | 客户端要求 |
+| --- | --- |
+| 无模型 | 按插件协议发送正文或消息，无需提供模型名 |
+| 固定模型 | 目标由端点指定，客户端传入的 `model` 不改变路由 |
+| 按 HTTP 正文分派 | JSON 对象顶层须有且仅有一个字符串 `model`，填写限定名或显式别名 |
+| 按 WebSocket 握手分派 | 在握手 URL 中提供一个 `model` 查询参数，填写 URL 编码的限定名或显式别名，如 `?model=p-team-a%2Fchat` |
+
+多个实例共享同一入口时，模型决定目标平台。例如，启用 Provider 示例并发布 `p-team-a/chat` 后，用获授权的 Key 向 `POST /v1/sample/inspect` 提交 `{"model":"p-team-a/chat"}`，可查看选中的平台和上游型号
+
+**授权与任务归属**
+
+- 所有端点都受 [Key 并发、频率与预算](#限额与调度)约束。有金额限额的 Key 需要[可用价目](#费用与服务档位)
+- 指定模型时，模型须支持该操作。即使执行时不使用账号，Key 也须获准访问支持该操作的来源账号和实际型号
+- 无模型但需要账号时，账号和至少一个包含它的启用绑定组均须允许全部模型。无模型且无需账号时，不要求账号分组授权
+- 创建端点可选择[绑定成功后交付](../backend/crates/gateway-plugin/sdk/docs/providers.md#任务账号绑定)。此时客户端收到任务 ID 就可以查询，绑定失败时不会收到插件准备的成功响应。普通流式端点仍逐块交付
+- 查询或下载绑定账号的任务时，沿用创建任务的实例和 Client Key，将任务 ID 填入插件指定的路径段。宿主重新检查原账号的权限和可用性。查询不会续期，绑定过期或释放后无法继续读取，宿主不会切换账号重试
+
+**传输与错误处理**
+
+- HTTP 按原始字节传递正文，过滤客户端认证头、Cookie 和逐跳头。上传受[请求解压上限](#请求解压上限)约束，预先发现超限时返回 `413`
+- 按正文分派时，宿主先完整读取并按编码解压检查。缺少、重复或非字符串的 `model` 返回 `400 invalid_model`。其余上传按需读取，中途超限时插件可能已收到部分数据
+- HTTP 响应支持流式原始字节。业务状态码由插件指定，默认为 200。宿主保留 `Content-Type`、`Content-Encoding` 及允许的业务头，过滤 `Set-Cookie` 等敏感头和逐跳头。已开始交付时发生故障，响应流可能提前中断
+- WebSocket 在握手时鉴权并选定目标。按握手分派时，解码后缺少、重复或全为空白的 `model` 返回 `400 invalid_model`，找不到目标模型时返回 `404`。插件收到原始查询串
+- 一条 WebSocket 连接对应一次请求。按插件协议收发文本或二进制消息，保留消息边界，每条消息的载荷上限为 8 MiB 减 64 字节
+
+宿主不会自动重放自定义端点请求。连接中断、超时或响应不完整时，操作可能已经生效，已收到的费用仍参与结算。再次提交创建任务等写入请求前，先按插件提供的查询方式确认结果
 
 ### Responses 请求与传输
 
@@ -1090,7 +1123,7 @@ OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `
 
 `GET /v1/usage` 使用同一数据面入口认证，默认传入 `Authorization: Bearer <Client Key>`；
 启用入口认证插件时可查询其映射 Key 的额度。不接受会话 Cookie、管理 API Key 或查询参数。
-只返回当前 Key 的日与周额度，不包含明文 Key、账号资料或其他 Key 的数据。查询本身不执行模型推理、扣费或占用推理并发/RPM，
+只返回当前 Key 在内置与插件平台共用的日、周额度，不包含明文 Key、账号资料或其他 Key 的数据。查询本身不执行模型推理、扣费或占用推理并发/RPM，
 不更新最近使用时间或开启预算窗口；额度耗尽后仍可查询。已配置的入口认证和 request 中间件仍按授权执行
 
 成功响应直接返回以下 JSON，不使用管理接口信封，所有响应带 `Cache-Control: no-store`：
@@ -1515,10 +1548,12 @@ sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关�
 
 | 方法 | 路由 | 查询 | 说明 |
 | --- | --- | --- | --- |
-| `GET` | `/api/key-usage/overview` | `period?`、`asOf?` 或 `startTime?`、`endTime?`，另含 `model?` | 用量汇总、趋势、当前额度和锚点所在日期的健康时间线 |
+| `GET` | `/api/key-usage/overview` | `period?`、`asOf?` 或 `startTime?`、`endTime?`，另含 `model?` | 用量汇总、趋势、额度概览和锚点所在日期的健康时间线 |
 | `GET` | `/api/key-usage/records` | 同上，另含 `kind?`、`currentPage?`、`pageSize?` | 当前 Key 的请求记录 |
 | `GET` | `/api/key-usage/config` | 无 | 当前 Key 的客户端配置凭据 |
 | `GET` | `/api/key-usage/version` | 无 | 当前版本号和提交号 |
+
+汇总、趋势、健康时间线和请求记录只含当前 Key 的[内置平台用量](#用量查询范围)。预算按内置与插件平台的消费合计，不能用页面统计推算余额。持有明文 Key 的客户端可通过 [`/v1/usage`](#api-key-额度查询) 查询已结算金额和余额
 
 用量查询支持[页面时间合同](#页面时间合同)，默认 `period=7d`，一次最多 31 天。模型按字面量包含匹配，区分大小写，通配符按普通字符处理
 不接受 Key ID、账号、Provider 等范围参数或其他未知字段。页码默认 1，每页默认 20，允许 1–100 条；
@@ -1526,8 +1561,7 @@ sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关�
 全部还包括取消与进行中的请求；一次请求只占一条记录。分页响应为 `{ items, currentPage, pageSize, total }`
 
 overview 返回 `asOf`、`asOfDisplay`、`startTime`、`endTime`、`key`、`summary`、`trend`、`healthTimeline`。
-`key` 仅包含名称、掩码前缀、并发/RPM、日与周限额、已用 USD 及重置时间；零限额表示不限，
-未启动窗口的重置时间为 null。额度使用现有结算账本，不受日志日期或模型筛选影响。
+`key` 包含名称、掩码前缀、并发、RPM 和[日周额度窗口](#额度窗口与手动重置)。额度不受日志日期或模型筛选影响。
 健康时间线沿用管理端的自然日分桶与可用性语义，以 `asOf` 为锚点，不受所选周期长度和模型筛选影响
 
 汇总和趋势返回请求数、输入、输出、缓存读写、推理、总 Tokens 与 USD 成本；输入已包含缓存读写，
@@ -1594,6 +1628,8 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
 
 ### 每日排班
+
+排班目录和覆盖人数只统计内置账号。分组班次只对组内的内置账号生效，插件账号的分组授权不受班次影响。预览草稿或保存班次时，若 `set` 目标包含插件账号，接口返回 HTTP 409，整批更改不生效
 
 账号列表的 `items[].scheduleDuty` 取自当前生效的排班。个人或所在分组有班次覆盖当前时间时为 `onDuty`，休班为 `offDuty`，当天消耗的周额度达到排班阈值时为 `quotaReached`。未加入排班、排班停用或运行快照不可用时省略该字段
 
@@ -1781,7 +1817,7 @@ OpenAI 主动额度刷新和正常响应携带的明确套餐会同步到账号�
 `enabled`、最近一次测试的 `lastTestSuccess`（未测试时为 `null`）、`exitIpv4`、`exitIpv6`、
 位置解析状态 `locationStatus` 以及保存的 `detectedLocation`，位置字段见[代理位置](#代理位置)。
 仅当测试成功、解析状态不是 `failed` 或 `conflict`，且两种出口 IP 均与检测记录一致时，才可将检测位置作为该次测试的出口位置。
-禁用代理保留摘要，关联账号的新请求使用部署默认出口
+禁用代理保留摘要，关联的内置账号在新请求中使用部署默认出口
 
 指定代理后，推理、OAuth 服务端交换/刷新及账号辅助请求使用同一出口；代理失败不会退回直连。
 浏览器打开的第三方 OAuth 授权页仍使用浏览器自身网络。
@@ -1876,6 +1912,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 | Images、Search | 取原始正文模型 ID，不查目录或全局映射，可手填未收录的 ID。缺失、重复或不可识别时，账号须为 `all`，若 Key 已绑定分组，至少一个启用组须包含该账号且允许全部模型。Search 选号不约束插件后续主动改写 |
 | Live | 归一后的语音模型 |
 | 听写、无模型的 MCP 及媒体文件 | [分组功能权限](#分组功能权限)，无需 `all` |
+| [独立 Provider 端点](#独立-provider-端点) | 按目标模型和操作检查授权。无模型但使用账号时，账号与授权组都须为 `all` |
 | 管理员连接测试 | 候选取目录和账号白名单。跳过普通模型政策、目录资格与模型拒绝冷却。成功仅证明指定账号可用所测端点和模型 |
 | `/v1/models` 及单模型查询 | OpenAI、xAI、Antigravity 至少一个实际发现模型的来源账号须在 Key 范围且政策允许。同平台未发现该模型的 `all` 账号无效。原生目录保留来源选择及完整对象 |
 
@@ -1918,7 +1955,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 
 #### 关联账号与解绑
 
-代理列表只返回关联账号数量。关联账号按需查询，每项包含 `id`、`name`、`email`、`provider`、`enabled`、
+代理列表的 `accountCount` 和关联账号明细只统计内置账号。明细按需查询，每项包含 `id`、`name`、`email`、`provider`、`enabled`、
 `authenticationKind`、`planType`、`planTypeDisplay`、`upstream` 和 `groups: [{ id, name, color, enabled }]`，
 不返回账号凭据。默认每页 20 条，按名称、ID 稳定排序；搜索不区分大小写，匹配名称或邮箱的字面子串。
 不存在的代理返回 404，未绑定账号或没有匹配结果时返回空页。数量与当前页对应同一查询快照
@@ -1928,8 +1965,8 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 移除关联账号只清除指定账号的代理绑定与连接地址，使其使用部署默认出口，保留凭据、调度参数与分组。
 若账号已不再绑定请求中的代理，则返回 409
 
-删除时传入各代理的 `revision`。每个代理的删除与账号解绑在同一事务内完成。删除成功后，关联账号清除代理绑定与连接地址，保留其余设置，新请求使用部署默认出口。
-版本冲突、账号导入占用或插件来源、插件包仍在引用时，该项返回 `httpStatus: 409`，代理与账号绑定保持不变，其余项继续执行
+删除时传入各代理的 `revision`。每个代理的删除与账号解绑在同一事务内完成。删除成功后，关联的内置账号清除代理绑定与连接地址，保留其余设置，新请求使用部署默认出口。
+版本冲突、账号导入占用或插件来源、插件包、插件账号仍在引用时，该项返回 `httpStatus: 409`，代理与账号绑定保持不变，其余项继续执行。即使 `accountCount` 为零也要先解除依赖。资源占用提示不列出插件账号
 
 #### 连接上限与启停
 
@@ -1940,8 +1977,8 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 更新省略 `proxyUrl` 保留认证；连接配置改变时清除测试结果并更新所有绑定账号。
 测试结果只在请求中的版本仍匹配时保存
 
-代理默认启用，更新 `enabled: false` 后保留配置、测试结果和账号绑定，关联账号的新请求使用部署默认出口，
-不应用该代理的位置覆盖；重新启用后恢复原出口及位置规则。省略 `enabled` 保留当前状态。
+代理默认启用，更新 `enabled: false` 后保留配置、测试结果和账号绑定，关联的内置账号在新请求中使用部署默认出口，
+不应用该代理的位置覆盖。独立平台会跳过绑定该代理的账号。重新启用后恢复原出口及位置规则。省略 `enabled` 保留当前状态。
 禁用代理仍可执行连接测试，但不能以 ID 选择用于账号绑定、新的账号授权、导入或插件下载
 
 #### 代理位置
@@ -2651,17 +2688,17 @@ GET 和 POST 均返回 `enabled`、`leadMinutes`、`alsoOnExpiry`、`weeklyTrigg
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/account-groups` | `page`、`pageSize`、`search`、`enabled` | 分页查询分组；返回账号可用性、并发槽位（Redis 不可用时 `usedSlots=null`）及成功请求 USD 用量 |
 | `GET` | `/api/admin/account-groups/options` | `page`、`pageSize`、`search`、`enabled` | 分页查询分组选择项；item 仅返回 `id`、`name`、`color`、`enabled` |
-| `GET` | `/api/admin/account-groups/models` | `id` | 返回成员账号候选模型 `{ models: [{ id, label }] }`，按模型 ID 去重 |
+| `GET` | `/api/admin/account-groups/models` | `id` | 返回内置成员候选模型 `{ models: [{ id, label }] }`，按模型 ID 去重 |
 | `POST` | `/api/admin/account-groups/create` | `{ name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive?, allowTranscription? }` | 创建空分组；`color` 严格为 `#RRGGBBAA`，返回时统一大写 |
 | `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive?, allowTranscription? }` | 更新分组信息和请求权限 |
 | `POST` | `/api/admin/account-groups/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/account-groups/disable` | `{ id }` | 禁用；已绑定 Key 保持受限，不回退到全部账号 |
-| `POST` | `/api/admin/account-groups/delete` | `{ id }` | 删除未被 Client Key 引用的组 |
+| `POST` | `/api/admin/account-groups/delete` | `{ id }` | 删除分组。仍被 Key 引用、由插件管理或含插件账号时返回 `409` |
 
 - **写入**　返回 `{ id, record, configRevision }`。删除或提交后展示数据暂不可用时 `record` 为 `null`，可重查列表
-- **列表**　两类均返回 `{ items, page, configRevision }`，完整项另有 `memberCount`、按 Provider 聚合的 `providerCounts` 和 `clientKeyCount`。按账号列表 `groupId` 查成员，无独立路由
-- **容量**　仅普通池。`capacity.totalSlots` 为 `number | null`，`null` 表示有可用成员继承无限并发，`0` 表示无可用槽位。`capacity.usedSlots` 为实际在途数，Redis 不可用时为 `null`
-- **费用**　按当前成员实际完成的请求汇总，不按 Key 分摊。同一账号计入所属各组，调整后重算留存窗口
+- **列表**　两类均返回 `{ items, page, configRevision }`。完整项的 `memberCount` 和按平台汇总的 `providerCounts` 只统计内置账号，`clientKeyCount` 为关联密钥数。按账号列表 `groupId` 查内置成员。成员数为零不代表可以删除
+- **容量**　仅统计内置成员的普通池。`capacity.totalSlots` 为 `number | null`，`null` 表示有可用成员继承无限并发，`0` 表示无可用槽位。`capacity.usedSlots` 为实际在途数，Redis 不可用时为 `null`
+- **费用**　按当前内置成员实际完成的请求汇总，不按 Key 分摊。同一账号计入所属各组，调整后重算留存窗口
 
 ### 分组模型范围
 
@@ -2729,14 +2766,14 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 | `POST` | `/api/admin/client-keys/update` | 更新字段 | 原子更新名称、分组范围和限额 |
 | `POST` | `/api/admin/client-keys/batch-update` | `ids` 和至少一个更新字段 | 原子更新 1 至 1000 个不同密钥，返回 `{ updated, configRevision }` |
 | `POST` | `/api/admin/client-keys/reset-budget` | `{ id, period }` | 管理员清零日／周已用金额；`period` 为 `daily`、`weekly` 或 `all` |
-| `GET` | `/api/admin/client-keys/statistics` | `id`、`period`、`metric`、`asOf` | 返回当前额度、周期合计、模型数和所选指标的每日趋势 |
+| `GET` | `/api/admin/client-keys/statistics` | `id`、`period`、`metric`、`asOf` | 返回额度概览、周期合计、模型数和所选指标的每日趋势 |
 | `GET` | `/api/admin/client-keys/statistics/models` | `id`、`period`、`asOf` | 返回每个模型的周期汇总、活跃天数和单日最高请求数 |
 | `GET` | `/api/admin/client-keys/budget-reference-accounts` | `id`、可选 `search`、`cursor` | 按密钥账号范围搜索名称或邮箱，每批最多 20 条，仅返回账号标识和展示字段；`nextCursor` 为空表示已到末尾 |
 | `GET` | `/api/admin/client-keys/budget-alignment` | `id`、`accountId` | 预览当前可对齐的账号日／周窗口及密钥窗口版本 |
 | `POST` | `/api/admin/client-keys/budget-alignment` | `id`、`accountId`、`windowKey`、`startsAt`、`endsAt`、`revision` | 按预览对齐本期并返回新版本 |
 | `POST` | `/api/admin/client-keys/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/client-keys/disable` | `{ id }` | 禁用 |
-| `POST` | `/api/admin/client-keys/delete` | `{ id }` | 删除 |
+| `POST` | `/api/admin/client-keys/delete` | `{ id }` | 删除密钥。由插件管理或仍有未到期的[任务绑定](../backend/crates/gateway-plugin/sdk/docs/providers.md#任务账号绑定)时返回 `409` |
 
 ### 密钥选择项
 
@@ -2761,22 +2798,26 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 游标绑定排序字段和方向；非法参数、未知查询字段、无效游标或排序不匹配均返回 `400` / `40001`
 
 搜索仅匹配名称和标签，不匹配密钥值或可见前缀；不区分大小写，使用字面量包含匹配，`%`、`_` 和 `\` 按普通字符处理。
-名称排序不区分大小写，`lastUsedAt` 为空的记录始终排在最后；排序值相同时按 Key ID 同方向排序
+名称排序不区分大小写。按 `lastUsedAt` 排序时，未使用过的 Key 始终排在最后。排序值相同时按 Key ID 同方向排序
+
+每项的 `lastUsedAt` 和[额度使用](#额度窗口与手动重置)反映密钥在所有平台的使用情况。`providerKinds` 只列出内置平台
 
 ### 统计与窗口对齐
 
-两个统计接口按部署时区和请求开始时间统计近 7 天（`7d`，默认）或 30 天（`30d`）。概览返回截止时间 `asOf`（Unix 毫秒），切换指标与读取明细时可用其固定统计区间。趋势按 `metric`（`costUsd`、`tokens`、`requests`）返回周期排名前五的模型，其余合为一条曲线（`model: null`）。模型优先取上游实际模型，缺失时回退到请求模型，两者都缺失时为空字符串
+周期合计、模型统计与趋势只计入该 Key 的[内置平台请求](#用量查询范围)。概览的 `budget` 单独返回当前[日周额度窗口](#额度窗口与手动重置)，与统计周期无关
+
+按部署时区和请求开始时间统计近 7 天（`7d`，默认）或 30 天（`30d`）。概览返回截止时间 `asOf`（Unix 毫秒），切换指标与读取明细时可用其固定统计区间。趋势按 `metric`（`costUsd`、`tokens`、`requests`）返回周期排名前五的模型，其余合为一条曲线（`model: null`）。模型优先取上游实际模型，缺失时回退到请求模型，两者都缺失时为空字符串
 
 模型和周期合计包含请求数、已知 Token、已知 USD 费用，以及费用是否含本地估算或存在缺失。无已知数值时对应金额或 Token 为 `null`，费用占比以该 Key 周期内的已知 USD 总额为分母
 
-手动对齐使用密钥可访问分组内账号的当前整账号 24 小时或七天窗口。确认时复核预览边界和密钥窗口版本，按完成时间重算本期消费。窗口到期后密钥恢复原生日历规则。已失效的预览或不足以重算的费用历史返回冲突
+手动对齐时，从密钥可访问的内置账号中选择参考账号，使用该账号当前的整账号 24 小时或七天窗口。确认时复核预览边界和密钥窗口版本，按完成时间重算本期跨平台消费。窗口到期后密钥恢复原生日历规则。已失效的预览或不足以重算的费用历史返回冲突
 
 ### 创建与更新密钥
 
 创建字段为 `name`、可选 `label`、`groupIds`、`maxConcurrency`、`requestsPerMinute`、可选
 `dailyLimitUsd`、`weeklyLimitUsd`、`customKey`、`providerRequestProfileOverrides`、`peerSharing` 和 `validity`。更新请求携带 `id`，不接受 `customKey`。
 `groupIds` 必须显式提交：空数组派生 `routingScope: "all"`，非空数组派生
-`routingScope: "groups"`。列表项返回分组引用 `groups`，以及从当前有效账号池派生、仅供展示的 `providerKinds`
+`routingScope: "groups"`。`all` 只覆盖内置平台。独立 Provider 账号须由管理员在插件页加入 Key 绑定的启用分组。列表项返回分组引用 `groups`，以及从当前有效内置账号池派生的 `providerKinds`。该字段仅供展示，不能据此判断插件授权
 
 创建成功返回 `201`，`data` 为 `{ id, prefix, plaintextKey }`；reveal 返回 `{ id, plaintextKey }`。
 这两个响应包含完整明文 Key，调用方须安全保存。单个 Key 的更新、启用、禁用和删除返回 `{ id }`，完整配置通过列表查询读取
@@ -2789,7 +2830,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 
 批量更新只提交要修改的字段，各密钥保留其余配置。任一密钥或分组不存在、任一密钥的最终配置无效时，整批回滚
 
-- `enabled` 设置启用状态。`groupIds` 替换全部分组，显式传空数组授权全部当前及未来账号
+- `enabled` 设置启用状态。`groupIds` 替换全部分组，显式传空数组授权全部当前及未来内置账号，并移除对独立 Provider 账号和模型的授权
 - `dailyLimitUsd`、`weeklyLimitUsd`、`maxConcurrency`、`requestsPerMinute` 可独立修改，零表示不限。修改限额保留已用金额及重置时间
 - `peerSharing` 可单独修改 `enabled`、`sharePool`、`shareQuota`、`sharePlans`。开启互联需要绑定分组，共享套餐构成需要开启账号池概览
 - `providerRequestProfileOverrides` 按 Provider 更新，显式传入某个 Provider 为 `null` 时恢复其全局配置。`installationSeed` 单独接受 UUID；仅修改身份配置时保留各密钥原有种子，仅修改种子时保留各自的身份配置
@@ -2848,18 +2889,22 @@ OpenAI Key 的 `installationSeed` 接受带连字符的 UUID，保存时规范�
 
 #### 额度窗口与手动重置
 
-列表以字符串返回 `dailyLimitUsd`、`weeklyLimitUsd`、`dailyUsedUsd`、`weeklyUsedUsd`，按完整精度记账及比较。`dailyResetsAt`、`weeklyResetsAt` 为 RFC3339 或 `null`
+密钥列表的每一项、单 Key 统计的 `budget` 和自助概览的 `key` 都返回当前额度窗口。限额 `dailyLimitUsd`、`weeklyLimitUsd` 为十进制字符串，零表示不限额
+
+- `dailyUsedUsd`、`weeklyUsedUsd` 为当前窗口已用金额，按[统一账本](#预算检查与结算)合计内置与插件平台的消费。有限额时页面用限额减去已用金额计算剩余，最低显示零
+- `dailyResetsAt`、`weeklyResetsAt` 为 RFC3339 重置时间，`dailyResetsAtDisplay`、`weeklyResetsAtDisplay` 为部署时区的显示值。窗口尚未开启时相应时间为空
+
 
 | 窗口 | 起止与续期 |
 | --- | --- |
 | 原生日 | 部署时区下一自然日界重置 |
 | 原生周 | 首次准入当天日界起 7 个本地日历日，到期后下次使用再开 |
-| [插件显式窗口](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#client-key-预算) | 按指定起止时间，不自动续期。未开始或已到期均拒绝准入，零上限也不例外。过期仍返回消费与结束时间 |
-| 管理员重置 | 选定周期清零，退出显式模式，即刻开窗（日 24 小时、周 7 天）。返回 `{ id }`，可查新到期时间。本期结束后恢复原生日历规则 |
+| [插件显式窗口](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#client-key-预算) | 按指定起止时间，不自动续期。未开始或已到期均拒绝准入，零上限也不例外。[数据面额度查询](#api-key-额度查询)在窗口过期后仍返回消费与结束时间 |
+| 管理员重置 | 选定周期清零，退出显式模式，即刻开窗（日 24 小时、周 7 天）。返回 `{ id }`，通过 `/v1/usage` 可查新到期时间。本期结束后恢复原生日历规则 |
 
 换时区不改已开窗口及金额，续开不重叠。手动重置保留限额、历史费用和审计，不改上游额度。费用按完成时间归属，重置前已完成的迟到费用排除，重置后完成的在途请求计入
 
-同 Key 的 SSE 及每次 WebSocket `response.create` 均计并发，空闲连接和内部重试不另占名额。策略更新在既有 WS 下一请求生效，在途保留原快照
+同 Key 的 SSE 及每次 Responses WebSocket `response.create` 均计并发，空闲连接和内部重试不另占名额。策略更新在既有 Responses WS 下一请求生效，在途保留原快照。[独立 Provider 的 WebSocket 端点](#独立-provider-端点)按连接计并发
 
 #### 并发排队与选号失败
 
@@ -2895,12 +2940,12 @@ Responses、Chat Completions 和 Messages 在取得会话后为账号等待发�
 任一周期达到限额后拒绝新请求。单机还计入当前进程接管的待结算费用。集群按共享账本和已持久登记终态、尚未入账的费用合计，按请求 ID 去重。已准入请求可完成并使金额超过阈值。
 HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly_budget_exceeded`，
 并附 `Retry-After`；WebSocket 每次 `response.create` 执行相同检查并返回协议错误事件。
-只累计上游上报或按用量与模型价格计算出的 USD 费用；无法取得费用的尝试按零累计，
+内置与插件平台共用账本，累计上游或插件上报以及按用量与价格计算的 USD 费用。无法取得费用的尝试按零累计，
 保留错误和用量诊断。集群中执行进程失联且无法确定请求终态时，保留待核对记录。内部重试中已经取得的费用仍会累计。
 预算检查超时、存储不可用或待结算队列无法接受新请求时返回 `503`、`key_budget_unavailable`
 
 自动结算按网关请求 ID 幂等执行。单机异步写入，集群持久登记后按请求结算。额度查询以账本已提交的金额为准。
-删除 Key 会撤销访问，保留请求记录和原 Key 的费用账本。删除前已准入的请求仍按原 Key ID 结算，
+删除 Key 会撤销访问，保留请求记录和原 Key 的费用账本。删除前先释放仍有效的任务绑定，并解除资源归属。需要立即阻止新请求时，可先停用 Key，再等待绑定到期。
 同名新 Key 单独记账。请求记录按 `usageRetentionDays` 清理，费用账本不受该设置影响
 
 ## 8. 运行设置
@@ -2910,7 +2955,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | 方法 | 路由 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/admin/settings` | 读取运行设置 |
-| `POST` | `/api/admin/settings/update` | 原子保存运行设置；身份配置按显式提供的 Provider 项更新 |
+| `POST` | `/api/admin/settings/update` | 原子保存运行设置，平台设置与画像按内置平台更新，保留[独立平台的映射](#模型映射) |
 | `POST` | `/api/admin/settings/location/detect` | 无请求体，检测网关服务器直连出口的位置，不保存设置 |
 | `POST` | `/api/admin/settings/privacy/preview` | 使用管理员提供的样本预览隐私规则，不保存设置或样本 |
 | `GET` | `/api/admin/settings/client-downloads/codex-desktop/windows` | 提取 Codex Desktop Windows 离线安装直链；`refresh=true` 强制刷新进程内短缓存 |
@@ -2951,7 +2996,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 
 ### 平台运行设置
 
-`providerSettings` 按 Provider ID 更新。省略的平台保留原值，提交的平台对象整体替换，空对象使用该平台默认值。例如：
+原生设置接口只返回内置平台的 `providerSettings` 和请求画像，提交插件平台的配置或画像会被拒绝。`providerSettings` 按平台 ID 更新。省略的平台保留原值，提交的平台对象整体替换，空对象使用该平台默认值。例如
 
 ```json
 {"providerSettings":{"antigravity":{"backgroundRefresh":false}}}
@@ -2975,9 +3020,13 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 
 ### 模型映射
 
-`modelMappings` 是客户端模型名到上游模型名的精确映射，例如 `{"team-model":"gpt-5.4"}`。最多 512 项，名称须非空、最多 256 字节且不能包含 ASCII 控制字符。全局映射可串联，遇到循环或到达 20 次映射上限时使用原始模型名。未命中的模型原样参与选路
+`modelMappings` 按客户端模型名精确映射，例如 `{"team-model":"gpt-5.4"}`。名称须非空、最多 256 字节且不能包含 ASCII 控制字符。全局映射可串联，遇到循环或到达 20 次映射上限时使用原始模型名。未命中的模型原样参与选路
 
-插件发布的别名优先于同名全局映射，直接使用其声明的 Provider 与目标，不再展开目标的别名或全局映射。同名插件别名以发布顺序中的第一项为准。目录和请求使用同一目标，仍受[账号模型限制](#账号模型限制)约束
+独立平台的限定名和直接或间接指向它的别名归插件管理。例如 `team-chat → p-team-b/chat` 和 `help → team-chat` 都不出现在原生设置中。原生接口保存时整体替换可见映射，自动保留这两项，提交以限定名或保留别名为源或目标的映射返回 `400`。保留项和原生配置合计最多 512 项
+
+受信插件通过 [SDK 运行设置](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#公开服务)维护完整映射。停用或删除平台后，其限定名和仍指向它的别名不会转给内置平台。请求级设置也可调整映射，目标仍须符合账号、模型和功能权限
+
+普通扩展目录中的别名直接使用其声明的 Provider 与目标，不再展开目标的别名或全局映射。别名不能占用独立平台的命名空间或劫持指向它的映射。目录和请求使用同一目标，仍受[账号模型限制](#账号模型限制)约束
 
 ### 历史保留
 
@@ -2986,6 +3035,8 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 
 清理任务每轮读取已保存设置，按完成时间分批删除过期请求及关联事件，不删除运行中的请求；有界单轮结束后等待一分钟再检查。
 缩短保留期后，已有过期数据逐批清理，清理结果不可恢复；Client Key 结算账本不受影响
+
+独立 Provider 的任务账号绑定按插件指定的时间到期，由同一清理任务分批回收，不受以上三个保留天数影响
 
 统计在后台异步更新，清理期间可短暂包含已删除请求的统计贡献，投影完成后更新为剩余数据。
 查询范围无需随保留期缩短，超出保留期的已清理数据不再计入结果
@@ -3193,6 +3244,8 @@ UA、平台参数及自动 Git 上下文版本由 [OpenAI 上游客户端身份]
 启用账号 RPM 后，每次成功取得账号调度租约计一次。排队复查和续租不计次，提前释放租约不退还次数。
 重试重新取得租约时计入所选账号。达到上限时，调度器按亲和与换号规则尝试其他可用账号，无可用名额时按账号排队设置等待或返回容量错误
 
+[调度插件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#账号调度)可在同一轮排除部分账号、暂缓另一些账号。排除全部候选或必须跟随的账号时，宿主按策略拒绝请求。OpenAI 格式的 HTTP 错误为 403 `policy_denied`，选号诊断分类为 `account_policy_filtered`。允许分流时先尝试其他可用账号，延迟等待沿用账号队列，不占账号并发、不计账号 RPM。重复延迟不重置等待时限
+
 `maxWaitingPerKey` 与 `maxWaitingPerAccount` 是全局统一的普通排队容量，取值 0～1,000，默认 10，`0` 表示关闭；
 每个 Key、每个账号各自独立计数，没有单对象覆盖字段。执行并发为 5、最大排队数为 5 时，
 该对象最多容纳 5 个执行请求与 5 个等待请求。Key 并发为 0（不限）时跳过 Key 排队。
@@ -3283,13 +3336,14 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 | --- | --- |
 | [生成与 Messages 输入计数](#请求解压) | 解压输出总量 |
 | [语音听写](#语音听写) | 完整表单 |
+| [独立 Provider 的 HTTP 端点](#独立-provider-端点) | 原始上传总量，按正文分派时还限制解压输出总量 |
 | 插件受管 HTTP | 实际出站正文，含账号请求及压缩正文 |
 | 插件[受管上游 WebSocket](../backend/crates/gateway-plugin/sdk/docs/upstream-adapters.md#websocket-连接) | 单条发送消息，复用时逐轮取预算 |
 | [插件模型调用](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#key模型与模型调用) | 派生内部请求编码预算 |
 
 发布后新请求生效。在途请求、路由、调度、attempt 及重试沿用原预算。显式 Key 随父调用绑定，结束后重绑取新值。无模型上下文的受管 HTTP 读当前值，无需重启
 
-调低可能导致上传或转发返回 413，出站未发送。调高会增加大请求内存。模型 Token、接收消息及响应缓冲上限独立
+调低可能导致上传或转发返回 413。流式上传途中超限时，接收方可能已收到部分正文。调高会增加大请求内存。模型 Token、接收消息及响应缓冲上限独立
 
 ### 智能调度
 
@@ -3353,7 +3407,7 @@ OpenAI OAuth 账号开启自动用卡并选择「混合触发」，或选择「�
 
 ### 模型定价
 
-定价接口独立于运行设置的整体替换，仅允许管理员访问。改价影响本地估算费用与 Client Key 金额限额，
+定价接口仅管理员可用，独立于运行设置的整体替换。原生接口只读写内置平台的价目。独立平台由[插件声明价目](../backend/crates/gateway-plugin/sdk/docs/providers.md#计价)。改价影响本地费用估算和 Client Key 的预算扣减，
 不改变上游报告金额、订阅账号实际扣额或历史费用。请求开始时冻结价格，内部重试沿用同一份配置
 
 | 方法 | 路由 | 请求与返回 |
@@ -3683,7 +3737,7 @@ Desktop 三段 SemVer 门禁，也不会自动回写最低版本设置。门禁�
 
 `/api/admin/settings/backups/*` 沿用管理信封、camelCase 和 `Cache-Control: no-store`
 
-`.sql.gz` 包含账号、Key、设置、插件、已用额度与已发布用量汇总，排除请求明细和诊断、审计日志。[仅离线恢复](../deploy/README.md#备份内容与限制)。统计重建中或时间桶未发布完返回 `backup.analytics_not_ready`，就绪后重建备份
+`.sql.gz` 包含账号、Key、设置、插件、已用额度、按平台发布的小时用量汇总与插件维护的聚合贡献，排除请求明细和诊断、审计日志。[仅离线恢复](../deploy/README.md#备份内容与限制)。统计重建中或时间桶未发布完返回 `backup.analytics_not_ready`，就绪后重建备份
 
 | 方法 | 路由 | 请求 | 说明 |
 | --- | --- | --- | --- |
@@ -3766,13 +3820,13 @@ errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 
 ## 10. Dashboard、用量与错误
 
-[实时队列](#实时队列) · [趋势](#dashboard-趋势指标) · [容量](#dashboard-容量与账号用量) · [请求筛选](#请求字段与筛选) · [错误来源](#请求错误与来源) · [统计口径](#记录范围与统计口径) · [耗时](#请求耗时与上游性能) · [诊断导出](#诊断与恢复关联) · [费用](#费用与服务档位)
+[查询范围](#用量查询范围) · [实时队列](#实时队列) · [趋势](#dashboard-趋势指标) · [容量](#dashboard-容量与账号用量) · [请求筛选](#请求字段与筛选) · [错误来源](#请求错误与来源) · [统计口径](#记录范围与统计口径) · [耗时](#请求耗时与上游性能) · [诊断导出](#诊断与恢复关联) · [费用](#费用与服务档位)
 
 当前账号摘要的 `upstream` 同账号列表，`planType` / `planTypeDisplay` 为原生订阅。历史记录取请求时身份与订阅快照
 
 | 方法 | 路由 | 说明 |
 | --- | --- | --- |
-| `POST` | `/api/admin/queues` | 按账号或 Key ID 批量读取[实时队列](#实时队列)，只读 |
+| `POST` | `/api/admin/queues` | 按 ID 批量读取内置账号的[实时队列](#实时队列)，只读 |
 | `GET` | `/api/admin/dashboard/summary` | Dashboard 汇总；支持 `kind` 与统一时间范围参数 |
 | `GET` | `/api/admin/dashboard/trend` | Dashboard 趋势；`kind=usage\|latency\|errors` |
 | `GET` | `/api/admin/usage/records` | 请求记录分页列表 |
@@ -3786,7 +3840,16 @@ errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 | `GET` | `/api/admin/operations/errors` | 运维错误分页列表 |
 | `GET` | `/api/admin/diagnostics/export` | 按 `requestId` 或 `errorId` 下载诊断 ZIP 附件 |
 
-管理端用量查询的单次时间跨度最多 366 天，不限制历史起点
+### 用量查询范围
+
+| 入口 | 平台范围 |
+| --- | --- |
+| `/api/admin/dashboard/*` 与 `/api/admin/usage/*` | 只含明确归属宿主已注册内置平台的请求和用量 |
+| [Key 自助页](#key-用量与客户端配置)与管理端的[单个 Key 统计](#统计与窗口对齐) | 请求统计仅含当前 Key 的内置平台用量。[额度概览](#额度窗口与手动重置)按该 Key 的跨平台账本显示 |
+| [独立 Provider 的业务页面](plugins.md#独立-provider) | 插件的用量查询默认只看当前实例，插件可显式选择其他范围 |
+| `/api/admin/operations/errors` | 内置平台错误和[独立系统事件](#运维错误详情) |
+
+管理端和 Key 自助接口由服务端固定范围，分页、总数、详情与汇总使用相同规则。未选定平台的请求、未知平台和缺少平台归属的聚合贡献不计入内置用量。`/api/admin/usage/*` 查询的单次时间跨度最多 366 天，不限制历史起点。`provider` 只能进一步缩小查询范围
 
 Dashboard、用量汇总与热点诊断的平均延迟只计入有延迟记录的样本，包含零毫秒。结果舍去不足一毫秒的部分，无样本时数值为 `null`。
 用量汇总的 `averageLatencyMsValue` 返回该数值，`averageLatencyMs` 提供格式化文本
@@ -3813,14 +3876,18 @@ Dashboard、用量汇总与热点诊断的平均延迟只计入有延迟记录�
     }
   ],
   "clientKeys": [
-    {"clientKeyId": "key_example", "waiting": 0, "inFlight": 6}
+    {"clientKeyId": "key_example", "waiting": null, "inFlight": null}
   ]
 }
 ```
 
-`ordinary` 和 `reserved` 分别对应账号普通池和 Guardian 预留池。`waiting` 统计仍持有队位的请求，包括队首。`inFlight` 统计有效租约。单机读取当前进程的队位，集群读取各实例共享的有效队位。计数不可读时对应字段为 `null`。查询不校验资源是否存在，没有队位或租约时相应计数为 0
+`ordinary` 和 `reserved` 分别对应账号普通池和 Guardian 预留池。`waiting` 统计仍持有队位的请求，包括队首。`inFlight` 统计有效租约。单机读取当前进程的队位，集群读取各实例共享的有效队位
 
-各项独立读取，不能据此保证下一次请求能立即获得名额。一个请求可以持有 Key 租约并在账号队列等待，跨层相加会重复计数。账号上限见[并发容量与明细](#并发容量与明细)，等待上限见[并发与排队](#并发与排队)，分组容量见[账号分组](#6-账号分组)，历史等待耗时见[并发负载](#并发负载)
+原生管理接口只返回内置账号的实际计数。没有队位或租约时相应计数为 0，计数不可读时为 `null`。其他账号或找不到的账号保留 ID，两个池的计数均为 `null`。Key 并发名额由所有平台共享，`clientKeys` 中的 `waiting` 和 `inFlight` 均为 `null`
+
+使用插件身份的[内部队列查询](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#实时队列)可读取所查账号和 Key 的完整计数
+
+各项独立读取，不能据此保证下一次请求能立即获得名额。账号上限见[并发容量与明细](#并发容量与明细)，等待上限见[并发与排队](#并发与排队)，分组容量见[账号分组](#6-账号分组)，历史等待耗时见[并发负载](#并发负载)
 
 ### Dashboard 趋势指标
 
@@ -3903,7 +3970,7 @@ HTTP SSE 请求可能在返回 HTTP 200 后流内失败；WebSocket 已升级时
 两侧状态码不互相替代，也不覆盖 `logicalOutcome`
 
 请求列表与详情的 `errorKind` 记录失败原因，使用小写蛇形命名。网关选号时额度耗尽为 `account_pool_quota_exhausted`，Provider 账号额度耗尽为 `quota_exhausted`，请求频率受限为 `rate_limited`。
-Client Key 的频率、并发和费用预算限制分别为 `key_rate_limited`、`key_concurrency_limited` 和 `budget_exhausted`。
+Client Key 的频率、并发和费用预算限制分别记为 `key_rate_limited`、`key_concurrency_limited` 和 `budget_exhausted`。发生在[平台选定前](#记录范围与统计口径)的准入拒绝不进入原生列表。
 Key 队列已满和排队超时分别记为 `key_concurrency_queue_full`、`key_concurrency_queue_timeout`。
 账号排队使用 `concurrency_queue_full`、`concurrency_queue_timeout`。客户端错误码见[并发与排队](#并发与排队)
 
@@ -3963,6 +4030,8 @@ Antigravity 在请求时记录已观测到的官方 `paidTier.description` 或 `
 改名、修改订阅或删除配置不改变已保存的快照。补录的 Key 名称和订阅反映补录时的配置，无法确定的值为 `null`
 
 #### 运维错误详情
+
+有请求关联时，运维错误只返回内置平台请求及其范围内的事件。没有关联请求时，保留内置平台事件和 `admin`、`health`、`worker`、`system_update`、`core`、`store` 的独立系统事件。独立系统事件没有平台、账号或上游业务信息
 
 运维错误记录的 `errorDetails` 为受控诊断文本，无详情时为 `null`。
 错误来源快照以 JSON 文本保存：`causes.messages` 按外层到内层排列本地原因，`causes.truncated`
@@ -4026,18 +4095,15 @@ Messages 推理强度取请求顶层 `output_config.effort` 的非空字符串�
 没有成功且服务失败与未完成合计不少于 3 个时显示不可达，其他不足 10 个有效样本的时段显示低样本
 有效样本为零时显示无有效样本，尚未到达的时间格显示未来
 
-已进入模型执行会话、但尚未登记执行尝试的失败请求也进入错误及详情查询，
-包含无可用账号、准备失败、启动/准备超时与取消。此时 attempt 数为零，未确认的 Provider、账号及
-上游传输为空；可用模型执行 ID 在“全部平台”下查询，不从路由候选推断实际调用平台。
-已登记的尝试即使尚未收到首个上游事件，也会保留真实 attempt。
+内置平台请求在准备阶段未选到账号、失败、超时或取消，可能产生零次尝试的记录。此时账号和上游传输为空。已登记的尝试即使没有收到首个上游事件也计入尝试次数
 
-外部请求因 Key 频率超限、并发已满且关闭排队、队列已满或排队超时返回 429 时，也可在“全部平台”下按 Key 名称查询错误记录。
-此时 `errorOrigin` 为 `proxy`，`clientStatusCode` 为 `429`，上游状态码、账号和平台为空，尝试次数为零。
-准入耗时见 `latencyDetails.admissionDecisionMs`，没有执行耗时或用量
+外部请求因 Key 频率超限、并发已满且关闭排队、队列已满或排队超时返回 `429` 时，网关会记录一次准入拒绝。
+此时尚未选定平台，原生用量和运维错误列表均不展示该请求。可按[部署排障步骤](../deploy/README.md#请求错误排查)核对入口响应和日志。
+受信插件可通过[用量服务](../backend/crates/gateway-plugin/sdk/docs/usage-data.md)在全平台范围查询这些记录
 
 其余执行会话前的拒绝仅记录为运维错误。HTTP 鉴权、解码、未知路由、方法错误和
-请求中间件提前失败使用 `api/http_ingress`，可按入口关联 ID 查询。路由、权限、取消与其他准入拒绝由 Core 记录。
-摘要只含方法、路由模板、状态、原因码和已知参数路径，不保存请求正文、查询串或凭据。
+请求中间件提前失败使用 `api/http_ingress`。路由、权限、取消与其他准入拒绝由 Core 记录。`api/http_ingress` 和未选定平台的 `request_entry/reject` 均不进入原生运维错误列表和诊断导出。
+HTTP 入口事件的摘要只含方法、路由模板、状态、原因码和已知参数路径，不保存请求正文、查询串或凭据。
 这些记录均为 best-effort；异步投影仍可能延迟或丢弃
 
 #### 并发负载
@@ -4116,8 +4182,13 @@ OpenAI 从当前响应的 `responsesapi.websocket_timing.timing_metrics` 读取�
 ### 诊断与恢复关联
 
 详情接口按 `id` 可读取成功、失败或未完成请求，普通详情与列表不传输时间线。
-管理员通过 `GET /api/admin/diagnostics/export` 下载 ZIP 附件，必须且只能指定
-`requestId` 或 `errorId`；`errorId` 指运维错误事件 ID，无模型请求的后台错误也能导出。
+管理员通过 `GET /api/admin/diagnostics/export` 下载 ZIP 附件，必须且只能指定一个目标。关联请求和补充错误沿用目标的查询范围
+
+- `requestId` 按[管理端用量范围](#用量查询范围)查请求
+- `errorId` 按[运维错误列表](#运维错误详情)的范围导出，可包含没有关联请求的系统事件
+
+两种入口的尝试、重试与恢复关联都限于内置平台
+
 响应类型为 `application/zip`，设置 `Content-Disposition: attachment` 与 `Cache-Control: private, no-store`。
 包内 `diagnostics.json` 保存完整结构化证据，`summary.txt` 汇总请求结果、模型、时延、用量与缺口，
 `README.txt` 说明证据边界；三个文件均来自服务端脱敏后的文档
@@ -4221,6 +4292,8 @@ OAuth 字段依据 CPR 导出结构及官方 Codex `TokenData`，不按 `token /
 详情只返回比较结果，前缀和缓存键一致也不能证明上游缓存命中
 
 ### 费用与服务档位
+
+独立 Provider 按端点或模型声明的[价目](../backend/crates/gateway-plugin/sdk/docs/providers.md#计价)结算。按 Token 计价时根据用量计算，不叠加插件上报金额。由插件定价时，完成请求须上报美元总额，免费操作显式上报 `0`。无价目也无上报金额时费用未知。有金额限额的 Key 缺少价目时拒绝执行
 
 内置 Provider 的本地费用估算按实际发送给上游的请求模型（`upstreamModel`）查价，结合响应中的实际
 用量计算；客户端请求 A、路由后发送 B 时按 B 计价，响应返回 C 不改变计价模型。实际发送模型缺少
@@ -4331,7 +4404,9 @@ Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行
 
 除公开入口外均需管理身份。图标与[管理扩展](#122-管理扩展页面与原始-api)标明的原始接口直接返回资源、插件或模型响应，其余用[管理信封](#管理接口)
 
-[首次安装](plugins.md)按摘要确认完整信任，尝试创建默认配置。兼容且配置完整时启用，缺必填项时待配置。开发见 [SDK](../backend/crates/gateway-plugin/sdk/README.md)。[用量服务](../backend/crates/gateway-plugin/sdk/docs/usage-data.md)可维护明细、聚合及试算费用，聚合计入总量与趋势，不新增明细
+[首次安装](plugins.md)按摘要确认完整信任，尝试创建默认配置。兼容且配置完整时启用，缺必填项时待配置。开发见 [SDK](../backend/crates/gateway-plugin/sdk/README.md)
+
+[用量服务](../backend/crates/gateway-plugin/sdk/docs/usage-data.md)可查询和维护明细、聚合及试算费用。声明 Provider 能力的插件默认查询当前实例，其他插件默认查询全平台。插件可显式指定范围。聚合贡献按已有维度计入总量与趋势，不新增明细
 
 ### 安装包与来源
 
@@ -4524,13 +4599,18 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 放入 `secrets`，按字段更新：字符串设置对应值，`null` 清除对应字段，未出现的字段保留。省略 `secrets` 或传空对象均不修改密钥
 同版本编辑以当前值为基础；跨版本编辑优先以目标版本快照的密钥为基础，没有快照则使用当前值。创建以空集合为基础，密钥值不会返回给管理端
 
+声明 `provider` 的制品还在 `metadata` 同级返回 `configurationDefaults`，仅包含可公开的 schema 默认值。创建新实例时以此为起点，不复制其他实例的地址、密钥或资源
+
+启用、更换版本或回退时，目标版本须支持该实例所有账号使用的认证方式，包括停用账号。宿主只核对认证方式，不读取凭据正文来判断版本兼容性。校验失败时保留已发布的版本
+
 创建可传 `creationId`（标准小写 UUID），同一草稿重试复用该 ID，已保存且内容不同则返回 409，不创建副本或覆盖旧配置。
 相同内容的重试仍会重新准备并发布，不保证配置 revision 不变。更新可传 `expectedRevision`，与实例列表的 `revision`
 不一致时返回 409，管理员应重新加载后确认。创建不能传 `expectedRevision`，更新不能传 `creationId`。
 删除实例会一并删除其 secret、私有状态与版本配置快照，停用则保留这些数据
 
 保存启用配置时，可传 `replaceInstances: [{ "id": "<旧配置 ID>", "expectedRevision": 1 }]`，
-明确确认同时停用的同插件配置（最多 256 项，不得包含当前配置或重复 ID）。同一插件最多启用一个实例，省略且已有其他启用配置时返回 409。
+明确确认同时停用的同插件配置（最多 256 项，不得包含当前配置或重复 ID）。同一插件默认最多启用一个实例，省略且有互斥的启用配置时返回 409。
+双方制品都声明 `provider` 且使用不同的有效 `configuration.provider_id` 时允许同时启用。已有实例独占平台名，显式停用也不转移所有权。
 不能将已有实例切换成另一个插件。
 目标配置准备通过后，停用旧配置与保存目标在同一事务提交，旧配置及其密钥、私有状态保留。
 待停用配置必须仍启用且 revision 与确认时一致，否则返回 409，重新读取并确认后再提交
@@ -4540,6 +4620,8 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 `compatibilityWarning` 表示宿主范围或已声明能力版本不匹配，不自动启动；手动确认后可尝试本次启动，成功运行后仍保留提醒。
 `loadError` 表示包结构、清单、RPC 或平台等加载检查失败，非空时拒绝启用且不能通过确认覆盖；两项无对应问题时为 `null`，停用实例也返回检查结果。运行故障通过 `runtime.failure` 返回，不改写 `enabled`。
 未通过启动准入的实例没有执行贡献或故障占位。恢复诊断使用 `runtime.failure.code=version_incompatible`（可确认尝试）或 `package_unloadable`（不能加载），`running=false`，不改写 `enabled`
+
+删除前先停用实例，检查本节点的 `runtime.status`、`runtime.drainingRevisions` 和 `runtime.load.activeCalls`。实例仍启用、正在排空、有未结束调用或其他节点仍持有该平台的请求租约时，删除返回 `409`。插件可通过[管理扩展页面](#122-管理扩展页面与原始-api)提供账号、模型和业务绑定信息
 
 手动启动软不兼容实例时，先读取该实例及目标包的 `version-plan`，向管理员展示 `compatibilityWarning`。
 确认后通过 `instances/update` 提交 `enabled=true` 和原样返回的 `compatibilityConfirmation`，其中包含 `hostFingerprint`、`instanceId`、`instanceRevision` 和 `artifactSha256`。
@@ -4582,8 +4664,9 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 `bindings` 通过 `contribution` 指定清单已声明的贡献项，并包含该贡献项声明支持的 `stage`、顺序和失败策略；
 尚未声明、尚未注册或阶段不匹配的贡献项不能启用。
 首次安装生成的默认实例会为适用贡献项的每个声明阶段创建 binding；`observer` 分别创建完成与 WebSocket 两类事件绑定。
-默认 `order=0`、所有范围数组为空；观察阶段使用 `observe`，重试阶段使用 `delegate`，其他阶段使用 `reject`。
-`model_catalog`、`management`、`command_line` 和 `maintenance` 按清单声明注册，不接受 binding；
+默认 `order=0`、所有范围数组为空。观察固定使用 `observe`。路由、账号调度、重试、中间件和上游适配器固定使用 `reject`。不合规的 `failurePolicy` 无法通过校验。
+命中插件后，路由失败终止选路，重试策略失败终止恢复并保留原始上游错误，中间件故障不会代调下游。继续执行需要插件明确返回未处理、委托或调用 `next`。
+`provider`、`model_catalog`、`management`、`command_line` 和 `maintenance` 按清单声明注册，不接受 binding；
 `frontend_authentication` 必须由管理员显式配置身份映射，也不自动创建
 
 `middleware` v7 分别配置 `http`、`websocket`、`service`、`request`、`attempt`、`outbound`。选号前 `request` 的 [`account_relation`](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#模型请求与-attempt) 为 `unknown`，选号后 `attempt` 与 `outbound` 共享只读值 `same`、`different` 或 `unknown`
@@ -4593,6 +4676,8 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 | `http`、`websocket`、`service` | Key、分组、Provider、模型数组均须为空。HTTP 默认全路径，声明 `httpPaths` 后仅[匹配路径](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#http-入口)调用并执行故障策略。WS 可订阅指定的原生 Responses 下行错误 |
 | `request`、`routing` | Key、分组、公开模型。Provider 须为空 |
 | `attempt`、`outbound`、`upstream`、`scheduling`、`retry`、`observation` | 可使用 Provider 范围 |
+
+`scheduler` v6 每实例最多绑定一次，阶段为 `scheduling`，`failurePolicy` 只允许 `reject`。各实例的调度绑定范围不得重叠，每轮最多匹配一个实例。未命中或插件主动返回合法的 `Delegate { rules }` 时由宿主选号。匹配到的实例不可用、调用失败、超时、回包异常或调度决定无效时，终止选号并记录 `account_policy_unavailable`，不转交内置策略、后续插件或备用平台。见 [SDK 账号调度](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#账号调度)
 
 `upstream_adapter` 每实例最多绑定一次，阶段为 `upstream`，失败策略为 `reject`。`providerIds` 可为空，显式指定时只接受 `openai` 和 `xai`。每个账号按发布顺序使用首个匹配的适配器；命中但不可用时，该账号不能改走原生上游。提供目录模型的适配器须声明可公开的账号范围，见 [SDK 适配器绑定](../backend/crates/gateway-plugin/sdk/docs/upstream-adapters.md#声明与绑定)
 
@@ -4619,13 +4704,13 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 ```
 
 范围数组缺省或为空表示不限制该维度；同一数组中的条件取并集，不同维度取交集，全部为空表示全局。
-`clientKeyIds` 和 `accountGroupIds` 引用已有资源 ID，保存启用实例时校验存在性；引用被删除后仍可停用实例，
+普通绑定中的 `clientKeyIds` 和 `accountGroupIds` 只引用已有资源，不登记资源归属。保存启用实例时校验存在性。引用被删除后仍可停用实例，
 保留原绑定供管理员修订，重新启用前必须修正引用。账号组范围使用请求开始时
 Client Key 已冻结的绑定组（含绑定但禁用的组），不按最终选中账号重新解释；全账号 Key 没有绑定组。
 Provider 范围匹配最终实际尝试的 Provider；未进入 Provider 的拒绝不会命中有限 Provider 范围。
 除上述使用最终上游模型的 `outbound` 阶段外，模型范围按客户端请求的公开模型 ID 匹配。配置发布不改变在途请求的匹配范围，同一实例不会因命中多个组而重复调用
 
-`frontend_authentication` binding 只能使用 `authentication` 阶段、`reject` 或 `delegate` 失败策略，并通过
+`frontend_authentication` binding 只能使用 `authentication` 阶段。仅当认证器明确返回 `NotMatched` 时，`failurePolicy` 决定拒绝（`reject`）或使用原生认证（`delegate`）。插件拒绝、异常或身份无映射时均拒绝。通过
 `identityBindings: [{ "principal": "...", "clientKeyId": "..." }]` 明确映射外部身份；其他范围数组必须为空。
 普通 binding 不能携带 `identityBindings`。已停用、删除或不再授权的 Key 不会因映射恢复访问
 
@@ -4669,6 +4754,10 @@ CLI 插件也须在具体调用中选择当前 Key。管理员身份本身不提
 | `activeStreams` | 已交付首结果、尚未收到 End 的流；End 后仍待消费的缓冲继续计入 `activeCalls` |
 
 ### 12.2 管理扩展页面与原始 API
+
+独立平台复用这些实例级入口。插件自行定义管理路由，通过 [provider v1](../backend/crates/gateway-plugin/sdk/docs/providers.md) 的领域方法读写自己的账号、凭据版本和模型目录。普通账号列表、详情、批量操作及导出只操作内置账号。编辑内置成员保留插件授权。停用[分组](#6-账号分组)会使对应授权失效，删除前须先移出所有插件账号
+
+使用 Client Key 调用模型与自定义服务见[独立 Provider 端点](#独立-provider-端点)
 
 `GET /api/admin/plugins/extensions` 需要管理身份，返回统一信封，`data` 为当前已发布的扩展数组。
 每项包含 `target: { instanceId, artifactSha256, revision }`、`name`、`configurationSchema`、

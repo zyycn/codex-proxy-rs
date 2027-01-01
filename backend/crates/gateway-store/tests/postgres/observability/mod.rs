@@ -14,6 +14,7 @@ use gateway_admin::{
     model::{
         accounts::{AccountConcurrencyPage, AccountFreeze, AccountRuntimeSnapshot},
         observability as admin_observability,
+        usage_data::ProviderScope,
     },
     ports::store::{
         AccountRuntimeStore, AdminStoreResult, ObservabilityStore as AdminObservabilityStore,
@@ -1934,6 +1935,53 @@ async fn recovered_continuation_failure_should_be_visible_in_ops_but_hidden_from
         retained,
         ("failed".to_owned(), Some("req_observe_success".to_owned()))
     );
+    // 同 Key 的跨平台恢复关系不能通过内置请求的详情、运维事件或诊断包带出
+    sqlx::query("update model_requests set provider_origin='plugin',provider_kind='p-foreign' where id='req_observe_success'")
+        .execute(&database.pool).await.unwrap();
+    let builtin = repository
+        .usage_record_detail("req_observe_failed")
+        .await
+        .unwrap();
+    assert!(builtin.related_requests.is_empty());
+    assert!(!builtin.request.recovered);
+    let errors = repository
+        .list_ops_errors(OpsErrorQuery {
+            range,
+            filter: OpsErrorFilter::default(),
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(errors.total, 2);
+    assert!(
+        errors
+            .items
+            .iter()
+            .all(|item| item.recovery_request_id.is_none()
+                && item.recovered_at.is_none()
+                && item.recovery_attempt_count == 0
+                && item.recovery_retry_delay_ms.is_none()
+                && item.recovery_total_latency_ms.is_none())
+    );
+    let exported = admin_observability_store(&database.pool)
+        .diagnostic_errors(
+            &gateway_admin::model::diagnostics::DiagnosticTarget::Operation(
+                "ops_observe_retry".into(),
+            ),
+            &ProviderScope::Builtin,
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(exported.len(), 1);
+    assert!(exported[0].recovery_request_id.is_none());
+    let all = admin_observability_store(&database.pool)
+        .usage_record_detail("req_observe_failed", &ProviderScope::All)
+        .await
+        .unwrap();
+    assert_eq!(all.related_requests[0]["requestId"], "req_observe_success");
+    assert!(all.request.recovered);
     database.close().await;
 }
 
@@ -2402,6 +2450,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
             status: Default::default(),
             range,
             filter: admin_observability::UsageFilter {
+                scope: ProviderScope::Builtin,
                 model_contains: None,
                 client_api_key_name: None,
                 provider_account_search: Some("@example.invalid".to_owned()),
@@ -2448,7 +2497,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert!(other_outcome.items.is_empty());
 
     let detail = store
-        .usage_record_detail("req_observe_success")
+        .usage_record_detail("req_observe_success", &ProviderScope::Builtin)
         .await
         .expect("admin usage detail");
     assert_eq!(
@@ -2473,7 +2522,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
         admin_observability::RequestOutcome::Succeeded
     );
     let failed = store
-        .usage_record_detail("req_observe_failed")
+        .usage_record_detail("req_observe_failed", &ProviderScope::Builtin)
         .await
         .expect("failed usage detail");
     assert_eq!(failed.attempts.len(), 2);
@@ -2481,7 +2530,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert_eq!(failed.attempts[1].downstream_committed, Some(false));
     assert!(
         store
-            .usage_record_detail("req_observe_uncommitted")
+            .usage_record_detail("req_observe_uncommitted", &ProviderScope::Builtin)
             .await
             .is_ok()
     );
@@ -3796,6 +3845,148 @@ fn assert_percentile(actual: Option<f64>, expected: Option<f64>) {
 }
 
 #[tokio::test]
+async fn builtin_ops_pages_and_exports_exclude_foreign_attempts_and_unknown_events() {
+    use gateway_admin::model::diagnostics::DiagnosticTarget;
+
+    let Some(database) = TestDatabase::create("builtin_ops").await else {
+        return;
+    };
+    let now = Utc::now();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    sqlx::query("update ops_events set provider_kind='p-foreign' where id='ops_observe_retry'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into ops_events (id, level, component, operation, provider_kind,
+             provider_account_ref, provider_account_name_snapshot, failure_kind, message, created_at)
+         select id, 'warning', component, operation, platform, account,
+                case when id='snapshot' then 'foreign account' end, 'unavailable', 'test',
+                $1::timestamptz - minutes * interval '1 minute'
+         from (values
+              ('system', 'health', 'check', null, null, 1),
+              ('unknown', 'unknown', 'check', null, null, 2),
+              ('entry', 'request_entry', 'reject', null, null, 3),
+              ('foreign', 'worker', 'run', 'p-foreign', null, 4),
+              ('ambiguous', 'worker', 'run', null, 'acct_foreign', 5),
+              ('other', 'account_probe', 'connection_test', 'unknown', null, 6),
+              ('builtin', 'account_probe', 'connection_test', 'xai', 'acct_builtin', 7),
+              ('snapshot', 'worker', 'run', null, null, 8),
+              ('ingress', 'api', 'http_ingress', null, null, 9)
+         ) v(id, component, operation, platform, account, minutes)",
+    )
+    .bind(now)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    let repository = observability_repository(&database.pool);
+    let store = admin_observability_store(&database.pool);
+    let range = ObservabilityRange::new(now - TimeDelta::hours(1), now).unwrap();
+    let query = OpsErrorQuery {
+        range,
+        filter: OpsErrorFilter::default(),
+        current_page: 1,
+        page_size: ObservabilityPageSize::new(1).unwrap(),
+    };
+    for (i, expected) in ["system", "builtin", "req_observe_failed"]
+        .iter()
+        .enumerate()
+    {
+        let page = repository
+            .list_ops_errors(OpsErrorQuery {
+                current_page: u32::try_from(i + 1).unwrap(),
+                ..query.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].event_id, *expected);
+    }
+    for id in [
+        "system",
+        "builtin",
+        "unknown",
+        "entry",
+        "ingress",
+        "foreign",
+        "ambiguous",
+        "other",
+        "snapshot",
+        "ops_observe_retry",
+    ] {
+        let target = DiagnosticTarget::Operation(id.into());
+        let errors = store
+            .diagnostic_errors(&target, &ProviderScope::Builtin, 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            errors.len(),
+            usize::from(matches!(id, "system" | "builtin")),
+            "{id}"
+        );
+        assert_eq!(
+            store
+                .diagnostic_errors(&target, &ProviderScope::All, 1)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let filter = OpsErrorFilter {
+        provider_kind: Some("p-foreign".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        repository
+            .list_ops_errors(OpsErrorQuery { filter, ..query })
+            .await
+            .unwrap()
+            .total,
+        0
+    );
+    let id = "req_observe_failed";
+    let detail = repository.usage_record_detail(id).await.unwrap();
+    assert_eq!(detail.attempts.len(), 1);
+    let audit = store
+        .usage_record_detail(id, &ProviderScope::All)
+        .await
+        .unwrap();
+    assert_eq!(audit.attempts.len(), 2);
+    for (scope, total) in [(ProviderScope::Builtin, 0), (ProviderScope::All, 1)] {
+        let page = repository
+            .list_usage_records(UsageRecordQuery {
+                range,
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(1).unwrap(),
+                filter: UsageRecordFilter {
+                    scope,
+                    request_id: Some(id.to_owned()),
+                    attempt_index: Some(1),
+                    ..Default::default()
+                },
+                status: admin_observability::UsageRecordStatus::Error(None),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, total);
+    }
+    let errors = store
+        .diagnostic_errors(
+            &DiagnosticTarget::Request(id.into()),
+            &ProviderScope::Builtin,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].source, "model_request");
+    database.close().await;
+}
+
+#[tokio::test]
 async fn diagnostic_export_reads_exact_targets_and_prioritizes_final_error() {
     use gateway_admin::model::diagnostics::DiagnosticTarget;
     let Some(database) = TestDatabase::create("diagnostic_export").await else {
@@ -3806,7 +3997,10 @@ async fn diagnostic_export_reads_exact_targets_and_prioritizes_final_error() {
         .unwrap();
     let store = admin_observability_store(&database.pool);
     let target = DiagnosticTarget::Request("req_observe_failed".into());
-    let errors = store.diagnostic_errors(&target, 129).await.unwrap();
+    let errors = store
+        .diagnostic_errors(&target, &ProviderScope::Builtin, 129)
+        .await
+        .unwrap();
     assert_eq!(errors.len(), 2);
     assert!(
         errors
@@ -3815,22 +4009,67 @@ async fn diagnostic_export_reads_exact_targets_and_prioritizes_final_error() {
     );
     assert_eq!(errors[0].source, "model_request");
     assert_eq!(
-        store.diagnostic_errors(&target, 1).await.unwrap()[0].source,
+        store
+            .diagnostic_errors(&target, &ProviderScope::Builtin, 1)
+            .await
+            .unwrap()[0]
+            .source,
         "model_request"
     );
     assert!(
         store
-            .diagnostic_errors(&DiagnosticTarget::Request("unrelated".into()), 129)
+            .diagnostic_errors(
+                &DiagnosticTarget::Request("unrelated".into()),
+                &ProviderScope::Builtin,
+                129
+            )
             .await
             .unwrap()
             .is_empty()
     );
+    // 事件自己的平台不能覆盖关联请求的归属
+    sqlx::query("update model_requests set provider_kind='p-sample',provider_origin='plugin' where id='req_observe_failed'")
+        .execute(&database.pool).await.unwrap();
+    let event = DiagnosticTarget::Operation("ops_observe_retry".into());
+    assert!(
+        store
+            .diagnostic_errors(&event, &ProviderScope::Builtin, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .diagnostic_errors(&target, &ProviderScope::Builtin, 129)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .diagnostic_errors(&target, &ProviderScope::All, 129)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(matches!(
+        observability_repository(&database.pool)
+            .usage_record_detail("req_observe_failed")
+            .await,
+        Err(gateway_store::StoreError::NotFound { .. })
+    ));
+    let detail = store
+        .usage_record_detail("req_observe_failed", &ProviderScope::All)
+        .await
+        .unwrap();
+    assert_eq!(detail.request.id, "req_observe_failed");
     sqlx::query("update ops_events set model_request_id = null, attempt_index = null where id = 'ops_observe_retry'")
         .execute(&database.pool)
         .await
         .unwrap();
     let errors = store
-        .diagnostic_errors(&DiagnosticTarget::Operation("ops_observe_retry".into()), 1)
+        .diagnostic_errors(&event, &ProviderScope::Builtin, 1)
         .await
         .unwrap();
     assert_eq!(errors.len(), 1);

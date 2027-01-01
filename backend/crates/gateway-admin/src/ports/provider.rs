@@ -578,6 +578,37 @@ pub struct ProviderBundle {
     pub workers: Vec<gateway_core::task::WorkerContribution>,
 }
 
+// 组合根必须提供全部声明项。查询侧只消费同一份静态身份，不依赖具体实现或当前账号目录
+macro_rules! builtin_providers {
+    ($($kind:ident),+ $(,)?) => {
+        /// 本版本随宿主一起交付的 Provider
+        pub struct BuiltinProviders {
+            $(pub $kind: ProviderBundle,)+
+        }
+
+        impl BuiltinProviders {
+            /// 即使平台当前没有账号或模型，仍能识别其历史用量
+            pub const KINDS: &[&str] = &[$(stringify!($kind)),+];
+
+            /// 校验数据面、管理面与查询身份后交给组合根注册
+            ///
+            /// # Errors
+            /// 任一平台声明的身份不一致时拒绝启动
+            pub fn into_bundles(self) -> Result<[ProviderBundle; Self::KINDS.len()], ProviderAdminError> {
+                let bundles = [$(self.$kind),+];
+                for (kind, bundle) in Self::KINDS.iter().copied().zip(&bundles) {
+                    if bundle.core.name() != kind || bundle.admin.provider_kind().as_str() != kind {
+                        return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
+                    }
+                }
+                Ok(bundles)
+            }
+        }
+    };
+}
+
+builtin_providers!(openai, xai, antigravity);
+
 /// 启动时注册原生 Provider，按 ProviderKind 查找管理能力
 #[derive(Clone)]
 pub struct ProviderAdminRegistry {
@@ -650,7 +681,7 @@ impl ProviderAdminRegistry {
     ///
     /// # Errors
     ///
-    /// 重复注册同一 ProviderKind 或同一全局设置的处理者时返回 Conflict
+    /// 占用插件命名空间、重复注册同一 ProviderKind 或同一全局设置的处理者时返回 Conflict
     pub fn new(
         providers: impl IntoIterator<Item = Arc<dyn ProviderAdmin>>,
     ) -> Result<Self, ProviderAdminError> {
@@ -659,6 +690,9 @@ impl ProviderAdminRegistry {
         let mut installation_seed_owner = None;
         for provider in providers {
             let kind = provider.provider_kind().clone();
+            if kind.is_plugin() {
+                return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
+            }
             if let Some(policy) = provider.privacy_policy()
                 && privacy.replace(policy).is_some()
             {

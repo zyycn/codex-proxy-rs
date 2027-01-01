@@ -11,7 +11,7 @@ use std::{
 };
 
 use gateway_plugin_sdk::{
-    ErrorCode, Frame, Message, PluginFault,
+    ErrorCode, Frame, Message, PluginFault, Stage,
     client::{read_frame, write_frame},
 };
 use serde_json::{Value, json};
@@ -20,15 +20,44 @@ use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 
 use gateway_plugin_sdk::call::{
     model::{ExecutionEvent, WireEvent, WirePayload},
+    provider,
     upstream_adapter::{UpstreamAdapterEvent, UpstreamAdapterRequest},
 };
 
+mod endpoint;
 mod scheduled;
 
 type CallbackResult = Result<(Value, Vec<u8>), PluginFault>;
 struct PendingCallback {
     parent: u64,
     response: Option<oneshot::Sender<CallbackResult>>,
+}
+
+// 仅限测试的策略。依据现有失败率和首输出时延批量决策，无需再访问宿主
+fn schedule_by_signals(
+    request: &gateway_plugin_sdk::call::policy::AccountScheduleRequest,
+) -> Value {
+    let rules = request
+        .candidates
+        .iter()
+        .filter_map(|candidate| {
+            let account_id = &candidate.account_id;
+            if candidate
+                .failure_rate_basis_points
+                .is_some_and(|rate| rate >= 5000)
+            {
+                Some(json!({"action":"exclude","account_id":account_id}))
+            } else if candidate
+                .first_output_latency_ms
+                .is_some_and(|ms| ms >= 1000)
+            {
+                Some(json!({"action":"delay","account_id":account_id,"delay_ms":5000}))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    json!({"decision":"delegate","rules":rules})
 }
 
 fn record_startup(configuration: &Value) -> usize {
@@ -92,14 +121,14 @@ struct Peer {
 impl Peer {
     async fn data_queries(&self, id: u64) -> Option<Vec<Value>> {
         let queries = self.configuration["data_queries"].as_array()?;
-        let mut results = Vec::new();
+        let mut results: Vec<Value> = Vec::with_capacity(queries.len());
         for query in queries {
-            let metadata_query =
-                query["method"] == "host.keys.list" || query.get("params").is_some();
+            let method = query["method"].as_str().unwrap();
+            let metadata_query = method == "host.keys.list" || query.get("params").is_some();
             let result = self
                 .callback_payload(
                     id,
-                    query["method"].as_str().unwrap(),
+                    method,
                     if metadata_query {
                         query.get("params").unwrap_or(&query["query"]).clone()
                     } else {
@@ -109,6 +138,23 @@ impl Peer {
                         query["body"]
                             .as_str()
                             .map_or_else(Vec::new, |body| body.as_bytes().to_vec())
+                    } else if let Some(index) = query["query_from_account"].as_u64() {
+                        // 管理调用使用前一次保存返回的真实账号标识和乐观锁版本
+                        let account = &results[usize::try_from(index).unwrap()];
+                        let body = if method == provider::PROVIDER_CREDENTIAL {
+                            json!({
+                                "account_id": account["account_id"].as_str().unwrap(),
+                                "credential_revision": account["credential_revision"].as_u64().unwrap(),
+                            })
+                        } else {
+                            let mut body = query["query"].clone();
+                            body["expected_revision"] = json!(account["revision"].as_u64().unwrap());
+                            if body["account_id"] == "$account" {
+                                body["account_id"] = json!(account["account_id"].as_str().unwrap());
+                            }
+                            body
+                        };
+                        serde_json::to_vec(&body).unwrap()
                     } else {
                         serde_json::to_vec(&query["query"]).unwrap()
                     },
@@ -121,7 +167,12 @@ impl Peer {
                         metadata
                     } else {
                         assert_eq!(metadata, json!({}));
-                        serde_json::from_slice::<Value>(&payload).unwrap()
+                        let value = serde_json::from_slice::<Value>(&payload).unwrap();
+                        if method == provider::PROVIDER_CREDENTIAL {
+                            Value::Bool(value == query["expected_credential"])
+                        } else {
+                            value
+                        }
                     }
                 }
                 Err(error) => json!({"error":error.code}),
@@ -632,15 +683,42 @@ impl Peer {
             );
         }
         match method.as_str() {
-            "upstream_adapter.register" => {
+            provider::REGISTER_METHOD | "upstream_adapter.register" => {
+                let registration = if method == provider::REGISTER_METHOD {
+                    self.append_observation_marker(
+                        "provider_registration_marker",
+                        &json!({"method":method}),
+                    );
+                    "provider_registration"
+                } else {
+                    "upstream_registration"
+                };
                 self.send(
                     Message::Result {
                         id,
                         result: json!({}),
                     },
-                    serde_json::to_vec(&self.configuration["upstream_registration"]).unwrap(),
+                    serde_json::to_vec(&self.configuration[registration]).unwrap(),
                 )
                 .await;
+                return;
+            }
+            provider::EXECUTE_METHOD | provider::SERVE_METHOD => {
+                let result = if method == provider::SERVE_METHOD {
+                    self.serve_endpoint(id, &payload).await
+                } else {
+                    self.execute_provider(id, &payload).await
+                };
+                if let Err(error) = result {
+                    self.send(
+                        Message::End {
+                            id,
+                            error: Some(error),
+                        },
+                        vec![],
+                    )
+                    .await;
+                }
                 return;
             }
             "upstream_adapter.execute" => {
@@ -1093,10 +1171,13 @@ impl Peer {
                     .and_then(|index| request.candidates.get(index as usize))
                     .map_or_else(
                         || {
+                            if self.configuration["schedule_by_signals"] == true {
+                                return schedule_by_signals(&request);
+                            }
                             self.configuration
                                 .get("schedule_decision")
                                 .cloned()
-                                .unwrap_or_else(|| json!({"decision":"delegate"}))
+                                .unwrap_or_else(|| json!({"decision":"delegate","rules":[]}))
                         },
                         |candidate| json!({"decision":"pick","account_id":candidate.account_id}),
                     );
@@ -1691,6 +1772,19 @@ async fn main() {
             } => {
                 assert!(id > last_call && !id.is_multiple_of(2) && context.call_id == id);
                 last_call = id;
+                match method.as_str() {
+                    provider::REGISTER_METHOD => {
+                        assert_eq!(context.stage, Stage::Registration);
+                        assert_eq!(params, json!({}));
+                        assert!(frame.payload.is_empty());
+                    }
+                    provider::EXECUTE_METHOD | provider::SERVE_METHOD => {
+                        assert_eq!(context.stage, Stage::Upstream);
+                        assert!(context.resource_stream);
+                        assert_eq!(params, json!({}));
+                    }
+                    _ => {}
+                }
                 if method == "pause_next_frame" {
                     paused_read = Some((
                         params["entered"].as_str().unwrap().to_owned(),
@@ -1742,7 +1836,10 @@ async fn main() {
                 if method.starts_with("stream")
                     || matches!(
                         method.as_str(),
-                        "middleware.handle" | "upstream_adapter.execute"
+                        "middleware.handle"
+                            | "upstream_adapter.execute"
+                            | provider::EXECUTE_METHOD
+                            | provider::SERVE_METHOD
                     )
                 {
                     peer.streams
@@ -1834,6 +1931,45 @@ async fn main() {
 }
 
 impl Peer {
+    async fn execute_provider(&self, id: u64, payload: &[u8]) -> Result<(), PluginFault> {
+        let (request, body) = provider::ProviderRequest::decode(payload).unwrap();
+        // 标记只记录测试材料是否匹配，任何凭据正文都不落盘
+        let credential_matches = request.credential.schema_version == 1
+            && request.credential.material == json!({"token":"provider-test-token"});
+        self.append_observation_marker(
+            "upstream_marker",
+            &json!({
+                "provider": request.provider_id,
+                "key": request.client_key_id,
+                "account": request.account_id,
+                "credential_revision": request.credential_revision,
+                "model": request.upstream_model,
+                "protocol": request.protocol,
+                "operation": request.operation,
+                "authentication_kind": request.authentication_kind,
+                "credential_matches": credential_matches,
+                "price": request.price,
+            }),
+        );
+        if self.configuration["provider_exit_on_execute"] == true {
+            std::process::exit(9);
+        }
+        let mut callbacks = std::borrow::Cow::Borrowed(&self.configuration["upstream_callbacks"]);
+        if self.configuration["provider_sign_request"] == true {
+            use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+            let token = request.credential.material["token"].as_str().unwrap();
+            let (header, value) = match request.authentication_kind.as_str() {
+                "bearer" => ("Authorization", STANDARD.encode(format!("Bearer {token}"))),
+                "x-api-key" => ("x-api-key", STANDARD.encode(token)),
+                _ => panic!("测试插件未实现该认证方式"),
+            };
+            callbacks.to_mut()[0]["params"]["headers"] = json!([[header, value]]);
+        }
+        self.upstream_response(id, &request.account_id, &request.protocol, body, &callbacks)
+            .await
+    }
+
     async fn upstream_adapter(&self, id: u64, payload: Vec<u8>) -> Result<(), PluginFault> {
         let (request, body) = UpstreamAdapterRequest::decode(&payload).unwrap();
         if let Some(expected) = self.configuration.get("expected_fast_mode") {
@@ -1842,6 +1978,23 @@ impl Peer {
         // 假凭据用于检测宿主是否把已选账号令牌放入了插件输入
         assert!(!String::from_utf8_lossy(&payload).contains("fixture-native-token"));
         self.append_observation_marker("upstream_marker", &json!({"key":request.client_key_id,"account":request.account_id,"continuation":request.continuation}));
+        let callbacks = request
+            .continuation
+            .as_ref()
+            .and_then(|_| self.configuration.get("upstream_continuation_callbacks"))
+            .unwrap_or(&self.configuration["upstream_callbacks"]);
+        self.upstream_response(id, &request.account_id, &request.protocol, body, callbacks)
+            .await
+    }
+
+    async fn upstream_response(
+        &self,
+        id: u64,
+        account_id: &str,
+        protocol: &str,
+        body: Vec<u8>,
+        callbacks: &Value,
+    ) -> Result<(), PluginFault> {
         self.send(
             Message::Result {
                 id,
@@ -1851,11 +2004,6 @@ impl Peer {
         )
         .await;
         let mut response_body = vec![];
-        let callbacks = request
-            .continuation
-            .as_ref()
-            .and_then(|_| self.configuration.get("upstream_continuation_callbacks"))
-            .unwrap_or(&self.configuration["upstream_callbacks"]);
         for callback in callbacks.as_array().into_iter().flatten() {
             if let Some(marker) = callback["pending_marker"].as_str() {
                 // 等真实服务器确认收到字节，再报告失败，避免依赖回调调度顺序
@@ -1898,7 +2046,11 @@ impl Peer {
                     payload,
                 );
                 async move {
-                    if let Some(expected) = callback.get("expected_error") {
+                    if let Some(expected) = callback.get("expected_error_code") {
+                        let error = reply.await.unwrap_err();
+                        assert_eq!(json!(error.code), *expected);
+                        Ok((Value::Null, vec![]))
+                    } else if let Some(expected) = callback.get("expected_error") {
                         let error = reply.await.unwrap_err();
                         assert_eq!(
                             json!({
@@ -1951,7 +2103,7 @@ impl Peer {
             }
         }
         let events = self.configuration["upstream_account_events"]
-            .get(&request.account_id)
+            .get(account_id)
             .unwrap_or(&self.configuration["upstream_events"])
             .as_array()
             .unwrap();
@@ -1969,16 +2121,20 @@ impl Peer {
             message.failure = event
                 .get("failure")
                 .map(|value| serde_json::from_value(value.clone()).unwrap());
+            message.cost_usd = event["cost_usd"].as_str().map(str::to_owned);
+            if let Some(data) = event.get("provider_data") {
+                message = message.with_provider_data(data.clone()).unwrap();
+            }
             if event["wire"] == "http" {
                 message.event.wire = Some(WireEvent {
-                    protocol: request.protocol.clone(),
+                    protocol: protocol.to_owned(),
                     payload: WirePayload::RawJson {
                         body: response_body.clone(),
                     },
                 });
             } else if event["wire"] == "sse" {
                 message.event.wire = Some(WireEvent {
-                    protocol: request.protocol.clone(),
+                    protocol: protocol.to_owned(),
                     payload: WirePayload::RawSse {
                         frame: response_body.clone(),
                     },
@@ -1986,6 +2142,13 @@ impl Peer {
             }
             let payload = message.encode().unwrap();
             self.send_event(id, &mut sequence, &payload).await;
+        }
+        if let Some(signal) = self.configuration["provider_exit_after_events"].as_str() {
+            // 等宿主实际消费部分响应，避免退出时尚有事件滞留在进程的写队列
+            while !std::path::Path::new(signal).exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            std::process::exit(9);
         }
         let error = (self.configuration["upstream_tail_error"] == true)
             .then(|| PluginFault::new(ErrorCode::Fault, "fixture terminal fault"));

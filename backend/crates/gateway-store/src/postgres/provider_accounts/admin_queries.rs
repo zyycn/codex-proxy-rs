@@ -58,7 +58,7 @@ with account_statuses as (
            when a.quota_paused then 'quota_paused'
            else 'normal'
          end as admin_status
-    from provider_accounts a
+    from builtin_provider_accounts a
 ),
 filtered as (
   select a.*
@@ -92,7 +92,7 @@ const PLAN_CANDIDATES: &str = "
 select a.id, a.provider_kind, a.authentication_kind, a.plan_type,
        a.provider_quota_json #>> f.plan as observed_type,
        a.provider_quota_json #>> f.display as observed_display
-  from filtered join provider_accounts a using (id)
+  from filtered join builtin_provider_accounts a using (id)
   left join fields f on f.provider_kind = a.provider_kind
        and f.authentication = a.authentication_kind and a.quota_observed_at is not null";
 
@@ -206,7 +206,7 @@ pub(crate) async fn load_admin_account_page(
                   limit $10 offset $11
                ) ordered
            ) page on true
-           left join provider_accounts a on a.id = page.id
+           left join builtin_provider_accounts a on a.id = page.id
            left join outbound_proxies p on p.id = a.outbound_proxy_id
           order by page.page_position"
     );

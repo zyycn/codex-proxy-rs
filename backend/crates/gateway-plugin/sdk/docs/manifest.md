@@ -55,10 +55,10 @@
 | 能力 | 当前版本 |
 | --- | --- |
 | `middleware` | `7` |
-| `scheduler` | `4` |
+| [`scheduler`](capabilities.md#账号调度) | `6` |
 | `upstream_adapter` | `5` |
 | `frontend_authentication`、`model_router`、`model_catalog`、`retry_policy`、`observer`、`management` | `2` |
-| `command_line`、`maintenance` | `1` |
+| [`provider`](providers.md)、`command_line`、`maintenance` | `1` |
 
 例如，仅声明管理页面、命令行和模型请求中间件：
 
@@ -82,13 +82,18 @@ ID 默认 `<publisher>.<name>.<capability-kebab>`。除 `middleware` 外，工�
 | 阶段 | 能力 |
 | --- | --- |
 | `authentication` / `routing` / `scheduling` | `frontend_authentication` / `model_router` / `scheduler` |
-| `registration` / `retry` | `model_catalog` / `retry_policy` |
+| `registration` | `model_catalog`、`provider` |
+| `retry` | `retry_policy` |
 | `observation` | `observer` |
 | `upstream` | `upstream_adapter` |
 | `management` / `command_line` | `management` / `command_line` |
 | `maintenance` | `maintenance` |
 
-`observer` 共用一个处理器，按实例绑定的 `event` 订阅[完成及上游 WebSocket 事件](capabilities.md#路由调度与观察)
+`scheduler` 只支持 v6。调度插件须同时更新清单和[调度处理器](capabilities.md#账号调度)，重新构建并打包。确认兼容性风险不会转换旧版决定
+
+`provider` 按实例注册，无需请求绑定。实例配置须提供 `provider_id`。宿主在 `upstream` 阶段调用标准模型或[自定义端点](providers.md#自定义端点)处理器，插件可自行执行或在[注册平台](providers.md#注册平台)时声明托管出站
+
+`observer` 共用一个处理器，按实例绑定的 `event` 订阅[完成及上游 WebSocket 事件](capabilities.md#请求观察)
 
 `middleware` 须指定 `http`、`websocket`、`service`、`request`、`attempt` 或 `outbound`，可多选。协议格式等业务选项须明示。安装时拒绝与固定阶段不符的声明
 
@@ -117,7 +122,7 @@ ID 默认 `<publisher>.<name>.<capability-kebab>`。除 `middleware` 外，工�
 
 `trustedProcess` 与宿主同系统身份，可访问数据、凭据和网络。**无安全沙箱，安装者须信任全部代码与行为**
 
-清单不接受 `permissions`，宿主回调免权限声明。类型、期限、取消、实例 revision、事务及流资源约束仍有效
+清单不接受 `permissions`，宿主回调免权限声明。类型、期限、取消、实例 revision、事务及流资源约束仍有效。独立 Provider 的[账号与目录操作](providers.md#管理账号和目录)按实例归属和资源版本执行
 
 ## 插件图标
 

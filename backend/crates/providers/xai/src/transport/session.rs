@@ -11,7 +11,6 @@ use gateway_core::account::{
     AccountCapacitySnapshot, AccountEligibilityPolicy, AccountRelation, AccountSelectionPolicy,
     CredentialRevision, ProviderAccountId,
 };
-use gateway_core::engine::policy::RequestPolicyContext;
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::routing::{FrozenAccountScope, UpstreamModelId};
 
@@ -215,7 +214,7 @@ impl SelectedGrokSession {
         self.binding.api_base_url().is_some()
     }
 
-    /// 凭据验证与会话认领完成后才转交租约，冲突时选择器仍可显式释放
+    /// 凭据验证与会话认领完成后才转交租约，冲突时由 Core 释放后重选
     pub(crate) fn with_lease_guard(mut self, guard: impl GrokSessionLeaseGuard) -> Self {
         self._guard = Box::new(guard);
         self
@@ -323,7 +322,6 @@ pub struct GrokSessionSelection {
     pub(crate) continuation_owner: Option<ProviderAccountId>,
     pub(crate) upstream_context: Option<gateway_core::engine::AttemptContext>,
     pub(crate) adapter_required: bool,
-    pub(crate) lease_metadata: Option<Arc<gateway_core::provider_ports::ProviderLeaseMetadata>>,
     upstream_model: UpstreamModelId,
     excluded_accounts: BTreeSet<ProviderAccountId>,
     required_account: Option<ProviderAccountId>,
@@ -331,35 +329,11 @@ pub struct GrokSessionSelection {
     eligibility: AccountEligibilityPolicy,
     affinity: Option<GrokSessionAffinityKey>,
     deadline: gateway_core::lifecycle::Deadline,
-    cancellation: gateway_core::lifecycle::CancellationToken,
     account_scope: Arc<FrozenAccountScope>,
     client_api_key_id: ClientApiKeyId,
-    concurrency_wait_budget: gateway_core::concurrency::ConcurrencyWaitBudget,
-    request_policy: Option<RequestPolicyContext>,
-    attempt_index: std::num::NonZeroU32,
 }
 
 impl GrokSessionSelection {
-    pub(crate) fn with_lease_metadata(
-        mut self,
-        metadata: Option<Arc<gateway_core::provider_ports::ProviderLeaseMetadata>>,
-    ) -> Self {
-        self.lease_metadata = metadata;
-        self
-    }
-
-    pub(crate) fn with_cancellation(
-        mut self,
-        cancellation: gateway_core::lifecycle::CancellationToken,
-    ) -> Self {
-        self.cancellation = cancellation;
-        self
-    }
-
-    pub(crate) fn cancellation(&self) -> &gateway_core::lifecycle::CancellationToken {
-        &self.cancellation
-    }
-
     /// 创建不可变的选择请求
     #[must_use]
     pub fn new(
@@ -372,7 +346,6 @@ impl GrokSessionSelection {
         client_api_key_id: ClientApiKeyId,
     ) -> Self {
         Self {
-            lease_metadata: None,
             continuation_owner: None,
             upstream_context: None,
             adapter_required: false,
@@ -383,25 +356,9 @@ impl GrokSessionSelection {
             eligibility: AccountEligibilityPolicy::Enforce,
             affinity: None,
             deadline: deadline.into(),
-            cancellation: gateway_core::lifecycle::CancellationToken::new(),
             account_scope,
             client_api_key_id,
-            concurrency_wait_budget: gateway_core::concurrency::ConcurrencyWaitBudget::default(),
-            request_policy: None,
-            attempt_index: std::num::NonZeroU32::MIN,
         }
-    }
-
-    /// 附着普通数据面请求冻结的插件策略；管理诊断保持空值
-    #[must_use]
-    pub(crate) fn with_request_policy(
-        mut self,
-        policy: Option<RequestPolicyContext>,
-        attempt_index: std::num::NonZeroU32,
-    ) -> Self {
-        self.request_policy = policy;
-        self.attempt_index = attempt_index;
-        self
     }
 
     /// 保留账号亲和键的来源，供选号时区分显式会话和对话开头
@@ -409,22 +366,6 @@ impl GrokSessionSelection {
     pub fn with_affinity(mut self, affinity: Option<GrokSessionAffinityKey>) -> Self {
         self.affinity = affinity;
         self
-    }
-
-    /// 延续 Core 的请求级排队预算
-    #[must_use]
-    pub(crate) fn with_concurrency_wait_budget(
-        mut self,
-        budget: gateway_core::concurrency::ConcurrencyWaitBudget,
-    ) -> Self {
-        self.concurrency_wait_budget = budget;
-        self
-    }
-
-    pub(crate) const fn concurrency_wait_budget(
-        &self,
-    ) -> &gateway_core::concurrency::ConcurrencyWaitBudget {
-        &self.concurrency_wait_budget
     }
 
     /// 为固定账号的管理端诊断指定本地可用性判定策略
@@ -486,16 +427,6 @@ impl GrokSessionSelection {
     #[must_use]
     pub const fn client_api_key_id(&self) -> &ClientApiKeyId {
         &self.client_api_key_id
-    }
-
-    #[must_use]
-    pub(crate) const fn request_policy(&self) -> Option<&RequestPolicyContext> {
-        self.request_policy.as_ref()
-    }
-
-    #[must_use]
-    pub(crate) const fn attempt_index(&self) -> std::num::NonZeroU32 {
-        self.attempt_index
     }
 }
 
@@ -575,6 +506,10 @@ pub trait GrokSessionSelector: Send + Sync {
 /// 不含密钥的选择器失败
 #[derive(Debug, thiserror::Error)]
 pub enum GrokSessionSelectorError {
+    #[error("Grok Build session selection was cancelled")]
+    Cancelled,
+    #[error("Grok Build session selection timed out")]
+    Timeout,
     #[error("request authorization revision could not be confirmed")]
     AdmissionUnavailable(#[source] gateway_core::error::ErrorSource),
     #[error(transparent)]

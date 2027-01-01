@@ -53,7 +53,7 @@ impl AttemptProtection {
         let revision = metadata.credential_revision()?;
         let policy_revision = ConfigRevision::new(policy_revision).ok()?;
         let guard = match bounded(store.begin_protection(
-            metadata.provider_account_id(),
+            metadata.account_id()?,
             revision,
             policy.fingerprint(),
             policy_revision,

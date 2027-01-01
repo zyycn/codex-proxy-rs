@@ -7,12 +7,15 @@ use gateway_admin::{
         ClientKeyBudgetMutationOrigin, ClientKeyBudgetWindowPeriod, ExplicitClientKeyBudgetWindow,
         SetClientKeyBudgetWindow,
     },
+    model::usage_data::ProviderScope,
     ports::store::{AdminStoreErrorKind, ClientKeyStore as _},
 };
 use gateway_core::engine::budget::ClientBudgetPort as _;
 use gateway_core::lifecycle::CancellationToken;
 use gateway_store::backup::{pg_dump::PgDumpAdapter, staging::StagingArea};
-use gateway_store::postgres::{ObservabilityRange, PgAdminClientKeyStore, PgClientBudgetStore};
+use gateway_store::postgres::{
+    ObservabilityRange, PgAdminClientKeyStore, PgClientBudgetStore, UsageRecordFilter,
+};
 use std::{process::Stdio, sync::Arc};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -27,7 +30,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
     let hour = "2026-10-15T12:00:00Z"
         .parse::<chrono::DateTime<Utc>>()
         .unwrap();
-    for id in ["native_a", "native_b"] {
+    for id in ["native_a", "native_b", "native_c"] {
         seed(&database.pool, id, hour + TimeDelta::minutes(5), &[]).await;
     }
     sqlx::raw_sql("insert into client_api_keys(id,name,key,weekly_limit_usd,created_at,updated_at) values('restore_key','restore key','sk_backup_test',9.5,now(),now());
@@ -37,19 +40,29 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         insert into plugin_artifacts(sha256,plugin_id,metadata_json,source_json,archive,accepted_at) values(repeat('a',64),'backup.test','{\"version\":\"1.0.0\"}','{}',decode('010203','hex'),now());
         update runtime_settings set usage_retention_days=3;
         update model_requests set cost_source='provider_reported',cost_amount=0.5,cost_currency='USD';
+        update model_requests set provider_kind='openai',provider_origin='builtin' where id='native_a';
+        update model_requests set provider_kind='p-video',provider_origin='plugin',
+            provider_instance_id='11111111-1111-4111-8111-111111111111',provider_operation='video.create'
+            where id in ('native_b','native_c');
+        update model_requests set requested_model_id='model_b',cached_input_tokens=30,reasoning_output_tokens=7
+            where id='native_c';
         insert into request_analytics_1h(bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
-        values('2026-10-15T12:00:00Z','usage_contribution',array['plugin','model','','','','','maintained'],'',0,0,'{\"request_count\":7,\"total_tokens\":900}','{\"USD\":\"1.25\"}','{}')")
+        values('2026-10-15T12:00:00Z','usage_contribution',array['p-other','model','','','','','maintained'],'',0,0,'{\"request_count\":7,\"total_tokens\":900}','{\"USD\":\"1.25\"}','{}')")
         .execute(&database.pool).await.unwrap();
     drain_analytics(&database.pool).await;
     let range = ObservabilityRange::new(hour, hour + TimeDelta::hours(1)).unwrap();
+    let all = UsageRecordFilter {
+        scope: ProviderScope::All,
+        ..Default::default()
+    };
     let before = observability_repository(&database.pool)
-        .usage_summary(range, Default::default())
+        .usage_summary(range, all.clone())
         .await
         .unwrap();
-    assert_eq!(before.requests.request_count, 9);
-    assert_eq!(before.requests.total_tokens, 1140);
+    assert_eq!(before.requests.request_count, 10);
+    assert_eq!(before.requests.total_tokens, 1260);
     assert_eq!(before.attempts.costs[0].currency, "USD");
-    assert_eq!(before.attempts.costs[0].amount.as_str(), "2.25");
+    assert_eq!(before.attempts.costs[0].amount.as_str(), "2.75");
     let directory = tempfile::tempdir().unwrap();
     let staging =
         Arc::new(StagingArea::open(directory.path().to_owned(), 8 * 1024 * 1024).unwrap());
@@ -88,7 +101,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         .await
         .unwrap();
     // 先从内置任务的暂存文件恢复，再由插件的一次性归档恢复新增用量
-    for (first, expected_requests, expected_tokens) in [(true, 9, 1140), (false, 10, 1260)] {
+    for (first, expected_requests, expected_tokens) in [(true, 10, 1260), (false, 11, 1380)] {
         let reader: Box<dyn tokio::io::AsyncRead + Unpin + Send> = if first {
             let artifact = adapter
                 .dump(DumpRequest {
@@ -227,12 +240,41 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         assert_eq!(retention_days, 3);
         drain_analytics(&database.pool).await;
         let restored = observability_repository(&database.pool)
-            .usage_summary(range, Default::default())
+            .usage_summary(range, all.clone())
             .await
             .unwrap();
         assert_eq!(restored.requests.request_count, expected_requests);
         assert_eq!(restored.requests.total_tokens, expected_tokens);
         assert_eq!(restored.attempts.costs, before.attempts.costs);
+        // 再次归档仍保留未选平台请求与插件用量，原生统计只计入明确归属的内置请求。
+        let builtin = observability_repository(&database.pool)
+            .usage_summary(range, UsageRecordFilter::default())
+            .await
+            .unwrap();
+        assert_eq!(builtin.requests.request_count, 1);
+        assert_eq!(builtin.requests.total_tokens, 120);
+        assert_eq!(builtin.attempts.costs[0].amount.as_str(), "0.5");
+        for (provider, requests, cost) in [("openai", 1, "0.5"), ("p-video", 2, "1")] {
+            let by_platform = observability_repository(&database.pool)
+                .usage_summary(
+                    range,
+                    UsageRecordFilter {
+                        provider_kind: Some(provider.into()),
+                        ..all.clone()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(by_platform.requests.request_count, requests, "{provider}");
+            assert_eq!(by_platform.requests.success_count, requests, "{provider}");
+            assert_eq!(by_platform.requests.input_tokens, 100 * requests);
+            assert_eq!(by_platform.requests.output_tokens, 20 * requests);
+            assert_eq!(by_platform.attempts.costs[0].amount.as_str(), cost);
+            if provider == "p-video" {
+                assert_eq!(by_platform.requests.cached_input_tokens, 30);
+                assert_eq!(by_platform.requests.reasoning_output_tokens, 7);
+            }
+        }
         if first {
             seed(
                 &database.pool,
@@ -241,6 +283,10 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
                 &[],
             )
             .await;
+            sqlx::query("update model_requests set provider_kind=null where id='after_restore'")
+                .execute(&database.pool)
+                .await
+                .unwrap();
             drain_analytics(&database.pool).await;
         }
     }

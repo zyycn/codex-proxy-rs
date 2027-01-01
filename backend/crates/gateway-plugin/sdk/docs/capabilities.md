@@ -2,12 +2,12 @@
 
 [返回 SDK](../README.md) · [清单与图标](manifest.md)
 
-`contributes` 声明处理器。[完整信任](manifest.md#完整信任)下，宿主回调无需权限声明或阶段授权
+`contributes` 声明处理器。[完整信任](manifest.md#完整信任)下，宿主回调无需单独声明权限。宿主仍按父调用校验资源归属和使用条件
 
 | 开发任务 | 入口 |
 | --- | --- |
 | 组合处理器 | [作者入口](#类型化作者入口) · [请求上下文](#请求上下文) · [能力与方法](#能力与方法) |
-| 使用宿主资源 | [基础事实](#基础事实) · [额度刷新](#额度观测刷新) · [账号](#账号与凭据) · [自有资源](#自有资源与维护) · [业务归档](#业务归档) · [Key 预算](#client-key-预算) · [用量与计价](usage-data.md) · [模型](#key模型与模型调用) · [网络](#网络) |
+| 使用宿主资源 | [领域入口](#宿主资源回调) · [账号与额度](#基础事实) · [Key 预算](#client-key-预算) · [用量与计价](usage-data.md) · [模型](#key模型与模型调用) · [网络](#网络) |
 | 扩展请求链 | [中间件](#洋葱中间件) · [上游适配器](upstream-adapters.md) · [组合边界](#扩展的组合边界) · [模型目录](#模型目录) · [重试](#重试决策) · [路由、调度与观察](#路由调度与观察) · [入口认证](#数据面入口认证) |
 | 管理与交互 | [调用宿主管理接口](#调用宿主管理接口) · [状态、日志与迁移](#状态日志与迁移) · [管理页面](#管理页面公开入口与-cli) · [页面宿主桥](#页面宿主桥-v2) · [命令行](#命令行) |
 
@@ -27,9 +27,9 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 session.run(plugin).await?;
 ```
 
-`PluginBuilder::from_json` 与打包 CLI 共用[作者清单](manifest.md)，按清单响应 `plugin.register`。`build()` 核对必需处理器。模型目录、上游适配器、管理和命令行注册结果各限 64 KiB，按原始 JSON 字节计
+`PluginBuilder::from_json` 与打包 CLI 共用[作者清单](manifest.md)，按清单响应 `plugin.register`。`build()` 核对必需处理器。模型目录、独立 Provider、上游适配器、管理和命令行注册结果各限 64 KiB，按原始 JSON 字节计
 
-- 常用 `management`、`command_line`、`middleware`，其余用 `on(methods::..., handler)`。方法常量固定请求、响应、阶段与载荷位置
+- 可直接绑定认证器、独立 Provider、受管上游、目录、管理、命令行或中间件，也可用 `on(methods::..., handler)` 注册类型化方法。方法常量固定请求、响应、阶段与载荷位置
 - 状态迁移独立于能力声明。任一 `state[]` 含 `migratesFrom` 即须注册 `methods::STATE_MIGRATE`
 - 分派前校验阶段并解码。`TypedCall` 含上下文、宿主客户端与取消信号。结果用 `TypedReply`，流用有界 `ResponseStream`
 - 控制参数仅放普通元数据，敏感载荷会被拒绝。CLI 参数、凭据及迁移批次用二进制 JSON，管理 HTTP 正文用原始字节
@@ -50,35 +50,53 @@ session.run(plugin).await?;
 
 ## 能力与方法
 
-插件使用宿主已有的 Provider。各能力支持的版本和声明方式见[扩展项简写](manifest.md#扩展项简写)。
+各能力支持的版本和声明方式见[扩展项简写](manifest.md#扩展项简写)。通过 `Capability::ALL` 枚举能力，`binding_kind()` 区分随实例注册、认证映射、请求处理与事件订阅。`allowed_stages()` 给出清单可用阶段，`accepts_stages()` 检查整组声明。类型化方法的 `name()` 返回对应 RPC 名称
 
 | 能力 | 类型化方法 |
 | --- | --- |
 | `middleware` | `PluginBuilder::middleware` / `middleware.handle` |
-| `upstream_adapter` | `methods::UPSTREAM_ADAPTER_REGISTER`、`methods::UPSTREAM_ADAPTER_EXECUTE`，见[受管上游](upstream-adapters.md) |
+| `upstream_adapter` | `PluginBuilder::upstream_adapter` / `methods::UPSTREAM_ADAPTER_REGISTER`、`methods::UPSTREAM_ADAPTER_EXECUTE`，见[受管上游](upstream-adapters.md) |
+| [`provider`](providers.md) | `provider_registration` 注册独立平台，`provider` 一并绑定标准执行，`provider_endpoints` 绑定[自定义端点](providers.md#自定义端点) |
 | `model_router` | `methods::ROUTE_MODEL` |
 | `model_catalog` | `PluginBuilder::model_catalog` / `methods::MODEL_CATALOG_REGISTER_V2` |
 | `retry_policy` | `methods::RETRY_DECISION` |
-| `scheduler` | `methods::SCHEDULE_ACCOUNT` |
-| `observer` | `methods::OBSERVE` / `observer.observe`，按事件类型订阅 |
-| `frontend_authentication` | `methods::FRONTEND_IDENTIFIER`、`methods::FRONTEND_AUTHENTICATE` |
+| [`scheduler`](#账号调度) | `methods::SCHEDULE_ACCOUNT` |
+| [`observer`](#请求观察) | `methods::OBSERVE` / `observer.observe`，按事件类型订阅 |
+| `frontend_authentication` | `PluginBuilder::frontend_authentication` / `methods::FRONTEND_IDENTIFIER`、`methods::FRONTEND_AUTHENTICATE` |
 | `management` | `PluginBuilder::management`；公开回调另用 `methods::MANAGEMENT_CALLBACK` |
 | `command_line` | `PluginBuilder::command_line` |
 | `maintenance` | `methods::RECONCILE`；无需功能绑定 |
 
 ## 宿主资源回调
 
-从 `TypedCall.host` 发起，继承父调用取消信号及剩余期限。已建资源流按[会话生命周期](../README.md#帧与会话)回收，网络操作单独计时。另见[用量与计价](usage-data.md)
+启用 `io` 后用 `let host = &call.host;` 取得当前父调用的 `HostClient`。各领域借用同一客户端，共享身份、剩余期限、取消信号和回调预算。流句柄只在父调用内有效，按[会话生命周期](../README.md#帧与会话)回收，网络操作单独计时
+
+| 从 `host` 选择入口 | 用途 |
+| --- | --- |
+| `accounts()`、`credentials()` | [账号与额度事实](#基础事实)、[主动刷新额度](#额度观测刷新)、[运行状态与凭据](#账号与凭据)、[订阅与自动重置](#公开服务) |
+| `keys()`、`groups()` | [认证与授权查询](#基础事实)、[Key 目录和预算](#client-key-预算)、[自有分组和 Key](#自有资源与维护) |
+| `settings()`、`usage()` | [运行设置、画像与定价](#公开服务)、[用量查询、维护与计价](usage-data.md) |
+| `queues()`、`admin()` | [实时队列与内部 HTTP 分派](#调用宿主管理接口) |
+| `models()`、`affinity()` | [模型目录、执行与亲和查询](#key模型与模型调用) |
+| `proxies()`、`http()`、`upstream()` | [代理目录与受管 HTTP 出站](#网络)、[上游适配器的 HTTP 与 WebSocket](upstream-adapters.md#执行与受管出站) |
+| `endpoints()` | [按需读取 HTTP 正文与 WebSocket 消息](providers.md#收发端点数据) |
+| `state()`、`logs()`、`backups()` | [私有状态与日志](#状态日志与迁移)、[业务归档](#业务归档) |
+
+独立平台的账号、凭据、分组和模型使用[实例资源回调](providers.md#管理账号和目录)。`provider.execute` 和 `provider.serve` 均可自行执行或使用普通宿主服务。声明 `upstream` 后，有账号的调用也可使用[托管出站](providers.md#执行请求)
+
+下文 `host.accounts().facts(query)` 等为 Rust 调用，`host.data.accounts.list` 等为 RPC 方法名。底层可用 `host.call(method, params, payload)` 发送回调，或用 `host.service::<O>(input)` 调用公开服务。领域方法各自固定回调、服务或内部 HTTP 路径，失败不切换路径或自动重试
 
 ### 调用宿主管理接口
 
-服务模式下，维护任务和管理处理器用 `client::HttpRequest` 构造相对路径，调用 `call.host.dispatch_http(request).await?`。[HTTP 入口](#http-入口)注入实例身份，写入按实例及调用作系统审计，无需管理 API Key 或 Cookie
+服务模式下，维护任务和管理处理器用 `client::HttpRequest` 构造相对路径，调用 `call.host.admin().dispatch(request).await?`。[HTTP 入口](#http-入口)注入实例身份，写入按实例及调用作系统审计，无需管理 API Key 或 Cookie
 
-出站 `host.http.do` 不带此身份，独立 CLI 无网关 HTTP 路由
+通过 `dispatch` 访问原生接口时，账号、请求记录、统计和诊断都遵循[原生查询范围](../../../../../docs/api.md#用量查询范围)。使用[独立平台服务](providers.md#管理账号和目录)管理本实例的账号与模型，使用[用量服务](usage-data.md)查询插件业务数据
+
+独立 CLI 无网关 HTTP 路由，内部请求和队列查询返回 `fault`（`HTTP dispatcher is unavailable`）。受管出站 `host.http().send(request, body)` 不携带宿主管理身份
 
 | 操作 | 管理接口 |
 | --- | --- |
-| 低频读取账号与 Key 的等待数和占用数 | [`POST /api/admin/queues`](../../../../../docs/api.md#实时队列)，按 `accountIds` 和 `clientKeyIds` 分批查询 |
+| 低频读取账号与 Key 的等待数和占用数 | [`host.queues().snapshot(query)`](#实时队列) |
 | 查询管理员分组及可用成员容量 | [`GET /api/admin/account-groups`](../../../../../docs/api.md#6-账号分组)，分页读取 `data.items[].capacity.totalSlots`，`null` 表示不限 |
 | 调整启用状态、权重、并发上限或分组 | [`POST /api/admin/accounts/batch-update`](../../../../../docs/api.md#5-账号)，单个账号也可用，只提交需要修改的字段 |
 | 修改账号名称 | [`POST /api/admin/accounts/update`](../../../../../docs/api.md#5-账号)，先读取账号详情，保留其余必填设置 |
@@ -87,38 +105,59 @@ session.run(plugin).await?;
 
 `concurrencyLimit: null` 恢复继承，`groupIds` 整组替换。[账号写入](../../../../../docs/api.md#管理写入一致性)不比较版本，仅增删自有组成员用[自有资源回调](#自有资源与维护)
 
+#### 实时队列
+
+在管理或维护处理器中按 ID 批量读取。账号和 Key 合计 1～200 个 ID，越界返回 `invalid_input`。两组结果各自保持输入顺序，未查询的一组为空
+
+SDK 以插件身份调用 [`POST /api/admin/queues`](../../../../../docs/api.md#实时队列)，可获取所查账号和 Key 的完整计数。管理员身份只能读取内置账号的计数。一个请求可以持有 Key 租约并在账号队列等待，跨层相加会重复计数
+
+```rust,no_run
+use gateway_plugin_sdk::{PluginFault, client::HostClient};
+use gateway_plugin_sdk::call::queues::{QueueQuery, QueueSnapshot};
+
+async fn queues(host: &HostClient) -> Result<QueueSnapshot, PluginFault> {
+    host.queues().snapshot(QueueQuery {
+        account_ids: vec!["acct_example".into()],
+        client_key_ids: vec!["key_example".into()],
+    }).await
+}
+```
+
+- **计数**　读取 `accounts[].ordinary`、`accounts[].reserved` 和 `client_keys[].counts` 的 `waiting` 与 `in_flight`。计数不可读为 `None`，没有队位或租约为 `Some(0)`。查询不验证资源存在性，不预留容量。调度处理器直接使用[本轮候选](#账号调度)
+- **响应**　SDK 通过内部 HTTP 分派一次，读取正文并校验状态码、管理信封和结果 ID 顺序。正文上限 256 KiB，超限返回 `capacity`，读取失败或超限时尝试关闭。管理信封有效但 HTTP 状态或业务码非 200 时返回 `rejected`，响应格式或顺序无效时返回 `fault`
+
 ### 基础事实
 
 基础事实接口提供账号分页、Key 分组绑定及额度观测。查询不进入模型执行链，也不触发计费；账号凭据使用[账号接口](#账号与凭据)读取
 
 | SDK 方法 | 回调 | 查询与结果 |
 | --- | --- | --- |
-| `call.host.account_facts(query)` | `host.data.accounts.list` | `AccountFactsQuery`：可选 `provider_id`、`cursor`，必填 `limit`（1～200）；按账号 ID 升序，`next_cursor=null` 表示本页已结束 |
-| `call.host.quota_details(query)` | `host.data.quota.details` | `QuotaFactsQuery { account_id }`：读取完整额度事实，包含窗口归属、触顶和点数 |
-| `call.host.check_access(query)` | `host.data.access.check` | `AccessQuery { client_key_id, account_ids, upstream_model }`：读取 Key 对指定账号及可选上游模型的冻结授权 |
-| `call.host.verify_client(request)` | `host.client.verify` | `VerifyClientRequest { authorization }`：复用入口认证，返回 `VerifiedClient { client_key_id }` |
-| `call.host.quota_history(query)` | `host.data.quota.history` | 按账号、窗口键和时间范围分页读取已保留的额度观测 |
-| `call.host.quota_facts(query)` | `host.data.quota.get` | `QuotaFactsQuery { account_id }`：读取 Provider 现有观测，不访问上游刷新 |
-| `call.host.key_facts(query)` | `host.data.keys.get` | `ClientKeyFactsQuery { client_key_id }`：读取当前 Key 的启用状态及显式分组 ID，不返回密钥 |
+| `host.accounts().facts(query)` | `host.data.accounts.list` | `AccountFactsQuery` 可选 `provider_id`、`cursor`，必填 `limit`（1～200）。按账号 ID 升序，`next_cursor=null` 表示末页 |
+| `host.accounts().quota(query)` | `host.data.quota.get` | 用 `QuotaFactsQuery { account_id }` 读取 Provider 现有观测，不访问上游刷新 |
+| `host.accounts().quota_details(query)` | `host.data.quota.details` | 用 `QuotaFactsQuery { account_id }` 读取完整额度事实，包含窗口归属、触顶和点数 |
+| `host.accounts().quota_history(query)` | `host.data.quota.history` | 按账号、窗口键和时间范围分页读取已保留的额度观测 |
+| `host.keys().facts(query)` | `host.data.keys.get` | 用 `ClientKeyFactsQuery { client_key_id }` 读取当前 Key 的启用状态及显式分组 ID，不返回密钥 |
+| `host.keys().check_access(query)` | `host.data.access.check` | 用 `AccessQuery { client_key_id, account_ids, upstream_model }` 读取 Key 对指定账号及可选上游模型的冻结授权 |
+| `host.keys().verify_client(request)` | `host.client.verify` | 用 `VerifyClientRequest { authorization }` 复用入口认证，返回 `VerifiedClient { client_key_id }` |
 
 类型在 `call::data`。控制参数为 `{}`，查询和结果使用二进制 JSON；事实结果固定 `schema_version=1`，认证结果只包含 `client_key_id`。
 SDK 解析响应时忽略未知字段，包含账号分页、账号及额度窗口；已知字段按声明校验类型与必填性，账号、Key 与额度查询拒绝未知字段，认证与权限查询忽略未知字段。
 插件须通过 `engines.codex-proxy-rs` 限定支持所用接口和字段的宿主版本
 
-`key_facts` 每次读取当前管理数据，返回 `client_key_id`、`enabled`、`group_ids`；不存在的 Key 沿用事实接口的 `rejected` 错误
+`host.keys().facts` 每次读取当前管理数据，返回 `client_key_id`、`enabled`、`group_ids`；不存在的 Key 沿用事实接口的 `rejected` 错误
 
-`group_ids` 表示显式绑定，包含停用分组，不是最终可路由账号集合；空绑定也不代表单账号范围。通过 `account_facts` 关联账号时需完整遍历分页，结果包含停用账号。跨查询关联及同步策略由插件负责，这些调用不构成跨查询事务，管理员修改绑定后应重新检查。
+`group_ids` 表示显式绑定，包含停用分组，不是最终可路由账号集合；空绑定也不代表单账号范围。通过 `host.accounts().facts` 关联账号时需完整遍历分页，结果包含停用账号。跨查询关联及同步策略由插件负责，这些调用不构成跨查询事务，管理员修改绑定后应重新检查。
 账号仅返回 `account_id`、`provider_id`、`name`、`email`、`group_ids`、`enabled` 和 `updated_at_ms`，不附带令牌或代理信息。
 `name` 和 `email` 来自宿主已保存的账号资料；没有邮箱时 `email=null`，读取不会请求上游个人信息。
-`quota_facts` 仅返回观测时间与窗口的 `key`、`window_seconds`、`used_percent`、`reset_at_ms`。
+`host.accounts().quota` 仅返回观测时间与窗口的 `key`、`window_seconds`、`used_percent`、`reset_at_ms`。
 时间均为 UTC Unix 毫秒，比例为百分数；未知值保留 `null`，不能解释为 0。`observed_at_ms=null` 表示没有可用观测时间，
 不保证当前缓存新鲜，不提供历史快照或多个查询之间的原子一致性
 
-`quota_details` 保留 Provider 已解释的 `limit_reached`、窗口 `group`、`label`、`limit_id`、`limit_name`、`role`
+`host.accounts().quota_details` 保留 Provider 已解释的 `limit_reached`、窗口 `group`、`label`、`limit_id`、`limit_name`、`role`
 及点数 `has_credits`、`unlimited`、`balance`；缺失值仍为 `null`，不返回上游原始文档，不发起刷新
 
-`quota_history(QuotaHistoryQuery { account_id, window_key, start_ms, end_ms, cursor })` 按请求完成时间倒序返回
-`[start_ms, end_ms)` 内的同桶读数。窗口键与 `quota_details` 相同，区间最长 366 天。每个样本包含
+`host.accounts().quota_history(QuotaHistoryQuery { account_id, window_key, start_ms, end_ms, cursor })` 按请求完成时间倒序返回
+`[start_ms, end_ms)` 内的同桶读数。窗口键与 `host.accounts().quota_details` 相同，区间最长 366 天。每个样本包含
 `observed_at_ms`、`used_percent` 和当时观测到的 `reset_at_ms`、`plan_type`，后两项可为 `null`。
 首次省略游标；即使 `samples` 为空，只要有 `next_cursor` 就沿用原查询继续。末页的 `baseline` 是起点前最近的同桶读数，
 最多向前查一个等长区间。例如查最近 48 小时，基线最多再向前找 48 小时；没有基线时返回 `null`
@@ -127,35 +166,35 @@ SDK 解析响应时忽略未知字段，包含账号分页、账号及额度窗�
 缺样不代表零；跨重置或套餐变更不能直接相减。这是观测记录，不是精确消耗账本。
 分页不冻结数据，长区间建议在后台读取并复用结果
 
-`verify_client` 使用当前请求设置和原认证计划，包含外部 principal 到 Key 的映射；没有 HTTP 入口时使用当前发布配置。
+`host.keys().verify_client` 使用当前请求设置和原认证计划，包含外部 principal 到 Key 的映射；没有 HTTP 入口时使用当前发布配置。
 认证可以调用认证插件，继续扣减父预算并响应取消；验证成功不做推理准入、账号租约、使用记录或计费。
 授权原文只作本次认证输入，不进入返回值
 
-`check_access` 与 `host.models.list`、显式 Key 模型执行共用父调用内的身份和冻结权限快照。
+`host.keys().check_access` 与 `host.models().list`、显式 Key 模型执行共用父调用内的身份和冻结权限快照。
 账号或模型不在冻结范围内时返回 `allowed=false`，不存在或不可用的 Key 沿用 Core 的身份拒绝。
 它们不建立模型执行图，不受模型递归深度或当前实例已入链影响；健康、冷却、额度、租约与实时可用性由实际执行检查。
 `upstream_model` 使用上游模型名，省略时只判断账号范围；返回结果不承诺后续请求一定可以执行
 
 ```rust,ignore
 use gateway_plugin_sdk::call::data::{AccountFactsQuery, QuotaFactsQuery};
-let page = call.host.account_facts(AccountFactsQuery {
+let page = call.host.accounts().facts(AccountFactsQuery {
     provider_id: Some("openai".into()), cursor: None, limit: 100,
 }).await?;
 for account in page.accounts {
-    let quota = call.host.quota_facts(QuotaFactsQuery { account_id: account.account_id }).await?;
+    let quota = call.host.accounts().quota(QuotaFactsQuery { account_id: account.account_id }).await?;
     // 插件自行解释样本的新鲜度并计算展示或预测结果。
 }
 ```
 
 `observer` 的 `request_completed` 事件提供请求最终用量、时间和结算事实；该投递有界、不是历史补偿接口。
-本接口不提供 SQL、池汇总、健康分、额度预测或历史使用记录查询；插件结果保存在自身 `host.state.*` 中
+本接口不提供 SQL、池汇总、健康分、额度预测或历史使用记录查询；插件可通过 `host.state()` 保存自身结果
 
 ### 额度观测刷新
 
 | SDK | 回调 | 行为 |
 | --- | --- | --- |
-| `call.host.quota_facts(query)` | `host.data.quota.get` | 仅读快照，不访问上游 |
-| `call.host.refresh_account_quota(query)` | `host.quota_observations.refresh` | 按 Provider 凭据、代理、超时及存储规则刷新，可能更新账号可用性 |
+| `host.accounts().quota(query)` | `host.data.quota.get` | 仅读快照，不访问上游 |
+| `host.accounts().refresh_quota(query)` | `host.quota_observations.refresh` | 按 Provider 凭据、代理、超时及存储规则刷新，可能更新账号可用性 |
 
 两者用 `call::data::QuotaFactsQuery` 和 `QuotaFacts`。控制参数 `{}`，输入输出用二进制 JSON
 
@@ -165,13 +204,16 @@ for account in page.accounts {
 
 ### 账号与凭据
 
-账号接口使用 `host.auth.list/get_runtime/get/save`：
+运行状态与原始凭据分开读取，类型见 `call::host`
 
-- `list` 可用 `provider_id` 过滤并分页，返回不含原始凭据的运行投影
-- `get` 的原始凭据只放在二进制载荷中
-- `save` 新建时显式提供 Provider，由宿主生成账号 ID；替换时必须提交精确 credential revision
+| SDK 方法 | 回调 | 行为 |
+| --- | --- | --- |
+| `host.accounts().list(query)` | `host.auth.list` | 分页查询内置账号，可按 `provider_id` 过滤，返回不含原始凭据的运行投影 |
+| `host.accounts().get_runtime(query)` | `host.auth.get_runtime` | 读取单个账号的运行状态与凭据版本 |
+| `host.credentials().get(query)` | `host.auth.get` | 原始凭据只放在二进制载荷中 |
+| `host.credentials().save(request)` | `host.auth.save` | 新建时显式提供 Provider，由宿主生成账号 ID。替换时必须提交精确 credential revision |
 
-插件自选账号与 Provider，无需安装允许列表。宿主校验归属、资格、凭据版本及并发事务。日志、审计正文和控制元数据禁含原始凭据
+内置账号无需安装允许列表。宿主校验归属、资格、凭据版本及并发事务。独立平台通过[自有账号入口](providers.md#管理账号和目录)管理。日志、审计正文和控制元数据禁含原始凭据
 
 ### 自有资源与维护
 
@@ -184,28 +226,29 @@ for account in page.accounts {
 
 | SDK 方法 | 参数与行为 |
 | --- | --- |
-| `call.host.ensure_group(GroupEnsureRequest)` | `resource_key`、`name`、`color`、可选 `description`；首次创建，之后返回已有 `{id,name,enabled}` |
-| `call.host.change_group_members(GroupMembersChange)` | `resource_key`、`add`、`remove`；两列表合计最多 200 个账号 ID，不得重复或交叉，返回实际 `added`／`removed` 数量 |
-| `call.host.ensure_key(KeyEnsureRequest)` | `resource_key`、`name`、非空 `group_resource_keys`（最多 64 个）、`max_concurrency`、`requests_per_minute`、`daily_limit_usd`、`weekly_limit_usd`；返回 `{id,name,enabled}`，预算零值沿用原生无限制语义 |
+| `host.groups().ensure(GroupEnsureRequest)` | `resource_key`、`name`、`color`、可选 `description`；首次创建，之后返回已有 `{id,name,enabled}` |
+| `host.groups().change_members(GroupMembersChange)` | `resource_key`、`add`、`remove`；两列表合计最多 200 个账号 ID，不得重复或交叉，返回实际 `added`／`removed` 数量 |
+| `host.keys().ensure(KeyEnsureRequest)` | `resource_key`、`name`、非空 `group_resource_keys`（最多 64 个）、`max_concurrency`、`requests_per_minute`、`daily_limit_usd`、`weekly_limit_usd`；返回 `{id,name,enabled}`，预算零值沿用原生无限制语义 |
 
 资源键使用 1～64 位小写字母、数字、`_`、`.`、`-`，首位为字母或数字，在实例和资源类型内唯一。
 归属由宿主签发，插件不能指定其他实例。`ensure` 只在首次创建时使用属性，不覆盖管理员对名称、启用状态或限制的修改；
 同名的管理员资源不会被接管，名称冲突会失败。账号已被删除时增量加入会忽略该 ID。
 无实际变化时不会写审计或递增配置版本。创建与归属登记、成员变更、实例版本复验均在同一事务完成
 
-插件升级沿用实例资源；停用保留分组和 Key，其原生启用状态保持不变。删除实例解除归属，资源仍由管理员管理；
-重新安装为新实例不会接管旧资源。管理员删除自有资源后，仍启用的维护逻辑可在下次对账重新创建。
+升级沿用实例资源，停用保留分组与 Key 的归属和启用状态。只要保留归属，管理员就不能删除这些资源。删除实例会解除归属，已有分组和 Key 保留。新安装的实例不会接管它们
+
+解除归属后，分组仍须先移出插件账号并解除 Key 引用，Key 须等[任务绑定](providers.md#任务账号绑定)到期或释放后才能删除。普通请求范围与入口认证中的 ID 引用不登记资源归属。
 Key 明文仍通过宿主管理面查看，插件模型调用使用返回的 Key ID
 
-典型处理器先确保分组存在，再通过 `data` 分页查询账号并增量补齐成员，最后确保 Key 存在。
+典型处理器先确保分组存在，再通过 `host.accounts().facts` 分页查询账号并增量补齐成员，最后确保 Key 存在。
 插件可将当前及未来新增账号纳入分组，筛选和同步策略由插件决定
 
 ### 业务归档
 
-启用 `io`，用 `call.host.create_backup().await?` 生成可恢复的 `.sql.gz`，沿用[内置备份规则](../../../../../deploy/README.md#备份内容与限制)，无需 S3/R2。归档含凭据与私有状态，须限制访问并保护传输和存储
+启用 `io`，用 `call.host.backups().create().await?` 生成可恢复的 `.sql.gz`，沿用[内置备份规则](../../../../../deploy/README.md#备份内容与限制)，无需 S3/R2。归档含凭据与私有状态，须限制访问并保护传输和存储
 
 ```rust,ignore
-let mut archive = call.host.create_backup().await?;
+let mut archive = call.host.backups().create().await?;
 let metadata = archive.metadata().clone();
 while let Some(chunk) = archive.read().await? {
     upload.write_chunk(chunk).await?;
@@ -217,7 +260,7 @@ upload.finish(metadata.size_bytes, &metadata.sha256).await?;
 
 | 操作 | RPC 合同 |
 | --- | --- |
-| `create_backup()` | `host.backup.create` 接收空对象。压缩和审计成功后返回 `BackupMetadata { backup_id, file_name, size_bytes, sha256 }`。大小与十六进制 SHA-256 均对应压缩字节。对象键可用完整 `backup_id`，下载建议名 `file_name` 可能重复 |
+| `host.backups().create()` | `host.backup.create` 接收空对象。压缩和审计成功后返回 `BackupMetadata { backup_id, file_name, size_bytes, sha256 }`。大小与十六进制 SHA-256 均对应压缩字节。对象键可用完整 `backup_id`，下载建议名 `file_name` 可能重复 |
 | `archive.read()` | `host.backup.stream_read` 接收 `StreamRead { stream: backup_id, maximum_bytes }`。单次最多读取 256 KiB，`maximum_bytes` 必须为正数。结果为空对象，分块放在二进制载荷中。累计读满 `size_bytes` 后 SDK 返回 `None`，提前截断返回错误 |
 | `archive.close()` | `host.backup.stream_close` 接收 `StreamClose { stream: backup_id }`，返回空对象。提前停止读取时主动关闭，SDK 在读完或关闭后再次关闭无操作 |
 
@@ -233,13 +276,13 @@ upload.finish(metadata.size_bytes, &metadata.sha256).await?;
 
 | SDK 方法 / 回调 | 输入与结果 |
 | --- | --- |
-| `get_key_budget` / `host.keys.get_budget` | `{client_key_id}`；返回 `KeyBudget`，包含 ID、日／周上限及已用金额、日／周重置时间 |
-| `update_key_budget_limits` / `host.keys.update_budget_limits` | `{client_key_id, daily_limit_usd?, weekly_limit_usd?}`；至少指定一项；返回 `{client_key_id}` |
-| `reset_key_budget` / `host.keys.reset_budget` | `{client_key_id, period}`；`period` 必填，取 `daily`、`weekly` 或 `all`；返回 `{client_key_id}` |
-| `get_key_budget_window` / `host.keys.get_budget_window` | `{client_key_id, period}`；`period` 为 `daily` 或 `weekly`；返回 `{revision, explicit, starts_at_us, ends_at_us, used_usd}` |
-| `set_key_budget_window` / `host.keys.set_budget_window` | `{client_key_id, period, expected_revision, window}`；返回 `{revision}` |
+| `host.keys().get_budget` / `host.keys.get_budget` | `{client_key_id}`；返回 `KeyBudget`，包含 ID、日／周上限及已用金额、日／周重置时间 |
+| `host.keys().update_budget_limits` / `host.keys.update_budget_limits` | `{client_key_id, daily_limit_usd?, weekly_limit_usd?}`；至少指定一项；返回 `{client_key_id}` |
+| `host.keys().reset_budget` / `host.keys.reset_budget` | `{client_key_id, period}`；`period` 必填，取 `daily`、`weekly` 或 `all`；返回 `{client_key_id}` |
+| `host.keys().get_budget_window` / `host.keys.get_budget_window` | `{client_key_id, period}`；`period` 为 `daily` 或 `weekly`；返回 `{revision, explicit, starts_at_us, ends_at_us, used_usd}` |
+| `host.keys().set_budget_window` / `host.keys.set_budget_window` | `{client_key_id, period, expected_revision, window}`；返回 `{revision}` |
 
-`list_keys` / `host.keys.list` 使用目录的控制参数编码，仅返回 `{id,name,enabled}` 和游标。
+`host.keys().list` / `host.keys.list` 使用目录的控制参数编码，仅返回 `{id,name,enabled}` 和游标。
 上述操作均接受 Key ID，不接受 Key 明文，也不要求先查询目录
 
 金额为非负十进制字符串，沿用原生金额精度；上限 `"0"` 表示不限。`KeyBudget` 的字段为
@@ -261,7 +304,7 @@ SDK 不自动重试。超时或断连不能证明写入未提交；重试上限�
 非法输入返回 `invalid_input`。账号关联、预算分配和重置触发由插件决定，宿主不自动串联上述接口
 
 显式窗口的 `window` 为 `{starts_at_us, ends_at_us}`，两端均为 UTC Unix 微秒，采用左闭右开区间，起点须早于终点。
-接管已有窗口时，直接回传 `get_key_budget_window` 返回的微秒值；截断到毫秒可能改变窗口边界。
+接管已有窗口时，直接回传 `host.keys().get_budget_window` 返回的微秒值；截断到毫秒可能改变窗口边界。
 设置窗口保留金额上限，并从原生费用事件计入区间内已完成请求；待落盘费用由现有准入和结算路径处理。
 窗口未开始或已到期时拒绝新请求，错误码为 `key_budget_window_inactive`，即使金额上限为零也不放行；
 宿主不按日历推进显式窗口。结算按完成时间归属，迟到费用不会计入其他周期。
@@ -284,10 +327,15 @@ SDK 不自动重试。超时或断连不能证明写入未提交；重试上限�
 
 ### Key、模型与模型调用
 
-- `host.keys.list`：分页返回 `{id, name, enabled}`
-- `host.models.list`：以显式 `client_key_id`、`protocol` 和 `client_version` 查询模型 ID。协议值 `codex` 查询 Responses 执行协议（`openai`）下该 Key 可见的目录
-- `host.model.execute[_stream]`：交给 Core 的路由、准入、租约、重试、账本和计费链路执行
-- `host.model.stream_read/close`：读取或关闭当前父调用创建的有界流
+| SDK 方法 | 回调 | 行为 |
+| --- | --- | --- |
+| `host.keys().list(query)` | `host.keys.list` | 分页返回 `{id, name, enabled}` |
+| `host.models().list(query)` | `host.models.list` | 以显式 `client_key_id`、`protocol` 和 `client_version` 查询模型 ID。协议值 `codex` 查询 Responses 执行协议（`openai`）下该 Key 可见的目录 |
+| `host.models().execute(request, body)` | `host.model.execute` | 等待执行结束，返回执行结果和 `ModelEventBatch` |
+| `host.models().execute_stream(request, body)` | `host.model.execute_stream` | 返回单消费者 `ModelStream`。用 `request_id()` 取得子请求 ID |
+| `stream.read(maximum_bytes)`、`stream.close()` | `host.model.stream_read/close` | 按批读取，结束返回 `None`。取消一次等待后续读沿用原预算，提前结束时主动关闭 |
+
+两种模型执行均经过 Core 的路由、准入、租约、重试、账本和计费链路
 
 模型请求正文使用独立的二进制载荷，不共用响应缓冲预算。宿主从有效设置
 `responses_max_decompressed_body_bytes` 取得原始正文预算 `L`，通过
@@ -310,23 +358,23 @@ HTTP 和 request 中间件使用有效请求设置。attempt、outbound、路由
 发起回调的插件实例在子调用中跳过，Core 在单次执行的子调用图内限制递归深度、总数和并发，避免插件调用自身形成环。
 每次模型执行独立计时并建立调用图。父调用结束会取消未完成的执行，连接空闲不消耗后续执行的期限
 
-`host.affinity.lookup` 查询 Provider 已持久化的真实亲和键。命中只是账号偏好，
+`host.affinity().lookup(request)` 经 `host.affinity.lookup` 查询 Provider 已持久化的真实亲和键。命中只是账号偏好，
 后续执行仍重新检查当前 Key 规则、账号资格和租约
 
 ### 网络
 
-`HostClient::http(request, body)` 返回响应头与 `HostHttpBody`。正文用 `read()` 按需读取，
+`host.http().send(request, body)` 接收 `call::host::HttpRequest`，返回响应头与 `HostHttpBody`。正文用 `read()` 按需读取，
 用 `collect(maximum_bytes)` 有界收集，提前结束用 `close()`；EOF 与重复关闭不再调用宿主。
 父调用取消或结束时宿主回收未关闭的流，SDK 不后台预读。取消一次 `read()` 等待后，再次读取会继续同一次操作，不丢弃已经返回的分块。
 账号上游使用同一正文对象，使用方式见[受管上游](upstream-adapters.md)
 
-`HostClient::account_http(AccountHttpRequest { account_id, credential_revision, request }, body)` 经 `host.http.account` 使用账号代理并返回 `HostHttpBody`。每次发送要求账号存在、已启用且凭据版本匹配。版本变化时须重新读取凭据。
+`host.http().account(AccountHttpRequest { account_id, credential_revision, request }, body)` 经 `host.http.account` 使用账号代理并返回 `HostHttpBody`。每次发送要求账号存在、已启用且凭据版本匹配。版本变化时须重新读取凭据。
 插件提供请求头与正文，宿主不注入账号认证或申请推理租约。无显式代理时使用部署默认出口，代理不可用时直接失败
 
-`HostClient::proxy_http(ProxyHttpRequest { proxy_id, request }, body)` 经 `host.http.proxy` 使用指定代理，无需绑定账号，返回响应头与 `HostHttpBody`。
+`host.http().proxy(ProxyHttpRequest { proxy_id, request }, body)` 经 `host.http.proxy` 使用指定代理，无需绑定账号，返回响应头与 `HostHttpBody`。
 宿主每次发送读取代理配置，已发出的请求沿该出口完成。代理不存在、禁用或连接失败时直接报错，历史测试结果不限制发送。插件提供目标请求头与正文，宿主仅处理代理认证
 
-`HostClient::list_proxies(ProxyListRequest { page, page_size, search })` 经 `host.proxies.list` 查询代理目录。
+`host.proxies().list(ProxyListRequest { page, page_size, search })` 经 `host.proxies.list` 查询代理目录。
 `page` 从 1 开始，`page_size` 为 1–200，`search` 可省略，默认空字符串，最多 256 字节且不能包含控制字符。
 返回 `{ items: [{ id, name, enabled }], total, page, page_size }`，包含禁用代理，不返回连接地址、凭据或账号信息。
 查询和结果使用二进制 JSON 载荷，控制参数及结果均为 `{}`；目录展示不代替发送时的状态校验
@@ -355,6 +403,8 @@ JSON 中每项形如 `["x-example","AP8="]`，第二项是标准带填充的 Bas
 
 ### 洋葱中间件
 
+所有挂载固定使用 `reject`。正常短路可直接返回有效结果，需要继续时由插件显式调用一次 `next`。处理器退出、超时或回包无效时，宿主不补调下游。下游已失败且插件调用也失败时保留原始下游错误
+
 `middleware.version: 7` 统一用 `ctx + next`。清单选边界，绑定定顺序，不按路径、消息或步骤增设处理器。单边界直接声明调用类型，跨边界用 `MiddlewareCall` 匹配类型化视图，其余交给 `call.forward().await`
 
 | 挂载 | SDK 视图 | 默认终端 |
@@ -371,25 +421,55 @@ JSON 中每项形如 `["x-example","AP8="]`，第二项是标准带填充的 Bas
 - **调用**　`next.run(input)` 消费自身，至多一次，结果逆序返回。重试与独立子请求走宿主执行服务
 - **预算**　往返处理共用 `timeout_ms`。挂起释放执行名额，获准后继续。仅等待 `next` 时暂停计时，同时等待普通回调则继续计时。见[并发与期限](../README.md#并发与期限)
 - **回收**　请求期限、下游超时与取消独立。客户端取消或插件退出即结束等待并回收
-- **分派**　`dispatch_http` 复用 [HTTP 入口](#http-入口)及原生路由。非 HTTP 类型化主动调用走 [`service`](#公开服务)
+- **分派**　`host.admin().dispatch` 复用 [HTTP 入口](#http-入口)及原生路由。非 HTTP 类型化主动调用走 [`service`](#公开服务)
 
 #### 公开服务
 
-服务合同位于 `call::services`，`Operation` 关联稳定名称、输入和输出类型。
-`HostClient::service::<O>(input)` 主动调用服务；`ServiceCall::is::<O>()` 匹配操作，
+服务合同位于 `call::services`，`Operation` 关联稳定名称、输入和输出类型。领域方法复用 `host.service::<O>(input)`，错误类型为 `ServiceError`。例如 `host.settings().load()` 对应 `host.service::<settings::Load>(())`
+
+服务中间件用 `ServiceCall::is::<O>()` 匹配操作，
 `into_typed::<O>()` 取得可修改输入、单次 `next`、父调用标识及宿主客户端。
 返回 `ServiceResponse::from_result::<O>(result)` 可以改写结果、短路或恢复业务错误；
 不感兴趣的操作调用 `forward()`。公开值完整传递，类型校验不承担字段权限控制
 
-`settings` 提供 `Load`、`PreviewPromptRewrite`、`PreviewPrivacyPolicy`、`Replace`、`ApiKeyExists`、`RegenerateApiKey`、`DeleteApiKey`、
-`Pricing`、`PreviewPricingSync`、`Sync`、`Update`、`ClientProfileOptions`、`PreviewClientProfile`。
+| `host.settings()` 方法 | `settings` 操作 |
+| --- | --- |
+| `load`、`replace` | `Load`、`Replace` |
+| `preview_prompt_rewrite`、`preview_privacy_policy` | `PreviewPromptRewrite`、`PreviewPrivacyPolicy` |
+| `api_key_exists`、`regenerate_api_key`、`delete_api_key` | `ApiKeyExists`、`RegenerateApiKey`、`DeleteApiKey` |
+| `pricing`、`preview_pricing_sync`、`sync_pricing`、`update_pricing` | `Pricing`、`PreviewPricingSync`、`Sync`、`Update` |
+| `client_profile_options`、`preview_client_profile` | `ClientProfileOptions`、`PreviewClientProfile` |
+
 插件回调和 CLI 经注册表主动调用时统一进入一次 `service` 组合；网关原生设置接口由 HTTP 总入口包裹。
 各入口共用同一业务实现，业务方法内部调用不重复进入 `service` 组合。
 其他管理接口复用既有 HTTP 路由，不要求按内部方法另建服务目录；既有账号、Key 等资源回调不自动进入 `service` 组合
 
-`Load`（`settings.load`）读取持久化的运行设置和 `config_revision`。`request_profiles` 只含已保存的画像，读取不会初始化缺失项。查询某个 Provider 的有效全局画像，使用 `ClientProfileOptions` 返回的 `globalConfiguration`。当前请求经中间件、Client Key 改写后的值见[模型请求与 attempt](#模型请求与-attempt)。
+`Load`（`settings.load`）读取持久化的运行设置和 `config_revision`。`request_profiles` 只含已保存的画像，读取不会初始化缺失项。查询某个 Provider 的有效全局画像，使用 `ClientProfileOptions` 返回的 `globalConfiguration`。当前请求经中间件、Client Key 改写后的值见[模型请求与 attempt](#模型请求与-attempt)
 
-写入时，用 `ReplaceRuntimeSettings::from(settings)` 从读取结果构造完整命令，再调用 `Replace`，参数为 `(MutationContext, ReplaceRuntimeSettings)`。构造器将 `config_revision` 带入 `expected_revision`，写入时版本过期返回 `conflict`。`provider_settings` 只替换提交的 Provider 对象，由所属 Provider 校验。画像更新在 `request_profile_updates` 中按 Provider 指定，省略保留，显式 `null` 删除已保存值。
+`host.settings().load()` 读取完整 `model_mappings`，包含原生设置中隐藏的独立平台限定名及直接或间接指向它的别名。`replace` 整体替换映射。为本实例配置 `team-chat → p-team/chat` 时，先读取所有映射，保留其他平台的条目，修改后用相同版本提交。映射上限与原生接口的保护规则见[模型映射](../../../../../docs/api.md#模型映射)
+
+`host.settings().pricing()` 可读完整价目配置，包括已保存的独立平台覆盖项。`update_pricing` 要求平台在 `supported_bands` 中声明可用档位。独立平台通过[端点或模型声明价目](providers.md#计价)
+
+写入时从读取结果构造完整命令，保留 `config_revision` 作为 `expected_revision`。例如调整默认账号 RPM
+
+```rust,no_run
+use gateway_plugin_sdk::client::HostClient;
+use gateway_plugin_sdk::call::services::{
+    ServiceError, settings::{MutationContext, ReplaceRuntimeSettings, RuntimeSettings},
+};
+
+async fn set_rpm(
+    host: &HostClient,
+    context: MutationContext,
+    rpm: u32,
+) -> Result<RuntimeSettings, ServiceError> {
+    let mut command = ReplaceRuntimeSettings::from(host.settings().load().await?);
+    command.max_rpm_per_account = rpm;
+    host.settings().replace((context, command)).await
+}
+```
+
+版本过期返回 `conflict`，重新读取并核对变更后再提交。`provider_settings` 只替换提交的 Provider 对象，由所属 Provider 校验。画像更新在 `request_profile_updates` 中按 Provider 指定，省略保留，显式 `null` 删除已保存值
 
 命令须保留全部必填设置
 
@@ -401,7 +481,7 @@ JSON 中每项形如 `["x-example","AP8="]`，第二项是标准带填充的 Bas
 
 `openai_request_settings.correlation_scope` 控制[关联标识与缓存键的隔离范围](../../../../../docs/api.md#关联标识隔离范围)。默认值 `OpenAiCorrelationScope::ClientAccount` 按账号隔离，`OpenAiCorrelationScope::ClientKey` 允许同一 Client Key 跨账号沿用。
 
-`accounts::GetSubscription` 接收 `(account_id, expected_proxy_id)`，只查询订阅，返回 `Option<ProviderSubscription>`。
+`host.accounts().get_subscription((account_id, expected_proxy_id))` 调用 `accounts::GetSubscription`，只查询订阅，返回 `Option<ProviderSubscription>`。
 传入 `Some(proxy_id)` 要求账号仍绑定该可用代理，不能改选出口。发送前发现绑定不符、身份变化或凭据版本冲突时返回 `conflict`
 
 - 标准字段含义见[订阅信息](../../../../../docs/api.md#订阅信息)。SDK 字段使用 snake_case，时间为 RFC 3339，不含展示文本
@@ -414,10 +494,9 @@ JSON 中每项形如 `["x-example","AP8="]`，第二项是标准带填充的 Bas
 - [重置条件](../../../../../docs/api.md#主动额度重置卡)用 `settings::Load` / `Replace` 读写 `reset_credit_on_low_weekly_quota`、`reset_credit_also_on_expiry`、`reset_credit_lead_minutes` 和可选 `reset_credit_max_weekly_remaining_percent`
 
 ```rust,ignore
-use gateway_plugin_sdk::call::services::accounts::{GetResetCreditAutomation, SetResetCreditAutomation};
-
-let status = host.service::<GetResetCreditAutomation>(account_id.clone()).await?;
-let status = host.service::<SetResetCreditAutomation>((account_id, true)).await?;
+let accounts = host.accounts();
+let before = accounts.get_reset_credit_automation(account_id.clone()).await?;
+let after = accounts.set_reset_credit_automation((account_id, true)).await?;
 ```
 
 服务错误保留分类与完整业务文案，子调用继承冻结发布计划及取消信号。
@@ -435,7 +514,7 @@ let status = host.service::<SetResetCreditAutomation>((account_id, true)).await?
 | `/aaa/*/bbb` | `/aaa/x/y/bbb`、`/aaa//bbb` | `/aaa/x/bbb/extra` |
 | `/v?/models` | `/v1/models` | `/v10/models` |
 
-宿主在每次进入 HTTP 链时选定插件。未命中的请求跳过该插件的 RPC 和故障策略。插件可改写路径、正文后调用 `next`，继续执行已选中的后续中间件和宿主路由，目标接口照常鉴权。链内改写不会重新选择插件，`dispatch_http` 发起的子请求按自己的路径选择。该字段只限定 `http` 挂载，其他阶段各自匹配
+宿主在每次进入 HTTP 链时选定插件。未命中的请求跳过该插件的 RPC 和故障策略。插件可改写路径、正文后调用 `next`，继续执行已选中的后续中间件和宿主路由，目标接口照常鉴权。链内改写不会重新选择插件，`host.admin().dispatch` 发起的子请求按自己的路径选择。该字段只限定 `http` 挂载，其他阶段各自匹配
 
 `HttpCall.request` 提供 method、URI（含 query）、HTTP version、完整多值 headers、`settings`、`timeout_ms` 和 `HttpBody`。
 调用发生在路由匹配之前，管理接口、模型接口和未知路径都可参与。`settings` 是同一请求快照中的宿主运行设置，
@@ -462,9 +541,9 @@ request/response extensions 与连接升级状态。上传转换使用单帧有�
 `host.middleware.next` 与 `host.http.body_*` 复用当前调用的 HTTP 资源池；已消费的 next 或正文句柄不能再消费一次。
 读取 EOF 或转交正文会消费读取句柄；SDK 在 EOF 后继续读取返回 `None`，重复关闭不发起 RPC。
 `body.close().await` 只关闭正文，仍可替换正文并返回原响应；响应部件保留到返回响应或调用资源池释放。
-插件进程已经启动本次 HTTP 调用后，故障不会自动重放下游；无法启动且绑定为 `delegate` 时才直接委托
+命中绑定后，实例不可用或处理失败即终止当前调用。宿主不会替插件调用 `next` 或重放下游
 
-`HostClient::dispatch_http(HttpRequest)` 在进程内分派相对路径，复用路由、HTTP 中间件及惰性正文
+`host.admin().dispatch(request)` 使用 `client::HttpRequest` 在进程内分派相对路径，复用路由、HTTP 中间件及惰性正文
 
 - **关联**　`HttpCall.call_id`、`parent_call_id` 标识父子关系，`context.request_id` 串联请求。子调用沿用冻结计划，跳过所有发起祖先实例，最多 4 层
 - **身份**　[管理请求](#调用宿主管理接口)用宿主签发的身份与系统审计，外部头无效。模型请求仍须 Key 限定范围与结算
@@ -617,7 +696,7 @@ Header 修改采用增量 remove/append，保留合法多值。`MiddlewareBody::
 
 改写后的 `SseEvent` 必须恰好包含一个完整 UTF-8 SSE 帧，直到结束空行。一个事件可以有多行 `data:`。单次返回多个事件、缺少帧边界或带有下一帧的部分字节，都会在交付前被拒绝。
 
-`response.metadata` 提供 Provider、实际模型、账号、上游请求 ID 和账号选择观测。
+`response.metadata` 提供 Provider、实际模型、账号、上游请求 ID 和账号选择观测。无账号端点的 `provider_account_id` 为 `None`。
 `response.body.with_facts()?.inspect_frames(...)` 或 `.map_frames(...)` 通过 `frame.facts` 读取完整事件快照；纯事实帧可没有正文。
 快照按需读取，未开启读取或未消费正文时不复制事件载荷；来源帧完成后对应句柄失效。
 修改快照不会改变宿主确认的原执行事实，响应改写仍通过 headers、正文和受管调用完成
@@ -654,20 +733,23 @@ restore_and_validate_response(response).await
 
 ### 扩展的组合边界
 
-`request middleware → 原生选路与选号 → attempt middleware → 原生上游或 upstream_adapter`。响应逆序返回。适配器位于终端，不得再调 `next` 或换号重试
+`request middleware → 选路与选号 → attempt middleware → 内置上游、upstream_adapter 或 provider`。响应逆序返回。终端处理器不得再调 `next` 或换号重试
 
 | 工作 | 组合方式 |
 | --- | --- |
 | 请求头／正文改写、提前拒绝、响应头处理 | `middleware` 包裹一次 `next.run(request)` |
 | 响应逐帧转换、观察 | 返回惰性 `map_frames` / `inspect_frames`，不能在 `next` 返回时就把流视为结束 |
 | Provider 已生成请求的最终 URL、头部或字节改写 | `outbound` 返回最终请求，Provider 随后发送 |
-| 新上游路径、协议编码、错误及用量解析 | `upstream_adapter` 终端，复用已选账号和原生结算 |
-| 账号代理、默认凭据注入、网络发送状态 | 宿主网络外层，插件可覆盖默认请求头，普通 HTTP 与账号 HTTP 共用发送和正文资源实现 |
+| 内置上游的路径、协议编码、错误及用量解析 | `upstream_adapter` 终端，复用已选账号和原生结算 |
+| 独立平台的账号、目录、协议与自定义端点 | [`provider`](providers.md) 终端，插件处理标准模型调用或 HTTP 与 WebSocket 请求 |
+| 账号代理、默认凭据注入、网络发送状态 | 宿主网络外层，普通 HTTP 与账号 HTTP 共用发送和正文资源实现 |
 | 路由、调度、重试决策 | 各自的决策端口，Core 保持最终裁决和预算 |
 | RPC Credit、取消、流关闭、WebSocket 续接 | 会话及资源生命周期，不作为可重排的中间件 |
 | 终态观察、管理与维护 | 对应的观察／管理／维护入口，不嵌入请求 `next` 链 |
 
 ### 模型目录
+
+独立平台用 [`ProviderRegistration.models` 和目录发布接口](providers.md#管理账号和目录)声明模型，无需构造 `adapter_id`
 
 `model_catalog` 仅支持 v2，在 registration 阶段通过 `model_catalog.register` 一次提交
 `ModelCatalogRegistrationV2 { aliases, models }`，不接受请求级 binding。
@@ -713,7 +795,7 @@ Codex 客户端目录保留 Provider 的完整原生对象。对于通用画像�
 
 ### 重试决策
 
-`retry_policy` v2 固定绑定 `retry` 阶段，故障策略只能为 `delegate`。使用 `methods::RETRY_DECISION` 处理 `RetryDecisionRequest`。
+`retry_policy` v2 固定绑定 `retry` 阶段，故障策略只能为 `reject`。使用 `methods::RETRY_DECISION` 处理 `RetryDecisionRequest`。
 输入包含失败分类、必要状态码、发送状态、attempt 序号、Provider／上游模型、剩余路由次数和期限，以及 `allowed_actions`。
 不发送账号凭据、请求正文或上游错误转储。路由次数不等同于 Provider 自有传输恢复预算
 
@@ -734,14 +816,32 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 ```
 
 按 binding 顺序、插件 ID、实例 ID 确定委托链，首个非委托决定交给 Core 处理。整条链共享匹配实例中最大的重试阶段预算，并受请求剩余期限约束；单个实例同时受自身声明预算约束。未声明时使用默认的 2 秒，预算规则见 [并发与期限](../README.md#并发与期限)。
-退出、超时或无法解码的决定委托后续处理，最终回到宿主决定；额外字段忽略，故障不改写原始上游错误。
+只有明确的 `Delegate` 才继续询问后续实例。全部委托或没有匹配绑定时，Core 沿用已计算的决定。
+实例不可用、超时、调用失败、额外二进制载荷、无法解码或要求未获准的重试均停止恢复。宿主保留原始上游错误，并在诊断中区分策略故障与主动停止。
 middleware 的 `next` 最多调用一次，重试与额外模型执行通过独立调用创建
 
 ### 路由、调度与观察
 
-`policy.route_model` 和 `policy.schedule_account` 只提出决定，宿主随后复核 Key 规则、模型能力、账号资格和租约。
-`scheduler` 必须声明 `version: 4`。`candidates` 已按 Key 范围、模型权限、账号状态和原生续写绑定收窄，
-同时包含暂时繁忙但可以等待的账号；`available` 表示本次可以立即尝试租约，不保证租约一定成功
+`policy.route_model` 和 `policy.schedule_account` 只提出决定，宿主随后复核 Key 规则、模型能力、账号资格和租约
+
+#### 模型路由
+
+用 `methods::ROUTE_MODEL` 处理 `ModelRouteRequest`。匹配顺序按绑定顺序、插件 ID、实例 ID 确定。宿主只向匹配的插件投影操作、协议、公开模型、可用 Provider、请求头和原始正文
+
+- `Unhandled` 继续询问后续插件。全部未处理或无匹配时进入内置路由
+- `Route` 指定 Provider 或目标模型，至少填写一项。Core 复核路由范围、模型与权限
+- `Reject` 主动拒绝。命中后实例不可用、超时、调用失败、回包无效或目标越界均终止路由
+
+#### 账号调度
+
+在 `contributes` 声明 `"scheduler": {"version": 6}`，用 `methods::SCHEDULE_ACCOUNT` 注册处理器。[调度绑定](../../../../../docs/api.md#能力绑定与范围)使用 `scheduling` 阶段，`failurePolicy` 只允许 `reject`
+
+调度绑定范围不得重叠，每轮最多调用一个匹配实例一次。未匹配时走内置选号。命中后，插件可主动返回合法的 `Delegate { rules }` 委托宿主选号。租约争用或排队唤醒可能让同一次尝试重新评估
+
+[`call::policy::AccountScheduleRequest`](../src/call/policy.rs) 含 `request_id`、`attempt_index`、`provider`、可选的 `model` 和本轮全部 `candidates`。宿主已按 Key 范围、模型权限、账号状态和原生续接归属收窄候选，保留可等待的账号
+
+- `available` 表示能否立即尝试申请租约，实际准入仍须复核队位和容量
+- 候选含权重、并发和可选的最近启动时间、额度、失败率（`failure_rate_basis_points`）与首次输出延迟（`first_output_latency_ms`）。缺值由插件处理，无需逐账号查询或另查管理队列
 
 每个候选的 `session_bound` 表示它是否为 Provider 已查到的本次会话绑定账号。仅匹配缓存偏好不算会话绑定。`role` 表示本轮选号如何使用它：
 
@@ -754,20 +854,37 @@ middleware 的 `next` 最多调用一次，重试与额外模型执行通过独�
 
 关系只标在本轮可见候选上，繁忙不抹去关系，候选中没有绑定标记也不能断定是新会话。角色不授予账号资格，不代表已取得租约
 
-- `Pick { account_id }` 显式选号，只能指定 `available: true` 的候选
-- `Delegate` 将完整候选交给宿主现有调度
-- `DelegateFiltered { exclude_account_ids }` 排除列出的候选，再委托内置权重、Smart 评分和亲和选择；仅接受本次候选 ID，重复 ID 合并，空列表等同于 `Delegate`
-- `Reject` 明确拒绝请求
+处理器用 `TypedReply::new(decision)` 返回一个 `AccountScheduleDecision`。决定只放在 JSON 结果中，二进制载荷 `payload` 必须为空
 
-过滤结果约束本次评估后的亲和重选、容量判断和等待队列。全部候选被排除，或严格跟随的会话账号被排除时，
-请求以 `account_policy_filtered` 结束，不回退到被排除账号或伪装成额度耗尽。租约争用、排队唤醒和后续请求重新评估策略，
-过滤结果不写入账号状态。插件决定自身阈值、恢复条件和配置含义；宿主只检查合同、候选边界并执行决定。
-插件设置使用自己的 `configurationSchema` 或管理页面，不向宿主智能调度弹窗注入字段。
-调用失败或响应无法解码时按绑定的失败策略处理。Core 拒绝候选越界等无效调度决定，不自动修正插件业务规则
+| 决定 | 行为 |
+| --- | --- |
+| `Pick { account_id }` | 指定本轮 `available: true` 的候选，仍受固定归属约束 |
+| `Delegate { rules }` | 必传 `Vec<AccountScheduleRule>`，整组生效后按亲和、插件评分、内置权重与调度策略选号。`"rules": []` 表示本轮不追加约束 |
+| `Reject` | 返回 `{"decision":"reject"}`，主动拒绝请求并终止选号 |
+
+例如，同轮排除 `acct_a`，延迟 `acct_b` 250 毫秒，给 `acct_c` 80 分。没有亲和命中时优先选择可用的 `acct_c`。它忙碌时，其他可用账号仍可参与
 
 ```json
-{"decision":"delegate_filtered","exclude_account_ids":["acct_example"]}
+{
+  "decision": "delegate",
+  "rules": [
+    {"account_id": "acct_a", "action": "exclude"},
+    {"account_id": "acct_b", "action": "delay", "delay_ms": 250},
+    {"account_id": "acct_c", "action": "score", "score": 80}
+  ]
+}
 ```
+
+- **格式**　`Pick`、`Delegate` 和 `rules` 中的每条规则都拒绝额外或拼错的字段，动作须为 `exclude`、`delay` 或 `score`。例如 `pick` 带 `rules`、`exclude` 带 `delay_ms`、`delay` 把 `delay_ms` 写成 `delayMs` 均解码失败
+- **校验**　只接受本轮候选 ID，每个 ID 最多一条规则。越界、重复或 `Pick` 选中不可用账号时，Core 判定为策略故障，整组规则均不生效
+- **故障**　匹配到的实例不可用、调用失败、超时、回包带非空二进制载荷或决定无法解码时，宿主以策略故障终止选号，诊断分类为 `account_policy_unavailable`，不转交内置策略、后续插件或备用平台
+- **评分**　`Score { account_id, score }` 只接受 0 到 100 的整数，未评分按 0。只比较当前可用且未被排除或延迟的账号，先处理既有亲和命中，再取最高分，同分沿用内置权重与调度策略。评分仅本轮有效，不改变排队目标、优先级范围或账号配置
+- **排除**　`Exclude { account_id }` 仅约束本轮立即选择、亲和重选和等待范围。全部候选或必须跟随的账号被排除时，宿主拒绝请求，诊断分类为 `account_policy_filtered`。复评从原授权范围和请求排除集重新计算
+- **延迟**　`Delay { account_id, delay_ms }` 接受 1～4294967295 毫秒（`NonZeroU32`）。接收节点按请求、尝试、Provider 和账号隔离，用单调时钟从收到新延迟决定时重新计时。省略或排除该账号均保留未到期延迟
+- **复查**　延迟中的候选可等待，再次投影为 `available: false`。所有候选均在延迟中时，宿主继续复查资格，等延迟到期或出现未延迟的候选再调用插件。允许分流时，即使已在其他账号排队，也会按允许范围内最早的到期时间复查
+- **期限**　延迟可重复，受原[账号排队时限](../../../../../docs/api.md#并发与排队)和请求期限约束。等待不占账号租约、不计账号 RPM、不增加尝试次数。跨请求节奏和恢复条件由插件维护，设置通过自身 `configurationSchema` 或管理页面提供
+
+#### 请求观察
 
 `observer` v2 通过 `methods::OBSERVE` 接收 `call::observation::Event`，固定绑定 `observation/observe`。
 每条绑定以 `event` 选择 `request_completed` 或 `websocket_response`，可分别配置请求范围；同一实例每种事件至多一条绑定，两类绑定使用相同 `order`。
@@ -802,9 +919,9 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 | 入口 | 规则 |
 | --- | --- |
 | `state[]` | 声明命名空间、`schemaVersion`、JSON schema、记录及字节配额 |
-| `host.state.get/put/delete` | 绑定当前实例、制品和 schema。新建要求键不存在，更新和删除须精确版本。仅限插件状态，不能替代宿主事务 |
+| `host.state()` 的 `get`、`put`、`delete` | 经 `host.state.get/put/delete` 绑定当前实例、制品和 schema。新建要求键不存在，更新和删除须精确版本。仅限插件状态，不能替代宿主事务 |
 | `plugin.state.migrate` | 不兼容时宿主停用并排空旧会话。分批暂存，插件逐项返回 keep、replace 或 delete。全部完成才原子提交配置与状态，失败丢弃暂存 |
-| `host.log` | 固定事件名、级别及有界字段。宿主脱敏限速，`recorded: true` 仅表示交给有界日志任务 |
+| `host.logs().record(request)` | 经 `host.log` 提交固定事件名、级别及有界字段。宿主脱敏限速，`recorded: true` 仅表示交给有界日志任务 |
 
 日志、状态及其他回调资源随父调用结束失效
 
@@ -875,7 +992,7 @@ for await (const chunk of response.body!) {
 
 页面通过已注册管理路由调用 `host.keys.list` 和 `host.models.list`，用 `clientKeyId` 选推理身份。桥不接受 Key 原文、任意 URL 或 header
 
-- **执行**　走普通 Responses 数据面，含本实例 middleware、router、scheduler 和 observer，不嵌套 `host.model`。插件进程仍可经 HTTP 中间件改写请求或用 `dispatch_http` 调用宿主
+- **执行**　走普通 Responses 数据面，含本实例 middleware、router、scheduler 和 observer，不嵌套 `host.model`。插件进程仍可经 HTTP 中间件改写请求或用 `host.admin().dispatch` 调用宿主
 - **限额**　正文 ≤ 8 MiB，每页最多 4 个并发请求，总期限 10 分钟。响应按单块 pull/ack 传输，每块 ≤ 64 KiB
 - **取消**　30 秒未续读、`AbortController.abort()`、`ReadableStream.cancel()`、页面切换、停用或换版均取消。页面过期关闭旧会话，不重放
 - **响应**　保留状态、浏览器 `Headers` 可读头及正文字节，不限内容类型。插件按 `response.ok` 判断结果，自行处理模型返回的 409
@@ -887,6 +1004,9 @@ for await (const chunk of response.body!) {
 模型命令用 `host.keys.list` 展示非秘密 Key，显式选择后查询和执行，无需预绑定
 
 ## 数据面入口认证
+
+用 `PluginBuilder::frontend_authentication(identifier, handler)` 同时注册标识和处理器。
+仅 `NotMatched` 可按管理员配置继续宿主原生认证。拒绝、异常、身份未映射均拒绝请求
 
 `frontend_auth.identifier` 返回稳定认证器标识。`frontend_auth.authenticate` 接收敏感 Authorization 载荷，返回外部 principal
 

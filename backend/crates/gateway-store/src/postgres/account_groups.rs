@@ -250,7 +250,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                     account.created_at, account.updated_at,
                     settings.max_concurrent_per_account
                from account_group_accounts membership
-               join provider_accounts account on account.id = membership.provider_account_id
+               join builtin_provider_accounts account on account.id = membership.provider_account_id
                left join outbound_proxies proxy on proxy.id = account.outbound_proxy_id
                cross join runtime_settings settings
               where settings.id = 1
@@ -450,6 +450,14 @@ impl AccountGroupStore for PgAccountGroupRepository {
                          where g.id = $1
                            and not exists (
                              select 1 from client_api_key_groups k where k.account_group_id = g.id
+                           )
+                           and not exists (
+                             select 1 from plugin_account_group_resources r where r.group_id = g.id
+                           )
+                           and not exists (
+                             select 1 from account_group_accounts m
+                             join provider_accounts a on a.id = m.provider_account_id
+                             where m.account_group_id = g.id and a.plugin_instance_id is not null
                            )",
                     )
                     .bind(command.id.as_str())
@@ -493,13 +501,12 @@ fn group_select() -> QueryBuilder<Postgres> {
                 coalesce(members.provider_counts, '{}'::jsonb) as provider_counts
          from account_groups g
          left join lateral (
-           select coalesce(sum(counts.provider_count), 0)::bigint as member_count,
-                  jsonb_object_agg(counts.provider_kind, counts.provider_count)
-                    as provider_counts
+           select sum(counts.provider_count) as member_count,
+                  jsonb_object_agg(counts.provider_kind, counts.provider_count) as provider_counts
            from (
              select a.provider_kind, count(*)::bigint as provider_count
              from account_group_accounts gm
-             join provider_accounts a on a.id = gm.provider_account_id
+             join builtin_provider_accounts a on a.id = gm.provider_account_id
              where gm.account_group_id = g.id
              group by a.provider_kind
            ) counts

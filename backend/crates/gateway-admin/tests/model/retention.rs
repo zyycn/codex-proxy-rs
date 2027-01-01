@@ -22,8 +22,9 @@ fn retention_policy_rejects_zero_for_each_target() {
 fn request_retention_accepts_positive_windows_without_changing_other_targets() {
     for days in [1, 31, 32, 365, 3650, u32::MAX] {
         let policy = RetentionPolicy::try_new(days, 30, 90).unwrap();
-        assert_eq!(policy.days(RetentionTarget::ModelRequests), days);
-        assert_eq!(policy.days(RetentionTarget::OpsEvents), 30);
-        assert_eq!(policy.days(RetentionTarget::AdminAuditEvents), 90);
+        assert_eq!(policy.days(RetentionTarget::ModelRequests), Some(days));
+        assert_eq!(policy.days(RetentionTarget::OpsEvents), Some(30));
+        assert_eq!(policy.days(RetentionTarget::AdminAuditEvents), Some(90));
+        assert_eq!(policy.days(RetentionTarget::PluginEndpointAccounts), None);
     }
 }

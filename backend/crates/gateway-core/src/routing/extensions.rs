@@ -8,29 +8,12 @@ use std::{
 
 use futures::future::BoxFuture;
 
-use crate::routing::{ConfigRevision, ContributedModel, ContributedModelAlias};
+use crate::routing::{
+    ConfigRevision, ContributedModel, ContributedModelAlias, ContributedProvider, EndpointRegistry,
+    ProviderKind, UpstreamModelId,
+};
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExtensionSetId(Arc<str>);
-
-impl ExtensionSetId {
-    pub fn new(value: String) -> Result<Self, ExtensionPreparationError> {
-        if value.is_empty()
-            || value.len() > 128
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-        {
-            return Err(ExtensionPreparationError);
-        }
-        Ok(Self(value.into()))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
+pub use crate::identity::{ExtensionPreparationError, ExtensionSetId};
 
 /// 发布视图及在途请求持有引用；准备器只能用非拥有索引查找代次
 pub trait ExtensionSetLease: Send + Sync {
@@ -43,6 +26,14 @@ pub trait ExtensionSetLease: Send + Sync {
 
     fn models(&self) -> &[ContributedModel] {
         &[]
+    }
+
+    fn providers(&self) -> &[ContributedProvider] {
+        &[]
+    }
+
+    fn endpoints(&self) -> Option<&EndpointRegistry> {
+        None
     }
 
     /// 本次仍启用但准备失败的实例，用于隔离上次发布的目录名称
@@ -61,6 +52,28 @@ pub struct ExtensionSetReference {
     id: ExtensionSetId,
     lease: Arc<dyn ExtensionSetLease>,
     alias_positions: Arc<HashMap<String, usize>>,
+    platforms: Arc<HashMap<String, PlatformPosition>>,
+    filtered_endpoints: Option<Arc<EndpointRegistry>>,
+}
+
+/// 无模型平台也参与注册，限定名只索引同一实例声明的能力
+struct PlatformPosition {
+    provider: usize,
+    sources: HashMap<String, Vec<usize>>,
+}
+
+pub(super) struct QualifiedModel<'a> {
+    pub provider: &'a ProviderKind,
+    pub target: &'a UpstreamModelId,
+    models: &'a [ContributedModel],
+    positions: &'a [usize],
+}
+
+impl<'a> QualifiedModel<'a> {
+    pub fn sources(&self) -> impl Iterator<Item = &'a ContributedModel> + use<'a> {
+        let models = self.models;
+        self.positions.iter().map(move |&i| &models[i])
+    }
 }
 
 impl ExtensionSetReference {
@@ -73,10 +86,61 @@ impl ExtensionSetReference {
                 .entry(alias.id.as_str().to_owned())
                 .or_insert(position);
         }
+        let mut platforms = HashMap::new();
+        let mut seen = BTreeSet::new();
+        for (position, entry) in lease.providers().iter().enumerate() {
+            let id = entry.provider.as_str();
+            // 有歧义的平台不能按注册顺序决定归属，其他平台仍可发布
+            if !seen.insert(id) {
+                platforms.remove(id);
+                continue;
+            }
+            if !super::valid_provider_id(id)
+                || entry.owner.trim().is_empty()
+                || entry.plugin_id.trim().is_empty()
+                || entry.owner.chars().any(char::is_control)
+                || entry.plugin_id.chars().any(char::is_control)
+            {
+                continue;
+            }
+            platforms.insert(
+                id.to_owned(),
+                PlatformPosition {
+                    provider: position,
+                    sources: HashMap::new(),
+                },
+            );
+        }
+        for (position, model) in lease.models().iter().enumerate() {
+            let Some((prefix, name)) = model.id.as_str().split_once('/') else {
+                continue;
+            };
+            let Some(entry) = platforms.get_mut(prefix) else {
+                continue;
+            };
+            let platform = &lease.providers()[entry.provider];
+            if !name.is_empty()
+                && platform.provider == model.provider
+                && platform.owner == model.owner
+                && platform.models.contains_key(&model.id)
+            {
+                entry
+                    .sources
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(position);
+            }
+        }
+        let filtered_endpoints = lease
+            .endpoints()
+            .and_then(|table| table.filtered(|id| platforms.contains_key(id.as_str())))
+            .map(Arc::new);
         Self {
             id,
             lease,
             alias_positions: Arc::new(alias_positions),
+            platforms: Arc::new(platforms),
+            filtered_endpoints,
         }
     }
     #[must_use]
@@ -118,6 +182,46 @@ impl ExtensionSetReference {
     pub fn models(&self) -> &[ContributedModel] {
         self.lease.models()
     }
+
+    #[must_use]
+    pub fn providers(&self) -> &[ContributedProvider] {
+        self.lease.providers()
+    }
+
+    #[must_use]
+    pub fn provider(&self, kind: &ProviderKind) -> Option<&ContributedProvider> {
+        let entry = self.platforms.get(kind.as_str())?;
+        Some(&self.providers()[entry.provider])
+    }
+
+    pub(super) fn registered_providers(&self) -> impl Iterator<Item = &ContributedProvider> {
+        self.platforms
+            .values()
+            .map(|entry| &self.providers()[entry.provider])
+    }
+
+    #[must_use]
+    pub fn endpoints(&self) -> Option<&EndpointRegistry> {
+        self.lease.endpoints()
+    }
+
+    pub(super) fn registered_endpoints(&self) -> Option<&EndpointRegistry> {
+        self.filtered_endpoints
+            .as_deref()
+            .or_else(|| self.endpoints())
+    }
+
+    pub(super) fn qualified_model(&self, id: &str) -> Option<QualifiedModel<'_>> {
+        let (prefix, name) = id.split_once('/')?;
+        let entry = self.platforms.get(prefix)?;
+        let platform = &self.providers()[entry.provider];
+        Some(QualifiedModel {
+            provider: &platform.provider,
+            target: platform.models.get(id)?,
+            models: self.models(),
+            positions: entry.sources.get(name)?,
+        })
+    }
 }
 
 impl fmt::Debug for ExtensionSetReference {
@@ -128,10 +232,6 @@ impl fmt::Debug for ExtensionSetReference {
             .finish_non_exhaustive()
     }
 }
-
-#[derive(Debug, Clone, Copy, thiserror::Error)]
-#[error("extension preparation is unavailable")]
-pub struct ExtensionPreparationError;
 
 /// 准备阶段读取与请求快照相同的持久 revision；不得自行发布当前代次
 pub trait ExtensionPreparationPort: Send + Sync {

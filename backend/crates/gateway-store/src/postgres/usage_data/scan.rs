@@ -10,6 +10,7 @@ pub(super) async fn declare(
     let mut query = QueryBuilder::<Postgres>::new(format!(
         "declare usage_read no scroll cursor for
         select mr.id, mr.client_api_key_ref, mr.provider_kind, mr.provider_account_ref,
+            mr.provider_origin, mr.provider_instance_id::text as provider_instance_id, mr.provider_operation,
             mr.requested_model_id, mr.upstream_model_id, mr.protocol, mr.endpoint,
             mr.operation, mr.client_transport, mr.service_tier, mr.started_at, mr.completed_at,
             mr.outcome, mr.input_tokens, mr.output_tokens, mr.cached_input_tokens,
@@ -26,7 +27,7 @@ pub(super) async fn declare(
         .push_bind(at(request.filter.records.start_ms)?)
         .push(" and mr.started_at < ")
         .push_bind(at(request.filter.records.end_ms)?);
-    super::super::usage_facts::push_usage_read_filter(&mut query, &request.filter);
+    super::super::usage_facts::push_usage_read_filter(&mut query, &request.filter)?;
     query.push(" order by mr.started_at,mr.id");
     query.build().execute(&mut **tx).await.map_err(db_error)?;
     Ok(())
@@ -44,6 +45,9 @@ pub(super) fn decode(row: PgRow) -> StoreResult<UsageRecordFact> {
     Ok(UsageRecordFact {
         id: row.try_get("id").map_err(db_error)?,
         data: records::decode_data(&row)?,
+        provider_origin: row.try_get("provider_origin").map_err(db_error)?,
+        provider_instance_id: row.try_get("provider_instance_id").map_err(db_error)?,
+        provider_operation: row.try_get("provider_operation").map_err(db_error)?,
         user_agent,
         reasoning_effort,
         subagent_kind,

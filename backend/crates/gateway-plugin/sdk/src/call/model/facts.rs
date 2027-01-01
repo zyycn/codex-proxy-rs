@@ -149,7 +149,9 @@ pub struct SessionOwner {
 pub struct ProviderCallMetadata {
     pub provider: String,
     pub upstream_model: Option<String>,
-    pub provider_account_id: String,
+    /// 无账号端点不产生选号结果
+    #[serde(default)]
+    pub provider_account_id: Option<String>,
     pub upstream_request_id: Option<String>,
     pub transport: String,
     pub selection_observation: Option<SelectionObservation>,

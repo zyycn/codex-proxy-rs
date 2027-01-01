@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use gateway_admin::model::plugins::instances::PluginFailurePolicy;
 use gateway_core::engine::middleware::{MiddlewareContext, MiddlewareError, outbound as core};
 use gateway_plugin_sdk::{
     Stage,
@@ -18,13 +17,7 @@ pub(super) async fn invoke(
     request: core::Request,
     next: core::Next,
 ) -> Result<core::Request, MiddlewareError> {
-    let Some(ports) = &entry.invocation else {
-        return if entry.failure_policy == PluginFailurePolicy::Delegate {
-            next.run(request).await
-        } else {
-            Err(MiddlewareError::Fault)
-        };
-    };
+    let ports = entry.invocation.as_ref().ok_or(MiddlewareError::Fault)?;
     let invocation = Invocation::new(next);
     let input = wire::CallHead {
         request: outbound::head(&request),
@@ -78,10 +71,11 @@ pub(super) async fn invoke(
             context.request_body_limit(),
         )
         .map_err(|_| MiddlewareError::Fault)?;
-    let _binding =
-        ports
-            .callbacks
-            .bind_middleware(call.resource_scope_id.clone(), invocation, scope)?;
+    let _binding = ports.callbacks.bind_middleware(
+        call.resource_scope_id.clone(),
+        invocation.clone(),
+        scope,
+    )?;
     let reply = tokio::select! {
         biased;
         () = context.cancellation().cancelled() => return Err(MiddlewareError::Fault),
@@ -94,11 +88,12 @@ pub(super) async fn invoke(
             call,
             serde_json::to_value(input).map_err(|_| MiddlewareError::InvalidState)?,
             request.body,
-        ) => reply.map_err(crate::callback::error::rpc_middleware)?,
+        ) => reply.map_err(|error| invocation.downstream_error.rpc_failure(error))?,
     };
     let head = ports
         .session
         .decode_response(Stage::Outbound, reply.result)
-        .map_err(|_| MiddlewareError::InvalidState)?;
-    outbound::decode(head, reply.payload).map_err(|_| MiddlewareError::InvalidState)
+        .map_err(|_| invocation.downstream_error.invalid_response())?;
+    outbound::decode(head, reply.payload)
+        .map_err(|_| invocation.downstream_error.invalid_response())
 }

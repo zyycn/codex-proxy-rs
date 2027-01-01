@@ -328,7 +328,7 @@ async fn policy_failures_do_not_advance_to_backup() {
         ),
         (
             GrokSessionSelectorError::PolicyUnavailable,
-            ProviderErrorKind::Unavailable,
+            ProviderErrorKind::ProviderInfrastructureUnavailable,
         ),
     ] {
         let transport = StubInferenceTransport::success();
@@ -358,6 +358,13 @@ async fn policy_failures_do_not_advance_to_backup() {
             panic!("expected policy failure");
         };
         assert_eq!(error.kind(), expected);
+        if expected == ProviderErrorKind::ProviderInfrastructureUnavailable {
+            assert!(error.retry_is_prohibited());
+            assert_eq!(
+                error.diagnostic().unwrap().code(),
+                Some("account_policy_unavailable")
+            );
+        }
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
         assert_eq!(backup.0.load(Ordering::SeqCst), 0);
     }

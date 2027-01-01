@@ -14,7 +14,7 @@ use gateway_admin::model::client_keys::{
     UpdateClientKey,
 };
 use gateway_core::{
-    engine::budget::ClientBudgetLimits,
+    engine::budget::{ClientBudgetLimits, ClientBudgetStatus},
     metering::Decimal,
     policy::{ClientApiKeyId, PlaintextClientApiKey, RateLimits},
     routing::{AccountGroupId, ProviderKind},
@@ -318,9 +318,10 @@ impl ClientKeyMutationRequest {
     }
 }
 
+/// 列表和额度概览共用密钥账本，独立于统计周期和模型筛选
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ClientBudgetView {
+pub(crate) struct ClientBudgetView {
     daily_limit_usd: String,
     weekly_limit_usd: String,
     daily_used_usd: String,
@@ -331,31 +332,19 @@ pub(super) struct ClientBudgetView {
     weekly_resets_at_display: Option<String>,
 }
 
-impl
-    From<(
-        gateway_core::engine::budget::ClientBudgetStatus,
-        crate::time::TimePresenter,
-    )> for ClientBudgetView
-{
-    fn from(
-        (budget, time): (
-            gateway_core::engine::budget::ClientBudgetStatus,
-            crate::time::TimePresenter,
-        ),
-    ) -> Self {
+impl ClientBudgetView {
+    pub(crate) fn new(budget: &ClientBudgetStatus, time: crate::time::TimePresenter) -> Self {
+        let daily_resets_at = budget.daily_resets_at().map(DateTime::from);
+        let weekly_resets_at = budget.weekly_resets_at().map(DateTime::from);
         Self {
             daily_limit_usd: budget.limits.daily_usd.canonical(),
             weekly_limit_usd: budget.limits.weekly_usd.canonical(),
             daily_used_usd: budget.daily_used_usd.canonical(),
             weekly_used_usd: budget.weekly_used_usd.canonical(),
-            daily_resets_at_display: budget
-                .daily_resets_at()
-                .map(|value| time.datetime(&value.into())),
-            daily_resets_at: budget.daily_resets_at().map(DateTime::from),
-            weekly_resets_at_display: budget
-                .weekly_resets_at()
-                .map(|value| time.datetime(&value.into())),
-            weekly_resets_at: budget.weekly_resets_at().map(DateTime::from),
+            daily_resets_at,
+            daily_resets_at_display: daily_resets_at.as_ref().map(|value| time.datetime(value)),
+            weekly_resets_at,
+            weekly_resets_at_display: weekly_resets_at.as_ref().map(|value| time.datetime(value)),
         }
     }
 }
@@ -428,7 +417,7 @@ impl From<(ClientKeyRecord, crate::time::TimePresenter)> for ClientKeyView {
             enabled: record.enabled,
             max_concurrency: record.limits.max_concurrency,
             requests_per_minute: record.limits.requests_per_minute,
-            budget: ClientBudgetView::from((record.budget, time)),
+            budget: ClientBudgetView::new(&record.budget, time),
             created_at_display: time.datetime(&record.created_at),
             created_at: record.created_at,
             updated_at_display: time.datetime(&record.updated_at),

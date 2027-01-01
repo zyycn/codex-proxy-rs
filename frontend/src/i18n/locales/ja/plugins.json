@@ -20,7 +20,10 @@
       "priorityHelp": "数値の小さい順に実行します",
       "whenPluginFails": "プラグインの処理に失敗した場合",
       "continueToNextHandler": "次の処理に進む",
-      "rejectRequest": "リクエストを拒否"
+      "rejectRequest": "リクエストを拒否",
+      "stopRetrying": "再試行を停止",
+      "recordFailure": "エラーの記録のみ",
+      "unsupportedPolicy": "{name} · 「{policy}」に変更してください"
     },
     "capabilities": {
       "moreCapabilities": "ほかに宣言済みの機能が{count}件あります"
@@ -167,8 +170,7 @@
       "loading": "拡張機能を読み込んでいます"
     },
     "frontendAuth": {
-      "exclusiveCertification": "プラグイン認証のみ",
-      "fallbackApiKeyIfNoMatch": "該当なしの場合は API キーで認証",
+      "fallbackApiKeyIfNoMatch": "API キーで認証",
       "disabled": "（無効）",
       "configuredUnavailable": "設定済みですが現在は利用できません",
       "invalidBinding": "クライアント認証には認証フェーズを指定し、ID が一致しない場合の処理には対応する方式を選んでください",
@@ -183,11 +185,10 @@
       "helpTitle": "クライアント認証について",
       "description": "ホストはプラグインがリクエストから識別した外部 ID を既存の API キーに紐付け、そのキーの利用上限、対象アカウント、同時実行ポリシーを適用します",
       "loginNotice": "クライアントの API リクエストにのみ適用され、管理画面へのログインには影響しません",
-      "unmatchedProcessing": "ID が一致しない場合",
+      "unmatchedProcessing": "プラグインが「該当なし」を返した場合",
       "unmatchedHandlingInstructions": "ID が一致しない場合の処理について",
-      "exclusiveHelp": "「プラグイン認証のみ」では、プラグインが ID を識別できない場合にリクエストを拒否します",
-      "fallbackToApiKeyWhenNoMatch": "「該当なしの場合は API キーで認証」では、プラグインが ID を識別できない場合にホストの通常の API キー認証を行います",
-      "rejectionHelp": "プラグインが明示的に拒否した場合や呼び出しに失敗した場合は、別の認証に切り替えず必ずリクエストを拒否します",
+      "fallbackToApiKeyWhenNoMatch": "プラグインが明示的に「該当なし」を返した場合に限り、ホストの API キー認証に切り替えられます",
+      "rejectionHelp": "プラグインによる拒否、呼び出しの失敗、無効な結果、または ID のマッピングがない場合、ホストはリクエストを拒否します",
       "unmatchedLabel": "クライアント認証で ID が一致しない場合の処理",
       "identityMapping": "ID マッピング",
       "identityMappingDescription": "ID マッピングについて",
@@ -467,19 +468,25 @@
       "pluginProductDeletionFailed": "プラグインのパッケージの削除に失敗しました"
     },
     "instances": {
+      "versionTarget": "対象インスタンス",
+      "add": "インスタンスを追加",
+      "name": "インスタンス名",
+      "createDisabled": "無効のまま作成",
+      "created": "インスタンスを無効の状態で作成しました",
       "saveFailed": "プラグイン設定の保存に失敗しました",
       "versionMissing": "選択したバージョンは存在しないため、別のバージョンを選択してください",
       "loadFailed": "有効な設定の読み込みに失敗しました",
       "configurationEnablementFailed": "設定の有効化に失敗しました",
       "switchedCurrentConfiguration": "現在の設定を切り替えました",
       "pluginSettingsApplied": "プラグイン設定を適用しました",
-      "savedDisabled": "設定を保存しましたが、プラグインは無効のままです",
-      "pluginDisabled": "プラグインを無効にしました",
-      "pluginDeactivationFailed": "プラグインの無効化に失敗しました",
+      "savedDisabled": "設定を保存しました。インスタンスは無効のままです",
+      "pluginDisabled": "インスタンスを無効にしました",
+      "pluginDeactivationFailed": "インスタンスの無効化に失敗しました",
       "deleted": "設定、シークレット、非公開データを完全に削除したため復元できません",
       "pluginInstanceDeletionFailed": "プラグインインスタンスの削除に失敗しました"
     },
     "uninstall": {
+      "waitForDrain": "{name} が無効で、処理中のリクエストがすべて完了したことを確認してから再試行してください",
       "newConfiguration": "プラグイン設定が追加されたため、画面を閉じてアンインストールの対象を再確認してください",
       "versionChanged": "「{name}」のバージョンが変わったため、アンインストールの対象を再確認してください",
       "removingConfiguration": "設定「{name}」を無効にして削除しています",
@@ -494,6 +501,7 @@
     "fallbackVersionLoadingFailed": "ロールバック先のバージョンを読み込めませんでした",
     "pluginVersionRollbackFailed": "プラグインのロールバックに失敗しました",
     "fields": {
+      "provider": "モデルプロバイダー",
       "requestCompletionAndUsage": "リクエストの完了と使用量",
       "upstreamWebsocketEvents": "上流の WebSocket イベント",
       "requestScheduling": "リクエストの振り分け",

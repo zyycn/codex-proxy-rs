@@ -10,12 +10,13 @@ use gateway_core::{
 use gateway_plugin_sdk::{
     SendState, Stage,
     call::policy::{RetryAction, RetryDecision as WireDecision, RetryDecisionRequest},
+    client::methods,
 };
 
-use super::RetryEntry;
+use super::{DecisionCall, PolicyEntry};
 
 pub(super) fn decide(
-    entries: Arc<[RetryEntry]>,
+    entries: Arc<[PolicyEntry]>,
     input: RetryInput,
 ) -> BoxFuture<'static, Result<RetryDecision, RequestPolicyFault>> {
     Box::pin(async move {
@@ -35,20 +36,20 @@ pub(super) fn decide(
             // 整条委托链共享预算，不能每个插件重新取得完整等待时间
             let remaining = timeout.saturating_sub(started.elapsed());
             if remaining.is_zero() {
-                break;
+                return Err(RequestPolicyFault);
             }
             match tokio::time::timeout(remaining, call(entry, &input, remaining)).await {
-                Err(_) => break,
-                Ok(result) => match result {
-                    Ok(RetryDecision::Delegate) => {}
-                    Ok(decision) => return Ok(decision),
-                    Err(()) => tracing::warn!(
+                Ok(Ok(RetryDecision::Delegate)) => {}
+                Ok(Ok(decision)) => return Ok(decision),
+                Ok(Err(())) | Err(_) => {
+                    tracing::warn!(
                         plugin_id = entry.plugin_id,
                         instance_id = entry.instance_id,
                         request_id = input.request_id.as_str(),
-                        "插件重试策略无效或调用失败，委托后续策略"
-                    ),
-                },
+                        "插件重试策略调用失败，终止恢复"
+                    );
+                    return Err(RequestPolicyFault);
+                }
             }
         }
         Ok(RetryDecision::Delegate)
@@ -56,7 +57,7 @@ pub(super) fn decide(
 }
 
 async fn call(
-    entry: &RetryEntry,
+    entry: &PolicyEntry,
     input: &RetryInput,
     timeout: Duration,
 ) -> Result<RetryDecision, ()> {
@@ -90,33 +91,20 @@ async fn call(
     context.request = crate::adapter::request_context(extensions.request());
     context.request_id = Some(request.request_id.clone());
     context.attempt_id = Some(format!("{}:{}", request.request_id, request.attempt_index));
-    let _scope = invocation
-        .callbacks
-        .prepare_data_plane(
-            &context,
-            Some(input.execution_effects()),
-            extensions.clone(),
-            None,
-            gateway_core::lifecycle::CancellationToken::new(),
-            input.request_body_limit(),
+    let decision = invocation
+        .decide(
+            methods::RETRY_DECISION,
+            DecisionCall {
+                context,
+                extensions,
+                effects: input.execution_effects(),
+                request_body_limit: input.request_body_limit(),
+                params: serde_json::to_value(request).map_err(|_| ())?,
+                payload: bytes::Bytes::new(),
+            },
         )
-        .map_err(|_| ())?;
-    let reply = invocation
-        .session
-        .call(
-            "policy.retry_decision",
-            context,
-            serde_json::to_value(request).map_err(|_| ())?,
-            vec![],
-        )
-        .await
-        .map_err(|_| ())?;
-    // 重试资格由 Core 在策略返回后裁决，适配器只搬运插件决定
-    match invocation
-        .session
-        .decode_response::<WireDecision>(Stage::Retry, reply.result)
-        .map_err(|_| ())?
-    {
+        .await?;
+    match decision {
         WireDecision::Delegate => Ok(RetryDecision::Delegate),
         WireDecision::Stop => Ok(RetryDecision::Stop),
         WireDecision::Retry => Ok(RetryDecision::Retry),

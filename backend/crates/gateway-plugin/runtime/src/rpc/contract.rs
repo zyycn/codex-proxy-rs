@@ -192,11 +192,12 @@ pub trait CallbackHandler: Send + Sync {
     /// 首个流式结果已到达；资源仍绑定原调用并在终态统一回收
     fn streaming(&self, _context: &CallContext) {}
 
+    /// RPC 任务在回调结束前持有处理器，分派时可直接借用实例端口
     fn call(
         &self,
         context: CallContext,
         method: String,
         params: serde_json::Value,
         payload: Vec<u8>,
-    ) -> BoxFuture<'static, Result<RpcReply, PluginFault>>;
+    ) -> BoxFuture<'_, Result<RpcReply, PluginFault>>;
 }

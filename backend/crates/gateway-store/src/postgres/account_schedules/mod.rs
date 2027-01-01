@@ -51,13 +51,20 @@ pub(super) async fn load_schedules(
     Ok(schedules)
 }
 
+fn missing_target() -> AdminStoreError {
+    AdminStoreError::new(
+        AdminStoreErrorKind::StaleRevision,
+        ENTITY,
+        "排班对象不存在或不在可选目录中",
+    )
+}
+
 fn database_error(source: sqlx::Error) -> AdminStoreError {
     if source
         .as_database_error()
         .is_some_and(|e| e.is_foreign_key_violation())
     {
-        return AdminStoreError::new(AdminStoreErrorKind::StaleRevision, ENTITY, "排班对象已删除")
-            .with_source(source);
+        return missing_target().with_source(source);
     }
     admin_store_error(
         ENTITY,
@@ -122,7 +129,9 @@ impl AccountScheduleStore for PgScheduleStore {
             let (delete_sql, set_sql) = match kind {
                 TargetKind::Account => (
                     "delete from account_schedules where account_id=any($1)",
-                    "insert into account_schedules (account_id,shifts) select key,value from jsonb_each($1) on conflict(account_id) do update set shifts=excluded.shifts",
+                    "insert into account_schedules (account_id,shifts)
+                     select a.id,d.value from jsonb_each($1) d join builtin_provider_accounts a on a.id=d.key
+                     on conflict(account_id) do update set shifts=excluded.shifts",
                 ),
                 TargetKind::Group => (
                     "delete from account_schedules where group_id=any($1)",
@@ -137,11 +146,16 @@ impl AccountScheduleStore for PgScheduleStore {
                     .map_err(database_error)?;
             }
             if !set.is_empty() {
-                sqlx::query(set_sql)
+                // 与草稿使用同一账号目录。任一目标不在目录内时整批回滚，不能静默跳过
+                let expected = set.len() as u64;
+                let result = sqlx::query(set_sql)
                     .bind(Json(set))
                     .execute(&mut *tx)
                     .await
                     .map_err(database_error)?;
+                if result.rows_affected() != expected {
+                    return Err(missing_target());
+                }
             }
         }
         let audit = mutation_audit(

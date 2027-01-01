@@ -48,7 +48,40 @@ async fn register(
         .register(charge.key_id.clone(), charge.request_id.clone(), revision)
         .await
         .unwrap()
+        .journal
         .unwrap()
+}
+
+#[tokio::test]
+async fn pricing_requirement_follows_key_limits_with_or_without_a_shared_journal() {
+    let Some(database) = TestDatabase::create("budget_pricing").await else {
+        return;
+    };
+    let local = PgClientBudgetStore::new(database.pool.clone());
+    let (shared, _writer) = gateway(&database, "first");
+    for (key, daily, weekly, required) in [
+        ("daily", "1", "0", true),
+        ("weekly", "0", "1", true),
+        ("unlimited", "0", "0", false),
+    ] {
+        seed(&database, key, daily, weekly).await;
+        let revision = revision(&database).await;
+        let fee = charge(key, key, "0");
+        let registration = local
+            .register(key_id(key), fee.request_id.clone(), revision)
+            .await
+            .unwrap();
+        assert!(registration.journal.is_none());
+        assert_eq!(registration.requires_pricing, required);
+        let registration = shared
+            .register(key_id(key), fee.request_id.clone(), revision)
+            .await
+            .unwrap();
+        assert!(registration.journal.is_some());
+        assert_eq!(registration.requires_pricing, required);
+        shared.settle(fee).await.unwrap();
+    }
+    database.close().await;
 }
 
 #[tokio::test]

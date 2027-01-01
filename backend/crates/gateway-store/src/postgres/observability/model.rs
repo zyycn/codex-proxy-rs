@@ -39,6 +39,7 @@ pub(crate) fn observability_page_offset(
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageRecordFilter {
+    pub scope: ProviderScope,
     pub client_api_key_name: Option<String>,
     pub provider_account_search: Option<String>,
     pub client_api_key_ref: Option<String>,
@@ -65,6 +66,10 @@ impl UsageRecordFilter {
     }
 
     pub fn validate(&self) -> StoreResult<()> {
+        // 实例和指定平台查询走插件用量端口，不接受为宿主报表条件
+        if !matches!(self.scope, ProviderScope::Builtin | ProviderScope::All) {
+            return Err(invalid("unsupported host usage scope"));
+        }
         for (value, field) in [
             (
                 self.client_api_key_name.as_deref(),

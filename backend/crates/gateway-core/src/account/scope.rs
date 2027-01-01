@@ -453,10 +453,7 @@ impl FrozenAccountScope {
         if let Some(mode) = self.fast_mode_override {
             return mode;
         }
-        let Some(account) = self.directory.account(account_id) else {
-            return FastMode::Default;
-        };
-        self.matching_groups(account, |access| access.allows(upstream_model))
+        self.groups_for_model(account_id, upstream_model)
             .filter_map(|id| self.directory.group_fast_modes.get(id))
             .fold(FastMode::Default, |mode, other| mode.merge(*other))
     }
@@ -464,9 +461,18 @@ impl FrozenAccountScope {
     #[must_use]
     pub fn new(directory: Arc<RuntimeAccountDirectory>, client_scope: ClientRoutingScope) -> Self {
         let (provider_kinds, request_group_ids) = match &client_scope {
-            ClientRoutingScope::AllAccounts => {
-                (Arc::new(directory.providers_with_accounts.clone()), None)
-            }
+            // 安装新平台不能扩大存量 Key 的权限，插件账号须由已启用的绑定组授权
+            ClientRoutingScope::AllAccounts => (
+                Arc::new(
+                    directory
+                        .providers_with_accounts
+                        .iter()
+                        .filter(|provider| !provider.is_plugin())
+                        .cloned()
+                        .collect(),
+                ),
+                None,
+            ),
             ClientRoutingScope::Restricted {
                 provider_kinds,
                 enabled_group_ids,
@@ -581,20 +587,26 @@ impl FrozenAccountScope {
         account_id: &ProviderAccountId,
         accepts: impl Fn(&AccountModelAccess) -> bool,
     ) -> bool {
-        let Some(account) = self.directory.account(account_id) else {
+        let Some(account) = self.allowed_account(account_id) else {
             return false;
         };
+        accepts(account.model_access())
+            && (self.request_group_ids.is_none()
+                || self.matching_groups(account, accepts).next().is_some())
+    }
+
+    fn allowed_account(&self, account_id: &ProviderAccountId) -> Option<&RuntimeAccount> {
+        let account = self.directory.account(account_id)?;
         if self.excluded_account_ids.contains(account_id)
             || !self.provider_kinds.contains(account.provider_kind())
             || self
                 .allowed_account_ids
                 .as_ref()
                 .is_some_and(|accounts| !accounts.contains(account_id))
-            || !accepts(account.model_access())
         {
-            return false;
+            return None;
         }
-        self.request_group_ids.is_none() || self.matching_groups(account, accepts).next().is_some()
+        Some(account)
     }
 
     fn matching_groups<'a>(
@@ -616,6 +628,38 @@ impl FrozenAccountScope {
     #[must_use]
     pub fn allows_model(&self, account_id: &ProviderAccountId, upstream_model: &str) -> bool {
         self.allows_with_policy(account_id, |access| access.allows(upstream_model))
+    }
+
+    /// 仅返回同时授权本次请求、目标账号和实际型号的分组，供发送前复核
+    pub fn groups_for_model<'a>(
+        &'a self,
+        account_id: &ProviderAccountId,
+        upstream_model: &'a str,
+    ) -> impl Iterator<Item = &'a AccountGroupId> {
+        self.groups_for_target(account_id, Some(upstream_model))
+    }
+
+    /// 无模型端点与原生账号检查共用同一未指定型号授权规则
+    pub fn groups_for_unidentified_model(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> impl Iterator<Item = &AccountGroupId> {
+        self.groups_for_target(account_id, None)
+    }
+
+    fn groups_for_target<'a>(
+        &'a self,
+        account_id: &ProviderAccountId,
+        upstream_model: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a AccountGroupId> {
+        self.allowed_account(account_id)
+            .filter(|account| account.model_access().allows_optional_model(upstream_model))
+            .into_iter()
+            .flat_map(move |account| {
+                self.matching_groups(account, move |access| {
+                    access.allows_optional_model(upstream_model)
+                })
+            })
     }
 
     /// 不猜测原生端点的默认模型，账号与授权它的分组均须允许任意模型

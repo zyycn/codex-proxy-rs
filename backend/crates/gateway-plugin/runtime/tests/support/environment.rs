@@ -64,7 +64,7 @@ impl Environment {
         .unwrap()
     }
 
-    pub async fn prepare_empty_analytics(&self) {
+    pub async fn refresh_usage_analytics(&self) {
         use gateway_store::postgres::{ObservabilityQueryBudget, PgRequestAnalyticsRepository};
         use std::time::Duration;
 
@@ -85,12 +85,13 @@ impl Environment {
         let analytics = PgRequestAnalyticsRepository::new(pool.clone(), budget);
         for _ in 0..10 {
             analytics.maintain(100).await.unwrap();
-            if !analytics.status().await.unwrap().building {
+            let status = analytics.status().await.unwrap();
+            if !status.building && status.pending_requests == 0 && status.pending_buckets == 0 {
                 pool.close().await;
                 return;
             }
         }
-        panic!("empty analytics did not become ready");
+        panic!("usage analytics did not become ready");
     }
 
     pub async fn client_key(&self, id: &str, plaintext: &str) {
@@ -242,6 +243,15 @@ impl Environment {
             .map(str::to_owned)
             .unwrap_or_else(|| super::DEFAULT_PLUGIN_ID.to_owned());
         let mut contributes = Contributions::new();
+        if configuration.get("provider_registration").is_some() {
+            contributes.extend([super::contribution_for_id(
+                &plugin_id,
+                Capability::Provider,
+                vec![Stage::Registration],
+                vec![],
+                vec![],
+            )]);
+        }
         if configuration.get("maintenance_fixture").is_some() {
             contributes.extend([super::contribution_for_id(
                 &plugin_id,
@@ -413,7 +423,7 @@ impl Environment {
                     contribution: format!("{plugin_id}.retryPolicy"),
                     stage: "retry".into(),
                     order: 0,
-                    failure_policy: PluginFailurePolicy::Delegate,
+                    failure_policy: PluginFailurePolicy::Reject,
                     client_key_ids: vec![],
                     account_group_ids: vec![],
                     provider_ids: vec![],
@@ -602,6 +612,7 @@ impl Environment {
     }
 
     fn plugin_runtime_with_limits(&self, rpc_limits: RpcLimits) -> Arc<PluginRuntime> {
+        let ports = self.store.provider_ports();
         Arc::new(
             PluginRuntime::new(
                 self.store.admin_ports().plugins(),
@@ -619,7 +630,8 @@ impl Environment {
                     std::num::NonZeroUsize::new(128).unwrap(),
                 )),
             )
-            .with_oauth_pending(self.store.provider_ports().oauth_pending()),
+            .with_provider_ports(ports.leases(), ports.session_affinity(), ports.cooldowns())
+            .with_oauth_pending(ports.oauth_pending()),
         )
     }
 
@@ -864,6 +876,21 @@ impl Environment {
         .fetch_all(&self.admin)
         .await
         .unwrap()
+    }
+
+    pub async fn assert_endpoint_charge(&self, key: &str) {
+        let rows: Vec<(String, bool, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select outcome, provider_account_ref is null and upstream_model_id is null,
+                    cost_amount = 0.052, daily_used_usd = 3.052 and weekly_used_usd = 4.052
+             from {0}.model_requests mr join {0}.client_api_key_budget_windows bw
+             on mr.client_api_key_ref=bw.client_api_key_id where mr.client_api_key_ref=$1",
+            self.schema
+        )))
+        .bind(key)
+        .fetch_all(&self.admin)
+        .await
+        .unwrap();
+        assert_eq!(rows, vec![("succeeded".into(), true, true, true)]);
     }
 
     pub async fn assert_upstream_accounting(&self, key: &str, account: &str) {

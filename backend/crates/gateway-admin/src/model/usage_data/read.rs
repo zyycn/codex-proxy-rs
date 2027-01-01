@@ -26,6 +26,7 @@ pub enum UsageGrouping {
     Key,
     KeyModel,
     RoutingGroup,
+    ProviderOperation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +64,9 @@ impl UsageReadQuery {
 pub struct UsageRecordFact {
     pub id: String,
     pub data: UsageRecordData,
+    pub provider_origin: Option<String>,
+    pub provider_instance_id: Option<String>,
+    pub provider_operation: Option<String>,
     pub user_agent: Option<String>,
     pub reasoning_effort: Option<String>,
     pub subagent_kind: Option<String>,
@@ -81,6 +85,7 @@ pub struct UsageStatisticsGroup {
     pub client_key_ref: Option<String>,
     pub model: Option<String>,
     pub routing_group_ref: Option<String>,
+    pub provider_operation: Option<String>,
     pub unassigned_contribution: bool,
 }
 

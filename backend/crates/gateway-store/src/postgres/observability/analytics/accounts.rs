@@ -1,6 +1,6 @@
 //! 账号用量复用汇总并补齐未投影源版本，保持同步查询的精确窗口口径
 
-use super::query::push_summary_buckets;
+use super::query::{push_summary_buckets, push_summary_scope};
 use super::*;
 use gateway_admin::model::{
     account_groups::AccountGroupUsage,
@@ -137,6 +137,7 @@ impl AnalyticsSnapshot<'_> {
                 .push_bind(account_ids)
                 .push("::text[])");
             push_summary_buckets(&mut query, &buckets);
+            push_summary_scope(&mut query, collection, &ProviderScope::Builtin)?;
             push_account_summary_totals(&mut query, by_model);
             let rows = query
                 .build()
@@ -211,6 +212,7 @@ impl AnalyticsSnapshot<'_> {
         merge_account_states(&mut states, current)?;
         // 撤销最大值不能用减法；只对发生源版本替换的账号模型做索引定位
         let completed = completed_usage_fact_predicate("mr");
+        let builtin = builtin_provider_predicate("mr.provider_kind", Some("mr.provider_origin"));
         for (account, model) in repair {
             let state = states
                 .get_mut(&(account.clone(), model.clone()))
@@ -220,7 +222,7 @@ impl AnalyticsSnapshot<'_> {
                 continue;
             }
             let statement = format!(
-                "select started_at from model_requests mr where provider_account_ref=$1 and ($2::text is null or coalesce(upstream_model_id,requested_model_id,'')=$2) and started_at >= $3 and started_at < $4 and {completed} and mr.recovered_at is null order by started_at desc,id desc limit 1"
+                "select started_at from model_requests mr where provider_account_ref=$1 and ($2::text is null or coalesce(upstream_model_id,requested_model_id,'')=$2) and started_at >= $3 and started_at < $4 and {completed} and {builtin} and mr.recovered_at is null order by started_at desc,id desc limit 1"
             );
             state.last_used_at = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
                 .bind(&account)
@@ -238,7 +240,7 @@ impl AnalyticsSnapshot<'_> {
                 .collect::<Vec<_>>();
             for currency in zero_currencies {
                 let statement = format!(
-                    "select exists(select 1 from model_requests mr where provider_account_ref=$1 and ($2::text is null or coalesce(upstream_model_id,requested_model_id,'')=$2) and started_at >= $3 and started_at < $4 and {completed} and mr.recovered_at is null and cost_currency=$5 and cost_amount is not null)"
+                    "select exists(select 1 from model_requests mr where provider_account_ref=$1 and ($2::text is null or coalesce(upstream_model_id,requested_model_id,'')=$2) and started_at >= $3 and started_at < $4 and {completed} and {builtin} and mr.recovered_at is null and cost_currency=$5 and cost_amount is not null)"
                 );
                 let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
                     .bind(&account)
@@ -330,6 +332,7 @@ impl AnalyticsSnapshot<'_> {
                 .push(table).push(" a where collection='account' and schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and histogram_version=").push_bind(HISTOGRAM_VERSION).push(" and dimensions[1]=any(").push_bind(account_ids).push("::text[])");
             push_summary_buckets(&mut query, &buckets);
+            push_summary_scope(&mut query, "account", &ProviderScope::Builtin)?;
             query.push(" group by dimensions[1],bucket_index");
             let rows = query
                 .build()
@@ -399,6 +402,7 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(range.start)
             .push(" and mr.started_at < ")
             .push_bind(range.end);
+        push_provider_scope(&mut query, Some(&ProviderScope::Builtin))?;
         push_completed_usage_fact_filter(&mut query, "mr");
         query.push(" group by mr.provider_account_ref,bucket_index");
         query
@@ -435,6 +439,7 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(range.start)
             .push(" and mr.started_at < ")
             .push_bind(range.end);
+        push_provider_scope(&mut query, Some(&ProviderScope::Builtin))?;
         if !by_model {
             push_completed_usage_fact_filter(&mut query, "mr");
         }
@@ -770,7 +775,15 @@ pub(crate) async fn account_group_usage(
     let mut snapshot = AnalyticsSnapshot::new_for_accounts(connection).await?;
     let now = Utc::now();
     let retained = retained_account_usage_range(&mut snapshot, now).await?;
-    let memberships:Vec<(String,String)>=sqlx::query_as("select account_group_id,provider_account_id from account_group_accounts where account_group_id=any($1::text[])").bind(group_ids).fetch_all(&mut *snapshot.tx).await.map_err(|error|postgres_unavailable("read group usage membership",error))?;
+    let memberships: Vec<(String, String)> = sqlx::query_as(
+        "select m.account_group_id,m.provider_account_id from account_group_accounts m
+         join builtin_provider_accounts a on a.id=m.provider_account_id
+         where m.account_group_id=any($1::text[])",
+    )
+    .bind(group_ids)
+    .fetch_all(&mut *snapshot.tx)
+    .await
+    .map_err(|error| postgres_unavailable("read group usage membership", error))?;
     let ids = memberships
         .iter()
         .map(|(_, account)| account.clone())

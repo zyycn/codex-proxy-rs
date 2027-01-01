@@ -150,8 +150,7 @@ pub(super) async fn open(
         return Err(managed.connection_lost(call));
     }
     let url = request.url.clone();
-    let timeout = call.network_timeout()?;
-    let attempt = call.start_upstream(Some(UpstreamPathPurpose::Inference))?;
+    let (attempt, timeout) = call.start_upstream(Some(UpstreamPathPurpose::Inference))?;
     let response = client
         .open_websocket(request, managed.account.outbound_proxy(), network, timeout)
         .await;
@@ -233,8 +232,7 @@ pub(super) async fn send(
         }
         adapter::WebSocketMessageKind::Binary => WebSocketMessage::Binary(payload.into()),
     };
-    let timeout = http.call.network_timeout()?;
-    let attempt = http
+    let (attempt, timeout) = http
         .call
         .start_upstream(Some(UpstreamPathPurpose::Inference))?;
     let result = connection.send(message, timeout).await;

@@ -13,6 +13,8 @@ import PluginInstallModal from './components/PluginInstallModal.vue'
 import PluginRollbackModal from './components/PluginRollbackModal.vue'
 import PluginUpdateCheckModal from './components/PluginUpdateCheckModal.vue'
 import { usePluginManagement } from './composables/usePluginManagement'
+import { instanceRemovalBlocked } from './utils/actions'
+import { pluginInstanceLabel } from './utils/catalog'
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -80,6 +82,7 @@ const management = usePluginManagement()
       :saving="management.savingInstance.value || management.uninstall.busy.value || Boolean(management.busyInstanceId.value || management.busyDigest.value)"
       @update:model-value="management.showDetail.value = $event"
       @accept="management.openAcceptance"
+      @create="management.openCreateInstance"
       @edit="management.openEditInstance"
       @enable="management.requestInstanceEnable"
       @disable="management.requestInstanceDisable"
@@ -87,6 +90,7 @@ const management = usePluginManagement()
       @delete-version="management.requestArtifactDelete"
       @rollback="management.openRollback"
       @install-version="management.withHistory(management.openVersionInstall)"
+      @select-version-instance="management.selectVersionInstance"
       @check-update="management.withHistory(management.updateCheck.check)"
       @switch-version="management.requestVersionSwitch"
       @uninstall="management.withHistory(management.uninstall.request)"
@@ -146,9 +150,9 @@ const management = usePluginManagement()
       :loading="Boolean(management.busyInstanceId.value)"
       @confirm="management.confirmVersionSwitch"
     >
-      <p class="m-0 text-z-sm">
-        {{ management.pendingVersionSwitch.value?.artifact.metadata.displayName }}：
-        {{ management.pendingVersionSwitch.value?.currentVersion }} → {{ management.pendingVersionSwitch.value?.artifact.metadata.version }}
+      <p v-if="management.pendingVersionSwitch.value" class="m-0 wrap-anywhere text-z-sm">
+        {{ pluginInstanceLabel(management.pendingVersionSwitch.value.instance, management.instances.value) }}：
+        {{ management.pendingVersionSwitch.value.currentVersion }} → {{ management.pendingVersionSwitch.value.artifact.metadata.version }}
       </p>
     </ZConfirmDialog>
 
@@ -213,11 +217,15 @@ const management = usePluginManagement()
       destructive
       :confirm-text="t('common.actions.delete')"
       :loading="Boolean(management.busyInstanceId.value)"
+      :confirm-disabled="instanceRemovalBlocked(management.pendingDeleteInstance.value)"
       @confirm="management.confirmInstanceDelete"
     >
       <div class="grid gap-3 text-z-sm font-normal">
-        <p class="m-0 wrap-anywhere">
-          {{ management.pendingDeleteInstance.value?.name }}
+        <p v-if="management.pendingDeleteInstance.value" class="m-0 wrap-anywhere">
+          {{ pluginInstanceLabel(management.pendingDeleteInstance.value, management.instances.value) }}
+        </p>
+        <p v-if="instanceRemovalBlocked(management.pendingDeleteInstance.value)" role="alert" class="m-0 wrap-anywhere text-z-xs text-z-warning-text">
+          {{ t('plugins.uninstall.waitForDrain', { name: management.pendingDeleteInstance.value?.name }) }}
         </p>
         <p class="m-0 text-z-xs">
           {{ t('plugins.management.deleteConfigurationHelp') }}
@@ -232,7 +240,7 @@ const management = usePluginManagement()
       destructive
       :confirm-text="t('plugins.management.confirmUninstall')"
       :loading="management.uninstall.busy.value"
-      :confirm-disabled="!management.uninstall.acknowledged.value"
+      :confirm-disabled="Boolean(management.uninstall.blockedInstance.value) || !management.uninstall.acknowledged.value"
       @confirm="management.uninstall.confirm"
     >
       <div class="grid gap-3 text-z-sm font-normal">
@@ -241,7 +249,7 @@ const management = usePluginManagement()
         </p>
         <ul v-if="management.uninstall.pending.value?.configurations.length" class="m-0 max-h-40 space-y-1 overflow-y-auto pl-4">
           <li v-for="instance in management.uninstall.pending.value.configurations" :key="instance.id" class="wrap-anywhere">
-            {{ instance.name }}
+            {{ pluginInstanceLabel(instance, management.uninstall.pending.value.configurations) }}
           </li>
         </ul>
         <div class="flex items-center gap-1.5 text-z-xs text-z-text-secondary">
@@ -255,7 +263,10 @@ const management = usePluginManagement()
             </p>
           </PluginHelpPopover>
         </div>
-        <ZCheckbox v-model="management.uninstall.acknowledged.value" :label="t('plugins.management.permanentDeleteLabel')" :disabled="management.uninstall.busy.value" />
+        <p v-if="management.uninstall.blockedInstance.value" role="alert" class="m-0 wrap-anywhere text-z-xs text-z-warning-text">
+          {{ t('plugins.uninstall.waitForDrain', { name: pluginInstanceLabel(management.uninstall.blockedInstance.value, management.instances.value) }) }}
+        </p>
+        <ZCheckbox v-else v-model="management.uninstall.acknowledged.value" :label="t('plugins.management.permanentDeleteLabel')" :disabled="management.uninstall.busy.value" />
         <p v-if="management.uninstall.progress.value" role="status" class="m-0 text-z-xs text-z-text-secondary">
           {{ management.uninstall.progress.value }}
         </p>

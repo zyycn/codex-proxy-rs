@@ -21,6 +21,7 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
     for (id, offset, tokens, cost) in [
         ("usage_stays", 5, 11, "0"),
         ("usage_cancelled", 20, 0, "0"),
+        ("usage_plugin", 50, 999, "999"),
         ("usage_moves", 40, 23, "2.5"),
     ] {
         seed_model_request(
@@ -38,6 +39,9 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
         .await
         .unwrap();
     }
+    // 同账号引用的历史插件事实不应改变窗口用量或内置账号排序
+    sqlx::query("update model_requests set provider_kind='p-foreign',provider_origin='plugin' where id='usage_plugin'")
+        .execute(&database.pool).await.unwrap();
     sqlx::query("update model_requests set cached_input_tokens=null,reasoning_output_tokens=null where id in ('usage_stays','usage_moves')")
         .execute(&database.pool).await.unwrap();
     sqlx::query("update model_requests set outcome='cancelled',client_status_code=408 where id='usage_cancelled'")

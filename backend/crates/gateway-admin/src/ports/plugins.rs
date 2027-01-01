@@ -277,6 +277,30 @@ pub trait PluginPackageInspector: Send + Sync {
 
 #[async_trait]
 pub trait PluginStore: Send + Sync {
+    /// 启用或更换制品时只查询存量账号使用的认证方式，不加载凭据材料
+    async fn provider_authentication_kinds(
+        &self,
+        _instance_id: &str,
+    ) -> AdminStoreResult<Vec<String>> {
+        Err(super::store::AdminStoreError::new(
+            super::store::AdminStoreErrorKind::Unavailable,
+            "plugin provider",
+            "plugin provider authentication kinds are unavailable",
+        ))
+    }
+
+    /// 准备插件平台时只读目录和所属账号，不能从不可用的存储推断目录为空
+    async fn provider_snapshot(
+        &self,
+        _instance_id: &str,
+    ) -> AdminStoreResult<crate::model::plugin_provider::ProviderSnapshot> {
+        Err(super::store::AdminStoreError::new(
+            super::store::AdminStoreErrorKind::Unavailable,
+            "plugin provider",
+            "plugin provider snapshot is unavailable",
+        ))
+    }
+
     /// 只复核精确管理目标的启用、接受事实和版本，不读取实例配置或密钥
     async fn management_target_is_current(
         &self,

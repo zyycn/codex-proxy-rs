@@ -1,7 +1,7 @@
 //! 插件中间件正文句柄的读取、交付事实与关闭生命周期
 
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -14,11 +14,11 @@ use gateway_plugin_sdk::{
     call::{middleware::MiddlewareBodyDisposition, model::MAX_EXECUTION_PAYLOAD_BYTES},
 };
 
-use super::{invalid, resource_unavailable};
+use super::{DownstreamError, invalid, resource_unavailable};
 
 pub(super) struct BodyResource {
     expected_framing: MiddlewareFraming,
-    downstream_error: Arc<Mutex<Option<MiddlewareError>>>,
+    downstream_error: Arc<DownstreamError>,
     finalized: AtomicBool,
     state: tokio::sync::Mutex<BodyState>,
     source_released: tokio::sync::Notify,
@@ -160,7 +160,7 @@ impl MiddlewareBodyAuthority {
 impl BodyResource {
     pub(super) fn new(
         expected_framing: MiddlewareFraming,
-        downstream_error: Arc<Mutex<Option<MiddlewareError>>>,
+        downstream_error: Arc<DownstreamError>,
         body: Box<dyn MiddlewareBody>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -198,13 +198,7 @@ impl BodyResource {
         let frame = match body.next_frame().await {
             Ok(frame) => frame,
             Err(error) => {
-                let mut stored = self
-                    .downstream_error
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if stored.is_none() {
-                    *stored = Some(error);
-                }
+                self.downstream_error.record(error);
                 return Err(PluginFault::new(
                     ErrorCode::Fault,
                     "middleware downstream body failed",

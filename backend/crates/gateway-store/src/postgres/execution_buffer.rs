@@ -14,6 +14,7 @@ use gateway_core::engine::{
     ModelRequestId, NewModelRequest, ProbeFailure, RecoveryReport,
 };
 use gateway_core::error::{ProviderError, StoreError};
+use gateway_core::routing::{ProviderKind, ProviderOrigin};
 use gateway_core::task::{DaemonTask, WorkerDaemonContext, WorkerTaskError};
 use gateway_core::upstream::UpstreamSendState;
 use tokio::sync::{Mutex, Notify, mpsc};
@@ -870,6 +871,13 @@ impl ExecutionObservationWrite {
                 let recovery = finalization.session_transport_recovery.as_ref();
                 let failure = &finalization.failure_observation;
                 let connection = failure.upstream_connection.as_ref();
+                let identity_bytes = finalization.provider.as_ref().map_or(0, |provider| {
+                    provider_identity_bytes(
+                        &provider.kind,
+                        &provider.origin,
+                        provider.operation.as_deref(),
+                    )
+                });
                 let error_bytes = finalization.error.as_ref().map_or(0, |error| {
                     text_bytes([
                         Some(error.client_message()),
@@ -884,6 +892,14 @@ impl ExecutionObservationWrite {
                 });
                 text_bytes([
                     Some(finalization.request_id.as_str()),
+                    finalization
+                        .provider_account_ref
+                        .as_ref()
+                        .map(|id| id.as_str()),
+                    finalization
+                        .upstream_model_id
+                        .as_ref()
+                        .map(|model| model.as_str()),
                     finalization.client_response_id.as_deref(),
                     finalization.upstream_request_id.as_deref(),
                     finalization.upstream_response_id.as_deref(),
@@ -901,6 +917,7 @@ impl ExecutionObservationWrite {
                     finalization.provider_error_code.as_deref(),
                     finalization.error_details.as_deref(),
                 ])
+                .saturating_add(identity_bytes)
                 .saturating_add(error_bytes)
                 .saturating_add(size_of::<ModelRequestFinalization>())
             }
@@ -972,9 +989,13 @@ fn new_request_bytes(request: &NewModelRequest) -> usize {
 fn attempt_bytes(attempt: &AttemptRecord) -> usize {
     size_of::<AttemptRecord>()
         .saturating_add(account_snapshot_bytes(attempt.account_snapshot.as_ref()))
+        .saturating_add(provider_identity_bytes(
+            &attempt.provider_kind,
+            &attempt.provider_origin,
+            attempt.provider_operation.as_deref(),
+        ))
         .saturating_add(text_bytes([
             Some(attempt.request_id.as_str()),
-            Some(attempt.provider_kind.as_str()),
             attempt
                 .provider_account_ref
                 .as_ref()
@@ -986,6 +1007,19 @@ fn attempt_bytes(attempt: &AttemptRecord) -> usize {
             Some(attempt.upstream_transport.as_str()),
             attempt.http_version.as_deref(),
         ]))
+}
+
+fn provider_identity_bytes(
+    kind: &ProviderKind,
+    origin: &ProviderOrigin,
+    operation: Option<&str>,
+) -> usize {
+    text_bytes([
+        Some(kind.as_str()),
+        origin.instance_id(),
+        origin.plugin_id(),
+        operation,
+    ])
 }
 
 fn account_snapshot_bytes(

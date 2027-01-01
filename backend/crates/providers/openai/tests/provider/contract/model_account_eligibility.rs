@@ -185,7 +185,7 @@ async fn cyber_selection_and_defaults_follow_each_accounts_target_model() {
             continue;
         };
         let mut stream = result.unwrap();
-        assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+        assert_eq!(stream.metadata().account_id().unwrap().as_str(), expected);
         while let Some(event) = stream.next().await {
             event.unwrap();
         }
@@ -265,7 +265,7 @@ async fn mixed_pool_routes_grok_to_api_key_despite_oauth_weight() {
         .await
         .unwrap();
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_provider_contract"
     );
     while let Some(event) = stream.next().await {
@@ -455,7 +455,7 @@ async fn account_allowlists_override_catalog_omissions_but_weight_affinity_and_p
                 .await
                 .unwrap();
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 expected,
                 "{model}: primary_api={primary_api}, secondary_api={secondary_api}"
             );
@@ -527,7 +527,7 @@ async fn account_allowlists_override_catalog_omissions_but_weight_affinity_and_p
                 .await;
             if let Some(expected) = expected {
                 let mut stream = result.unwrap();
-                assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+                assert_eq!(stream.metadata().account_id().unwrap().as_str(), expected);
                 while let Some(event) = stream.next().await {
                     event.unwrap();
                 }
@@ -701,7 +701,7 @@ async fn selection_uses_the_last_catalog_for_the_same_account_identity() {
         }
         let mut stream = execute().await.unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_scope_new",
             "{scenario}"
         );
@@ -827,7 +827,7 @@ async fn unsupported_reasoning_value_preserves_account_eligibility_across_transp
             .await
             .unwrap();
         assert_eq!(
-            recovered.metadata().provider_account_id().as_str(),
+            recovered.metadata().account_id().unwrap().as_str(),
             "acct_provider_contract"
         );
         while let Some(event) = recovered.next().await {

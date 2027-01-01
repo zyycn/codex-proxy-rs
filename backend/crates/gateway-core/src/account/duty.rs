@@ -149,7 +149,7 @@ impl AccountSchedules {
         self.policy.enabled && (!self.accounts.is_empty() || !self.groups.is_empty())
     }
 
-    /// 没有任何班表的账号沿用默认调度；个人和所在组有任一有效时段即可在班
+    /// 内置账号按个人与分组班次的并集判断，插件账号加入授权分组不加入内置排班
     pub fn duty(
         &self,
         id: &ProviderAccountId,
@@ -157,7 +157,7 @@ impl AccountSchedules {
         now: SystemTime,
         shift_usage: Option<ShiftUsage>,
     ) -> Option<ScheduleDuty> {
-        if !self.is_active() {
+        if !self.is_active() || account.provider_kind().is_plugin() {
             return None;
         }
         let mut sources = self

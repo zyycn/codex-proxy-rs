@@ -1,5 +1,10 @@
 //! 执行扩展计划的冻结解析、入口请求事实与插件调用作用域
 
+use super::provider::{Provider, ProviderOrigin, ProviderRegistry};
+use crate::{
+    identity::ProviderKind,
+    routing::{RuntimeSnapshot, extensions::ExtensionSetReference},
+};
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -92,8 +97,103 @@ pub struct InvocationOrigin {
 /// 同一代次的具体执行计划；不拥有发布状态，运行资源由对应发布集合保活
 #[derive(Debug, Default)]
 pub struct ExecutionExtensionPlans {
+    /// 随本代静态目录发布的插件 Provider
+    pub providers: ProviderRegistry,
     pub middleware: Option<Arc<dyn super::middleware::MiddlewarePlan>>,
     pub upstream_adapters: Option<Arc<dyn super::upstream_adapter::UpstreamAdapterPlan>>,
+}
+
+/// 路由后执行、响应处理和所有重试都读取同一份注册表
+pub(super) struct FrozenProviders {
+    executors: ProviderRegistry,
+    snapshot: Option<Arc<RuntimeSnapshot>>,
+    pub(super) extensions: Option<FrozenExecutionPlans>,
+}
+
+impl FrozenProviders {
+    pub(super) const fn builtins(builtins: ProviderRegistry) -> Self {
+        Self {
+            executors: builtins,
+            snapshot: None,
+            extensions: None,
+        }
+    }
+
+    pub(super) fn for_request(
+        builtins: &ProviderRegistry,
+        index: Option<&ExecutionExtensionIndex>,
+        snapshot: &Arc<RuntimeSnapshot>,
+    ) -> Self {
+        let extensions = snapshot.extensions().and_then(|set| index?.resolve(set));
+        let executors = match &extensions {
+            Some(set) => set.plans.providers.bind(builtins, snapshot.registry()),
+            None => builtins.clone(),
+        };
+        Self {
+            executors,
+            snapshot: Some(Arc::clone(snapshot)),
+            extensions,
+        }
+    }
+
+    pub(super) fn get(&self, kind: &ProviderKind) -> Option<&Arc<dyn Provider>> {
+        self.registration(kind).map(|(provider, _)| provider)
+    }
+
+    /// 动态平台的目录与执行器同代发布；缺失时不能进入请求准入。
+    /// 内置平台仍可在实际选中候选时验证执行器，避免未用到的备用候选阻塞当前调用。
+    pub(super) fn missing_extension(&self, kind: &ProviderKind) -> bool {
+        let Some(snapshot) = &self.snapshot else {
+            return false;
+        };
+        match snapshot.registry().origin(kind) {
+            Some(ProviderOrigin::Builtin) => false,
+            Some(ProviderOrigin::Plugin { .. }) => {
+                self.extensions.is_none() || !self.executors.contains(kind)
+            }
+            None => true,
+        }
+    }
+
+    pub(super) fn registration(
+        &self,
+        kind: &ProviderKind,
+    ) -> Option<(&Arc<dyn Provider>, &ProviderOrigin)> {
+        let provider = self.executors.get(kind)?;
+        let Some(snapshot) = &self.snapshot else {
+            return Some((provider, &ProviderOrigin::Builtin));
+        };
+        let origin = snapshot.registry().origin(kind)?;
+        // 未能取得本代执行计划时，固定表中的同名对象不能接管插件请求。
+        if self.extensions.is_none() && matches!(origin, ProviderOrigin::Plugin { .. }) {
+            return None;
+        }
+        Some((provider, origin))
+    }
+}
+
+/// 同一请求只查一次执行索引，发布代次与对应执行计划一起保活
+pub(super) struct FrozenExecutionPlans {
+    generation: ExtensionSetReference,
+    plans: Arc<ExecutionExtensionPlans>,
+}
+
+impl FrozenExecutionPlans {
+    pub(super) fn middleware(&self) -> Option<super::middleware::FrozenMiddlewarePlan> {
+        Some(super::middleware::FrozenMiddlewarePlan::new(
+            self.plans.middleware.clone()?,
+            self.generation.clone(),
+        ))
+    }
+
+    pub(super) fn upstream_adapters(
+        &self,
+    ) -> Option<super::upstream_adapter::FrozenUpstreamAdapterPlan> {
+        Some(super::upstream_adapter::FrozenUpstreamAdapterPlan::new(
+            self.plans.upstream_adapters.clone()?,
+            self.generation.clone(),
+        ))
+    }
 }
 
 /// 同一发布代次不能被静默替换
@@ -115,6 +215,13 @@ pub struct ExecutionExtensionIndex {
 }
 
 impl ExecutionExtensionIndex {
+    /// 发布前完成执行器绑定。索引只持有执行计划的弱引用，不能延长上一代寿命。
+    pub(super) fn prepare_registry(&self, builtins: &ProviderRegistry, snapshot: &RuntimeSnapshot) {
+        if let Some(set) = snapshot.extensions().and_then(|set| self.resolve(set)) {
+            set.plans.providers.bind(builtins, snapshot.registry());
+        }
+    }
+
     pub fn register(
         &self,
         id: crate::routing::extensions::ExtensionSetId,
@@ -132,39 +239,44 @@ impl ExecutionExtensionIndex {
         Ok(plans)
     }
 
-    fn resolve(
-        &self,
-        generation: &crate::routing::extensions::ExtensionSetReference,
-    ) -> Option<Arc<ExecutionExtensionPlans>> {
-        self.sets
+    fn resolve(&self, generation: &ExtensionSetReference) -> Option<FrozenExecutionPlans> {
+        let plans = self
+            .sets
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(generation.id())
-            .and_then(std::sync::Weak::upgrade)
+            .and_then(std::sync::Weak::upgrade)?;
+        Some(FrozenExecutionPlans {
+            generation: generation.clone(),
+            plans,
+        })
+    }
+
+    /// 仅解析指定代次公布的插件平台，调用方持有该代次直至执行结束
+    #[must_use]
+    pub fn provider(
+        &self,
+        generation: &ExtensionSetReference,
+        kind: &ProviderKind,
+    ) -> Option<Arc<dyn Provider>> {
+        generation.provider(kind)?;
+        self.resolve(generation)?.plans.providers.get(kind).cloned()
     }
 
     #[must_use]
     pub fn middleware(
         &self,
-        generation: &crate::routing::extensions::ExtensionSetReference,
+        generation: &ExtensionSetReference,
     ) -> Option<super::middleware::FrozenMiddlewarePlan> {
-        let plan = self.resolve(generation)?.middleware.clone()?;
-        Some(super::middleware::FrozenMiddlewarePlan::new(
-            plan,
-            generation.clone(),
-        ))
+        self.resolve(generation)?.middleware()
     }
 
     #[must_use]
     pub fn upstream_adapters(
         &self,
-        generation: &crate::routing::extensions::ExtensionSetReference,
+        generation: &ExtensionSetReference,
     ) -> Option<super::upstream_adapter::FrozenUpstreamAdapterPlan> {
-        let plan = self.resolve(generation)?.upstream_adapters.clone()?;
-        Some(super::upstream_adapter::FrozenUpstreamAdapterPlan::new(
-            plan,
-            generation.clone(),
-        ))
+        self.resolve(generation)?.upstream_adapters()
     }
 }
 

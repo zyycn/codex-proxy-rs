@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use gateway_admin::model::AdminError;
@@ -36,18 +36,19 @@ pub(crate) struct PluginCallbacks {
     pub(crate) registration_body_limit: Option<usize>,
     pub(super) services: Arc<services::ServicePorts>,
     pub(super) service_actor: gateway_admin::model::usage_data::UsageActor,
-    pub(super) accounts: Arc<accounts::PluginAccounts>,
+    pub(super) accounts: accounts::PluginAccounts,
     pub(super) proxies: Arc<PluginProxyPortSlot>,
-    pub(super) resources: Arc<resources::PluginResources>,
-    pub(super) data: Arc<data::PluginData>,
-    pub(super) keys: Arc<keys::PluginClientKeys>,
-    pub(super) affinity: Arc<affinity::PluginAffinity>,
-    pub(super) log: Arc<log::PluginLog>,
+    pub(super) resources: resources::PluginResources,
+    pub(super) provider: OnceLock<super::provider::ProviderScope>,
+    pub(super) data: data::PluginData,
+    pub(super) keys: keys::PluginClientKeys,
+    pub(super) affinity: affinity::PluginAffinity,
+    pub(super) log: log::PluginLog,
     pub(super) clients: Arc<client::PluginClients>,
-    pub(super) models: Arc<model::PluginModels>,
+    pub(super) models: model::PluginModels,
     pub(super) private_state: Arc<private_state::PluginPrivateState>,
     pub(super) http: Arc<HttpClient>,
-    pub(super) network: Arc<NetworkPolicy>,
+    pub(super) network: NetworkPolicy,
     pub(super) scopes: Mutex<BTreeMap<String, Weak<CallbackScope>>>,
     pub(super) pending_middleware: Mutex<BTreeMap<String, Arc<dyn MiddlewareCallback>>>,
     pub(super) calls: Mutex<BTreeMap<u64, Arc<CallResources>>>,
@@ -74,30 +75,41 @@ impl PluginCallbacks {
                 publisher: manifest.publisher.clone(),
                 name: manifest.name.clone(),
                 instance_id: instance.id.clone(),
+                provider_id: if manifest
+                    .contributes
+                    .contains_key(&gateway_plugin_sdk::Capability::Provider)
+                {
+                    let id = instance
+                        .configuration
+                        .get("provider_id")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| {
+                            AdminError::invalid("Provider 平台标识无效或与实例配置不符")
+                        })?;
+                    Some(id.to_owned())
+                } else {
+                    None
+                },
             },
-            resources: Arc::new(resources::PluginResources::new(instance, ports.resources)),
-            data: Arc::new(data::PluginData::new(
-                ports.accounts.clone(),
-                ports.keys.clone(),
-            )),
-            accounts: Arc::new(accounts::PluginAccounts::new(ports.accounts)),
+            resources: resources::PluginResources::new(instance, ports.resources),
+            provider: OnceLock::new(),
+            data: data::PluginData::new(ports.accounts.clone(), ports.keys.clone()),
+            accounts: accounts::PluginAccounts::new(ports.accounts),
             proxies: ports.proxies,
-            keys: Arc::new(keys::PluginClientKeys::new(instance, ports.keys)),
-            affinity: Arc::new(affinity::PluginAffinity::new(ports.affinity)),
-            log: Arc::new(
-                log::PluginLog::new(manifest, log_slots)
-                    .map_err(|_| AdminError::invalid("插件清单身份不合法"))?,
-            ),
+            keys: keys::PluginClientKeys::new(instance, ports.keys),
+            affinity: affinity::PluginAffinity::new(ports.affinity),
+            log: log::PluginLog::new(manifest, log_slots)
+                .map_err(|_| AdminError::invalid("插件清单身份不合法"))?,
             clients: clients.clone(),
-            models: Arc::new(model::PluginModels::new(
+            models: model::PluginModels::new(
                 ports.models,
                 clients,
                 request_limits.clone(),
                 maximum_buffered_body_bytes,
-            )),
+            ),
             private_state,
             http: ports.http,
-            network: Arc::new(NetworkPolicy::unrestricted()),
+            network: NetworkPolicy::unrestricted(),
             scopes: Mutex::new(BTreeMap::new()),
             pending_middleware: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(BTreeMap::new()),

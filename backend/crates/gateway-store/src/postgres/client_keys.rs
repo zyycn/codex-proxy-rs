@@ -407,7 +407,7 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
                     case
                       when groups.binding_count = 0 then coalesce(
                         (select array_agg(distinct a.provider_kind order by a.provider_kind)
-                         from provider_accounts a),
+                         from builtin_provider_accounts a),
                         '{}'
                       )
                       else coalesce(groups.provider_kinds, '{}')
@@ -428,7 +428,7 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
                   from client_api_key_groups kg
                   join account_groups g on g.id = kg.account_group_id and g.enabled
                   join account_group_accounts gm on gm.account_group_id = g.id
-                  join provider_accounts a on a.id = gm.provider_account_id
+                  join builtin_provider_accounts a on a.id = gm.provider_account_id
                   where kg.client_api_key_id = k.id) as provider_kinds
              ) groups on true
              where k.id = ",
@@ -719,7 +719,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             source: None, entity: ENTITY, id: id.as_str().to_owned()
         }))?;
         let rows: Vec<(String, String, Option<String>, String, Option<String>)> = sqlx::query_as(
-            "select a.id, a.name, a.email, a.provider_kind, a.platform_icon from provider_accounts a
+            "select a.id, a.name, a.email, a.provider_kind, a.platform_icon from builtin_provider_accounts a
              where a.id > $1
                and ($2 = '' or strpos(lower(a.name), lower($2)) > 0
                          or strpos(lower(coalesce(a.email, '')), lower($2)) > 0)
@@ -1439,12 +1439,36 @@ pub(crate) async fn delete_client_api_key_in_transaction(
     id: &str,
 ) -> StoreResult<()> {
     require_nonempty(ENTITY, "id", id)?;
-    let result = sqlx::query("delete from client_api_keys where id = $1")
+    // 新建任务持有外键共享锁，先锁 Key，再以新快照看到等待期间提交的绑定
+    let locked = sqlx::query("select 1 from client_api_keys where id = $1 for update")
         .bind(id)
-        .execute(&mut **transaction)
+        .fetch_optional(&mut **transaction)
         .await
-        .map_err(|source| postgres_unavailable("delete client API key in transaction", source))?;
-    require_single_key(result.rows_affected() == 1, id)
+        .map_err(|source| postgres_unavailable("lock client API key for deletion", source))?;
+    require_single_key(locked.is_some(), id)?;
+    // 复用过期行不会更换 Key，必须在锁定该行后再判断有效期
+    let result = sqlx::query(
+        "with tasks as materialized (
+           select expires_at from plugin_endpoint_accounts
+           where client_api_key_id = $1 for update
+         )
+         delete from client_api_keys where id = $1
+           and not exists (select 1 from plugin_client_api_key_resources where key_id = $1)
+           and not exists (select 1 from tasks where expires_at > statement_timestamp())",
+    )
+    .bind(id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|source| postgres_unavailable("delete client API key in transaction", source))?;
+    if result.rows_affected() == 0 {
+        return Err(StoreError::Conflict {
+            source: None,
+            entity: ENTITY,
+            id: id.to_owned(),
+            kind: crate::ConflictKind::InvalidTransition,
+        });
+    }
+    Ok(())
 }
 
 fn require_single_key(found: bool, id: &str) -> StoreResult<()> {
@@ -1802,7 +1826,7 @@ async fn load_client_key_memberships(
              from (select distinct account_group_id from bindings) b
              join account_groups g on g.id = b.account_group_id and g.enabled
              join account_group_accounts m on m.account_group_id = g.id
-             join provider_accounts a on a.id = m.provider_account_id
+             join builtin_provider_accounts a on a.id = m.provider_account_id
             group by m.account_group_id
          )
          select requested_keys.key_id,
@@ -1810,7 +1834,7 @@ async fn load_client_key_memberships(
                 groups.enabled as group_enabled,
                 case when groups.id is null then
                     (select coalesce(array_agg(distinct provider_kind order by provider_kind), '{}')
-                       from provider_accounts)
+                       from builtin_provider_accounts)
                   else coalesce(group_providers.provider_kinds, '{}') end as provider_kinds
            from requested_keys
            left join bindings on bindings.client_api_key_id = requested_keys.key_id

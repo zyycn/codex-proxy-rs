@@ -228,7 +228,7 @@ async fn same_plan_accounts_route_an_exclusive_model_only_to_its_source_across_r
             )
             .await
             .unwrap();
-        assert_eq!(stream.metadata().provider_account_id().as_str(), source);
+        assert_eq!(stream.metadata().account_id().unwrap().as_str(), source);
         while let Some(event) = stream.next().await {
             event.unwrap();
         }

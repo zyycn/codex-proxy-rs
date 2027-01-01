@@ -1,8 +1,9 @@
 //! 将插件上游适配贡献编译为按请求与账号范围解析的执行计划
 
+mod endpoint;
 mod event;
 mod execution;
-mod failure;
+pub(super) mod failure;
 mod observation;
 mod registration;
 
@@ -23,7 +24,12 @@ use gateway_plugin_sdk::call::upstream_adapter::UpstreamAdapterDeclaration;
 use super::scope::BindingScope;
 use crate::{RpcSession, callback::PluginCallbacks, upstream_target::UpstreamTarget};
 
-pub(crate) use registration::{prepare, unavailable_entries, validate_bindings};
+pub(super) use endpoint::authorize_provider_execution;
+pub(crate) use endpoint::{Endpoint, ManagedExecution, Origin, ProviderCall};
+pub(super) use event::{decode_usage, reported_cost};
+pub(crate) use execution::execute;
+pub(super) use execution::send_state;
+pub(crate) use registration::{prepare, unavailable_entries};
 
 #[derive(Clone)]
 pub(crate) struct AdapterEntry {

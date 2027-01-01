@@ -13,7 +13,7 @@ async fn backup_archive_follows_parent_and_releases_capacity() {
     let Some(environment) = Environment::create().await else {
         return;
     };
-    environment.prepare_empty_analytics().await;
+    environment.refresh_usage_analytics().await;
     let marker = environment.directory.path().join("open-archive");
     environment.install_plugin(json!({
         "sdk_session": true,

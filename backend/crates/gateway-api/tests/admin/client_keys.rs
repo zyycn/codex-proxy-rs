@@ -500,36 +500,43 @@ fn client_key_cursor_should_round_trip_and_reject_noncanonical_input() {
 }
 
 #[test]
-fn client_key_responses_should_keep_shape_and_redact_creation_debug() {
+fn client_key_list_reports_current_windows_and_last_use_without_exposing_secrets() {
     let created_at = Utc
         .with_ymd_and_hms(2026, 7, 18, 8, 0, 0)
         .single()
         .expect("valid time");
-    let view = ClientKeyView::from((
-        gateway_admin::model::client_keys::ClientKeyRecord {
-            validity: Default::default(),
-            peer_sharing: Default::default(),
-            request_profile_overrides: Default::default(),
-            budget: Default::default(),
-            id: gateway_core::policy::ClientApiKeyId::new("key_visible").expect("Client Key ID"),
-            name: "visible".to_owned(),
-            label: None,
-            groups: Vec::new(),
-            provider_kinds: vec![
-                gateway_core::routing::ProviderKind::new("openai").expect("Provider kind"),
-            ],
-            prefix: "sk_visible12".to_owned(),
-            enabled: true,
-            limits: gateway_core::policy::RateLimits {
-                max_concurrency: 2,
-                requests_per_minute: 60,
-            },
-            created_at,
-            updated_at: created_at,
-            last_used_at: Some(created_at),
+    let mut record = gateway_admin::model::client_keys::ClientKeyRecord {
+        validity: Default::default(),
+        peer_sharing: Default::default(),
+        request_profile_overrides: Default::default(),
+        budget: Default::default(),
+        id: gateway_core::policy::ClientApiKeyId::new("key_visible").expect("Client Key ID"),
+        name: "visible".to_owned(),
+        label: None,
+        groups: Vec::new(),
+        provider_kinds: vec![
+            gateway_core::routing::ProviderKind::new("openai").expect("Provider kind"),
+        ],
+        prefix: "sk_visible12".to_owned(),
+        enabled: true,
+        limits: gateway_core::policy::RateLimits {
+            max_concurrency: 2,
+            requests_per_minute: 60,
         },
-        gateway_api::TimePresenter::new(Default::default()),
-    ));
+        created_at,
+        updated_at: created_at,
+        last_used_at: None,
+    };
+    let time = gateway_api::TimePresenter::new(Default::default());
+    record.last_used_at = Some(created_at);
+    record.budget.daily_used_usd = "1.25".parse().unwrap();
+    record.budget.weekly_used_usd = "5.75".parse().unwrap();
+    record.budget.weekly_window = Some(gateway_core::engine::budget::ClientBudgetWindow {
+        start: created_at.into(),
+        end: (created_at + chrono::Duration::days(7)).into(),
+        explicit: false,
+    });
+    let view = ClientKeyView::from((record, time));
     let list =
         serde_json::to_value(ClientKeyListData::new(vec![view], None, 1)).expect("serialize list");
     assert_eq!(list["total"], 1);
@@ -543,18 +550,27 @@ fn client_key_responses_should_keep_shape_and_redact_creation_debug() {
     assert_eq!(list["items"][0]["requestsPerMinute"], 60);
     assert_eq!(list["items"][0]["dailyLimitUsd"], "0");
     assert_eq!(list["items"][0]["weeklyLimitUsd"], "0");
-    assert_eq!(list["items"][0]["dailyUsedUsd"], "0");
+    let item = &list["items"][0];
+    assert_eq!(item["dailyUsedUsd"], "1.25");
+    assert_eq!(item["weeklyUsedUsd"], "5.75");
+    assert_eq!(item["weeklyResetsAt"], "2026-07-25T08:00:00Z");
+    assert_eq!(item["weeklyResetsAtDisplay"], "2026-07-25 16:00:00");
+    assert_eq!(item["lastUsedAt"], "2026-07-18T08:00:00Z");
+    assert_eq!(item["lastUsedAtFullDisplay"], "2026-07-18 16:00:00");
     assert_eq!(
         DateTime::parse_from_rfc3339(
-            list["items"][0]["lastUsedAt"]
+            list["items"][0]["createdAt"]
                 .as_str()
-                .expect("serialized last-used timestamp")
+                .expect("serialized creation timestamp")
         )
-        .expect("parse serialized last-used timestamp"),
+        .expect("parse serialized creation timestamp"),
         created_at.fixed_offset()
     );
     assert!(list["items"][0].get("plaintextKey").is_none());
+}
 
+#[test]
+fn key_secrets_are_explicit_in_responses_and_redacted_in_debug() {
     let plaintext = format!("sk_{}", "a".repeat(43));
     let created = CreatedClientKeyData::new(
         "key_created".to_owned(),
@@ -794,21 +810,36 @@ fn profile_override_commands_preserve_valid_provider_identifiers() {
 }
 
 #[tokio::test]
-async fn key_statistics_route_returns_calendar_days_and_current_budget_only_to_admin() {
+async fn key_statistics_route_returns_calendar_days_and_shared_budget_only_to_admin() {
     use crate::support::{cookie_request, key_fixture, response_json};
     use axum::http::{Method, StatusCode};
-    use gateway_core::policy::ClientApiKeyId;
+    use gateway_core::{engine::budget::ClientBudgetWindow, policy::ClientApiKeyId};
     use tower::ServiceExt as _;
 
     let fixture = key_fixture().await;
     fixture.auth.insert_session("stats-admin");
-    let record = fixture
+    let mut record = fixture
         .services
         .client_keys()
         .reveal(&ClientApiKeyId::new("key-42").unwrap())
         .await
         .unwrap()
         .record;
+    record.budget.limits.daily_usd = "3.75".parse().unwrap();
+    record.budget.limits.weekly_usd = "20".parse().unwrap();
+    record.budget.daily_used_usd = "1.5".parse().unwrap();
+    record.budget.weekly_used_usd = "5".parse().unwrap();
+    let start = Utc.with_ymd_and_hms(2026, 10, 26, 16, 0, 0).unwrap();
+    record.budget.daily_window = Some(ClientBudgetWindow {
+        start: start.into(),
+        end: (start + chrono::Duration::days(1)).into(),
+        explicit: true,
+    });
+    record.budget.weekly_window = Some(ClientBudgetWindow {
+        start: start.into(),
+        end: (start + chrono::Duration::days(7)).into(),
+        explicit: true,
+    });
     *fixture.client_key.lock().unwrap() = Some(record);
     let app = client_keys::router::<AdminTestState>().with_state(fixture.state());
     for (query, cookie, status, days) in [
@@ -846,7 +877,15 @@ async fn key_statistics_route_returns_calendar_days_and_current_budget_only_to_a
         if days > 0 {
             let body = response_json(response).await;
             assert_eq!(body["data"]["dates"].as_array().unwrap().len(), days);
-            assert!(body["data"]["budget"]["dailyUsedUsd"].is_string());
+            let budget = &body["data"]["budget"];
+            assert_eq!(budget["dailyLimitUsd"], "3.75");
+            assert_eq!(budget["weeklyLimitUsd"], "20");
+            assert_eq!(budget["dailyUsedUsd"], "1.5");
+            assert_eq!(budget["weeklyUsedUsd"], "5");
+            assert_eq!(budget["dailyResetsAt"], "2026-10-27T16:00:00Z");
+            assert_eq!(budget["weeklyResetsAt"], "2026-11-02T16:00:00Z");
+            assert_eq!(budget["dailyResetsAtDisplay"], "2026-10-28 00:00:00");
+            assert_eq!(budget["weeklyResetsAtDisplay"], "2026-11-03 00:00:00");
             assert!(body["data"]["series"].as_array().unwrap().is_empty());
             assert_eq!(body["data"]["modelCount"], 0);
         }

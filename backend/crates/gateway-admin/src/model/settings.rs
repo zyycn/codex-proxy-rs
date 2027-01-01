@@ -11,6 +11,31 @@ use super::Revision;
 /// 客户端模型到上游模型的全局精确映射
 pub type ModelMappings = BTreeMap<PublicModelId, UpstreamModelId>;
 
+/// 沿反向映射取出插件限定名和所有指向它的别名，独立于平台当前是否已安装
+pub(crate) fn take_plugin_mappings(mappings: &mut ModelMappings) -> ModelMappings {
+    let mut incoming = BTreeMap::<&str, Vec<&PublicModelId>>::new();
+    let mut pending = Vec::new();
+    for (name, target) in mappings.iter() {
+        if name.is_plugin_qualified() || PublicModelId::qualified(target.as_str()) {
+            pending.push(name);
+        } else {
+            incoming.entry(target.as_str()).or_default().push(name);
+        }
+    }
+    // 每个别名只有一个目标，反向遍历只从限定名出发，不受无关循环和路由深度上限影响
+    let mut names = Vec::new();
+    while let Some(name) = pending.pop() {
+        if let Some(aliases) = incoming.remove(name.as_str()) {
+            pending.extend(aliases);
+        }
+        names.push(name.clone());
+    }
+    names
+        .into_iter()
+        .filter_map(|name| mappings.remove_entry(&name))
+        .collect()
+}
+
 /// 全局模型映射的数量与文本约束；调用方保留各自的键值表示
 pub fn validate_model_mappings<'a>(
     mappings: impl ExactSizeIterator<Item = (&'a str, &'a str)>,

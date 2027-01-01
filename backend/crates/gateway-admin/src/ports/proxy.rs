@@ -20,6 +20,9 @@ pub trait PluginProxyAccess: Send + Sync {
     async fn resolve(&self, id: &str) -> Result<OutboundProxy, AdminError>;
 }
 
+/// 删除代理时用此资源标识区分引用占用与普通版本冲突
+pub const PROXY_REFERENCE: &str = "proxy reference";
+
 #[async_trait]
 pub trait ProxyStore: Send + Sync {
     async fn test_targets(&self) -> AdminStoreResult<ProxyTestTargets>;

@@ -31,6 +31,15 @@ use super::{
 };
 use crate::RpcReply;
 
+super::dispatch::methods! {
+    GetWindow => key_budgets::GET_WINDOW,
+    SetWindow => key_budgets::SET_WINDOW,
+    Get => key_budgets::GET,
+    UpdateLimits => key_budgets::UPDATE_LIMITS,
+    Reset => key_budgets::RESET,
+    List => gateway_plugin_sdk::call::host::KEYS_LIST,
+}
+
 pub(super) struct PluginClientKeys {
     owner: PluginResourceOwner,
     ports: Arc<PluginClientKeyPortSlot>,
@@ -51,19 +60,17 @@ impl PluginClientKeys {
     pub(super) async fn call(
         &self,
         context: &CallContext,
-        method: &str,
+        method: Method,
         params: serde_json::Value,
         payload: &[u8],
     ) -> Result<RpcReply, PluginFault> {
-        if method == gateway_plugin_sdk::call::host::KEYS_LIST {
-            return self.ports.list(params, payload).await;
-        }
-        if params != serde_json::json!({}) {
+        if method != Method::List && params != serde_json::json!({}) {
             return Err(invalid());
         }
-        let access = self.ports.upgrade()?;
         match method {
-            key_budgets::GET_WINDOW => {
+            Method::List => self.ports.list(params, payload).await,
+            Method::GetWindow => {
+                let access = self.ports.upgrade()?;
                 let request: key_budgets::GetKeyBudgetWindowRequest =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let id = ClientApiKeyId::new(request.client_key_id).map_err(|_| invalid())?;
@@ -79,7 +86,8 @@ impl PluginClientKeys {
                     used_usd: window.used_usd.canonical(),
                 })
             }
-            key_budgets::SET_WINDOW => {
+            Method::SetWindow => {
+                let access = self.ports.upgrade()?;
                 let request: key_budgets::SetKeyBudgetWindowRequest =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let window = request
@@ -107,7 +115,8 @@ impl PluginClientKeys {
                 encode(&key_budgets::SetKeyBudgetWindowResult { revision })
             }
 
-            key_budgets::GET => {
+            Method::Get => {
+                let access = self.ports.upgrade()?;
                 let request: key_budgets::GetKeyBudgetRequest =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let id = ClientApiKeyId::new(request.client_key_id).map_err(|_| invalid())?;
@@ -126,7 +135,8 @@ impl PluginClientKeys {
                         .map(|time| chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis()),
                 })
             }
-            key_budgets::UPDATE_LIMITS => {
+            Method::UpdateLimits => {
+                let access = self.ports.upgrade()?;
                 let request: key_budgets::UpdateKeyBudgetLimitsRequest =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let command = UpdateClientKeyBudgetLimits {
@@ -150,7 +160,8 @@ impl PluginClientKeys {
                     client_key_id: id.as_str().to_owned(),
                 })
             }
-            key_budgets::RESET => {
+            Method::Reset => {
+                let access = self.ports.upgrade()?;
                 let request: key_budgets::ResetKeyBudgetRequest =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let command = ResetClientKeyBudget {
@@ -169,7 +180,6 @@ impl PluginClientKeys {
                     client_key_id: id.as_str().to_owned(),
                 })
             }
-            _ => Err(denied()),
         }
     }
 }

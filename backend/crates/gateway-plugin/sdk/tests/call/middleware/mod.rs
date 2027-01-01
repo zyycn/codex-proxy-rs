@@ -14,6 +14,24 @@ use gateway_plugin_sdk::{
 use serde_json::json;
 
 #[test]
+fn endpoint_metadata_can_omit_account_selection() {
+    use gateway_plugin_sdk::call::model::facts::ProviderCallMetadata;
+
+    let mut metadata = json!({"provider":"p-team", "transport":"plugin"});
+    for expected in [None, Some("account")] {
+        if let Some(id) = expected {
+            metadata["provider_account_id"] = json!(id);
+        }
+        let decoded: ProviderCallMetadata = serde_json::from_value(metadata.clone()).unwrap();
+        assert_eq!(decoded.provider_account_id.as_deref(), expected);
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["provider_account_id"],
+            json!(expected)
+        );
+    }
+}
+
+#[test]
 fn settings_replacement_preserves_explicit_null_for_host_validation() {
     let preserved: MiddlewareNextRequest =
         serde_json::from_value(json!({"body":"preserve"})).unwrap();

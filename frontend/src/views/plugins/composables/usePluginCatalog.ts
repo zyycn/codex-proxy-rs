@@ -7,6 +7,7 @@ import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { getPluginCatalog, getPluginRuntime } from '@/api'
 import { usePagedQuery } from '@/composables/usePagedQuery'
 import { useRequestState } from '@/composables/useRequestState'
+import { instanceRemovalBlocked } from '../utils/actions'
 
 export function usePluginCatalog(
   selected: Ref<InstalledPlugin | null>,
@@ -51,7 +52,9 @@ export function usePluginCatalog(
 
   const visibility = useDocumentVisibility()
   const shouldPoll = computed(() => visibility.value === 'visible' && !query.loading.value
-    && (pendingCount.value > 0 || (showDetail.value && selected.value?.configurations.some(instance => instance.enabled))))
+    && (pendingCount.value > 0 || (showDetail.value && selected.value?.configurations.some(instance =>
+      instance.enabled || instanceRemovalBlocked(instance),
+    ))))
   const timer = useTimeoutFn(poll, 3000, { immediate: false })
   let disposed = false
   onScopeDispose(() => {

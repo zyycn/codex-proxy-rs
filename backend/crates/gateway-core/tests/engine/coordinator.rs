@@ -23,13 +23,14 @@ use gateway_core::engine::continuation::{
 };
 use gateway_core::engine::execution::gateway_error_from_engine;
 use gateway_core::engine::provider::{
-    Provider, ProviderCallMetadata, ProviderRegistry, ProviderRequest, ProviderStream,
+    Provider, ProviderCallMetadata, ProviderOrigin, ProviderRegistry, ProviderRequest,
+    ProviderStream,
 };
 use gateway_core::engine::{
     AttemptContext, AttemptCoordinator, AttemptRecord, AttemptTransport, ClientReplayTrigger,
     CommitRequirement, ContinuationAttempt, EngineError, ExecutionOutcome, ExecutionStore,
     GatewayEngine, IntermediateFailure, ModelRequestFinalization, ModelRequestId, NewModelRequest,
-    RecoveryReport,
+    ProviderExecutionIdentity, RecoveryReport,
 };
 use gateway_core::error::{
     ClientVisibleUpstreamError, ClientVisibleUpstreamResponse, ContinuationFailure,
@@ -469,6 +470,9 @@ fn client_retry_should_preserve_other_retry_policies_and_not_mark_their_failures
 
 #[derive(Debug, Clone, PartialEq)]
 struct FinalState {
+    provider: Option<ProviderExecutionIdentity>,
+    provider_account_ref: Option<ProviderAccountId>,
+    upstream_model_id: Option<UpstreamModelId>,
     error_message: Option<String>,
     error_kind: Option<GatewayErrorKind>,
     diagnostic_trace_json: Option<String>,
@@ -659,6 +663,9 @@ impl ExecutionStore for FakeStore {
             .expect("store lock")
             .finalizations
             .push(FinalState {
+                provider: finalization.provider,
+                provider_account_ref: finalization.provider_account_ref,
+                upstream_model_id: finalization.upstream_model_id,
                 error_message: finalization
                     .error
                     .as_ref()
@@ -743,6 +750,7 @@ enum Script {
         account_id: &'static str,
         items: Vec<Result<ProviderEvent, ProviderError>>,
     },
+    WithoutAccount,
     Error(ProviderError),
     Pending,
 }
@@ -852,6 +860,15 @@ impl Provider for ScriptedProvider {
         let protected = matches!(script, Script::ProtectedStream { .. });
         match script {
             Script::Error(error) => Err(error),
+            Script::WithoutAccount => {
+                let candidate = request.candidate();
+                let metadata = ProviderCallMetadata::without_account(
+                    candidate.provider().clone(),
+                    candidate.upstream_model().cloned(),
+                    UpstreamTransport::new("http").unwrap(),
+                );
+                Ok(ProviderStream::new(metadata, futures::stream::empty(), ()))
+            }
             Script::Pending => futures::future::pending().await,
             Script::Stream { account_id, items }
             | Script::ProtectedStream { account_id, items } => {
@@ -1321,6 +1338,14 @@ fn dual_provider_plan(operation: &Operation) -> RoutingPlan {
         .expect("routing plan")
 }
 
+fn builtin_identity(kind: &str, operation: &str) -> ProviderExecutionIdentity {
+    ProviderExecutionIdentity {
+        kind: ProviderKind::new(kind).unwrap(),
+        origin: ProviderOrigin::Builtin,
+        operation: Some(operation.to_owned()),
+    }
+}
+
 fn model_request(operation: &Operation, deadline: SystemTime) -> NewModelRequest {
     let client_key = ClientApiKeyId::new("key_client_1").expect("client key id");
     NewModelRequest {
@@ -1523,6 +1548,15 @@ fn success_updates_one_model_request_and_persists_usage() {
     assert_eq!(state.committed_statuses, vec![Some(200)]);
     assert_eq!(state.intermediate_failures, 0);
     let finalization = &state.finalizations[0];
+    assert_eq!(state.attempts[0].provider_origin, ProviderOrigin::Builtin);
+    assert_eq!(
+        state.attempts[0].provider_operation.as_deref(),
+        Some("generate")
+    );
+    assert_eq!(
+        finalization.provider,
+        Some(builtin_identity("openai", "generate"))
+    );
     assert_eq!(finalization.outcome, ExecutionOutcome::Succeeded);
     assert_eq!(finalization.send_state, UpstreamSendState::Sent);
     assert_eq!(finalization.attempt_count, 1);
@@ -1582,6 +1616,50 @@ fn observation_store_failures_never_block_successful_delivery() {
         assert!(session.is_finalized());
         assert_eq!(provider.contexts.lock().expect("contexts lock").len(), 1);
     }
+}
+
+#[test]
+fn native_endpoint_records_the_operation_instead_of_the_client_path() {
+    use gateway_core::operation::{ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload};
+
+    let operation = Operation::ProviderHttp(
+        ProviderHttpRequest::new(
+            "models",
+            ProviderHttpMethod::Get,
+            None,
+            Vec::new(),
+            RawHttpPayload::new("provider-http", Bytes::new()).unwrap(),
+        )
+        .unwrap(),
+    );
+    let (coordinator, store, _) = coordinator(vec![Script::Stream {
+        account_id: "acct_one",
+        items: complete_stream(None),
+    }]);
+    let mut request = model_request(&operation, SystemTime::now() + Duration::from_secs(30));
+    request.endpoint = "/v1/providers/openai/http/models".to_owned();
+    request.protocol = "provider-http".to_owned();
+    let route = plan(&operation);
+    let mut session = block_on(coordinator.start(
+        request,
+        operation,
+        route,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    block_on(session.collect_uncommitted()).unwrap();
+    block_on(session.commit_downstream(Some(200))).unwrap();
+    let state = store.state.lock().unwrap();
+    assert_eq!(
+        state.attempts[0].provider_operation.as_deref(),
+        Some("models")
+    );
+    assert_eq!(
+        state.finalizations[0].provider,
+        Some(builtin_identity("openai", "models"))
+    );
 }
 
 #[test]
@@ -3112,6 +3190,35 @@ fn recovery_probe_reaches_provider_with_read_only_account() {
         !contexts[0]
             .account_eligibility()
             .allows_account_state_mutation(true)
+    );
+}
+
+#[test]
+fn model_calls_cannot_skip_account_scope_by_omitting_metadata() {
+    let operation = generate_operation();
+    let route_plan = plan(&operation);
+    let (coordinator, store, provider) = coordinator(vec![Script::WithoutAccount]);
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        route_plan,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    assert!(matches!(
+        block_on(session.next_event()),
+        Err(EngineError::ProviderMetadataMismatch)
+    ));
+    assert_eq!(provider.contexts.lock().unwrap().len(), 1);
+    let state = store.state.lock().unwrap();
+    assert!(state.attempts.is_empty());
+    assert_eq!(state.finalizations.len(), 1);
+    assert_eq!(state.finalizations[0].attempt_count, 0);
+    assert_eq!(
+        state.finalizations[0].send_state,
+        UpstreamSendState::NotSent
     );
 }
 
@@ -5910,6 +6017,10 @@ fn cancellation_before_pending_delivery_commit_reaches_terminal_state() {
     let state = store.state.lock().expect("store lock");
     assert_eq!(state.commits, 0);
     assert_eq!(state.finalizations[0].outcome, ExecutionOutcome::Cancelled);
+    assert_eq!(
+        state.finalizations[0].provider,
+        Some(builtin_identity("openai", "generate"))
+    );
     assert!(!state.finalizations[0].committed);
     assert_eq!(session.budget_charge().amount_usd.scaled(), 0);
 }
@@ -5966,10 +6077,16 @@ fn no_eligible_account_before_stream_records_failure_without_fabricating_an_atte
         assert_eq!(state.finalizations.len(), 1);
         assert_eq!(state.recorded_statuses, [status]);
         let finalization = &state.finalizations[0];
+        assert_eq!(
+            finalization.provider,
+            Some(builtin_identity("openai", "generate"))
+        );
         assert_eq!(finalization.outcome, ExecutionOutcome::Failed);
         assert_eq!(finalization.attempt_count, 0);
         assert_eq!(finalization.send_state, UpstreamSendState::NotSent);
         assert_eq!(finalization.error_kind, Some(gateway_kind));
+        assert!(finalization.provider_account_ref.is_none());
+        assert!(finalization.upstream_model_id.is_none());
         assert_eq!(finalization.upstream_transport, None);
         assert_eq!(finalization.total_tokens, None);
         assert_eq!(finalization.cost_ticks, None);
@@ -6021,6 +6138,7 @@ fn expired_deadline_finalizes_without_calling_provider() {
     assert!(state.attempts.is_empty());
     assert_eq!(state.finalizations.len(), 1);
     assert_eq!(state.finalizations[0].attempt_count, 0);
+    assert_eq!(state.finalizations[0].provider, None);
     assert_eq!(
         state.finalizations[0].send_state,
         UpstreamSendState::NotSent
@@ -6167,7 +6285,7 @@ fn interrupted_early_finalization_resumes_the_same_write_and_keeps_the_original_
 #[test]
 fn cancellation_before_or_during_preparation_records_a_zero_attempt_terminal_request() {
     block_on(async {
-        for before_start in [true, false] {
+        for (before_start, before_poll) in [(true, true), (false, true), (false, false)] {
             let operation = generate_operation();
             let (coordinator, store, provider) = coordinator(vec![Script::Pending]);
             let cancellation = CancellationToken::new();
@@ -6186,6 +6304,14 @@ fn cancellation_before_or_during_preparation_records_a_zero_attempt_terminal_req
                 .await;
             if before_start {
                 assert!(matches!(result, Err(EngineError::Cancelled)));
+                assert!(provider.contexts.lock().unwrap().is_empty());
+            } else if before_poll {
+                let mut session = result.unwrap();
+                cancellation.cancel();
+                assert!(matches!(
+                    session.next_event().await,
+                    Err(EngineError::Cancelled)
+                ));
                 assert!(provider.contexts.lock().unwrap().is_empty());
             } else {
                 let mut session = result.unwrap();
@@ -6207,6 +6333,13 @@ fn cancellation_before_or_during_preparation_records_a_zero_attempt_terminal_req
                 UpstreamSendState::NotSent
             );
             assert_eq!(state.finalizations[0].attempt_count, 0);
+            assert_eq!(
+                state.finalizations[0].provider,
+                (!before_poll).then(|| builtin_identity("openai", "generate"))
+            );
+            assert!(state.finalizations[0].provider_account_ref.is_none());
+            assert!(state.finalizations[0].upstream_model_id.is_none());
+            assert!(state.finalizations[0].upstream_transport.is_none());
         }
     });
 }
@@ -6867,6 +7000,10 @@ fn profile_preparation_failure_is_traced_and_finalized_without_starting_an_attem
     assert!(provider.contexts.lock().unwrap().is_empty());
     let state = store.state.lock().unwrap();
     assert_eq!(state.finalizations.len(), 1);
+    assert_eq!(
+        state.finalizations[0].provider,
+        Some(builtin_identity("openai", "generate"))
+    );
     let trace: Value = serde_json::from_str(
         state.finalizations[0]
             .diagnostic_trace_json
@@ -7719,6 +7856,85 @@ fn provider_candidate_advance_stops_at_the_account_rotation_budget() {
     assert_eq!(state.attempts.len(), 4);
     assert_eq!(state.finalizations.len(), 1);
     assert_eq!(state.finalizations[0].attempt_count, 4);
+}
+
+#[test]
+fn retry_updates_request_identity_only_when_the_next_provider_opens_a_valid_stream() {
+    for succeeds in [false, true] {
+        let operation = generate_operation();
+        let route = dual_provider_plan(&operation);
+        let no_account = || {
+            Script::Error(ProviderError::new(
+                ProviderErrorKind::NoEligibleAccount,
+                UpstreamSendState::NotSent,
+            ))
+        };
+        let openai = ScriptedProvider::new(vec![
+            Script::ObservedStream {
+                account_id: "acct_openai_first",
+                items: vec![Err(ProviderError::new(
+                    ProviderErrorKind::Transport,
+                    UpstreamSendState::NotSent,
+                )
+                .with_replay_safe())],
+            },
+            no_account(),
+        ]);
+        let fallback = if succeeds {
+            Script::Stream {
+                account_id: "acct_xai_first",
+                items: complete_stream(None),
+            }
+        } else {
+            no_account()
+        };
+        let xai = Arc::new(ScriptedProvider::named("xai", vec![fallback]));
+        let mut registry = ProviderRegistry::builder();
+        registry.register(Arc::new(openai)).unwrap();
+        registry.register(xai.clone()).unwrap();
+        let store = Arc::new(FakeStore::default());
+        let coordinator =
+            AttemptCoordinator::new(GatewayEngine::new(store.clone(), registry.build()));
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        let result = block_on(session.collect_uncommitted());
+        let expected = if succeeds {
+            result.unwrap();
+            block_on(session.commit_downstream(Some(200))).unwrap();
+            "xai"
+        } else {
+            assert!(matches!(result, Err(EngineError::Provider(error))
+                if error.kind() == ProviderErrorKind::Transport));
+            "openai"
+        };
+        assert_eq!(xai.contexts.lock().unwrap().len(), 1);
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.attempts.len(), 1 + usize::from(succeeds));
+        assert_eq!(state.attempts[0].provider_kind.as_str(), "openai");
+        assert_eq!(state.attempts[0].upstream_transport, "websocket");
+        let last = state.attempts.last().unwrap();
+        assert_eq!(last.provider_kind.as_str(), expected);
+        assert_eq!(last.provider_origin, ProviderOrigin::Builtin);
+        assert_eq!(last.provider_operation.as_deref(), Some("generate"));
+        let finalization = &state.finalizations[0];
+        assert_eq!(
+            finalization.provider,
+            Some(builtin_identity(expected, "generate"))
+        );
+        assert_eq!(finalization.provider_account_ref, last.provider_account_ref);
+        assert_eq!(finalization.upstream_model_id, last.upstream_model_id);
+        assert_eq!(
+            finalization.upstream_transport.as_deref(),
+            Some(if succeeds { "http_sse" } else { "websocket" })
+        );
+    }
 }
 
 #[test]

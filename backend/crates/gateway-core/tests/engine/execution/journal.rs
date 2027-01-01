@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use gateway_core::engine::budget::ClientChargeJournal;
+use gateway_core::engine::budget::{ClientBudgetRegistration, ClientChargeJournal};
 
 use super::*;
 
@@ -49,6 +49,16 @@ struct SharedBudget {
     budget: Arc<Budget>,
 }
 
+pub(super) fn limited_budget(admissions: &Admissions) -> Arc<dyn ClientBudgetPort> {
+    Arc::new(SharedBudget {
+        journal: Arc::default(),
+        budget: Arc::new(Budget {
+            active: admissions.active.clone(),
+            ..Default::default()
+        }),
+    })
+}
+
 impl ClientBudgetPort for SharedBudget {
     fn admit(
         &self,
@@ -63,7 +73,7 @@ impl ClientBudgetPort for SharedBudget {
         key: ClientApiKeyId,
         id: ModelRequestId,
         revision: ConfigRevision,
-    ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
+    ) -> BoxFuture<'_, Result<ClientBudgetRegistration, GatewayError>> {
         Box::pin(async move {
             self.admit(key, revision).await?;
             assert_eq!(revision.get(), 1);
@@ -75,7 +85,10 @@ impl ClientBudgetPort for SharedBudget {
                     .replace(id)
                     .is_none()
             );
-            Ok(Some(self.journal.clone() as Arc<dyn ClientChargeJournal>))
+            Ok(ClientBudgetRegistration {
+                journal: Some(self.journal.clone()),
+                requires_pricing: true,
+            })
         })
     }
 

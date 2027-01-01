@@ -1,8 +1,12 @@
 //! HTTP 正文句柄封装；普通出站和已选账号出站共用惰性读取与提前关闭语义
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
 
-use super::{HostClient, HostReply, SessionError, pending_read::PendingRead};
+use super::{
+    HostClient, HostReply, Http, Proxies, SessionError, Upstream,
+    callback::{callback, empty_callback, invalid, payload_call},
+    pending_read::PendingRead,
+};
 use crate::{
     ErrorCode, PluginFault,
     call::{
@@ -28,40 +32,45 @@ pub struct HostHttpBody {
     read: PendingRead<Result<HostReply, SessionError>>,
 }
 
-impl HostClient {
+impl Proxies<'_> {
     /// 分页查询代理摘要，不读取连接地址或凭据
     ///
     /// # Errors
     /// 查询参数无效或宿主读取失败时返回错误
-    pub async fn list_proxies(
-        &self,
+    pub async fn list(
+        self,
         query: wire::ProxyListRequest,
     ) -> Result<wire::ProxyListResult, PluginFault> {
-        super::payload_call(self, wire::PROXIES_LIST, query).await
+        payload_call(self.0, wire::PROXIES_LIST, query).await
     }
+}
 
+impl Http<'_> {
     /// 使用指定代理的当前配置发送请求；代理不存在、禁用或连接失败时不回退直连
     ///
     /// # Errors
     /// 代理不可用、期限或网络请求失败时返回错误
-    pub async fn proxy_http(
-        &self,
+    pub async fn proxy(
+        self,
         request: wire::ProxyHttpRequest,
         body: Vec<u8>,
     ) -> Result<HostHttpResponse, PluginFault> {
-        self.open_http(wire::PROXY_HTTP, request, body, false).await
+        self.0
+            .open_http(wire::PROXY_HTTP, request, body, false)
+            .await
     }
 
-    /// 使用受管 HTTP 发送请求；账号上游使用 [`Self::upstream_http`]
+    /// 使用受管 HTTP 发送请求；账号上游使用 [`Upstream::http`]
     ///
     /// # Errors
     /// 期限、请求或网络无效时失败
-    pub async fn http(
-        &self,
+    pub async fn send(
+        self,
         request: wire::HttpRequest,
         body: Vec<u8>,
     ) -> Result<HostHttpResponse, PluginFault> {
-        self.open_http(wire::HTTP_DO_STREAM, request, body, false)
+        self.0
+            .open_http(wire::HTTP_DO_STREAM, request, body, false)
             .await
     }
 
@@ -70,28 +79,34 @@ impl HostClient {
     ///
     /// # Errors
     /// 账号不可用、版本冲突、期限或网络请求失败时返回错误
-    pub async fn account_http(
-        &self,
+    pub async fn account(
+        self,
         request: wire::AccountHttpRequest,
         body: Vec<u8>,
     ) -> Result<HostHttpResponse, PluginFault> {
-        self.open_http(wire::ACCOUNT_HTTP, request, body, false)
+        self.0
+            .open_http(wire::ACCOUNT_HTTP, request, body, false)
             .await
     }
+}
 
+impl Upstream<'_> {
     /// 由宿主附加已选账号的认证与代理，返回统一的惰性正文
     ///
     /// # Errors
     /// 路径、期限、网络或宿主响应无效时失败
-    pub async fn upstream_http(
-        &self,
+    pub async fn http(
+        self,
         request: UpstreamHttpRequest,
         body: Vec<u8>,
     ) -> Result<HostHttpResponse, PluginFault> {
-        self.open_http(upstream_adapter::HTTP_DO_STREAM, request, body, true)
+        self.0
+            .open_http(upstream_adapter::HTTP_DO_STREAM, request, body, true)
             .await
     }
+}
 
+impl HostClient {
     async fn open_http<T: Serialize>(
         &self,
         method: &str,
@@ -216,41 +231,4 @@ impl HostHttpBody {
         self.read.clear();
         Ok(())
     }
-}
-
-pub(super) async fn callback<T: Serialize, R: DeserializeOwned>(
-    host: &HostClient,
-    method: &str,
-    request: T,
-    body: Vec<u8>,
-) -> Result<(R, Vec<u8>), PluginFault> {
-    let reply = host
-        .call(
-            method,
-            serde_json::to_value(request).map_err(|_| invalid())?,
-            body,
-        )
-        .await
-        .map_err(SessionError::into_plugin_fault)?;
-    Ok((
-        serde_json::from_value(reply.result).map_err(|_| invalid())?,
-        reply.payload,
-    ))
-}
-
-pub(super) async fn empty_callback<T: Serialize>(
-    host: &HostClient,
-    method: &str,
-    request: T,
-    body: Vec<u8>,
-) -> Result<(), PluginFault> {
-    let (metadata, payload): (serde_json::Value, _) = callback(host, method, request, body).await?;
-    if metadata != serde_json::json!({}) || !payload.is_empty() {
-        return Err(invalid());
-    }
-    Ok(())
-}
-
-pub(super) fn invalid() -> PluginFault {
-    PluginFault::new(ErrorCode::InvalidInput, "invalid network callback payload")
 }

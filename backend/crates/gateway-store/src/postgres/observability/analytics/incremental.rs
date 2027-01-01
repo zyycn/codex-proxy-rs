@@ -337,10 +337,7 @@ async fn repair_groups(
             .push((&*key, state));
     }
     for ((collection, bucket_start), mut groups) in by_bucket {
-        let columns = worker::COLLECTION_COLUMNS
-            .iter()
-            .find_map(|(name, columns)| (*name == collection).then_some(*columns))
-            .ok_or_else(|| invalid("unknown incremental analytics collection"))?;
+        let columns = worker::collection_columns(collection)?;
         let bucket_end = bucket_start + TimeDelta::seconds(if hourly { 3600 } else { 900 });
         // 同类分组共用维度匹配和聚合 SQL，各组仍独立遵守已发布的构建前缀
         for chunk in groups.chunks_mut(1_000) {
@@ -407,7 +404,11 @@ async fn repair_groups(
                     index + 1
                 ));
             }
-            query.push(")");
+            // 以声明的维度位置比较来源，模型名或账号值也可能恰好为 plugin
+            query.push(format!(
+                " and nullif(mr.provider_origin,'builtin') is not distinct from k.dimensions[{}])",
+                columns.len() + 1
+            ));
             aggregate::push_fact_statistics_by_currency(&mut query, None, None);
             let rows = query.build().fetch_all(&mut **tx).await.map_err(|error| {
                 postgres_unavailable("rebuild changed analytics extrema", error)

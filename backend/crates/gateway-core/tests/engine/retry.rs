@@ -80,6 +80,49 @@ fn empty_selection_cannot_move_to_another_provider_after_an_earlier_send() {
 }
 
 #[test]
+fn preparation_recovery_requires_an_unsent_failure_and_an_open_replay_window() {
+    use UpstreamSendState::{Ambiguous, NotSent, Sent};
+    let account = ProviderAccountId::new("acct_owner").unwrap();
+    let mut failure = PrepareFailure {
+        request_send: NotSent,
+        delivery_allows_replay: true,
+        required_account: false,
+        continuation: ContinuationAttempt::Native,
+        session_owner: Some(&account),
+        connection_rotation: false,
+        unreachable_proxy: false,
+        connection_exhausted: false,
+        next_candidate: Some(1),
+    };
+    let mut budget = budget().routing;
+    let error = ProviderError::new(ProviderErrorKind::NoEligibleAccount, NotSent);
+    assert!(matches!(
+        failure.plan(&error, &budget).retry,
+        Some(PrepareRetry::Continuation { .. })
+    ));
+    for send in [Ambiguous, Sent] {
+        let sent = ProviderError::new(ProviderErrorKind::NoEligibleAccount, send);
+        assert_eq!(failure.plan(&sent, &budget).retry, None);
+    }
+    budget.attempts_left = 0;
+    assert_eq!(failure.plan(&error, &budget).retry, None);
+    failure.continuation = ContinuationAttempt::None;
+    assert_eq!(failure.plan(&error, &budget).retry, None);
+    budget.attempts_left = 1;
+    failure.delivery_allows_replay = false;
+    assert_eq!(failure.plan(&error, &budget).retry, None);
+    failure.connection_rotation = true;
+    assert_eq!(failure.plan(&error, &budget).retry, None);
+    failure.delivery_allows_replay = true;
+    assert_eq!(
+        failure.plan(&error, &budget).retry,
+        Some(PrepareRetry::ConnectionFallback)
+    );
+    failure.request_send = Ambiguous;
+    assert_eq!(failure.plan(&error, &budget).retry, None);
+}
+
+#[test]
 fn uncertain_send_only_allows_explicit_transport_recovery_before_output_or_effects() {
     let send = UpstreamSendState::Ambiguous;
     let error = ProviderError::new(ProviderErrorKind::Transport, send)

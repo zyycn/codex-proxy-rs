@@ -215,8 +215,9 @@ fn capability_contract_versions_are_checked_independently_of_rpc_version() {
         (Capability::Middleware, Stage::Request, 7, true),
         (Capability::Management, Stage::Management, 2, false),
         (Capability::UpstreamAdapter, Stage::Upstream, 5, true),
-        (Capability::Scheduler, Stage::Scheduling, 4, false),
+        (Capability::Scheduler, Stage::Scheduling, 6, false),
         (Capability::ModelCatalog, Stage::Registration, 2, false),
+        (Capability::Provider, Stage::Registration, 1, false),
     ] {
         for mut manifest in [source_manifest(), packaged_manifest()] {
             let formats = if needs_formats {
@@ -348,7 +349,7 @@ fn contribution_ids_are_owned_unique_and_stage_bounded() {
             http_paths: Default::default(),
             websocket_error_codes: Default::default(),
             id: "9acme.request-tags.scheduler".into(),
-            version: 4,
+            version: 6,
             stages: vec![Stage::Scheduling],
             input_formats: Vec::new(),
             output_formats: Vec::new(),

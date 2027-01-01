@@ -1,10 +1,13 @@
 //! 插件实例的配置提交、发布、停用与删除用例
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     PluginsService,
-    configuration::{apply_replacements, next_revision, same_creation_request, validate_input},
+    configuration::{
+        apply_replacements, next_revision, same_creation_request, validate_activation,
+        validate_input,
+    },
     migration::MigrationTarget,
 };
 use crate::{
@@ -98,9 +101,12 @@ impl PluginsService {
             .query_artifacts(None, Some(&digests))
             .await
             .map_err(|error| map_store_error(error, "plugin"))?;
-        let artifact = artifacts
+        let artifacts: BTreeMap<_, _> = artifacts
             .iter()
-            .find(|artifact| artifact.metadata.sha256 == input.artifact_sha256)
+            .map(|item| (item.metadata.sha256.as_str(), item))
+            .collect();
+        let artifact = artifacts
+            .get(input.artifact_sha256.as_str())
             .ok_or_else(|| AdminError::not_found("插件制品不存在"))?;
         if artifact.accepted_at.is_none() {
             return Err(AdminError::invalid("请先安装并确认完整信任该版本"));
@@ -140,10 +146,9 @@ impl PluginsService {
             }
         }
         let same_plugin = |digest: &str| {
-            artifacts.iter().any(|item| {
-                item.metadata.sha256 == digest
-                    && item.metadata.plugin_id == artifact.metadata.plugin_id
-            })
+            artifacts
+                .get(digest)
+                .is_some_and(|item| item.metadata.plugin_id == artifact.metadata.plugin_id)
         };
         if existing
             .as_ref()
@@ -151,22 +156,14 @@ impl PluginsService {
         {
             return Err(AdminError::invalid("不能将已有配置切换为另一个插件"));
         }
-        if input.enabled
-            && snapshot.instances.iter().any(|other| {
-                other.enabled
-                    && existing
-                        .as_ref()
-                        .is_none_or(|current| current.id != other.id)
-                    && same_plugin(&other.artifact_sha256)
-                    && !input
-                        .replace_instances
-                        .iter()
-                        .any(|replacement| replacement.id == other.id)
-            })
-        {
-            return Err(AdminError::conflict(
-                "此插件已有启用配置，请先切换或停用旧配置",
-            ));
+        if input.enabled {
+            validate_activation(
+                &input,
+                existing.as_ref(),
+                &snapshot,
+                &artifact.metadata,
+                &artifacts,
+            )?;
         }
         let saved = if let Some(previous) = &existing
             && previous.artifact_sha256 != input.artifact_sha256
@@ -246,10 +243,7 @@ impl PluginsService {
                 if !previous.enabled || previous.revision.get() != replacement.expected_revision {
                     return Err(AdminError::conflict("待停用配置已变更，请重新确认"));
                 }
-                if !artifacts.iter().any(|item| {
-                    item.metadata.sha256 == previous.artifact_sha256
-                        && item.metadata.plugin_id == artifact.metadata.plugin_id
-                }) {
+                if !same_plugin(&previous.artifact_sha256) {
                     return Err(AdminError::invalid("只能切换同一插件的配置"));
                 }
             }
@@ -314,6 +308,20 @@ impl PluginsService {
             .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
         if instance.enabled {
             return Err(AdminError::conflict("请先停用插件实例"));
+        }
+        // 本机正在排空的旧版本可能仍持有实例资源，共享请求租约由删除事务复核
+        if let Some(runtime) = self.diagnostics(&snapshot).await.instances.get(id)
+            && (!runtime.draining_revisions.is_empty()
+                || runtime.status
+                    == crate::model::plugins::instances::PluginInstanceRuntimeStatus::Draining
+                || runtime
+                    .load
+                    .as_ref()
+                    .is_some_and(|load| load.active_calls > 0))
+        {
+            return Err(AdminError::conflict(
+                "插件实例仍有请求正在排空，请稍后再删除",
+            ));
         }
         let revision = self
             .store

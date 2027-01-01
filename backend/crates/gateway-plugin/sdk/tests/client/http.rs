@@ -1,6 +1,6 @@
 //! 验证插件受管 HTTP 与 WebSocket 客户端的读取、关闭和取消行为
 
-use super::session::{HostPeer, receive, send_call, shutdown, start_session};
+use super::session::{receive, reply_callback, send_call, shutdown, start_session};
 use gateway_plugin_sdk::client::{CallFuture, CallReply, PluginCall, PluginHandler, write_frame};
 use gateway_plugin_sdk::{ErrorCode, Frame, Message};
 use gateway_plugin_sdk::{
@@ -20,7 +20,8 @@ impl PluginHandler for NetworkHandler {
             if call.method == "proxies" {
                 let page = call
                     .host
-                    .list_proxies(ProxyListRequest {
+                    .proxies()
+                    .list(ProxyListRequest {
                         page: 2,
                         page_size: 10,
                         search: "login".into(),
@@ -35,7 +36,8 @@ impl PluginHandler for NetworkHandler {
             if call.method.starts_with("websocket") {
                 let upgrade = call
                     .host
-                    .upstream_websocket(UpstreamWebSocketRequest {
+                    .upstream()
+                    .websocket(UpstreamWebSocketRequest {
                         path: "responses".into(),
                         query: vec![],
                         headers: vec![],
@@ -97,7 +99,8 @@ impl PluginHandler for NetworkHandler {
             }
             let response = if call.method == "http" {
                 call.host
-                    .http(
+                    .http()
+                    .send(
                         HttpRequest {
                             method: "POST".into(),
                             url: "https://example.test/responses".into(),
@@ -108,7 +111,8 @@ impl PluginHandler for NetworkHandler {
                     .await?
             } else if call.method == "account" {
                 call.host
-                    .account_http(
+                    .http()
+                    .account(
                         AccountHttpRequest {
                             account_id: "acct_one".into(),
                             credential_revision: 7,
@@ -123,7 +127,8 @@ impl PluginHandler for NetworkHandler {
                     .await?
             } else if call.method == "proxy" {
                 call.host
-                    .proxy_http(
+                    .http()
+                    .proxy(
                         ProxyHttpRequest {
                             proxy_id: "proxy_one".into(),
                             request: HttpRequest {
@@ -137,7 +142,8 @@ impl PluginHandler for NetworkHandler {
                     .await?
             } else {
                 call.host
-                    .upstream_http(
+                    .upstream()
+                    .http(
                         UpstreamHttpRequest {
                             method: "POST".into(),
                             path: "responses".into(),
@@ -174,29 +180,6 @@ impl PluginHandler for NetworkHandler {
             Ok(CallReply::unary(json!({}), bytes))
         })
     }
-}
-
-async fn reply_callback(
-    host: &mut HostPeer,
-    expected: &str,
-    result: Value,
-    payload: Vec<u8>,
-) -> Frame {
-    let frame = receive(host).await;
-    let Message::Callback { id, method, .. } = &frame.message else {
-        panic!("expected callback")
-    };
-    assert_eq!(method, expected);
-    write_frame(
-        &mut host.writer,
-        &Frame {
-            message: Message::Result { id: *id, result },
-            payload,
-        },
-    )
-    .await
-    .unwrap();
-    frame
 }
 
 #[tokio::test]

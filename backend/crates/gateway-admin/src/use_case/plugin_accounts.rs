@@ -84,6 +84,7 @@ impl DefaultPluginAccountAccess {
 #[async_trait]
 impl PluginAccountAccess for DefaultPluginAccountAccess {
     async fn list(&self, query: PluginAccountListQuery) -> Result<PluginAccountPage, AdminError> {
+        super::accounts::validate_native_filter(query.provider_kind.as_ref())?;
         self.accounts
             .list_plugin_accounts(query)
             .await
@@ -114,6 +115,7 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
             .load_credential_for_plugin(account_id)
             .await
             .map_err(|error| map_store_error(error, "plugin credential"))?
+            .filter(|item| !item.account.provider_kind.is_plugin())
             .ok_or_else(|| AdminError::not_found("服务商凭据不存在"))?;
         Ok(PluginAccountCredential {
             account: credential.account,
@@ -238,6 +240,7 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
                 facts,
                 authentication_kind,
             } => {
+                let provider = self.provider(&facts.provider_kind)?;
                 let account = required_credential(
                     self.accounts.as_ref(),
                     &facts.provider_kind,
@@ -250,7 +253,6 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
                 if account.authentication_kind != authentication_kind {
                     return Err(AdminError::conflict("插件准备结果与当前认证类型不一致"));
                 }
-                let provider = self.provider(&facts.provider_kind)?;
                 let command = CredentialRotationCommit {
                     prepared: facts,
                     settings: None,

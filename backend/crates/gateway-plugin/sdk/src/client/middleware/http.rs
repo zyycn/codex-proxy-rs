@@ -327,10 +327,10 @@ impl HttpNext {
     }
 }
 
-impl HostClient {
+impl crate::client::Admin<'_> {
     /// 主动调用宿主相对路径，经过完整 HTTP 洋葱链并继承父调用的取消与防递归上下文
-    pub async fn dispatch_http(&self, request: HttpRequest) -> Result<HttpResponse, PluginFault> {
-        send_request(self, wire::DISPATCH_METHOD, request).await
+    pub async fn dispatch(self, request: HttpRequest) -> Result<HttpResponse, PluginFault> {
+        send_request(self.0, wire::DISPATCH_METHOD, request).await
     }
 }
 

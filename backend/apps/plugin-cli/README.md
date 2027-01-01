@@ -14,8 +14,11 @@ cargo +1.99.1 install --locked --path backend/apps/plugin-cli --root /path/to/lo
 
 ## 打包
 
-使用支持目标宿主 [RPC 协议](../../crates/gateway-plugin/sdk/README.md#帧与会话)的 SDK 构建插件，并用同一协议版本的 CLI 打包。
-CLI 按自身支持的版本写入 `package.protocolVersion`，不会启动插件检查握手。切换协议版本时需要重新构建二进制
+构建前核对 SDK、CLI 和目标宿主支持的 [RPC 协议](../../crates/gateway-plugin/sdk/README.md#帧与会话)及[能力版本](../../crates/gateway-plugin/sdk/docs/manifest.md#扩展项简写)。例如账号调度要求 `scheduler` v6，即使 RPC 版本相同也须核对调度合同
+
+CLI 校验作者清单，按自身支持的版本写入 `package.protocolVersion`，不会启动插件检查握手或转换处理器返回值。切换 RPC 协议版本或适配新的调度合同时须重新构建二进制
+
+[独立 Provider](../../crates/gateway-plugin/sdk/docs/providers.md) 的 `contributes.provider` 可写 `{}`，CLI 自动生成版本 `1`、扩展项 ID 和 `registration` 阶段。平台标识、操作、计价和可选的托管出站在运行时声明，账号凭据勿打入制品
 
 先构建与 `--target` 一致的二进制。支持 `x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu` 和 `aarch64-apple-darwin`。全部参数见 `cpr-plugin package --help`
 

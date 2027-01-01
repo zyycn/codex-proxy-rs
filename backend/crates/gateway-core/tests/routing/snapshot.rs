@@ -20,9 +20,10 @@ use gateway_core::routing::snapshot::{
     SnapshotProviderAccountFacts, SnapshotStoreError, SnapshotStorePort,
 };
 use gateway_core::routing::{
-    ConfigRevision, ContributedModelAlias, ModelCapabilities, ModelPresentation,
-    ProviderCatalogGeneration, ProviderCatalogPort, ProviderCatalogUnavailable, ProviderKind,
-    ProviderModelCapabilities, PublicModelId, UpstreamModelId,
+    ConfigRevision, ContributedModel, ContributedModelAlias, ContributedProvider,
+    ModelCapabilities, ModelPresentation, ProviderCatalogGeneration, ProviderCatalogPort,
+    ProviderCatalogUnavailable, ProviderKind, ProviderModelCapabilities, PublicModelId,
+    UpstreamModelId,
 };
 use gateway_core::settings::SettingsValues;
 
@@ -686,7 +687,7 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
             protocol: "genai".into(),
             id: base.clone(),
             provider,
-            accounts: BTreeSet::from([other.clone()]),
+            accounts: Arc::new(BTreeSet::from([other.clone()])),
             capabilities: caps(),
             presentation: ModelPresentation::new(None, None),
         }])),
@@ -748,9 +749,11 @@ impl SnapshotStorePort for SequencedSnapshotStore {
     }
 }
 
+#[derive(Default)]
 struct PublishingCatalog {
     generation: AtomicU64,
     queries: AtomicUsize,
+    bindings: Mutex<Vec<Option<ExtensionSetId>>>,
 }
 
 struct TestExtensionLease {
@@ -820,7 +823,7 @@ fn same_name_native_and_adapted_sources_keep_account_capabilities_separate() {
         protocol: "openai".into(),
         id: id.clone(),
         provider: ProviderKind::new("alpha").unwrap(),
-        accounts: [b.clone()].into(),
+        accounts: Arc::new([b.clone()].into()),
         capabilities: super::capabilities(),
         presentation: ModelPresentation::new(Some("Adapted".into()), None),
     };
@@ -943,7 +946,7 @@ fn same_name_native_and_adapted_sources_keep_account_capabilities_separate() {
             .allows(&ProviderAccountId::new("acct_a").unwrap())
     );
     assert!(!plan.candidates()[0].account_scope().allows(&b));
-    contribution.accounts = [ProviderAccountId::new("acct_c").unwrap()].into();
+    contribution.accounts = Arc::new([ProviderAccountId::new("acct_c").unwrap()].into());
     let denied = snapshot.with_extensions(Some(ExtensionSetReference::new(
         ExtensionSetId::new("denied".into()).unwrap(),
         Arc::new(ModelLease(vec![contribution])),
@@ -978,8 +981,9 @@ fn native_model_without_presentation_cannot_borrow_an_unauthorized_plugin_profil
             protocol: "openai".into(),
             id: PublicModelId::new("gpt-5.5").unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
-            accounts: [gateway_core::account::ProviderAccountId::new("acct_private").unwrap()]
-                .into(),
+            accounts: Arc::new(
+                [gateway_core::account::ProviderAccountId::new("acct_private").unwrap()].into(),
+            ),
             capabilities: super::capabilities(),
             presentation: ModelPresentation::new(Some("Private model".into()), None),
         }])),
@@ -1009,7 +1013,7 @@ fn adapted_models_limit_visibility_and_routing_to_capable_authorized_accounts() 
         protocol: "openai".into(),
         id: id.clone(),
         provider,
-        accounts: [account.clone()].into(),
+        accounts: Arc::new([account.clone()].into()),
         capabilities: super::capabilities(),
         presentation: ModelPresentation::new(Some("Adapted".into()), None),
     };
@@ -1093,6 +1097,470 @@ impl ExtensionPreparationPort for AliasPreparation {
     }
 }
 
+struct PlatformLease {
+    platforms: Vec<ContributedProvider>,
+    models: Vec<ContributedModel>,
+}
+
+impl ExtensionSetLease for PlatformLease {
+    fn is_ready(&self) -> bool {
+        true
+    }
+
+    fn providers(&self) -> &[ContributedProvider] {
+        &self.platforms
+    }
+
+    fn models(&self) -> &[ContributedModel] {
+        &self.models
+    }
+}
+
+pub(super) fn platform_snapshot() -> gateway_core::routing::RuntimeSnapshot {
+    use gateway_core::{
+        account::{AccountModelAccess, AccountModelAccessMode, ProviderAccountId},
+        routing::AccountGroupId,
+    };
+    let group = |n| AccountGroupId::new(format!("grp_{n:032x}")).unwrap();
+    let policy = |key, groups| {
+        SnapshotClientPolicyFacts::new(
+            ClientApiKeyId::new(key).unwrap(),
+            PlaintextClientApiKey::new(format!("sk_{key}")).unwrap(),
+            groups,
+            RateLimits::unlimited(),
+        )
+    };
+    let only = |name: &str| {
+        AccountModelAccess::new(AccountModelAccessMode::Allowlist, vec![name.to_owned()]).unwrap()
+    };
+    let native = ProviderAccountId::new("acct_native").unwrap();
+    let mut accounts = vec![
+        SnapshotProviderAccountFacts::new(native.clone(), "alpha")
+            .with_authentication_kind("oauth".into()),
+    ];
+    let mut members = vec![SnapshotAccountGroupMemberFacts::new(group(1), native)];
+    let mut lease = PlatformLease {
+        platforms: vec![],
+        models: vec![],
+    };
+    for (n, name) in [(1, "a"), (2, "b")] {
+        let provider = ProviderKind::new(format!("p-team-{name}")).unwrap();
+        let id = PublicModelId::new(format!("{provider}/chat")).unwrap();
+        let account = ProviderAccountId::new(format!("acct_{name}")).unwrap();
+        accounts.push(
+            SnapshotProviderAccountFacts::new(account.clone(), provider.as_str())
+                .with_model_access(only("chat-v2")),
+        );
+        members.push(SnapshotAccountGroupMemberFacts::new(
+            group(n),
+            account.clone(),
+        ));
+        lease.platforms.push(ContributedProvider {
+            owner: name.into(),
+            plugin_id: "team".into(),
+            provider: provider.clone(),
+            models: [(id.clone(), UpstreamModelId::new("chat-v2").unwrap())].into(),
+        });
+        lease.models.push(ContributedModel {
+            owner: name.into(),
+            provider,
+            id,
+            accounts: Arc::new([account].into()),
+            capabilities: super::capabilities(),
+            protocol: "openai".into(),
+            presentation: ModelPresentation::new(Some(name.into()), None),
+        });
+    }
+    for n in [3, 4] {
+        members.push(SnapshotAccountGroupMemberFacts::new(
+            group(n),
+            ProviderAccountId::new("acct_a").unwrap(),
+        ));
+    }
+    let facts = SnapshotFacts::new(
+        revision(1),
+        revision(1),
+        SettingsValues::new(
+            3,
+            "smart",
+            [
+                ("short".into(), "p-team-a/chat".into()),
+                ("chain".into(), "short".into()),
+                ("unavailable".into(), "p-missing/chat".into()),
+            ]
+            .into(),
+            None,
+            None,
+        ),
+        vec![
+            policy("key_all", vec![]),
+            policy("key_first", vec![group(1)]),
+            policy("key_both", vec![group(1), group(2)]),
+            policy("key_split", vec![group(2), group(3)]),
+            policy("key_disabled", vec![group(4)]),
+        ],
+        vec![
+            SnapshotAccountGroupFacts::new(group(1), "First".into(), true),
+            SnapshotAccountGroupFacts::new(group(2), "Second".into(), true)
+                .with_model_access(only("chat-v2")),
+            SnapshotAccountGroupFacts::new(group(3), "Public name".into(), true)
+                .with_model_access(only("p-team-a/chat")),
+            SnapshotAccountGroupFacts::new(group(4), "Disabled".into(), false),
+        ],
+        accounts,
+        members,
+    );
+    block_on(
+        RuntimeSnapshotCompiler::new(
+            Arc::new(TestSnapshotStore::new(Ok(facts))),
+            Arc::new(TestCatalog::Discovery),
+        )
+        .with_extensions(Arc::new(AliasPreparation(ExtensionSetReference::new(
+            ExtensionSetId::new("platforms".into()).unwrap(),
+            Arc::new(lease),
+        ))))
+        .compile(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn qualified_models_and_aliases_keep_provider_and_authorized_account_through_planning() {
+    use gateway_core::{
+        account::ProviderAccountId,
+        routing::{DirectAccountModel, RoutingContext},
+    };
+    let snapshot = platform_snapshot();
+    let scope = snapshot
+        .client_policy(&ClientApiKeyId::new("key_both").unwrap())
+        .unwrap()
+        .account_scope();
+    let native = ProviderKind::new("alpha").unwrap();
+    let direct = UpstreamModelId::new("listed-model").unwrap();
+    let operation = super::operation();
+    let catalog = snapshot.public_models_for_operation(scope, &operation);
+    let profiles = snapshot.public_model_profiles_for_scope(scope);
+    for (public, name) in [
+        ("p-team-a/chat", "a"),
+        ("short", "a"),
+        ("chain", "a"),
+        ("p-team-b/chat", "b"),
+    ] {
+        let model = PublicModelId::new(public).unwrap();
+        let provider = ProviderKind::new(format!("p-team-{name}")).unwrap();
+        let account = ProviderAccountId::new(format!("acct_{name}")).unwrap();
+        assert!(catalog.contains(&model));
+        assert!(profiles.iter().any(|profile| profile.model() == &model));
+        assert!(snapshot.allows_public_model_for_account(&model, scope, &account));
+        assert!(!snapshot.contains_public_model_for_provider(&model, &native));
+        let plan = snapshot
+            .plan_with_direct_account_model(
+                &model,
+                &operation,
+                scope.clone(),
+                &Default::default(),
+                DirectAccountModel {
+                    provider: &native,
+                    model: &direct,
+                    continuation_owner: None,
+                },
+                |_| panic!("plugin models do not use native substitution"),
+            )
+            .unwrap();
+        let [candidate] = plan.candidates() else {
+            panic!("expected one provider")
+        };
+        assert_eq!(candidate.provider(), &provider);
+        assert_eq!(candidate.upstream_model().unwrap().as_str(), "chat-v2");
+        assert!(
+            candidate
+                .account_scope()
+                .allowed_account_ids()
+                .eq([&account])
+        );
+        let blocked = RoutingContext {
+            blocked_providers: [provider].into(),
+            ..Default::default()
+        };
+        assert!(
+            snapshot
+                .plan(&model, &operation, scope.clone(), &blocked)
+                .is_err()
+        );
+        assert!(
+            snapshot
+                .plan(
+                    &model,
+                    &super::image_operation(),
+                    scope.clone(),
+                    &Default::default()
+                )
+                .is_err()
+        );
+    }
+    // 没有配置映射的短名仍由内置发现型平台处理
+    let raw = PublicModelId::new("chat-v2").unwrap();
+    let plan = snapshot
+        .plan(&raw, &operation, scope.clone(), &Default::default())
+        .unwrap();
+    assert_eq!(plan.candidates().len(), 1);
+    assert_eq!(plan.candidates()[0].provider(), &native);
+}
+
+#[test]
+fn request_aliases_can_select_platforms_without_capturing_existing_names_or_expanding_access() {
+    use gateway_core::routing::request_settings::RequestSettings;
+    let snapshot = platform_snapshot();
+    let scope = snapshot
+        .client_policy(&ClientApiKeyId::new("key_both").unwrap())
+        .unwrap()
+        .account_scope();
+    let configured = |entries: &[(&str, &str)]| {
+        snapshot.settings().clone().with_model_mappings(
+            entries
+                .iter()
+                .map(|&(name, target)| (name.to_owned(), target.to_owned()))
+                .collect(),
+        )
+    };
+    for (name, target) in [
+        ("listed-model", "p-team-a/chat"),
+        ("p-team-a/chat", "listed-model"),
+        ("p-team-a/chat", "p-team-b/chat"),
+    ] {
+        let view = snapshot
+            .with_settings(&configured(&[(name, target)]))
+            .unwrap();
+        let model = PublicModelId::new(name).unwrap();
+        assert!(!view.public_models_for_scope(scope).contains(&model));
+        assert!(
+            view.plan(
+                &model,
+                &super::operation(),
+                scope.clone(),
+                &Default::default()
+            )
+            .is_err()
+        );
+    }
+    let base = [("short", "p-team-a/chat"), ("chain", "short")];
+    let request = RequestSettings::new(Arc::new(
+        snapshot.with_settings(&configured(&base)).unwrap(),
+    ));
+    let changed = request
+        .replace(
+            configured(&[
+                ("short", "p-team-b/chat"),
+                base[1],
+                ("native", "listed-model"),
+            ]),
+            "rewriter",
+        )
+        .unwrap();
+    assert_eq!(changed.snapshot().mapped_model("native"), "listed-model");
+    let chain = PublicModelId::new("chain").unwrap();
+    for (view, expected) in [
+        (request.snapshot(), "p-team-a"),
+        (changed.snapshot(), "p-team-b"),
+    ] {
+        let plan = view
+            .plan(
+                &chain,
+                &super::operation(),
+                scope.clone(),
+                &Default::default(),
+            )
+            .unwrap();
+        assert_eq!(plan.candidates()[0].provider().as_str(), expected);
+        let first = view
+            .client_policy(&ClientApiKeyId::new("key_first").unwrap())
+            .unwrap()
+            .account_scope();
+        assert_eq!(
+            view.contains_public_model_for_scope(&chain, first),
+            expected == "p-team-a"
+        );
+        assert_eq!(
+            view.plan(
+                &chain,
+                &super::operation(),
+                first.clone(),
+                &Default::default()
+            )
+            .is_ok(),
+            expected == "p-team-a"
+        );
+    }
+}
+
+#[test]
+fn platform_protocol_and_operation_declarations_govern_catalog_and_execution_together() {
+    use gateway_core::operation::{
+        GenerateRequest, ImageRequest, ImageRequestKind, Operation, ProtocolPayload,
+        RawJsonPayload, StandaloneSearchRequest, TokenCountRequest,
+    };
+    let protocol = "example-v2";
+    let raw = RawJsonPayload::new(protocol, bytes::Bytes::from_static(b"{}")).unwrap();
+    let operations = [
+        Operation::Generate(
+            GenerateRequest::from_protocol_payload(
+                ProtocolPayload::json_object(protocol, Default::default()).unwrap(),
+            )
+            .requiring_native_protocol(),
+        ),
+        Operation::GenerateImage(ImageRequest::from_raw_json(
+            ImageRequestKind::Generation,
+            raw.clone(),
+        )),
+        Operation::Search(StandaloneSearchRequest::from_raw_json(raw.clone())),
+        Operation::CountTokens(TokenCountRequest::from_raw_json(raw).requiring_native_protocol()),
+    ];
+    let base = platform_snapshot();
+    let set = base.extensions().unwrap();
+    let scope = base
+        .client_policy(&ClientApiKeyId::new("key_both").unwrap())
+        .unwrap()
+        .account_scope();
+    let model = PublicModelId::new("p-team-a/chat").unwrap();
+    let alias = PublicModelId::new("short").unwrap();
+    let other = PublicModelId::new("p-team-b/chat").unwrap();
+    let declarations = operations
+        .iter()
+        .map(std::slice::from_ref)
+        .chain([operations.as_slice()]);
+    for (index, declared) in declarations.enumerate() {
+        let mut source = set.models()[0].clone();
+        source.protocol = protocol.into();
+        source.capabilities =
+            ModelCapabilities::new(declared.iter().map(Operation::kind).collect(), None);
+        let view = base
+            .clone()
+            .with_extensions(Some(ExtensionSetReference::new(
+                ExtensionSetId::new(format!("operations-{index}")).unwrap(),
+                Arc::new(PlatformLease {
+                    platforms: set.providers().to_vec(),
+                    models: vec![source, set.models()[1].clone()],
+                }),
+            )));
+        for operation in &operations {
+            let allowed = declared.contains(operation);
+            let catalog = view.public_models_for_operation(scope, operation);
+            assert!(!catalog.contains(&other));
+            let metadata = view.model_metadata_for_operation(scope, operation);
+            for id in [&model, &alias] {
+                assert_eq!(catalog.contains(id), allowed);
+                let entry = metadata.iter().find(|entry| &entry.model == id);
+                assert_eq!(
+                    entry.map(|entry| entry.sources[0].target.as_str()),
+                    allowed.then_some("chat-v2")
+                );
+                assert_eq!(
+                    view.plan(id, operation, scope.clone(), &Default::default())
+                        .is_ok(),
+                    allowed
+                );
+            }
+        }
+        let openai = view.public_models_for_operation(scope, &super::operation());
+        assert!(!openai.contains(&model));
+        assert!(openai.contains(&other));
+        assert!(
+            view.plan(
+                &model,
+                &declared[0],
+                view.all_account_scope(),
+                &Default::default()
+            )
+            .is_err()
+        );
+        assert!(
+            view.plan_provider_endpoint(
+                &ProviderKind::new("p-team-a").unwrap(),
+                Some(&UpstreamModelId::new("chat-v2").unwrap()),
+                &declared[0],
+                scope.clone(),
+                &Default::default()
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn unbound_keys_and_withdrawn_platforms_cannot_claim_or_pass_through_plugin_names() {
+    use gateway_core::account::ProviderAccountId;
+    let snapshot = platform_snapshot();
+    let withdrawn = snapshot.clone().with_extensions(None);
+    let scope = |key| {
+        snapshot
+            .client_policy(&ClientApiKeyId::new(key).unwrap())
+            .unwrap()
+            .account_scope()
+    };
+    let all = scope("key_all");
+    let first = scope("key_first");
+    let split = scope("key_split");
+    let disabled = scope("key_disabled");
+    let a = ProviderAccountId::new("acct_a").unwrap();
+    let native = ProviderKind::new("alpha").unwrap();
+    assert!(!all.allows(&a));
+    assert!(all.provider_kinds().iter().eq([&native]));
+    assert!(first.allows(&a));
+    assert!(split.allows(&a));
+    assert!(split.groups_for_model(&a, "chat-v2").next().is_none());
+    assert!(!disabled.allows(&a));
+    assert!(snapshot.public_models_for_scope(disabled).is_empty());
+    assert_eq!(
+        snapshot.public_models_for_scope(split),
+        [PublicModelId::new("p-team-b/chat").unwrap()]
+    );
+    assert!(!first.allows(&ProviderAccountId::new("acct_b").unwrap()));
+    assert_eq!(
+        snapshot.public_models_for_scope(all),
+        [PublicModelId::new("listed-model").unwrap()]
+    );
+    for name in [
+        "p-team-a/chat",
+        "chain",
+        "short",
+        "p-team-b/chat",
+        "p-missing/chat",
+        "unavailable",
+    ] {
+        let model = PublicModelId::new(name).unwrap();
+        let reachable = matches!(name, "p-team-a/chat" | "chain" | "short");
+        let operation = super::operation();
+        assert_eq!(
+            snapshot.contains_public_model_for_scope(&model, first),
+            reachable
+        );
+        assert_eq!(
+            snapshot
+                .plan(&model, &operation, first.clone(), &Default::default())
+                .is_ok(),
+            reachable
+        );
+        for (view, scope) in [(&snapshot, all), (&withdrawn, first)] {
+            assert!(!view.contains_public_model_for_scope(&model, scope));
+            assert!(!view.allows_public_model_for_account(&model, scope, &a));
+            assert!(
+                view.plan(&model, &operation, scope.clone(), &Default::default())
+                    .is_err()
+            );
+            assert!(
+                view.plan_provider_endpoint(
+                    &native,
+                    Some(&UpstreamModelId::new(name).unwrap()),
+                    &operation,
+                    scope.clone(),
+                    &Default::default()
+                )
+                .is_err()
+            );
+        }
+    }
+}
+
 fn alias(id: &str, target: &str) -> ContributedModelAlias {
     ContributedModelAlias {
         owner: "test-plugin".into(),
@@ -1129,6 +1597,7 @@ fn compile_aliases(
             Arc::new(PublishingCatalog {
                 generation: AtomicU64::new(1),
                 queries: AtomicUsize::new(1),
+                ..Default::default()
             }),
         )
         .with_extensions(Arc::new(AliasPreparation(ExtensionSetReference::new(
@@ -1342,6 +1811,10 @@ enum TestCatalog {
 }
 
 impl ProviderCatalogPort for TestCatalog {
+    fn is_direct_account(&self, provider: &ProviderKind, kind: &str) -> bool {
+        provider.as_str() == "alpha" && kind == "oauth"
+    }
+
     fn catalog_generations(&self) -> BTreeMap<ProviderKind, ProviderCatalogGeneration> {
         match self {
             Self::NoProviders => BTreeMap::new(),
@@ -1466,6 +1939,21 @@ fn catalog_generations(generation: u64) -> BTreeMap<ProviderKind, ProviderCatalo
 }
 
 impl ProviderCatalogPort for PublishingCatalog {
+    fn prepare_registry(&self, snapshot: &gateway_core::routing::RuntimeSnapshot) {
+        let provider = ProviderKind::new("alpha").unwrap();
+        let model = PublicModelId::new("upstream-model").unwrap();
+        assert!(
+            snapshot
+                .registry()
+                .resolve_model(&provider, &model)
+                .is_some()
+        );
+        self.bindings
+            .lock()
+            .unwrap()
+            .push(snapshot.extensions().map(|set| set.id().clone()));
+    }
+
     fn catalog_generations(&self) -> BTreeMap<ProviderKind, ProviderCatalogGeneration> {
         catalog_generations(self.generation.load(Ordering::SeqCst))
     }
@@ -1627,7 +2115,7 @@ fn group_model_access_requires_a_common_group_for_account_and_mapped_model() {
             protocol: "openai".into(),
             id: adapted.clone(),
             provider: ProviderKind::new("alpha").unwrap(),
-            accounts: [a].into(),
+            accounts: Arc::new([a].into()),
             capabilities: super::capabilities(),
             presentation: ModelPresentation::new(Some("Adapter".into()), None),
         }])),
@@ -2400,10 +2888,7 @@ fn known_empty_catalog_should_report_model_not_found() {
 
 #[test]
 fn compiler_retries_when_provider_publishes_catalog_during_compilation() {
-    let catalog = Arc::new(PublishingCatalog {
-        generation: AtomicU64::new(0),
-        queries: AtomicUsize::new(0),
-    });
+    let catalog = Arc::new(PublishingCatalog::default());
     let compiler = RuntimeSnapshotCompiler::new(
         Arc::new(TestSnapshotStore::new(Ok(facts(3, 3)))),
         catalog.clone(),
@@ -2411,6 +2896,7 @@ fn compiler_retries_when_provider_publishes_catalog_during_compilation() {
 
     let snapshot = block_on(compiler.compile()).expect("stable catalog snapshot");
 
+    assert_eq!(*catalog.bindings.lock().unwrap(), [None]);
     assert_eq!(catalog.queries.load(Ordering::SeqCst), 2);
     assert_eq!(
         snapshot
@@ -2432,10 +2918,7 @@ fn compiler_retries_when_provider_publishes_catalog_during_compilation() {
 
 #[test]
 fn catalog_stability_retry_reuses_and_retains_extensions_for_the_same_revision() {
-    let catalog = Arc::new(PublishingCatalog {
-        generation: AtomicU64::new(0),
-        queries: AtomicUsize::new(0),
-    });
+    let catalog = Arc::new(PublishingCatalog::default());
     let drops = Arc::new(AtomicUsize::new(0));
     let extensions = Arc::new(CountingExtensionPreparation {
         prepares: AtomicUsize::new(0),
@@ -2449,6 +2932,10 @@ fn catalog_stability_retry_reuses_and_retains_extensions_for_the_same_revision()
 
     let snapshot = block_on(compiler.compile()).expect("stable catalog snapshot");
 
+    assert_eq!(
+        *catalog.bindings.lock().unwrap(),
+        [Some(snapshot.extensions().unwrap().id().clone())]
+    );
     assert_eq!(catalog.queries.load(Ordering::SeqCst), 2);
     assert_eq!(
         extensions.prepares.load(Ordering::SeqCst),
@@ -2463,10 +2950,7 @@ fn catalog_stability_retry_reuses_and_retains_extensions_for_the_same_revision()
 
 #[test]
 fn catalog_stability_retry_reprepares_extensions_after_revision_change() {
-    let catalog = Arc::new(PublishingCatalog {
-        generation: AtomicU64::new(0),
-        queries: AtomicUsize::new(0),
-    });
+    let catalog = Arc::new(PublishingCatalog::default());
     let drops = Arc::new(AtomicUsize::new(0));
     let extensions = Arc::new(CountingExtensionPreparation {
         prepares: AtomicUsize::new(0),
@@ -2478,12 +2962,16 @@ fn catalog_stability_retry_reprepares_extensions_after_revision_change() {
             loads: AtomicUsize::new(0),
             current_revision: revision(2),
         }),
-        catalog,
+        catalog.clone(),
     )
     .with_extensions(extensions.clone());
 
     let snapshot = block_on(compiler.compile()).expect("new revision snapshot");
 
+    assert_eq!(
+        *catalog.bindings.lock().unwrap(),
+        [Some(snapshot.extensions().unwrap().id().clone())]
+    );
     assert_eq!(snapshot.revision(), revision(2));
     assert_eq!(snapshot.extensions().unwrap().id().as_str(), "prepared-2");
     assert_eq!(extensions.prepares.load(Ordering::SeqCst), 2);
@@ -3339,9 +3827,11 @@ fn direct_reviewer_model_freezes_only_authorized_native_catalog_accounts() {
             protocol: "openai".into(),
             id: PublicModelId::new(TARGET).unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
-            accounts: ["acct_oauth", "acct_unpublished"]
-                .map(|id| ProviderAccountId::new(id).unwrap())
-                .into(),
+            accounts: Arc::new(
+                ["acct_oauth", "acct_unpublished"]
+                    .map(|id| ProviderAccountId::new(id).unwrap())
+                    .into(),
+            ),
             capabilities: super::capabilities(),
             presentation: ModelPresentation::new(Some("Review".into()), None),
         }])),

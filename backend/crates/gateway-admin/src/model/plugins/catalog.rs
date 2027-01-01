@@ -45,6 +45,7 @@ pub struct PluginCatalogItem {
     pub metadata: PluginArtifactMetadata,
     pub version_count: u64,
     pub status: PluginCatalogStatus,
+    /// 同插件存在互斥的启用配置，不包含身份各异的独立平台
     pub multiple_enabled: bool,
     pub current: Option<PluginInstanceView>,
 }

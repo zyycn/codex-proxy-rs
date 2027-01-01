@@ -169,10 +169,12 @@ async fn contributed_model_scope_survives_affinity_and_account_rotation() {
                 protocol: "openai".into(),
                 id: PublicModelId::new("gpt-5.4").unwrap(),
                 provider: kind,
-                accounts: contributed_accounts
-                    .into_iter()
-                    .map(|id| ProviderAccountId::new(id).unwrap())
-                    .collect(),
+                accounts: Arc::new(
+                    contributed_accounts
+                        .into_iter()
+                        .map(|id| ProviderAccountId::new(id).unwrap())
+                        .collect(),
+                ),
                 capabilities,
                 presentation: Default::default(),
             }])),

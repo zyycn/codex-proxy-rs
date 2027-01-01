@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import type { PluginArtifactMetadata, PluginCapabilityBinding } from '@/api'
 import { computed, ref } from 'vue'
-import { pluginRequestBindingEntries } from '../utils/model'
+import { hasInvalidFailurePolicy, pluginRequestBindingEntries } from '../utils/model'
 
 export function usePluginBindingDrafts(bindings: Ref<PluginCapabilityBinding[]>, metadata: () => PluginArtifactMetadata) {
   function keyOf(binding: Pick<PluginCapabilityBinding, 'contribution' | 'stage' | 'event'>) {
@@ -25,7 +25,8 @@ export function usePluginBindingDrafts(bindings: Ref<PluginCapabilityBinding[]>,
       key,
       binding,
       custom,
-      invalid: binding && custom && !hasScope(binding),
+      missingScope: binding && custom && !hasScope(binding),
+      invalidPolicy: binding && hasInvalidFailurePolicy(binding),
     }
   }))
 
@@ -78,11 +79,7 @@ export function usePluginBindingDrafts(bindings: Ref<PluginCapabilityBinding[]>,
         order: stage === 'observation'
           ? observationOrder
           : 0,
-        failurePolicy: stage === 'observation'
-          ? 'observe'
-          : stage === 'retry'
-            ? 'delegate'
-            : 'reject',
+        failurePolicy: entry.fixedFailurePolicy,
         providerIds: [],
         models: [],
         clientKeyIds: [],

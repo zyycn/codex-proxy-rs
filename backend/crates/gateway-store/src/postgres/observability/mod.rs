@@ -8,7 +8,7 @@ use std::{
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use gateway_admin::{
-    model::observability as admin_observability,
+    model::{observability as admin_observability, usage_data::ProviderScope},
     ports::store::{AdminStoreResult, ObservabilityStore as AdminObservabilityStore},
 };
 use sqlx::{Connection, PgConnection, PgPool, Postgres, QueryBuilder, Row};
@@ -18,6 +18,7 @@ use crate::{
     require_nonempty,
 };
 
+use super::usage_facts::{builtin_provider_predicate, push_provider_scope};
 use super::{
     completed_usage_fact_predicate, literal_contains_pattern, push_completed_usage_fact_filter,
     push_unrecovered_request_filter,

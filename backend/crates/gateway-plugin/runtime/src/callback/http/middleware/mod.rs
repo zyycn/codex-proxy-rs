@@ -18,10 +18,12 @@ use http::{HeaderMap, HeaderName, HeaderValue, Version};
 
 use crate::RpcReply;
 use crate::callback::MiddlewareCallback;
+use crate::callback::middleware::DownstreamError;
 
 pub(crate) struct Invocation {
     instance_id: String,
     state: Mutex<State>,
+    pub(crate) downstream_error: DownstreamError,
     resources: Arc<resources::Resources>,
     session: Mutex<Option<websocket::Session>>,
 }
@@ -90,6 +92,7 @@ impl Invocation {
         };
         let invocation = Arc::new(Self {
             instance_id,
+            downstream_error: DownstreamError::default(),
             state: Mutex::new(State {
                 settings,
                 request: Some(parts),
@@ -136,7 +139,7 @@ impl Invocation {
         let response = next
             .run(core::Request::from_parts(parts, body))
             .await
-            .map_err(|error| crate::callback::error::middleware(&error))?;
+            .map_err(|error| self.downstream_error.capture(error))?;
         self.resources.response(response)
     }
 

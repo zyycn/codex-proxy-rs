@@ -1,4 +1,4 @@
-//! 命名代理持有认证信息，账号保留解析后的 URL 供 Provider 传输使用
+//! 命名代理持有认证信息，内置账号保留解析后的 URL，插件账号只引用代理 ID
 
 use gateway_admin::model::audit::MutationAuditOperation;
 use std::{collections::BTreeMap, sync::Arc};
@@ -11,7 +11,7 @@ use gateway_admin::{
         proxies::*,
     },
     ports::{
-        proxy::{ProxyImportGuard, ProxyImportReservation, ProxyStore},
+        proxy::{PROXY_REFERENCE, ProxyImportGuard, ProxyImportReservation, ProxyStore},
         store::{AdminStoreError, AdminStoreResult},
     },
 };
@@ -30,7 +30,7 @@ use crate::{
 
 const ENTITY: &str = "outbound proxy";
 const SELECT: &str = "select p.*,
-    (select count(*) from provider_accounts a where a.outbound_proxy_id = p.id) as account_count
+    (select count(*) from builtin_provider_accounts a where a.outbound_proxy_id = p.id) as account_count
     from outbound_proxies p";
 
 #[derive(Clone)]
@@ -474,7 +474,7 @@ impl ProxyStore for PgProxyRepository {
             .map_err(store_error)?;
         // 在同一条更新中校验绑定，避免旧弹窗清除账号后来选择的其他代理
         let updated = sqlx::query(
-            "update provider_accounts
+            "update builtin_provider_accounts
              set outbound_proxy_id = null, outbound_proxy_url = null,
                  (provider_quota_json, quota_observed_at, quota_group_limited_until) = (select provider_quota_json, quota_observed_at, quota_group_limited_until where quota_paused),
                  updated_at = greatest(now(), updated_at)
@@ -526,7 +526,7 @@ impl ProxyStore for PgProxyRepository {
             .map_err(|source| store_error(unavailable(source)))?;
         let total: i64 = sqlx::query_scalar(
             "select count(a.id) from outbound_proxies p
-             left join provider_accounts a on a.outbound_proxy_id = p.id
+             left join builtin_provider_accounts a on a.outbound_proxy_id = p.id
                  and (strpos(lower(a.name), lower($2)) > 0
                       or strpos(lower(coalesce(a.email, '')), lower($2)) > 0)
              where p.id = $1 group by p.id",
@@ -544,7 +544,7 @@ impl ProxyStore for PgProxyRepository {
             })
         })?;
         let mut items = sqlx::query(
-            "select id, name, email, provider_kind, authentication_kind, plan_type, enabled, a.platform_icon as platform_icon from provider_accounts a
+            "select id, name, email, provider_kind, authentication_kind, plan_type, enabled, a.platform_icon as platform_icon from builtin_provider_accounts a
              where outbound_proxy_id = $1 and (strpos(lower(name), lower($2)) > 0
                  or strpos(lower(coalesce(email, '')), lower($2)) > 0)
              order by name, id limit $3 offset $4",
@@ -854,7 +854,7 @@ impl ProxyStore for PgProxyRepository {
                 .await
                 .map_err(store_error)?;
         }
-        sqlx::query("update provider_accounts a set outbound_proxy_url = p.proxy_url,
+        sqlx::query("update builtin_provider_accounts a set outbound_proxy_url = p.proxy_url,
             (provider_quota_json, quota_observed_at, quota_group_limited_until) = (select a.provider_quota_json, a.quota_observed_at, a.quota_group_limited_until where a.quota_paused),
             updated_at = case when a.outbound_proxy_url is distinct from p.proxy_url or a.provider_quota_json is not null
                 then greatest(now(), a.updated_at) else a.updated_at end
@@ -922,7 +922,7 @@ impl ProxyStore for PgProxyRepository {
             return Err(store_error(error));
         }
         let account_ids: Vec<String> = sqlx::query_scalar(
-            "update provider_accounts set outbound_proxy_id = null, outbound_proxy_url = null,
+            "update builtin_provider_accounts set outbound_proxy_id = null, outbound_proxy_url = null,
              (provider_quota_json, quota_observed_at, quota_group_limited_until) = (select provider_quota_json, quota_observed_at, quota_group_limited_until where quota_paused),
              updated_at = greatest(now(), updated_at) where outbound_proxy_id = $1 returning id",
         )
@@ -951,10 +951,10 @@ impl ProxyStore for PgProxyRepository {
             .await
             .map_err(|error| {
                 // PostgreSQL 18 为 RESTRICT 返回不同于普通外键违规的错误码
-                if error.as_database_error().is_some_and(|error| {
-                    error.is_foreign_key_violation() || error.code().as_deref() == Some("23001")
+                if error.as_database_error().is_some_and(|db| {
+                    db.is_foreign_key_violation() || db.code().as_deref() == Some("23001")
                 }) {
-                    store_error(conflict(id))
+                    admin_store_error(PROXY_REFERENCE, conflict(id).with_source(error))
                 } else {
                     store_error(unavailable(error))
                 }

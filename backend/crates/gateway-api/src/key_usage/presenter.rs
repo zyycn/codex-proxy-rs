@@ -11,6 +11,7 @@ use gateway_admin::model::{
 };
 use serde::Serialize;
 
+use crate::admin::client_keys::ClientBudgetView;
 use crate::admin::observability::{
     BillingView, HealthTimelineView, PageData, TokenDetailsView, billing_view,
     health_timeline_view, usage_list_token_details,
@@ -67,14 +68,8 @@ struct KeyView {
     prefix: String,
     max_concurrency: u64,
     requests_per_minute: u64,
-    daily_limit_usd: String,
-    daily_used_usd: String,
-    daily_resets_at: Option<DateTime<Utc>>,
-    daily_resets_at_display: Option<String>,
-    weekly_limit_usd: String,
-    weekly_used_usd: String,
-    weekly_resets_at: Option<DateTime<Utc>>,
-    weekly_resets_at_display: Option<String>,
+    #[serde(flatten)]
+    budget: ClientBudgetView,
 }
 
 #[derive(Serialize)]
@@ -135,20 +130,7 @@ pub(super) fn overview(value: KeyUsageOverview, time: crate::time::TimePresenter
             prefix: key.prefix,
             max_concurrency: key.limits.max_concurrency,
             requests_per_minute: key.limits.requests_per_minute,
-            daily_limit_usd: key.budget.limits.daily_usd.canonical(),
-            daily_used_usd: key.budget.daily_used_usd.canonical(),
-            daily_resets_at_display: key
-                .budget
-                .daily_resets_at()
-                .map(|value| time.datetime(&value.into())),
-            daily_resets_at: key.budget.daily_resets_at().map(DateTime::from),
-            weekly_limit_usd: key.budget.limits.weekly_usd.canonical(),
-            weekly_used_usd: key.budget.weekly_used_usd.canonical(),
-            weekly_resets_at_display: key
-                .budget
-                .weekly_resets_at()
-                .map(|value| time.datetime(&value.into())),
-            weekly_resets_at: key.budget.weekly_resets_at().map(DateTime::from),
+            budget: ClientBudgetView::new(&key.budget, time),
         },
         summary: metrics(
             &value.overview.requests,

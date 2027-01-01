@@ -25,6 +25,7 @@ pub(super) async fn replay_evidence(
     connection: &mut PgConnection,
     request: &admin_observability::UsageRecord,
     related: &[Value],
+    scope: &ProviderScope,
 ) -> StoreResult<Option<ReplayEvidence>> {
     if request.error_kind.as_deref() != Some("continuation_recovery_required")
         && !related.iter().any(|item| item["relation"] == "recovers")
@@ -32,7 +33,10 @@ pub(super) async fn replay_evidence(
         return Ok(None);
     }
     let client = &request.client_api_key_ref;
-    let links = sqlx::query_as::<_, Recovery>(
+    // 关联候选也在截取前按入口范围过滤，避免其他平台占用同 Key 的样本名额
+    let failure_scope = host_request_predicate(scope, "f");
+    let recovery_scope = host_request_predicate(scope, "r");
+    let links = sqlx::query_as::<_, Recovery>(sqlx::AssertSqlSafe(format!(
         "select f.id, f.continuation_unavailable_reason as reason, f.started_at,
                 f.continuation_affinity_hash as affinity,
                 f.continuation_previous_response_id_hash as previous_hash,
@@ -41,14 +45,14 @@ pub(super) async fn replay_evidence(
                 r.id as recovery_id, r.completed_at as recovered_at, r.client_response_id as response_id
            from model_request_observations f
            left join model_requests r on r.id = f.recovery_request_id
-             and r.client_api_key_ref = f.client_api_key_ref
+             and {recovery_scope} and r.client_api_key_ref = f.client_api_key_ref
              and r.continuation_affinity_hash = f.continuation_affinity_hash
-          where (f.id = $1 or f.recovery_request_id = $1) and f.client_api_key_ref = $2
+          where {failure_scope} and (f.id = $1 or f.recovery_request_id = $1) and f.client_api_key_ref = $2
             and f.error_kind = 'continuation_recovery_required'
             and f.client_transport = 'websocket' and f.continuation_affinity_hash is not null
-            and (f.recovery_request_id is not null or f.recovery_attempt_count > 0)
-          limit 2",
-    )
+            and (r.id is not null or (f.recovery_request_id is null and f.recovery_attempt_count > 0))
+          limit 2"
+    )))
     .bind(&request.id)
     .bind(client)
     .fetch_all(&mut *connection)
@@ -58,11 +62,12 @@ pub(super) async fn replay_evidence(
         return Ok(None);
     };
 
-    let first_id = first_replay(connection, client, link).await?;
+    let candidate_scope = host_request_predicate(scope, "mr");
+    let first_id = first_replay(connection, client, link, &candidate_scope).await?;
     let (before, next) = if first_id.is_some() {
         (
-            parent_request(connection, client, link).await?,
-            next_request(connection, client, link).await?,
+            parent_request(connection, client, link, &candidate_scope).await?,
+            next_request(connection, client, link, &candidate_scope).await?,
         )
     } else {
         (None, None)
@@ -78,14 +83,14 @@ pub(super) async fn replay_evidence(
     .flatten()
     .map(String::as_str)
     .collect::<Vec<_>>();
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select id, outcome, provider_account_ref, input_tokens, cached_input_tokens,
                 attempt_count, provider_kind,
                 case when (id = $4 or id = $5) and upstream_send_state = 'sent'
                      then diagnostic_trace_json end as trace
-           from model_requests where id = any($1) and client_api_key_ref = $2
-             and continuation_affinity_hash = $3",
-    )
+           from model_requests mr where {candidate_scope} and id = any($1) and client_api_key_ref = $2
+             and continuation_affinity_hash = $3"
+    )))
     .bind(ids)
     .bind(client)
     .bind(&link.affinity)
@@ -142,33 +147,35 @@ async fn first_replay(
     connection: &mut PgConnection,
     client: &str,
     link: &Recovery,
+    candidate_scope: &str,
 ) -> StoreResult<Option<String>> {
     let Some(turn) = &link.turn_hash else {
         return Ok(None);
     };
     // 按发起时间取首次重放，候选数或成功请求与终态记录不符时不做推断
-    let replays = sqlx::query_as::<_, (String, DateTime<Utc>, String)>(
-        "select id, started_at, outcome from (
+    let replays =
+        sqlx::query_as::<_, (String, DateTime<Utc>, String)>(sqlx::AssertSqlSafe(format!(
+            "select id, started_at, outcome from (
             select id, started_at, outcome, continuation_requested, continuation_affinity_hash,
                    request_kind, diagnostic_trace_json
-            from model_requests where client_api_key_ref = $1
+            from model_requests mr where {candidate_scope} and client_api_key_ref = $1
               and started_at between $2 and $2 + make_interval(secs => $3)
             order by started_at, id limit 256
          ) r where continuation_affinity_hash = $4 and not continuation_requested
             and request_kind is distinct from 'prewarm'
             and diagnostic_trace_json ->> 'turnHash' = $5
             and ($6::timestamptz is null or started_at <= $6)
-         order by started_at, id",
-    )
-    .bind(client)
-    .bind(link.completed_at)
-    .bind(gateway_core::engine::observation::REQUEST_RECOVERY_WINDOW.as_secs_f64())
-    .bind(&link.affinity)
-    .bind(turn)
-    .bind(link.recovered_at)
-    .fetch_all(connection)
-    .await
-    .map_err(|source| postgres_unavailable("load continuation replays", source))?;
+         order by started_at, id"
+        )))
+        .bind(client)
+        .bind(link.completed_at)
+        .bind(gateway_core::engine::observation::REQUEST_RECOVERY_WINDOW.as_secs_f64())
+        .bind(&link.affinity)
+        .bind(turn)
+        .bind(link.recovered_at)
+        .fetch_all(connection)
+        .await
+        .map_err(|source| postgres_unavailable("load continuation replays", source))?;
     if let Some((id, started, _)) = replays.first()
         && Some(replays.len()) == usize::try_from(link.attempts).ok()
         && replays.get(1).is_none_or(|second| second.1 > *started)
@@ -190,19 +197,20 @@ async fn parent_request(
     connection: &mut PgConnection,
     client: &str,
     link: &Recovery,
+    candidate_scope: &str,
 ) -> StoreResult<Option<String>> {
     let Some(previous) = &link.previous_hash else {
         return Ok(None);
     };
     // 先按现有客户端时间索引截取候选，不能把相邻时间或同一会话当作父子关系
     let parents = sqlx::query_as::<_, (String, Vec<u8>)>(
-        "select id, client_response_id from (
+        sqlx::AssertSqlSafe(format!("select id, client_response_id from (
             select id, client_response_id, continuation_affinity_hash, request_kind, outcome, completed_at
-            from model_requests where client_api_key_ref = $1 and started_at < $2
+            from model_requests mr where {candidate_scope} and client_api_key_ref = $1 and started_at < $2
             order by started_at desc, id desc limit 256
          ) p where continuation_affinity_hash = $3 and outcome = 'succeeded'
             and completed_at <= $2 and client_response_id is not null
-            and request_kind is distinct from 'prewarm'",
+            and request_kind is distinct from 'prewarm'")),
     )
     .bind(client)
     .bind(link.started_at)
@@ -222,19 +230,20 @@ async fn next_request(
     connection: &mut PgConnection,
     client: &str,
     link: &Recovery,
+    candidate_scope: &str,
 ) -> StoreResult<Option<String>> {
     let (Some(response), Some(completed)) = (&link.response_id, link.recovered_at) else {
         return Ok(None);
     };
     let mut children = sqlx::query_scalar::<_, String>(
-        "select id from (
+        sqlx::AssertSqlSafe(format!("select id from (
             select id, request_kind, continuation_affinity_hash, request_observation_json
-            from model_requests where client_api_key_ref = $1 and started_at >= $2
+            from model_requests mr where {candidate_scope} and client_api_key_ref = $1 and started_at >= $2
             order by started_at, id limit 256
          ) c where continuation_affinity_hash = $3
             and request_kind is distinct from 'prewarm'
-            and request_observation_json #>> '{continuation,previousResponseIdHash}' = $4
-         limit 2",
+            and request_observation_json #>> '{{continuation,previousResponseIdHash}}' = $4
+         limit 2")),
     )
     .bind(client)
     .bind(completed)

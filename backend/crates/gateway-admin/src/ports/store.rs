@@ -37,7 +37,7 @@ use crate::model::{
         UsageSummaryObservation,
     },
     provider_credentials::{
-        AuthorizationCommit, CredentialDetails, CredentialExportScope, CredentialImportCommit,
+        AuthorizationCommit, BuiltinAccountIdentity, CredentialDetails, CredentialImportCommit,
         CredentialImportResult, CredentialMutationResult, CredentialRotationCommit,
         PluginAccountListQuery, PluginAccountPage, ProviderExportCredentialInput,
     },
@@ -125,12 +125,15 @@ pub struct AccountListContext<'a> {
     pub plan_sort: Option<&'a dyn super::provider::AccountPlanSort>,
 }
 
-/// 账号目录与公共账号写操作
+/// 内置平台账号目录与公共账号写操作
+///
+/// 管理端查询在计数、分页与读取凭据前排除插件平台账号，更新和批量操作在事务内复核
+/// 插件自有账号通过 PluginResourceStore 访问
 #[async_trait]
 pub trait AccountStore:
     super::reset_credit_automation::ResetCreditAutomationStore + Send + Sync
 {
-    /// 插件回调按授权 Provider/账号在数据库过滤后做稳定 cursor 分页
+    /// 通用插件回调限内置账号，在数据库按授权范围过滤后做稳定 cursor 分页
     async fn list_plugin_accounts(
         &self,
         query: PluginAccountListQuery,
@@ -234,10 +237,10 @@ pub trait AccountStore:
     ) -> AdminStoreResult<Option<CredentialDetails>>;
 
     /// 只读取所选账号的 Provider 和认证方式，缺失的 ID 不在结果中
-    async fn credential_export_scopes(
+    async fn builtin_account_identities(
         &self,
         account_ids: &[gateway_core::account::ProviderAccountId],
-    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>>;
+    ) -> AdminStoreResult<BTreeMap<String, BuiltinAccountIdentity>>;
 
     /// 按请求顺序读取凭据，同时复核每个账号仍属于获准的 Provider 和认证方式
     async fn load_credentials_for_export(
@@ -638,7 +641,11 @@ pub trait ObservabilityStore: Send + Sync {
 
     async fn list_usage_records(&self, query: UsageQuery) -> AdminStoreResult<UsagePage>;
 
-    async fn usage_record_detail(&self, request_id: &str) -> AdminStoreResult<UsageDetail>;
+    async fn usage_record_detail(
+        &self,
+        request_id: &str,
+        scope: &crate::model::usage_data::ProviderScope,
+    ) -> AdminStoreResult<UsageDetail>;
 
     async fn usage_summary(
         &self,
@@ -660,6 +667,7 @@ pub trait ObservabilityStore: Send + Sync {
     async fn diagnostic_errors(
         &self,
         target: &crate::model::diagnostics::DiagnosticTarget,
+        scope: &crate::model::usage_data::ProviderScope,
         limit: u16,
     ) -> AdminStoreResult<Vec<crate::model::observability::OpsError>>;
 }

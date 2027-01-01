@@ -34,8 +34,12 @@ pub(crate) async fn prepare(
     if declaration.stages != [Stage::Management] {
         return Err(AdminError::invalid("管理扩展必须声明 management 阶段"));
     }
-    let registration: ManagementRegistration =
-        crate::adapter::read_registration(&session, "management.register", "插件管理扩展").await?;
+    let registration: ManagementRegistration = crate::adapter::read_registration(
+        &session,
+        gateway_plugin_sdk::client::methods::MANAGEMENT_REGISTER.name(),
+        "插件管理扩展",
+    )
+    .await?;
     validation::registration(&registration)?;
     let mut resources = BTreeMap::new();
     let mut resource_views = Vec::new();

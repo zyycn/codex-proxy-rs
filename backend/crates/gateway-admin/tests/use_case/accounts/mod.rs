@@ -40,11 +40,11 @@ use gateway_admin::{
         provider_credentials::{
             AccountUsagePeriod, AuthorizationCommit, AuthorizationCommitGuard,
             AuthorizationCredentialCommit, AuthorizationMutationTarget, AuthorizationStarted,
-            CompleteAuthorization, ConsumeProviderResetCredit, CredentialChange,
-            CredentialCommitGuard, CredentialDetails, CredentialExportScope,
-            CredentialImportCommit, CredentialImportResult, CredentialMutationResult,
-            CredentialRotationCommit, PendingAuthorizationMutation, PrepareCredentialImport,
-            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
+            BuiltinAccountIdentity, CompleteAuthorization, ConsumeProviderResetCredit,
+            CredentialChange, CredentialCommitGuard, CredentialDetails, CredentialImportCommit,
+            CredentialImportResult, CredentialMutationResult, CredentialRotationCommit,
+            PendingAuthorizationMutation, PrepareCredentialImport, PrepareCredentialRefresh,
+            PrepareCredentialRotation, PreparedAuthorizationCommit,
             PreparedAuthorizationCredential, PreparedCredentialCreate, PreparedCredentialImport,
             PreparedCredentialRotation, PreparedCredentialRotationFacts, PreparedPluginAccountSave,
             ProviderDocument, ProviderExport, ProviderExportCredentialInput, ProviderModels,
@@ -1011,11 +1011,11 @@ impl AccountStore for FakeAccountStore {
         }))
     }
 
-    async fn credential_export_scopes(
+    async fn builtin_account_identities(
         &self,
         ids: &[ProviderAccountId],
-    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
-        self.record("store.credential_export_scopes");
+    ) -> AdminStoreResult<BTreeMap<String, BuiltinAccountIdentity>> {
+        self.record("store.builtin_account_identities");
         Ok(self
             .accounts
             .lock()
@@ -1025,7 +1025,7 @@ impl AccountStore for FakeAccountStore {
             .map(|account| {
                 (
                     account.id.clone(),
-                    CredentialExportScope {
+                    BuiltinAccountIdentity {
                         provider_kind: account.provider_kind.clone(),
                         authentication_kind: account.authentication_kind.clone(),
                     },
@@ -1644,7 +1644,7 @@ async fn unsupported_account_export_stops_before_loading_credentials() {
             )
             .await;
         assert_eq!(result.unwrap_err().kind(), expected);
-        assert_eq!(*calls.lock().unwrap(), ["store.credential_export_scopes"]);
+        assert_eq!(*calls.lock().unwrap(), ["store.builtin_account_identities"]);
     }
 }
 
@@ -2186,7 +2186,7 @@ async fn accounts_batch_update_should_commit_once_and_notify_each_provider() {
     assert_eq!(
         recorded(&events),
         [
-            "store.credential_export_scopes",
+            "store.builtin_account_identities",
             "store.batch_update_accounts",
             "provider.account_unavailable",
             "provider.account_facts_changed",
@@ -4536,4 +4536,71 @@ impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore
         }
         Ok(revision)
     }
+}
+
+#[test]
+fn native_registration_cannot_claim_the_plugin_provider_namespace() {
+    for kind in ["p-team-a", "P-team-a"] {
+        let provider = FakeProviderAdmin::new(kind, events());
+        assert!(matches!(
+            ProviderAdminRegistry::new([provider as Arc<dyn ProviderAdmin>]),
+            Err(error) if error.kind() == ProviderAdminErrorKind::Conflict
+        ));
+    }
+}
+
+#[tokio::test]
+async fn plugin_owned_accounts_are_hidden_from_native_credentials_and_account_operations() {
+    use gateway_admin::model::AdminErrorKind;
+    let events = events();
+    let store = FakeAccountStore::new("p-team-a", events.clone());
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    let access = gateway_admin::initialize_plugin_accounts(
+        ProviderAdminRegistry::new([provider.clone() as Arc<dyn ProviderAdmin>]).unwrap(),
+        store.clone(),
+        Arc::new(RecordingAccountPublication(events.clone())),
+        None,
+    );
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    assert_eq!(
+        access.get_runtime(&id).await.unwrap_err().kind(),
+        AdminErrorKind::NotFound
+    );
+    assert_eq!(
+        access.get_credential(&id).await.unwrap_err().kind(),
+        AdminErrorKind::NotFound
+    );
+    let mut query = account_list_query(20);
+    query.provider_kind = Some(ProviderKind::new("p-team-a").unwrap());
+    let account_query = gateway_admin::model::provider_credentials::PluginAccountListQuery {
+        provider_kind: query.provider_kind.clone(),
+        cursor: None,
+        limit: query.page_size,
+    };
+    assert_eq!(
+        access.list(account_query).await.unwrap_err().kind(),
+        AdminErrorKind::Invalid
+    );
+    let services = accounts_service(provider, store.clone()).await;
+    assert!(
+        matches!(services.accounts().list(query).await,Err(error) if error.kind()==AdminErrorKind::Invalid)
+    );
+    assert_eq!(
+        services
+            .accounts()
+            .refresh(&context("refresh"), id.clone())
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminErrorKind::NotFound
+    );
+    assert!(
+        services
+            .accounts()
+            .export(&context("export"), vec![id])
+            .await
+            .is_err()
+    );
+    assert!(!recorded(&events).contains(&"store.load_credentials_for_export"));
+    assert!(store.audit_requests().is_empty());
 }

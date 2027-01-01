@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gateway_admin::model::AdminError;
-use gateway_admin::ports::provider::ProviderAdminRegistry;
+use gateway_admin::ports::provider::{BuiltinProviders, ProviderAdminRegistry};
 use gateway_core::{engine::provider::ProviderRegistry, time::DeploymentTimeZone};
 use gateway_host::{ConfigError, HostBundle, HostConfig, outbound::HttpClient};
 use gateway_plugin_runtime::{PackageLimits, PluginRuntimeConfig, RpcLimits};
@@ -145,7 +145,13 @@ impl Providers {
             .report_startup_ready("Antigravity Provider");
         let xai = provider_xai::initialize(ports, environment.timezone).await?;
         environment.host.report_startup_ready("xAI Provider");
-        let bundles = [openai, xai, antigravity];
+        let bundles = BuiltinProviders {
+            openai,
+            xai,
+            antigravity,
+        }
+        .into_bundles()
+        .map_err(|_| AdminError::invalid("Provider 注册名与数据面或管理面身份不一致"))?;
         let admin = ProviderAdminRegistry::new(bundles.iter().map(|bundle| bundle.admin.clone()))
             .map_err(|_| AdminError::invalid("Provider 管理身份或能力重复注册"))?;
         let core = ProviderRegistry::new(bundles.iter().map(|bundle| bundle.core.clone()))?

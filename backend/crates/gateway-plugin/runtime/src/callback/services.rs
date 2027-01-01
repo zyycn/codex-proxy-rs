@@ -2,6 +2,7 @@
 
 use super::{CallResources, MiddlewareCallback, invalid};
 use crate::RpcReply;
+use crate::callback::middleware::DownstreamError;
 use futures::future::BoxFuture;
 use gateway_admin::{model::AdminError, public_service::Registry};
 use gateway_core::engine::middleware::service as core;
@@ -97,11 +98,17 @@ impl ServicePorts {
     }
 }
 
-pub(crate) struct Invocation(Mutex<Option<core::Next>>);
+pub(crate) struct Invocation {
+    next: Mutex<Option<core::Next>>,
+    pub(crate) downstream_error: DownstreamError<core::Error>,
+}
 
 impl Invocation {
     pub(crate) fn new(next: core::Next) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Some(next))))
+        Arc::new(Self {
+            next: Mutex::new(Some(next)),
+            downstream_error: DownstreamError::default(),
+        })
     }
 }
 
@@ -117,12 +124,16 @@ impl MiddlewareCallback for Invocation {
                 return Err(invalid());
             }
             let next = self
-                .0
+                .next
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
                 .ok_or_else(invalid)?;
-            encode(next.run(params).await)
+            let result = next.run(params).await;
+            if let Err(error) = &result {
+                self.downstream_error.record(error.clone());
+            }
+            encode(result)
         })
     }
 }

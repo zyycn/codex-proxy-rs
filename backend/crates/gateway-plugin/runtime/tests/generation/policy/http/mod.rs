@@ -9,7 +9,7 @@ use gateway_core::{engine::middleware::http as core, middleware::compose};
 use http_body::Frame;
 use http_body_util::{BodyExt as _, StreamBody};
 
-fn context() -> core::Context {
+pub(super) fn context() -> core::Context {
     core::Context {
         plugin_instance_id: None,
         call_id: uuid::Uuid::new_v4().to_string(),
@@ -41,31 +41,12 @@ async fn http_plugin_with_limits(
     ExtensionSetReference,
     gateway_core::engine::middleware::FrozenMiddlewarePlan,
 ) {
-    http_plugin_with_policy(mode, limits, PluginFailurePolicy::Reject).await
-}
-
-async fn http_plugin_with_policy(
-    mode: &str,
-    limits: RpcLimits,
-    failure_policy: PluginFailurePolicy,
-) -> (
-    tempfile::TempDir,
-    PluginRuntime,
-    ExtensionSetReference,
-    gateway_core::engine::middleware::FrozenMiddlewarePlan,
-) {
-    http_plugin_with_configuration(
-        serde_json::json!({"http":true,"mode":mode}),
-        limits,
-        failure_policy,
-    )
-    .await
+    http_plugin_with_configuration(serde_json::json!({"http":true,"mode":mode}), limits).await
 }
 
 async fn http_plugin_with_configuration(
     configuration: serde_json::Value,
     limits: RpcLimits,
-    failure_policy: PluginFailurePolicy,
 ) -> (
     tempfile::TempDir,
     PluginRuntime,
@@ -90,7 +71,12 @@ async fn http_plugin_with_configuration(
         vec![InstanceFixture {
             id: "http-plugin",
             configuration,
-            bindings: vec![binding(MIDDLEWARE_CONTRIBUTION, "http", 0, failure_policy)],
+            bindings: vec![binding(
+                MIDDLEWARE_CONTRIBUTION,
+                "http",
+                0,
+                PluginFailurePolicy::Reject,
+            )],
         }],
         package,
         limits,
@@ -213,7 +199,6 @@ async fn http_paths_scope_short_circuits_timeouts_and_failed_startup() {
                 ],
             }),
             RpcLimits::default(),
-            PluginFailurePolicy::Reject,
         )
         .await;
         for (uri, matched) in [

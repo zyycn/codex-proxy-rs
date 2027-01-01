@@ -10,7 +10,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use gateway_core::{
     engine::execution::AuthenticatedClient,
     operation::{GenerateRequest, Operation, ProtocolPayload, RawJsonPayload, TokenCountRequest},
-    routing::PublicModelDescriptor,
+    routing::{ModelCatalogFilter, PublicModelDescriptor},
 };
 use gateway_protocol::genai::GENAI_PROTOCOL;
 use serde::{Deserialize, Serialize};
@@ -123,7 +123,7 @@ async fn catalog(
         .execution()
         .client_model_catalog(
             client,
-            GENAI_PROTOCOL,
+            ModelCatalogFilter::Protocol(GENAI_PROTOCOL),
             "",
             context.as_ref().and_then(|ctx| ctx.extensions.peer_route()),
         )

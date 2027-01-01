@@ -45,6 +45,12 @@ fn shared_scope_intersects_groups_models_and_request_restrictions() {
     )
     .requiring_groups();
     assert!(scope.allows_model(&direct, "gpt-5"));
+    assert!(
+        scope
+            .groups_for_unidentified_model(&direct)
+            .next()
+            .is_none()
+    );
     assert!(!scope.allows_model(&direct, "unshared-model"));
     assert!(scope.allows(&forwarded));
     assert!(!scope.allows(&unshared));
@@ -111,7 +117,7 @@ fn feature_filter_keeps_the_model_and_fast_policy_in_the_granting_group() {
                 RoutingGroupSnapshot::new(images.clone(), "Images".into()),
                 RoutingGroupSnapshot::new(chat.clone(), "Chat".into()),
             ],
-            [images, chat].into(),
+            [images.clone(), chat.clone()].into(),
             [provider].into(),
         )
         .unwrap(),
@@ -123,7 +129,33 @@ fn feature_filter_keeps_the_model_and_fast_policy_in_the_granting_group() {
     assert!(!selected.excluded_by_client_groups(&other));
     assert!(selected.allows_model(&shared, "image-model"));
     assert!(!selected.allows_model(&shared, "chat-model"));
+    assert!(
+        selected
+            .groups_for_model(&shared, "image-model")
+            .eq([&images])
+    );
+    assert!(
+        selected
+            .groups_for_model(&shared, "chat-model")
+            .next()
+            .is_none()
+    );
+    assert!(scope.groups_for_model(&shared, "chat-model").eq([&chat]));
+    assert!(
+        scope
+            .excluding_account(shared.clone())
+            .groups_for_model(&shared, "chat-model")
+            .next()
+            .is_none()
+    );
     assert!(!selected.allows_unidentified_model(&shared));
+    assert!(
+        selected
+            .groups_for_unidentified_model(&shared)
+            .next()
+            .is_none()
+    );
+    assert!(scope.groups_for_unidentified_model(&shared).eq([&chat]));
     assert!(selected.groups_deny_model(Some("chat-model")));
     assert_eq!(
         selected.fast_mode_for_account(&shared, "image-model"),

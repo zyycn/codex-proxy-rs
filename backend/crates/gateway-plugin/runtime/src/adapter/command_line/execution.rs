@@ -93,7 +93,7 @@ impl PluginCommand {
         let reply = self
             .session
             .call(
-                "command_line.execute",
+                gateway_plugin_sdk::client::methods::COMMAND_LINE_EXECUTE.name(),
                 context.clone(),
                 serde_json::json!({}),
                 payload,

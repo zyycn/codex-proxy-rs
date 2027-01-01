@@ -55,6 +55,20 @@ pub(crate) fn passthrough_headers(headers: &HeaderMap) -> Vec<Value> {
 pub(crate) fn passthrough_request_headers(
     headers: &HeaderMap,
 ) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
+    request_headers(headers, false)
+}
+
+/// 动态端点收到原始字节，必须保留对应的实体编码
+pub(super) fn raw_request_headers(
+    headers: &HeaderMap,
+) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
+    request_headers(headers, true)
+}
+
+fn request_headers(
+    headers: &HeaderMap,
+    raw: bool,
+) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
     let connection_headers = headers
         .get_all("connection")
         .iter()
@@ -65,17 +79,12 @@ pub(crate) fn passthrough_request_headers(
         .map(str::to_ascii_lowercase)
         .collect::<Vec<_>>();
 
-    headers
-        .iter()
-        .filter(move |(name, _)| passthrough_header_name(name.as_str(), &connection_headers))
-}
-
-fn passthrough_header_name(name: &str, connection_headers: &[String]) -> bool {
-    !connection_headers
-        .iter()
-        .any(|connection_header| connection_header.eq_ignore_ascii_case(name))
-        && !is_transport_managed_request_header(name)
-        && !is_client_credential_header(name)
+    headers.iter().filter(move |(name, _)| {
+        let name = name.as_str();
+        !connection_headers.iter().any(|option| option == name)
+            && ((raw && name == "content-encoding") || !is_transport_managed_request_header(name))
+            && !is_client_credential_header(name)
+    })
 }
 
 pub(crate) fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {

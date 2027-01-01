@@ -98,7 +98,7 @@ impl AnalyticsSnapshot<'_> {
         account: &str,
         range: ObservabilityRange,
     ) -> StoreResult<QuotaForecastHistory> {
-        let documents = sqlx::query(DOCUMENTS)
+        let documents = sqlx::query(sqlx::AssertSqlSafe(documents_query()))
             .bind(account)
             .bind(range.start)
             .bind(range.end)
@@ -269,6 +269,8 @@ impl AnalyticsSnapshot<'_> {
         query
             .push(" where mr.provider_account_ref=")
             .push_bind(account)
+            .push(" and ")
+            .push(host_request_predicate(&ProviderScope::Builtin, "mr"))
             .push(" and mr.started_at >= ")
             .push_bind(range.start)
             .push(" and mr.started_at < ")
@@ -384,12 +386,15 @@ fn usage(state: &MetricState) -> StoreResult<QuotaForecastUsage> {
 }
 
 // 微秒边界向上取整，最后一槽包含观测时刻；文档采样与累计量补差共用读事务
-const DOCUMENTS: &str = "select mr.started_at,mr.completed_at,mr.provider_observation_json as document
+fn documents_query() -> String {
+    let builtin = host_request_predicate(&ProviderScope::Builtin, "mr");
+    format!("select mr.started_at,mr.completed_at,mr.provider_observation_json as document
     from generate_series(0,$4-1) b(bucket) cross join lateral (
         select mr.started_at,mr.completed_at,mr.provider_observation_json
         from model_requests mr where mr.provider_account_ref=$1 and mr.started_at >= $2 and mr.started_at < $3
           and mr.completed_at >= $2 + ceil(b.bucket*greatest(1,extract(epoch from ($3::timestamptz-$2::timestamptz))/$4)*1000000)::bigint*interval '1 microsecond'
           and mr.completed_at < case when b.bucket=$4-1 then $3+interval '1 microsecond' else least($3+interval '1 microsecond',$2+ceil((b.bucket+1)*greatest(1,extract(epoch from ($3::timestamptz-$2::timestamptz))/$4)*1000000)::bigint*interval '1 microsecond') end
-          and mr.outcome <> 'running' and mr.provider_observation_json is not null
+          and mr.outcome <> 'running' and mr.provider_observation_json is not null and {builtin}
         order by mr.completed_at desc,mr.id desc limit 1
-    ) mr order by mr.completed_at";
+    ) mr order by mr.completed_at")
+}

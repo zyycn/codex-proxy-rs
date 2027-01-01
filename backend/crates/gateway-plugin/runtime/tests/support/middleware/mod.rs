@@ -26,6 +26,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(budgets) = configuration.get("call_budgets_ms") {
         session.set_call_budgets(serde_json::from_value(budgets.clone())?)?;
     }
+    if mode == "middleware_fault" {
+        use gateway_plugin_sdk::client::MiddlewareCall;
+        let after_next = configuration["after_next"] == true;
+        let plugin = MiddlewarePlugin::new(
+            &session.handshake().contributes,
+            move |call: MiddlewareCall| async move {
+                if after_next {
+                    let _ = call.forward().await;
+                }
+                Err(gateway_plugin_sdk::PluginFault::new(
+                    gateway_plugin_sdk::ErrorCode::Fault,
+                    "fixture middleware failure",
+                ))
+            },
+        )?;
+        session.run(plugin).await?;
+        return Ok(());
+    }
     if mode == "subscriptions" {
         use gateway_plugin_sdk::client::{MiddlewareCall, MiddlewareResult};
         let contributes = serde_json::from_value(serde_json::json!({
@@ -282,7 +300,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if call.is::<settings::Load>() {
                         let call = call.into_typed::<settings::Load>()?;
                         // 同一插件再次读取服务不会递归调用自身；回调仍经过宿主服务端口
-                        let nested = call.host.service::<settings::Load>(()).await.unwrap();
+                        let nested = call.host.settings().load().await.unwrap();
                         let mut output = call.next.run(()).await.unwrap();
                         assert_eq!(output.config_revision, nested.config_revision);
                         if mode == "rewrite" {
@@ -374,7 +392,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 body: HttpBody::from_bytes(expected.clone())
                                     .map_frames(|frame| Ok(Some(frame))),
                             };
-                            let mut response = call.host.dispatch_http(request).await?;
+                            let mut response = call.host.admin().dispatch(request).await?;
                             let mut bytes = Vec::new();
                             while let Some(frame) = response.body.read().await? {
                                 match frame {
@@ -427,7 +445,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             call.request.settings["responses_max_decompressed_body_bytes"] =
                                 serde_json::json!(8192);
                         }
-                        return call.host.dispatch_http(call.request).await;
+                        return call.host.admin().dispatch(call.request).await;
                     }
                     if mode == "session-error" || mode == "session-cancelled" {
                         use gateway_plugin_sdk::{ErrorCode, PluginFault};
@@ -508,7 +526,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }))
                             });
                         }
-                        return call.host.dispatch_http(call.request).await;
+                        return call.host.admin().dispatch(call.request).await;
                     }
                     if mode == "identity" {
                         return call.next.run(call.request).await;
@@ -685,7 +703,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap();
                     // 修改快照不能替换原执行的账号或费用
                     response.metadata.as_mut().unwrap().provider_account_id =
-                        "changed-snapshot".into();
+                        Some("changed-snapshot".into());
                     response.body = response.body.with_facts()?.map_frames(move |mut frame| {
                         use std::io::Write;
                         let facts = frame.facts.as_mut().unwrap();

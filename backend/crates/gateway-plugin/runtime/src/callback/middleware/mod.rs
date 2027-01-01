@@ -1,4 +1,4 @@
-//! 插件中间件回调的调用状态、后续处理委托与资源回收
+//! 插件中间件回调的调用状态、单次 next 与资源回收
 
 mod body;
 mod headers;
@@ -83,12 +83,71 @@ fn request_feature(
     }
 }
 
+// next 的错误会投影给插件，宿主仍需保留原始类型、发送状态与错误链
+pub(crate) struct DownstreamError<E = MiddlewareError>(Mutex<Option<E>>);
+
+impl<E> Default for DownstreamError<E> {
+    fn default() -> Self {
+        Self(Mutex::new(None))
+    }
+}
+
+impl<E> DownstreamError<E> {
+    pub(super) fn record(&self, error: E) {
+        let mut stored = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if stored.is_none() {
+            *stored = Some(error);
+        }
+    }
+
+    pub(crate) fn take(&self) -> Option<E> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    pub(crate) fn or(&self, error: E) -> E {
+        self.take().unwrap_or(error)
+    }
+}
+
+impl DownstreamError {
+    pub(super) fn capture(&self, error: MiddlewareError) -> PluginFault {
+        let fault = super::error::middleware(&error);
+        self.record(error);
+        fault
+    }
+
+    pub(crate) fn rpc_failure(&self, error: crate::RpcError) -> MiddlewareError {
+        self.take()
+            .unwrap_or_else(|| super::error::rpc_middleware(error))
+    }
+
+    pub(crate) fn invalid_response(&self) -> MiddlewareError {
+        self.or(MiddlewareError::InvalidState)
+    }
+
+    pub(crate) fn resolve<T>(
+        &self,
+        result: Result<T, crate::RpcError>,
+    ) -> Result<T, MiddlewareError> {
+        if let Some(error) = self.take() {
+            return Err(error);
+        }
+        result.map_err(super::error::rpc_middleware)
+    }
+}
+
 pub(crate) struct MiddlewareInvocation {
     instance_id: String,
     capabilities_allowed: bool,
     transport: ClientTransport,
     state: Mutex<InvocationState>,
-    downstream_error: Arc<Mutex<Option<MiddlewareError>>>,
+    pub(crate) downstream_error: Arc<DownstreamError>,
 }
 
 pub(crate) struct MiddlewareBinding {
@@ -100,7 +159,7 @@ pub(crate) struct MiddlewareBinding {
 
 struct InvocationState {
     closed: bool,
-    // next 和失败委托只能有一方取走请求，后续宿主回调只需当前设置
+    // next 一次取走续体和请求，后续宿主回调只需当前设置
     next: Option<(MiddlewareNext, MiddlewareRequest)>,
     settings: Option<RequestSettings>,
     response: Option<DownstreamResponse>,
@@ -164,7 +223,7 @@ impl MiddlewareInvocation {
                 next: Some((next, request)),
                 response: None,
             }),
-            downstream_error: Arc::new(Mutex::new(None)),
+            downstream_error: Arc::default(),
         })
     }
 
@@ -181,21 +240,6 @@ impl MiddlewareInvocation {
                 request.body().clone()
             },
         ))
-    }
-
-    pub(crate) fn take_delegate(&self) -> Option<(MiddlewareNext, MiddlewareRequest)> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .next
-            .take()
-    }
-
-    pub(crate) fn take_downstream_error(&self) -> Option<MiddlewareError> {
-        self.downstream_error
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
     }
 
     pub(crate) fn close(&self) {
@@ -255,14 +299,10 @@ impl MiddlewareInvocation {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .settings = request.settings().cloned();
         }
-        let response = match next.run(request).await {
-            Ok(response) => response,
-            Err(error) => {
-                let fault = super::error::middleware(&error);
-                self.record_downstream_error(error);
-                return Err(fault);
-            }
-        };
+        let response = next
+            .run(request)
+            .await
+            .map_err(|error| self.downstream_error.capture(error))?;
         let (protocol, status, headers, body, envelope) = response.into_parts();
         validate_protocol(&protocol)?;
         validate_status(status)?;
@@ -586,20 +626,6 @@ impl MiddlewareInvocation {
             body,
             envelope: downstream.and_then(|(_, _, _, _, _, envelope)| envelope),
         })
-    }
-
-    fn record_downstream_error(&self, error: MiddlewareError) {
-        let mut stored = self
-            .downstream_error
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if stored.is_none() {
-            *stored = Some(error);
-        }
-    }
-
-    pub(crate) fn downstream_error_slot(&self) -> Arc<Mutex<Option<MiddlewareError>>> {
-        Arc::clone(&self.downstream_error)
     }
 }
 

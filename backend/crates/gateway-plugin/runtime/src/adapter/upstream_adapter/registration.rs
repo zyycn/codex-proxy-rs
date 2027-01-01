@@ -2,10 +2,7 @@
 
 use std::sync::Arc;
 
-use gateway_admin::model::{
-    AdminError,
-    plugins::instances::{PluginCapabilityBinding, PluginFailurePolicy, PluginInstance},
-};
+use gateway_admin::model::{AdminError, plugins::instances::PluginInstance};
 use gateway_plugin_sdk::{
     Capability, Manifest,
     call::upstream_adapter::{REGISTER_METHOD, UpstreamAdapterRegistration},
@@ -17,63 +14,30 @@ use crate::{
     upstream_target::UpstreamTarget,
 };
 
-pub(crate) fn validate_bindings(
-    manifest: &Manifest,
-    bindings: &[PluginCapabilityBinding],
-) -> Result<(), AdminError> {
-    let Some(declaration) = manifest.contributes.get(&Capability::UpstreamAdapter) else {
-        return Ok(());
-    };
-    let mut found = false;
-    for binding in bindings
-        .iter()
-        .filter(|binding| binding.contribution == declaration.id)
-    {
-        if std::mem::replace(&mut found, true)
-            || binding.stage != "upstream"
-            || binding.failure_policy != PluginFailurePolicy::Reject
-            || binding
-                .provider_ids
-                .iter()
-                .any(|provider| !matches!(provider.as_str(), "openai" | "xai"))
-        {
-            return Err(AdminError::invalid(
-                "上游适配器只允许一次 upstream 绑定，使用 reject 策略及内置 Provider 范围",
-            ));
-        }
-        BindingScope::compile(binding)?;
-    }
-    Ok(())
-}
-
 pub(crate) async fn prepare(
     manifest: &Manifest,
-    instance: &PluginInstance,
+    instance_id: &str,
+    scope: Option<BindingScope>,
     session: Arc<RpcSession>,
     callbacks: Arc<PluginCallbacks>,
 ) -> Result<Vec<AdapterEntry>, AdminError> {
     let Some(contribution) = manifest.contributes.get(&Capability::UpstreamAdapter) else {
         return Ok(Vec::new());
     };
-    validate_bindings(manifest, &instance.bindings)?;
     let registration: UpstreamAdapterRegistration =
         crate::adapter::read_registration(&session, REGISTER_METHOD, "上游适配器").await?;
     if registration.adapters.len() > 16 {
         return Err(AdminError::invalid("单个插件最多声明 16 个上游适配器"));
     }
-    let binding = instance
-        .bindings
-        .iter()
-        .find(|binding| binding.contribution == contribution.id);
     let mut entries = Vec::new();
     for declaration in registration.adapters {
         let target = Arc::new(UpstreamTarget::compile(&declaration)?);
-        if let Some(binding) = binding {
+        if let Some(scope) = &scope {
             entries.push(AdapterEntry {
-                instance_id: instance.id.clone(),
-                scope: BindingScope::compile(binding)?,
+                instance_id: instance_id.to_owned(),
+                scope: scope.clone(),
                 adapter: Some(Arc::new(PluginUpstreamAdapter {
-                    instance_id: instance.id.clone(),
+                    instance_id: instance_id.to_owned(),
                     contribution_id: contribution.id.clone(),
                     declaration,
                     target,

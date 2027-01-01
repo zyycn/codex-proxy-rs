@@ -1,9 +1,9 @@
-//! 原生 Provider 的执行边界
+//! Provider 注册与执行边界
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -18,6 +18,7 @@ use crate::account::{
 };
 use crate::engine::AttemptContext;
 use crate::engine::execution::ClientTransport;
+use crate::engine::extensions::ExecutionExtensionIndex;
 use crate::engine::middleware::{
     MiddlewareBody, MiddlewareContext, MiddlewareError, MiddlewareFrame, MiddlewareFraming,
     MiddlewareHeader, MiddlewareNext, MiddlewareRequest, MiddlewareResponse,
@@ -29,9 +30,10 @@ use crate::event::{
 use crate::identity::ProviderKind;
 use crate::operation::Operation;
 use crate::policy::ClientApiKeyId;
+pub use crate::routing::ProviderOrigin;
 use crate::routing::{
     ProviderCandidate, ProviderCatalogGeneration, ProviderCatalogPort, ProviderCatalogUnavailable,
-    ProviderModelCapabilities, PublicModelId, UpstreamModelId,
+    ProviderModelCapabilities, ProviderRegistryView, PublicModelId, UpstreamModelId,
 };
 use crate::settings::privacy::PrivacyPolicyCompiler;
 use crate::upstream::OpaqueUpstreamValue;
@@ -48,12 +50,12 @@ pub struct LocalWebSocketPrewarm {
     pub completed: ProtocolWireEvent,
 }
 
-/// Provider 选定单个 credential 后返回的调用事实
+/// Provider 在冷流激活前返回的调用事实，无账号端点不产生账号身份
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderCallMetadata {
     provider: ProviderKind,
     upstream_model: Option<UpstreamModelId>,
-    provider_account_id: ProviderAccountId,
+    account_id: Option<ProviderAccountId>,
     upstream_request_id: Option<OpaqueUpstreamValue>,
     transport: UpstreamTransport,
     selection_observation: Option<ProviderSelectionObservation>,
@@ -101,17 +103,12 @@ impl ProviderCallMetadata {
         provider_account_id: ProviderAccountId,
         transport: UpstreamTransport,
     ) -> Self {
-        Self {
+        Self::from_target(
             provider,
-            upstream_model: Some(upstream_model),
-            provider_account_id,
-            upstream_request_id: None,
+            Some(upstream_model),
+            Some(provider_account_id),
             transport,
-            selection_observation: None,
-            account_snapshot: None,
-            credential_revision: None,
-            default_reasoning_effort: None,
-        }
+        )
     }
 
     /// 创建一次不声明模型的 Provider 原生端点调用事实
@@ -121,10 +118,29 @@ impl ProviderCallMetadata {
         provider_account_id: ProviderAccountId,
         transport: UpstreamTransport,
     ) -> Self {
+        Self::from_target(provider, None, Some(provider_account_id), transport)
+    }
+
+    /// 无账号端点可以声明模型以供路由和计费，不占用账号或凭据
+    #[must_use]
+    pub const fn without_account(
+        provider: ProviderKind,
+        upstream_model: Option<UpstreamModelId>,
+        transport: UpstreamTransport,
+    ) -> Self {
+        Self::from_target(provider, upstream_model, None, transport)
+    }
+
+    const fn from_target(
+        provider: ProviderKind,
+        upstream_model: Option<UpstreamModelId>,
+        account_id: Option<ProviderAccountId>,
+        transport: UpstreamTransport,
+    ) -> Self {
         Self {
             provider,
-            upstream_model: None,
-            provider_account_id,
+            upstream_model,
+            account_id,
             upstream_request_id: None,
             transport,
             selection_observation: None,
@@ -201,10 +217,10 @@ impl ProviderCallMetadata {
         self.upstream_model.as_ref()
     }
 
-    /// 返回 live Provider account ID
+    /// 仅实际选定账号的调用才有账号 ID
     #[must_use]
-    pub const fn provider_account_id(&self) -> &ProviderAccountId {
-        &self.provider_account_id
+    pub const fn account_id(&self) -> Option<&ProviderAccountId> {
+        self.account_id.as_ref()
     }
 
     /// 返回安全上游 request ID
@@ -229,6 +245,10 @@ impl ProviderCallMetadata {
     pub fn confirms(&self, candidate: &ProviderCandidate) -> bool {
         candidate.provider() == &self.provider
             && candidate.upstream_model() == self.upstream_model.as_ref()
+            && (self.account_id.is_some()
+                || (self.account_snapshot.is_none()
+                    && self.credential_revision.is_none()
+                    && self.selection_observation.is_none()))
     }
 }
 
@@ -572,10 +592,13 @@ impl ProviderStream {
         stats: Arc<AccountFeedbackStats>,
         failure_filter: fn(&ProviderError) -> bool,
     ) {
+        let Some(account_id) = self.metadata.account_id() else {
+            return;
+        };
         self.account_feedback = Some(ProviderStreamAccountFeedback {
             stats,
             provider_kind: self.metadata.provider().clone(),
-            account_id: self.metadata.provider_account_id().clone(),
+            account_id: account_id.clone(),
             failure_filter,
             upstream_model: self.metadata.upstream_model().cloned(),
             request_recorded: false,
@@ -1431,19 +1454,57 @@ impl ProviderRegistryBuilder {
     pub fn build(self) -> ProviderRegistry {
         ProviderRegistry {
             providers: Arc::new(self.providers),
-            privacy_compiler: None,
+            ..Default::default()
         }
     }
 }
 
-/// 固定内置 Provider 的不可变注册表
+type Executors = BTreeMap<ProviderKind, Arc<dyn Provider>>;
+
+/// 组合根和扩展计划各自在注册时提供执行器，组装结果仅由对应代次持有。
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
-    pub(super) providers: Arc<BTreeMap<ProviderKind, Arc<dyn Provider>>>,
+    providers: Arc<Executors>,
+    bound: OnceLock<Arc<Executors>>,
+    execution_extensions: Option<ExecutionExtensionIndex>,
     pub(crate) privacy_compiler: Option<Arc<dyn PrivacyPolicyCompiler>>,
 }
 
 impl ProviderRegistry {
+    pub(crate) fn with_execution_extensions(
+        mut self,
+        index: Option<ExecutionExtensionIndex>,
+    ) -> Self {
+        self.execution_extensions = index;
+        self
+    }
+
+    /// 快照编译器在发布前完成绑定，执行和重试只需共享本代不可变表。
+    /// 直接装配快照的调用方同样只会在首次绑定时遍历声明。
+    pub(super) fn bind(&self, builtins: &Self, registry: ProviderRegistryView<'_>) -> Self {
+        let providers = self.bound.get_or_init(|| {
+            Arc::new(
+                registry
+                    .iter()
+                    .filter_map(|registration| {
+                        let source = match registration.origin {
+                            ProviderOrigin::Builtin => builtins,
+                            ProviderOrigin::Plugin { .. } => self,
+                        };
+                        let executor = source.get(registration.id)?;
+                        Some((registration.id.clone(), Arc::clone(executor)))
+                    })
+                    .collect(),
+            )
+        });
+        Self {
+            providers: Arc::clone(providers),
+            bound: OnceLock::new(),
+            execution_extensions: None,
+            privacy_compiler: None,
+        }
+    }
+
     /// 从一组异构 Provider 构造冻结注册表
     pub fn new(
         providers: impl IntoIterator<Item = Arc<dyn Provider>>,
@@ -1477,20 +1538,6 @@ impl ProviderRegistry {
         self.providers.get(provider)
     }
 
-    #[must_use]
-    pub fn request_observation(
-        &self,
-        provider: &ProviderKind,
-        operation: &Operation,
-        client_api_key_id: &ClientApiKeyId,
-    ) -> ProviderRequestObservation {
-        self.providers
-            .get(provider)
-            .map_or_else(ProviderRequestObservation::default, |registered| {
-                registered.request_observation(operation, client_api_key_id)
-            })
-    }
-
     /// 判断 Provider 是否已注册
     #[must_use]
     pub fn contains(&self, provider: &ProviderKind) -> bool {
@@ -1516,6 +1563,12 @@ impl ProviderRegistry {
 }
 
 impl ProviderCatalogPort for ProviderRegistry {
+    fn prepare_registry(&self, snapshot: &crate::routing::RuntimeSnapshot) {
+        if let Some(index) = &self.execution_extensions {
+            index.prepare_registry(self, snapshot);
+        }
+    }
+
     fn is_direct_account(&self, provider: &ProviderKind, authentication_kind: &str) -> bool {
         self.providers
             .get(provider)

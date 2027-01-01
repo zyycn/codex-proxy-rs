@@ -22,6 +22,12 @@ pub use gateway_core::account::{
     QuotaState, resolve_account_status,
 };
 
+/// 账号名称共用字节和控制字符约束，清空名称由各写入操作决定
+#[must_use]
+pub fn valid_account_name(value: &str) -> bool {
+    value.len() <= 512 && !value.chars().any(char::is_control)
+}
+
 /// 账号可用的管理操作
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderAccountCapabilities {

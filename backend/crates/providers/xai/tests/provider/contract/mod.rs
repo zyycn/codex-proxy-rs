@@ -1381,7 +1381,7 @@ async fn execute_forwards_required_account_to_selector() {
         .await
         .expect("required account stream");
 
-    assert_eq!(stream.metadata().provider_account_id(), &required);
+    assert_eq!(stream.metadata().account_id().unwrap(), &required);
     assert_eq!(
         selector
             .required_accounts
@@ -1406,7 +1406,7 @@ async fn execute_returns_cold_stream_and_records_selected_account() {
         .expect("provider stream");
     assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        stream.metadata().provider_account_id(),
+        stream.metadata().account_id().unwrap(),
         &account_id("provider")
     );
     let events = stream.by_ref().collect::<Vec<_>>().await;
@@ -2982,7 +2982,7 @@ impl gateway_core::engine::upstream_adapter::UpstreamAdapter for AdapterProbe {
             self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(invocation.account.account_id().as_str(), "acct_provider");
             assert_eq!(
-                invocation.metadata.provider_account_id(),
+                invocation.metadata.account_id().unwrap(),
                 invocation.account.account_id()
             );
             assert_eq!(invocation.account.authentication_kind(), "oauth");

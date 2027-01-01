@@ -21,7 +21,7 @@ with draft as (
     union all select id,kind,shifts from draft where shifts is not null
 ), directory as (
     select 'account' kind,a.id,coalesce(nullif(a.name,''),nullif(a.email,''),a.id) name
-    from provider_accounts a where $3 <> 'group'
+    from builtin_provider_accounts a where $3 <> 'group'
     union all select 'group',id,name from account_groups where $3 <> 'account'
 ), matches as (
     select d.* from directory d
@@ -39,7 +39,7 @@ select p.*,a.provider_kind,a.authentication_kind,a.plan_type,a.quota_observed_at
     array(select account_group_id from account_group_accounts m where m.provider_account_id=a.id order by account_group_id) as group_ids,
     e.shifts
 from (select * from matches order by kind,name,id limit $6 offset $7) p
-left join provider_accounts a on p.kind='account' and a.id=p.id
+left join builtin_provider_accounts a on p.kind='account' and a.id=p.id
 left join enrolled e on (e.kind,e.id)=(p.kind,p.id)
 order by p.kind,p.name,p.id
 "#;
@@ -56,7 +56,8 @@ const SUMMARY: &str = r#"
     ) spans on true group by e.kind,e.id
 ), sources as (
     select id as account_id,* from calendars where kind='account'
-    union all select m.provider_account_id,c.* from calendars c join account_group_accounts m on m.account_group_id=c.id where c.kind='group'
+    union all select m.provider_account_id,c.* from calendars c join account_group_accounts m on m.account_group_id=c.id
+    join builtin_provider_accounts a on a.id=m.provider_account_id where c.kind='group'
 ), accounts as (
     select s.account_id,range_agg(s.hours) hours,bool_or(m.id is not null) visible,
         coalesce(array_agg(p.key order by p.key) filter(where p.key is not null),'{}') targets,
@@ -66,7 +67,7 @@ const SUMMARY: &str = r#"
     group by s.account_id
 ), named as (
     select m.*,coalesce(nullif(a.name,''),nullif(a.email,''),a.id) name
-    from accounts m join provider_accounts a on a.id=m.account_id
+    from accounts m join builtin_provider_accounts a on a.id=m.account_id
 ), cohorts as (
     select targets,fixed,count(*) n,min(name) example from named
     where cardinality(targets)>0 group by targets,fixed
@@ -84,7 +85,7 @@ const SUMMARY: &str = r#"
 ), series as (
     select fixed_only,jsonb_agg(jsonb_build_object('start',start,'end',"end",'count',count) order by start) bands
     from bands where "end" is not null group by fixed_only
-), totals as (select count(*) pool from provider_accounts)
+), totals as (select count(*) pool from builtin_provider_accounts)
 select jsonb_build_object(
     'targetCount',(select count(*) from effective),'poolCount',pool,
     'available',pool-(select count(*) from accounts where not hours @> $6::int),
@@ -140,7 +141,7 @@ pub(super) async fn page(pool: &PgPool, q: &ScheduleQuery) -> AdminStoreResult<S
     let counts = bind_query(
         "select (select count(*) from matches) as total, exists (
              select 1 from draft d where d.shifts is not null and (
-                 (d.kind='account' and not exists(select 1 from provider_accounts a where a.id=d.id))
+                 (d.kind='account' and not exists(select 1 from builtin_provider_accounts a where a.id=d.id))
                  or (d.kind='group' and not exists(select 1 from account_groups g where g.id=d.id))
              )
          ) as missing_target",
@@ -150,11 +151,7 @@ pub(super) async fn page(pool: &PgPool, q: &ScheduleQuery) -> AdminStoreResult<S
         .await
         .map_err(database_error)?;
     if counts.get("missing_target") {
-        return Err(AdminStoreError::new(
-            AdminStoreErrorKind::StaleRevision,
-            super::ENTITY,
-            "排班对象已删除",
-        ));
+        return Err(super::missing_target());
     }
     let total = counts.get("total");
     let rows = bind_query(PAGE, q)

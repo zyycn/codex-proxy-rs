@@ -71,6 +71,26 @@ fn daily_schedule_combines_memberships_and_preserves_default_pool() {
 }
 
 #[test]
+fn group_shifts_only_apply_to_members_visible_in_the_builtin_roster() {
+    let group = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+    let schedules = AccountSchedules {
+        groups: BTreeMap::from([(group.as_str().to_owned(), Vec::new())]),
+        ..AccountSchedules::default()
+    };
+    for (provider, expected) in [("openai", Some(ScheduleDuty::OffDuty)), ("p-team", None)] {
+        let account = RuntimeAccount::new(
+            ProviderKind::new(provider).unwrap(),
+            BTreeSet::from([group.clone()]),
+        );
+        let id = ProviderAccountId::new(format!("acct_{provider}")).unwrap();
+        assert_eq!(
+            schedules.duty(&id, &account, std::time::UNIX_EPOCH, None),
+            expected
+        );
+    }
+}
+
+#[test]
 fn shifts_follow_the_deployment_zone_across_daylight_saving_time() {
     let managed = candidate("acct_managed", 0, None);
     let account = RuntimeAccount::new(managed.account.provider().clone(), BTreeSet::new());
@@ -220,7 +240,8 @@ fn weekly_quota_and_empty_members_respect_off_shift_session_policy() {
         );
         assert_eq!(context.preferred_account_overrides_weight, retained);
         assert_eq!(AccountSelector.select(pool, &context).is_some(), expected);
-        context.busy_accounts.insert(managed.account.id().clone());
+        let mut context = context.clone();
+        context.mark_busy(managed.account.id().clone());
         assert_eq!(
             AccountSelector
                 .wait_candidates(pool, &context)
@@ -228,7 +249,6 @@ fn weekly_quota_and_empty_members_respect_off_shift_session_policy() {
             expected
         );
         assert!(AccountSelector.select(pool, &context).is_none());
-        context.busy_accounts.clear();
     }
 }
 
@@ -300,12 +320,12 @@ fn scheduled_daily_share_resets_at_local_midnight_without_carrying_unused_quota(
                 })
             );
             assert_eq!(AccountSelector.select(pool, &ctx).is_some(), allowed);
-            ctx.busy_accounts.insert(id.clone());
+            let mut ctx = ctx.clone();
+            ctx.mark_busy(id.clone());
             assert_eq!(
                 AccountSelector.wait_candidates(pool, &ctx).contains(&id),
                 allowed
             );
-            ctx.busy_accounts.clear();
         }
     }
     // 排班在零点恢复不解除账号栏的独立暂停

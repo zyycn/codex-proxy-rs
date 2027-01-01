@@ -17,7 +17,7 @@ impl PgProviderAccountRepository {
         // 取得账号 CAS 行锁后用新语句读目录，覆盖刚刚在锁前提交的首次观测
         let result = sqlx::query(
             "update provider_account_model_catalogs c set credential_revision = a.credential_revision
-             from provider_accounts a where a.id = $1 and c.account_id = a.id
+             from builtin_provider_accounts a where a.id = $1 and c.account_id = a.id
                and c.credential_revision = $2 and a.credential_revision = $3
                and c.etag = $4 and c.plan_type is not distinct from a.plan_type",
         )
@@ -40,7 +40,7 @@ impl PgProviderAccountRepository {
                select min(c.account_id) representative, array_agg(c.account_id order by c.account_id) ids,
                  array_agg(c.credential_revision order by c.account_id) revisions,
                  array_agg(c.plan_type order by c.account_id) plans, array_agg(c.etag order by c.account_id) etags, array_agg(c.observed_at order by c.account_id) times
-               from provider_account_model_catalogs c join provider_accounts a on a.id=c.account_id
+               from provider_account_model_catalogs c join builtin_provider_accounts a on a.id=c.account_id
                where a.provider_kind=$1 and a.enabled and a.credential_state in ('unknown','ready')
                  and (a.access_token_expires_at is null or a.access_token_expires_at > now())
                  and a.credential_revision=c.credential_revision and a.plan_type is not distinct from c.plan_type
@@ -89,7 +89,7 @@ impl PgProviderAccountRepository {
     ) -> Result<bool, CoreStoreError> {
         // 相同正文复用旧 TOAST 值，定期复查只更新账号观测，减少正文重写及 WAL
         let result = sqlx::query("insert into provider_account_model_catalogs (account_id, credential_revision, plan_type, observed_at, document, etag)
-            select a.id, a.credential_revision, a.plan_type, $4, $5, $6 from provider_accounts a
+            select a.id, a.credential_revision, a.plan_type, $4, $5, $6 from builtin_provider_accounts a
             where a.id=$1 and a.credential_revision=$2 and a.plan_type is not distinct from $3 for share
             on conflict (account_id) do update set credential_revision=excluded.credential_revision, plan_type=excluded.plan_type,
             etag=excluded.etag, observed_at=excluded.observed_at, document=case

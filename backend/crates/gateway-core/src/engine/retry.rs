@@ -28,24 +28,24 @@ pub(super) struct PrepareFailure<'a> {
     pub(super) next_candidate: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PrepareRetry<'a> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PrepareRetry {
     ConnectionFallback,
     Continuation {
         next: ContinuationAttempt,
-        exclude: &'a ProviderAccountId,
+        exclude: ProviderAccountId,
     },
     NextCandidate(usize),
 }
 
-pub(super) struct PreparePlan<'a> {
-    pub(super) retry: Option<PrepareRetry<'a>>,
+pub(super) struct PreparePlan {
+    pub(super) retry: Option<PrepareRetry>,
     pub(super) selection_failed: bool,
     pub(super) report_provider_failure: bool,
 }
 
-impl<'a> PrepareFailure<'a> {
-    pub(super) fn plan(&self, error: &ProviderError, budget: &RoutingBudget) -> PreparePlan<'a> {
+impl PrepareFailure<'_> {
+    pub(super) fn plan(&self, error: &ProviderError, budget: &RoutingBudget) -> PreparePlan {
         use ProviderErrorKind::{
             AccountCapacityUnavailable, AccountPoolQuotaExhausted, ConcurrencyQueueFull,
             ConcurrencyQueueTimeout, NoEligibleAccount, ProviderInfrastructureUnavailable,
@@ -67,25 +67,26 @@ impl<'a> PrepareFailure<'a> {
         let not_sent = error.send_state() == UpstreamSendState::NotSent;
 
         // 准备失败不新占路由次数，跨 Provider 仍受请求发送水位和换号预算约束
-        let retry = if error.retry_is_prohibited() {
+        let retry = if error.retry_is_prohibited()
+            || !not_sent
+            || self.request_send != UpstreamSendState::NotSent
+            || !self.delivery_allows_replay
+        {
             None
         } else if self.connection_rotation
             && !self.unreachable_proxy
             && !self.connection_exhausted
-            && not_sent
             && account_unavailable
         {
             Some(PrepareRetry::ConnectionFallback)
-        } else if self.request_send != UpstreamSendState::NotSent || !budget.can_rotate_account {
+        } else if budget.attempts_left == 0 || !budget.can_rotate_account {
             None
         } else if self.continuation == ContinuationAttempt::Native
             && !self.required_account
-            && self.delivery_allows_replay
             && let Some(exclude) = self.session_owner
         {
             // 排队超时只尝试迁移绑定，替代账号不得接收原生增量
             let next = if kind == ConcurrencyQueueTimeout
-                && not_sent
                 && error.continuation_recovery_disposition()
                     == Some(ContinuationRecoveryDisposition::ClientReplayRequired)
             {
@@ -95,9 +96,11 @@ impl<'a> PrepareFailure<'a> {
             } else {
                 owner_unavailable.then_some(ContinuationAttempt::ReplayAny)
             };
-            next.map(|next| PrepareRetry::Continuation { next, exclude })
-        } else if not_sent
-            && (account_unavailable || infrastructure_unavailable)
+            next.map(|next| PrepareRetry::Continuation {
+                next,
+                exclude: exclude.clone(),
+            })
+        } else if (account_unavailable || infrastructure_unavailable)
             && matches!(
                 self.continuation,
                 ContinuationAttempt::None | ContinuationAttempt::ReplayAny

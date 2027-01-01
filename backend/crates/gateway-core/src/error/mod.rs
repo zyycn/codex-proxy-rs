@@ -614,6 +614,20 @@ impl ProviderError {
         }
     }
 
+    /// 账号策略故障发生在发送前，不能记为上游故障，也不能通过换平台绕过
+    #[must_use]
+    pub fn account_policy_unavailable() -> Self {
+        Self::new(
+            ProviderErrorKind::ProviderInfrastructureUnavailable,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_prohibited()
+        .with_diagnostic(
+            ProviderDiagnostic::new("account scheduling policy is unavailable")
+                .with_classification("account_selection", "account_policy_unavailable"),
+        )
+    }
+
     /// 失效账号的旧会话必须在选号时终止，禁止换号和完整历史重放
     #[must_use]
     pub fn session_migration_blocked() -> Self {

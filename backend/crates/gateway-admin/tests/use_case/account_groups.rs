@@ -281,8 +281,33 @@ impl AccountGroupStore for FakeGroupStore {
         _: DeleteAccountGroup,
         _: &MutationContext,
     ) -> AdminStoreResult<AccountGroupMutation> {
-        Err(unused())
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Conflict,
+            "account group",
+            "private membership",
+        ))
     }
+}
+
+#[tokio::test]
+async fn group_delete_conflict_preserves_the_group_without_publishing_or_naming_members() {
+    let published = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let services = AdminHarness::new()
+        .account_groups(Arc::new(FakeGroupStore::default()))
+        .snapshot(Arc::new(RecordingPublication(published.clone())))
+        .build()
+        .await;
+    let error = services
+        .account_groups()
+        .delete(
+            &crate::backup::support::system_context(),
+            DeleteAccountGroup { id: group_id() },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::Conflict);
+    assert_eq!(error.message(), "分组仍在使用，暂时无法删除");
+    assert_eq!(published.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[derive(Default)]

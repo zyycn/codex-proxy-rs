@@ -42,7 +42,7 @@
       "action": "Refresh overview",
       "lastUpdated": "Refreshes every 30 seconds, last refreshed {updatedAt}",
       "waiting": "Refreshes every 30 seconds, waiting for the first update",
-      "interval": "Refreshes every 30s"
+      "interval": "Auto-refresh 30s"
     },
     "metrics": {
       "title": "Key metrics",

@@ -8,13 +8,23 @@ use gateway_plugin_sdk::{ErrorCode, PluginFault, SendState, call::host as wire};
 use serde::de::DeserializeOwned;
 
 use crate::RpcReply;
-use crate::callback::{CallResources, CallbackScope, HttpStream, denied, invalid};
+use crate::callback::{CallResources, HttpStream, admin::map_admin_error, denied, invalid};
+
+crate::callback::dispatch::methods! {
+    Do => wire::HTTP_DO,
+    DoStream => wire::HTTP_DO_STREAM,
+    Read => wire::HTTP_STREAM_READ,
+    Close => wire::HTTP_STREAM_CLOSE,
+    Account => wire::ACCOUNT_HTTP,
+    Proxy => wire::PROXY_HTTP,
+}
 
 /// 回调的公共网络外层；账号鉴权只装饰请求，发送、读流和回收共用同一终端
 pub(in crate::callback) struct HttpCallbacks<'a> {
     pub(in crate::callback) client: &'a HttpClient,
     pub(in crate::callback) network: &'a NetworkPolicy,
-    pub(in crate::callback) scope: &'a Arc<CallbackScope>,
+    pub(in crate::callback) accounts: &'a crate::callback::accounts::PluginAccounts,
+    pub(in crate::callback) proxies: &'a crate::callback::PluginProxyPortSlot,
     pub(in crate::callback) call: &'a CallResources,
     pub(in crate::callback) maximum_buffered_body_bytes: usize,
     pub(in crate::callback) request_limits: &'a crate::callback::request_limits::RequestLimits,
@@ -29,15 +39,15 @@ impl HttpCallbacks<'_> {
         self.request_limits.body_bytes(self.call)
     }
 
-    pub(in crate::callback) async fn account(
+    async fn account(
         &self,
-        accounts: &crate::callback::accounts::PluginAccounts,
         params: serde_json::Value,
         payload: Vec<u8>,
     ) -> Result<RpcReply, PluginFault> {
         let request: wire::AccountHttpRequest = decode(params)?;
         let maximum_body_bytes = self.body_limit(&payload)?;
-        let proxy = accounts
+        let proxy = self
+            .accounts
             .http_proxy(request.account_id, request.credential_revision)
             .await?;
         self.send(
@@ -55,15 +65,18 @@ impl HttpCallbacks<'_> {
         .await
     }
 
-    pub(in crate::callback) async fn proxy(
+    async fn proxy(
         &self,
-        proxies: &crate::callback::PluginProxyPortSlot,
         params: serde_json::Value,
         payload: Vec<u8>,
     ) -> Result<RpcReply, PluginFault> {
         let request: wire::ProxyHttpRequest = decode(params)?;
         let maximum_body_bytes = self.body_limit(&payload)?;
-        let proxy = proxies.resolve(&request.proxy_id).await?;
+        let proxy = self
+            .proxies
+            .resolve(&request.proxy_id)
+            .await
+            .map_err(map_admin_error)?;
         self.send(
             HttpRequest {
                 method: request.request.method,
@@ -96,8 +109,7 @@ impl HttpCallbacks<'_> {
         if request.body.len() > request.maximum_body_bytes {
             return Err(crate::callback::request_limits::too_large());
         }
-        let timeout = call.network_timeout()?;
-        let attempt = call.start_upstream(upstream_purpose)?;
+        let (attempt, timeout) = call.start_upstream(upstream_purpose)?;
         let response = client.open(request, proxy, network, timeout).await;
         attempt.finish_http(
             response
@@ -117,13 +129,10 @@ impl HttpCallbacks<'_> {
         let mut payload = Vec::new();
         if streaming {
             let id = uuid::Uuid::new_v4().to_string();
-            let mut state = call
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.closed {
-                return Err(denied());
-            }
+            let mut state = call.active_state().map_err(|mut fault| {
+                fault.send_state = SendState::Sent;
+                fault
+            })?;
             if state.streams.len() >= 16 {
                 return Err(sent_fault(
                     ErrorCode::Capacity,
@@ -162,13 +171,15 @@ impl HttpCallbacks<'_> {
 
     pub(in crate::callback) async fn dispatch(
         &self,
-        method: &str,
+        method: Method,
         params: serde_json::Value,
         payload: Vec<u8>,
     ) -> Result<RpcReply, PluginFault> {
         let call = self.call;
         match method {
-            wire::HTTP_DO | wire::HTTP_DO_STREAM => {
+            Method::Account => self.account(params, payload).await,
+            Method::Proxy => self.proxy(params, payload).await,
+            Method::Do | Method::DoStream => {
                 let request: wire::HttpRequest = decode(params)?;
                 self.send(
                     HttpRequest {
@@ -178,13 +189,13 @@ impl HttpCallbacks<'_> {
                         maximum_body_bytes: self.body_limit(&payload)?,
                         body: payload,
                     },
-                    method == wire::HTTP_DO_STREAM,
+                    method == Method::DoStream,
                     None,
-                    self.scope.proxy.as_ref(),
+                    call.scope.proxy.as_ref(),
                 )
                 .await
             }
-            wire::HTTP_STREAM_READ => {
+            Method::Read => {
                 if !payload.is_empty() {
                     return Err(invalid());
                 }
@@ -233,7 +244,7 @@ impl HttpCallbacks<'_> {
                     payload: chunk.map_or_else(Vec::new, |chunk| chunk.to_vec()),
                 })
             }
-            wire::HTTP_STREAM_CLOSE => {
+            Method::Close => {
                 if !payload.is_empty() {
                     return Err(invalid());
                 }
@@ -251,7 +262,6 @@ impl HttpCallbacks<'_> {
                     payload: vec![],
                 })
             }
-            _ => Err(denied()),
         }
     }
 }

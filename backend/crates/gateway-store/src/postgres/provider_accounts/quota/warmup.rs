@@ -9,7 +9,7 @@ impl PgProviderAccountRepository {
         account: &CoreProviderAccount,
     ) -> StoreResult<Option<QuotaWarmupState>> {
         let row = sqlx::query(
-            "select quota_warmup_revision, quota_warmup_state from provider_accounts
+            "select quota_warmup_revision, quota_warmup_state from builtin_provider_accounts
              where id = $1 and credential_revision = $2",
         )
         .bind(account.id().as_str())
@@ -46,7 +46,7 @@ impl PgProviderAccountRepository {
             QUOTA_MAX_BYTES,
         )?;
         let result = sqlx::query(
-            "update provider_accounts set quota_warmup_state = $4,
+            "update builtin_provider_accounts set quota_warmup_state = $4,
                  quota_warmup_revision = quota_warmup_revision + 1
              where id = $1 and credential_revision = $2 and quota_warmup_revision = $3
                and quota_settings = $5 and enabled

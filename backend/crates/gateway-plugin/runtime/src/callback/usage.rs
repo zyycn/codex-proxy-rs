@@ -1,6 +1,6 @@
 //! 将用量读取绑定到父调用，Admin 拥有查询语义，Runtime 管理句柄和回收
 
-use super::{CallResources, denied, invalid};
+use super::{CallResources, invalid};
 use crate::RpcReply;
 use gateway_admin::{
     UsageDataService,
@@ -11,6 +11,13 @@ use gateway_core::lifecycle::CancellationToken;
 use gateway_plugin_sdk::{ErrorCode, PluginFault, call::services::usage as wire};
 use std::sync::{Arc, OnceLock, Weak};
 use tokio::sync::Mutex;
+
+super::dispatch::methods! {
+    Scan => wire::RECORDS_SCAN,
+    Statistics => wire::STATISTICS_QUERY,
+    Read => wire::READ_NEXT,
+    Close => wire::READ_CLOSE,
+}
 
 #[derive(Default)]
 pub(crate) struct UsagePorts(OnceLock<Weak<dyn UsageDataService>>);
@@ -36,7 +43,8 @@ impl UsagePorts {
     pub(super) async fn call(
         &self,
         call: &CallResources,
-        method: &str,
+        actor: &UsageActor,
+        method: Method,
         params: serde_json::Value,
         payload: &[u8],
     ) -> Result<RpcReply, PluginFault> {
@@ -44,14 +52,19 @@ impl UsagePorts {
             return Err(invalid());
         }
         match method {
-            wire::RECORDS_SCAN | wire::STATISTICS_QUERY => {
-                let query = if method == wire::RECORDS_SCAN {
+            Method::Scan | Method::Statistics => {
+                let mut query = if method == Method::Scan {
                     UsageReadQuery::Records(serde_json::from_slice(payload).map_err(|_| invalid())?)
                 } else {
                     UsageReadQuery::Statistics(
                         serde_json::from_slice(payload).map_err(|_| invalid())?,
                     )
                 };
+                let filter = match &mut query {
+                    UsageReadQuery::Records(query) => &mut query.filter,
+                    UsageReadQuery::Statistics(query) => &mut query.filter,
+                };
+                actor.apply_read_scope(&mut filter.records);
                 let service = self
                     .0
                     .get()
@@ -69,13 +82,7 @@ impl UsagePorts {
                     batch,
                 })?;
                 if let Some(reader) = reader {
-                    let mut state = call
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if state.closed {
-                        return Err(denied());
-                    }
+                    let mut state = call.active_state().inspect_err(|_| cancellation.cancel())?;
                     state.usage_readers.retain(|_, reader| {
                         !reader
                             .session
@@ -92,7 +99,7 @@ impl UsagePorts {
                 }
                 Ok(reply)
             }
-            wire::READ_NEXT | wire::READ_CLOSE => {
+            Method::Read | Method::Close => {
                 let request: UsageReadHandle =
                     serde_json::from_slice(payload).map_err(|_| invalid())?;
                 let reader = {
@@ -100,7 +107,7 @@ impl UsagePorts {
                         .state
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if method == wire::READ_CLOSE {
+                    if method == Method::Close {
                         state.usage_readers.remove(&request.reader)
                     } else {
                         state.usage_readers.get(&request.reader).cloned()
@@ -112,7 +119,7 @@ impl UsagePorts {
                         "用量读取句柄无效或已结束",
                     ))
                 })?;
-                if method == wire::READ_CLOSE {
+                if method == Method::Close {
                     reader.cancel();
                     reader.session.lock().await.close().await;
                     return super::admin::encode(&());
@@ -131,7 +138,6 @@ impl UsagePorts {
                 }
                 super::admin::encode(&result.map_err(fault)?)
             }
-            _ => Err(invalid()),
         }
     }
 }

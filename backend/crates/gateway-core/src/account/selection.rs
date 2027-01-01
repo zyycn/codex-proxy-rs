@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -792,7 +792,9 @@ pub struct AccountSelectionContext {
     pub now: SystemTime,
     pub excluded_accounts: BTreeSet<ProviderAccountId>,
     /// 租约争用或队列让位只阻止立即选号，不排除等待资格
-    pub busy_accounts: BTreeSet<ProviderAccountId>,
+    busy_accounts: BTreeSet<ProviderAccountId>,
+    /// 本轮选号尚未到期的插件延迟，保留等待资格，不改变实际并发用量
+    pub(crate) deferred_until: BTreeMap<ProviderAccountId, Instant>,
     pub preferred_account: Option<ProviderAccountId>,
     /// 经会话绑定或原生续接验证的账号，缓存偏好不能作为旧会话凭据
     pub bound_session_account: Option<ProviderAccountId>,
@@ -806,6 +808,39 @@ pub struct AccountSelectionContext {
 }
 
 impl AccountSelectionContext {
+    #[must_use]
+    pub fn new(policy: AccountSelectionPolicy, eligibility: AccountEligibilityPolicy) -> Self {
+        Self {
+            policy,
+            eligibility,
+            now: SystemTime::now(),
+            excluded_accounts: BTreeSet::new(),
+            busy_accounts: BTreeSet::new(),
+            deferred_until: BTreeMap::new(),
+            preferred_account: None,
+            bound_session_account: None,
+            preferred_account_overrides_weight: false,
+            round_robin_cursor: 0,
+            account_scope: None,
+            reserved_concurrency: 0,
+        }
+    }
+
+    /// 标记本轮即时准入受阻，账号仍可等待
+    pub fn mark_busy(&mut self, account: ProviderAccountId) {
+        self.busy_accounts.insert(account);
+    }
+
+    #[must_use]
+    pub fn is_busy(&self, account: &ProviderAccountId) -> bool {
+        self.busy_accounts.contains(account)
+    }
+
+    #[must_use]
+    pub fn deferred_until(&self, account: &ProviderAccountId) -> Option<Instant> {
+        self.deferred_until.get(account).copied()
+    }
+
     fn off_shift_policy(
         &self,
         candidate: &AccountCandidate,
@@ -922,6 +957,7 @@ pub enum AccountSchedulingBlocker {
     LocalAvailability,
     Excluded,
     ConcurrencyLimit,
+    PolicyDelay,
     LowerWeight,
 }
 
@@ -933,6 +969,16 @@ pub enum PreferredAccountSelection {
     OverriddenByPolicy,
     Missing,
     Blocked(AccountSchedulingBlocker),
+}
+
+impl PreferredAccountSelection {
+    #[must_use]
+    pub const fn is_policy_blocked(self) -> bool {
+        matches!(
+            self,
+            Self::OverriddenByPolicy | Self::Blocked(AccountSchedulingBlocker::PolicyDelay)
+        )
+    }
 }
 
 /// 一次完整账号选择；同时保留优先账号决策，供 Provider 记录调度遥测
@@ -966,7 +1012,7 @@ impl<'a> AccountSelection<'a> {
 pub struct AccountSelector;
 
 impl AccountSelector {
-    /// 策略同时约束立即选号与等待，候选保留仅因本地容量受阻的账号
+    /// 策略同时约束立即选号与等待，候选保留仅因本地容量或调度延迟受阻的账号
     #[must_use]
     pub(crate) fn policy_candidates<'a>(
         &self,
@@ -1047,27 +1093,45 @@ impl AccountSelector {
         candidates: &'a [AccountCandidate],
         context: &AccountSelectionContext,
     ) -> Option<AccountSelection<'a>> {
+        self.select_with_scores(candidates, context, &BTreeMap::new())
+    }
+
+    /// 评分只影响本轮即时选号，不改变等待目标或下一轮亲和判断
+    pub(crate) fn select_with_scores<'a>(
+        &self,
+        candidates: &'a [AccountCandidate],
+        context: &AccountSelectionContext,
+        scores: &BTreeMap<ProviderAccountId, u8>,
+    ) -> Option<AccountSelection<'a>> {
         let (mut preferred, preferred_candidate) = self.preferred_decision(candidates, context);
-        if let Some(candidate) = preferred_candidate {
-            // 强绑定命中即可选定，软亲和只需排除仍可调度的更高权重账号
-            if context.preferred_account_overrides_weight
+        // 强绑定命中即可选定，软亲和只需排除仍可调度的更高权重账号
+        if let Some(candidate) = preferred_candidate
+            && (context.preferred_account_overrides_weight
                 || !candidates.iter().any(|other| {
                     other.account.weight() > candidate.account.weight()
                         && self.scheduling_blocker(other, context).is_none()
-                })
-            {
-                return Some(AccountSelection {
-                    candidate,
-                    preferred: PreferredAccountSelection::Hit,
-                    policy_choice: false,
-                });
-            }
-            preferred = PreferredAccountSelection::Blocked(AccountSchedulingBlocker::LowerWeight);
+                }))
+        {
+            return Some(AccountSelection {
+                candidate,
+                preferred: PreferredAccountSelection::Hit,
+                policy_choice: false,
+            });
         }
         let mut eligible = candidates
             .iter()
             .filter(|candidate| self.scheduling_blocker(candidate, context).is_none())
             .collect::<Vec<_>>();
+        if !scores.is_empty() {
+            let score = |candidate: &AccountCandidate| {
+                scores
+                    .get(candidate.account.id())
+                    .copied()
+                    .unwrap_or_default()
+            };
+            let highest = eligible.iter().map(|candidate| score(candidate)).max()?;
+            eligible.retain(|candidate| score(candidate) == highest);
+        }
         let highest_weight = eligible
             .iter()
             .map(|candidate| candidate.account.weight())
@@ -1089,6 +1153,10 @@ impl AccountSelector {
                 )
             })?,
         };
+        // 低权重的偏好账号仍可能凭本轮评分命中，选定后再记录让位
+        if preferred_candidate.is_some_and(|other| other.account.id() != candidate.account.id()) {
+            preferred = PreferredAccountSelection::Blocked(AccountSchedulingBlocker::LowerWeight);
+        }
         Some(AccountSelection {
             candidate,
             preferred,
@@ -1116,7 +1184,7 @@ impl AccountSelector {
         }
     }
 
-    /// 只有本地并发可等待；账号权限、失效、额度与上游冷却仍立即排除
+    /// 本地并发和策略延迟可等待，账号权限、失效、额度与上游冷却仍立即排除
     #[must_use]
     pub fn can_wait_for(
         &self,
@@ -1125,7 +1193,9 @@ impl AccountSelector {
     ) -> bool {
         matches!(
             self.scheduling_blocker(candidate, context),
-            None | Some(AccountSchedulingBlocker::ConcurrencyLimit)
+            None | Some(
+                AccountSchedulingBlocker::ConcurrencyLimit | AccountSchedulingBlocker::PolicyDelay
+            )
         )
     }
 
@@ -1228,7 +1298,10 @@ impl AccountSelector {
         if context.excluded_accounts.contains(candidate.account.id()) {
             return Some(AccountSchedulingBlocker::Excluded);
         }
-        if context.busy_accounts.contains(candidate.account.id()) {
+        if context.deferred_until.contains_key(candidate.account.id()) {
+            return Some(AccountSchedulingBlocker::PolicyDelay);
+        }
+        if context.is_busy(candidate.account.id()) {
             return Some(AccountSchedulingBlocker::ConcurrencyLimit);
         }
         if context

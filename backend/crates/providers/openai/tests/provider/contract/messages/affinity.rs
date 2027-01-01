@@ -116,7 +116,7 @@ async fn claude_sessions_keep_accounts_across_identity_formats_and_isolate_clien
                 )
                 .await
                 .unwrap();
-            selected.push(stream.metadata().provider_account_id().clone());
+            selected.push(stream.metadata().account_id().unwrap().clone());
             keys.push(affinity.lookup_keys()[before].clone());
             while let Some(event) = stream.next().await {
                 event.unwrap();
@@ -161,7 +161,7 @@ async fn messages_strict_affinity_does_not_send_to_an_idle_alternate_when_bound_
         .execute(request(), attempt("key_openai_contract"))
         .await
         .unwrap();
-    let bound = first.metadata().provider_account_id().clone();
+    let bound = first.metadata().account_id().unwrap().clone();
     drop(first);
     leases.busy_accounts.lock().unwrap().insert(bound.clone());
     let context = attempt("key_openai_contract");

@@ -1,6 +1,9 @@
 //! 按插件选择当前实例，在分页前合并持久化事实与实时诊断
 
-use std::{cmp::Reverse, collections::BTreeMap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use super::PluginsService;
 use crate::{
@@ -132,7 +135,16 @@ impl PluginsService {
             let configs = instances
                 .remove(group.plugin_id.as_str())
                 .unwrap_or_default();
-            let multiple = configs.iter().filter(|i| i.enabled).nth(1).is_some();
+            let mut enabled = configs.iter().filter(|i| i.enabled);
+            let mut platforms = BTreeSet::new();
+            let multiple = enabled.clone().nth(1).is_some()
+                && !enabled.all(|instance| {
+                    inventory
+                        .artifacts
+                        .get(&instance.artifact_sha256)
+                        .and_then(|item| item.metadata.provider_id(&instance.configuration))
+                        .is_some_and(|id| platforms.insert(id))
+                });
             let current = configs.into_iter().min_by_key(instance_priority);
             let digest = current
                 .as_ref()

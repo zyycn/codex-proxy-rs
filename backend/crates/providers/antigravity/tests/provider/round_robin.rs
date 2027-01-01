@@ -89,7 +89,7 @@ async fn affinity_hits_leave_the_next_new_session_its_turn() {
         for _ in 0..4 {
             let stream = select(&fixture, Some("session-a"), mode).await;
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_fixture"
             );
             drop(stream);
@@ -97,7 +97,7 @@ async fn affinity_hits_leave_the_next_new_session_its_turn() {
         }
         let next = select(&fixture, Some("session-b"), mode).await;
         assert_eq!(
-            next.metadata().provider_account_id().as_str(),
+            next.metadata().account_id().unwrap().as_str(),
             "acct_standby"
         );
         assert_eq!(cursor(&fixture), 2);
@@ -111,9 +111,9 @@ async fn preferred_spillover_keeps_the_cursor_and_migration_advances_it() {
     let fixture = Fixture::with_two_accounts("http://127.0.0.1:1");
     let mode = AccountAffinity::Preferred;
     let holder = select(&fixture, Some("session-a"), mode).await;
-    let primary = holder.metadata().provider_account_id().clone();
+    let primary = holder.metadata().account_id().unwrap().clone();
     let overflow = select(&fixture, Some("session-a"), mode).await;
-    let spare = overflow.metadata().provider_account_id().clone();
+    let spare = overflow.metadata().account_id().unwrap().clone();
     assert_ne!(spare, primary);
     assert_eq!(cursor(&fixture), 1);
     drop((holder, overflow));
@@ -121,7 +121,8 @@ async fn preferred_spillover_keeps_the_cursor_and_migration_advances_it() {
         select(&fixture, Some("session-a"), mode)
             .await
             .metadata()
-            .provider_account_id(),
+            .account_id()
+            .unwrap(),
         &primary
     );
     assert_eq!(cursor(&fixture), 1);
@@ -131,7 +132,8 @@ async fn preferred_spillover_keeps_the_cursor_and_migration_advances_it() {
         select(&fixture, Some("session-a"), mode)
             .await
             .metadata()
-            .provider_account_id(),
+            .account_id()
+            .unwrap(),
         &spare
     );
     assert_eq!(cursor(&fixture), 2);
@@ -140,7 +142,8 @@ async fn preferred_spillover_keeps_the_cursor_and_migration_advances_it() {
         select(&fixture, Some("session-a"), mode)
             .await
             .metadata()
-            .provider_account_id(),
+            .account_id()
+            .unwrap(),
         &spare
     );
     assert_eq!(cursor(&fixture), 2);
@@ -171,7 +174,7 @@ async fn queue_rechecks_do_not_advance_until_a_new_assignment_is_admitted() {
         drop(holder);
         let resumed = waiting.await;
         assert_eq!(
-            resumed.metadata().provider_account_id().as_str(),
+            resumed.metadata().account_id().unwrap().as_str(),
             "acct_fixture"
         );
         assert_eq!(cursor(&fixture), if bound { 2 } else { 3 });
@@ -207,7 +210,7 @@ async fn concurrent_first_claims_commit_only_the_winning_snapshot() {
         let first = first.unwrap();
         let second = second.unwrap();
         assert_eq!(
-            first.metadata().provider_account_id() == second.metadata().provider_account_id(),
+            first.metadata().account_id().unwrap() == second.metadata().account_id().unwrap(),
             same_session
         );
         let assignments = if same_session { 1 } else { 2 };
@@ -236,7 +239,7 @@ async fn sessionless_requests_rotate_only_after_admission() {
             .enumerate()
         {
             let stream = select(&fixture, None, mode).await;
-            assert_eq!(stream.metadata().provider_account_id().as_str(), *expected);
+            assert_eq!(stream.metadata().account_id().unwrap().as_str(), *expected);
             assert_eq!(cursor(&fixture), index as u64 + 1);
             drop(stream);
         }
@@ -278,7 +281,7 @@ async fn credential_validation_failure_releases_the_lease_without_committing() {
     fixture.store.primary().loaded.lock().unwrap().credential = original;
     let stream = select(&fixture, Some("session-a"), AccountAffinity::Strict).await;
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_fixture"
     );
     assert_eq!(cursor(&fixture), 1);
@@ -310,7 +313,7 @@ impl RequestPolicyPlan for SelectionPolicy {
         let decision = if self.0 {
             AccountScheduleDecision::Pick(ProviderAccountId::new("acct_standby").unwrap())
         } else {
-            AccountScheduleDecision::Delegate
+            AccountScheduleDecision::Delegate { rules: vec![] }
         };
         Box::pin(async move { Ok(decision) })
     }
@@ -343,7 +346,7 @@ async fn explicit_plugin_selection_keeps_the_cursor_while_delegation_rotates() {
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             if explicit {
                 "acct_standby"
             } else {
@@ -354,7 +357,7 @@ async fn explicit_plugin_selection_keeps_the_cursor_while_delegation_rotates() {
         drop(stream);
         let next = select(&fixture, Some("session-b"), AccountAffinity::Strict).await;
         assert_eq!(
-            next.metadata().provider_account_id().as_str(),
+            next.metadata().account_id().unwrap().as_str(),
             if explicit {
                 "acct_fixture"
             } else {

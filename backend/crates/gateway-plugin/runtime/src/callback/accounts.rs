@@ -32,6 +32,13 @@ use super::{
 };
 use crate::RpcReply;
 
+super::dispatch::methods! {
+    List => wire::AUTH_LIST,
+    Get => wire::AUTH_GET,
+    Runtime => wire::AUTH_GET_RUNTIME,
+    Save => wire::AUTH_SAVE,
+}
+
 pub(crate) struct PluginAccountPortSlot {
     access: OnceLock<Weak<dyn PluginAccountAccess>>,
 }
@@ -96,7 +103,7 @@ impl PluginAccounts {
         &self,
         context: &CallContext,
         scope: &CallbackScope,
-        method: &str,
+        method: Method,
         params: serde_json::Value,
         payload: &[u8],
     ) -> Result<RpcReply, PluginFault> {
@@ -105,7 +112,7 @@ impl PluginAccounts {
         }
         let access = self.slot.upgrade().map_err(map_admin_error)?;
         match method {
-            wire::AUTH_LIST => {
+            Method::List => {
                 let request: AuthListRequest = decode(payload)?;
                 let limit = PageSize::new(request.limit).map_err(|_| invalid())?;
                 let cursor = request
@@ -131,7 +138,7 @@ impl PluginAccounts {
                     next_cursor: page.next_cursor.map(|cursor| cursor.as_str().to_owned()),
                 })
             }
-            wire::AUTH_GET_RUNTIME => {
+            Method::Runtime => {
                 let request: AuthGetRequest = decode(payload)?;
                 let account_id =
                     ProviderAccountId::new(request.account_id).map_err(|_| invalid())?;
@@ -141,7 +148,7 @@ impl PluginAccounts {
                     .map_err(map_admin_error)?;
                 encode(&runtime_account(&account))
             }
-            wire::AUTH_GET => {
+            Method::Get => {
                 let request: AuthGetRequest = decode(payload)?;
                 let account_id =
                     ProviderAccountId::new(request.account_id).map_err(|_| invalid())?;
@@ -157,14 +164,10 @@ impl PluginAccounts {
                     facts: credential_facts(account, credential.provider_material),
                 })
             }
-            wire::AUTH_SAVE => {
+            Method::Save => {
                 let request: AuthSaveRequest = decode(payload)?;
                 encode(&self.save(context, scope, request).await?)
             }
-            _ => Err(PluginFault::new(
-                ErrorCode::Unsupported,
-                "account callback is unsupported",
-            )),
         }
     }
 

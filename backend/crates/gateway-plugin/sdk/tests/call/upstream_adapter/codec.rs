@@ -2,7 +2,7 @@
 
 use gateway_plugin_sdk::call::{
     model::{ExecutionEvent, MAX_EXECUTION_PAYLOAD_BYTES, WireEvent, WirePayload},
-    upstream_adapter::UpstreamAdapterRequest,
+    upstream_adapter::{UpstreamAdapterEvent, UpstreamAdapterRequest},
 };
 use serde_json::json;
 
@@ -30,6 +30,23 @@ fn large_request_preserves_bytes_and_rejects_malformed_lengths() {
     let mut corrupted = encoded;
     corrupted[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(UpstreamAdapterRequest::decode(&corrupted).is_err());
+}
+
+#[test]
+fn unset_provider_cost_preserves_adapter_event_metadata() {
+    let bytes = UpstreamAdapterEvent::new(ExecutionEvent::default())
+        .encode()
+        .unwrap();
+    let length = u32::from_be_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes[12..12 + length]).unwrap(),
+        json!({"observation":null,"continuation":null,"failure":null})
+    );
+    let mut event = UpstreamAdapterEvent::decode(&bytes).unwrap();
+    assert!(event.cost_usd.is_none());
+    event.cost_usd = Some("0.0000001234".into());
+    let decoded = UpstreamAdapterEvent::decode(&event.encode().unwrap()).unwrap();
+    assert_eq!(decoded.cost_usd.as_deref(), Some("0.0000001234"));
 }
 
 #[test]

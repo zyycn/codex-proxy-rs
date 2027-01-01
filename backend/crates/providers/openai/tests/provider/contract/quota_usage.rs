@@ -770,7 +770,7 @@ async fn credit_probe_survives_round_robin_and_session_admission_conflicts() {
         if !round_robin {
             // 原请求改走新绑定的账号，刚才竞争失败的实例仍能接手未使用的机会
             assert_eq!(
-                stream.metadata().provider_account_id().as_str(),
+                stream.metadata().account_id().unwrap().as_str(),
                 "acct_affinity"
             );
             drop(stream);
@@ -785,7 +785,7 @@ async fn credit_probe_survives_round_robin_and_session_admission_conflicts() {
                 .await
                 .expect("another instance can claim the unused attempt");
         }
-        assert_eq!(stream.metadata().provider_account_id().as_str(), id);
+        assert_eq!(stream.metadata().account_id().unwrap().as_str(), id);
         while let Some(event) = stream.next().await {
             event.unwrap();
         }

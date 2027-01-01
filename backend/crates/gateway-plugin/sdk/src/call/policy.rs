@@ -1,5 +1,7 @@
 //! 路由、调度与重试调用的跨进程数据合同
 
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
 
 use crate::SendState;
@@ -118,17 +120,47 @@ pub struct AccountScheduleRequest {
     pub candidates: Vec<AccountScheduleCandidate>,
 }
 
-/// 账号调度结果；账号租约始终由宿主在决定返回后取得
+/// 同一决定中每个候选账号最多一条规则
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "decision", rename_all = "snake_case")]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AccountScheduleRule {
+    /// 仅从本轮选号和等待范围中排除
+    Exclude { account_id: String },
+    /// 从本次决定起更新该账号的延迟，期间可等待
+    Delay {
+        account_id: String,
+        delay_ms: NonZeroU32,
+    },
+    /// 亲和判断后优先尝试高分账号，仅本轮有效，取值 0 到 100，未评分视为 0
+    Score {
+        account_id: String,
+        #[serde(deserialize_with = "deserialize_schedule_score")]
+        score: u8,
+    },
+}
+
+fn deserialize_schedule_score<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u8, D::Error> {
+    let score = u8::deserialize(deserializer)?;
+    if score > 100 {
+        return Err(serde::de::Error::custom(
+            "scheduler score must be between 0 and 100",
+        ));
+    }
+    Ok(score)
+}
+
+/// 账号调度结果，账号租约始终由宿主在决定返回后取得
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AccountScheduleDecision {
     Pick {
         account_id: String,
     },
-    Delegate,
-    /// 只收窄本轮候选；参数与排除策略由插件拥有，宿主继续执行原生调度
-    DelegateFiltered {
-        exclude_account_ids: Vec<String>,
+    /// 规则整组应用后由宿主选号，空数组表示不追加约束
+    Delegate {
+        rules: Vec<AccountScheduleRule>,
     },
     Reject,
 }

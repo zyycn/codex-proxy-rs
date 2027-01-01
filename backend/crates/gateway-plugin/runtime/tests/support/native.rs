@@ -92,7 +92,7 @@ impl Provider for NativeProvider {
             .unwrap(),
         );
         if let Some(adapter) = adapter {
-            let account = Arc::new(FixtureConnection(metadata.provider_account_id().clone()));
+            let account = Arc::new(FixtureConnection(metadata.account_id().unwrap().clone()));
             let events = adapter.execute(
                 gateway_core::engine::upstream_adapter::UpstreamAdapterInvocation {
                     operation: request.operation().clone(),

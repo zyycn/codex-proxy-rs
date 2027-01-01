@@ -124,6 +124,8 @@ pub enum CredentialSelectionError {
     AdmissionUnavailable(#[source] gateway_core::error::ErrorSource),
     #[error("request was cancelled")]
     Cancelled,
+    #[error("request timed out during account selection")]
+    Timeout,
     #[error("session account changed during native continuation")]
     ContinuationOwnerChanged,
     #[error("session account binding cannot be bypassed: {0}")]

@@ -35,7 +35,7 @@
       "invalidConnectionLimit": "Connection limit must be an integer from 0 to 4,294,967,295",
       "saved": "Proxy saved",
       "proxyEnabled": "Proxy enabled",
-      "disabled": "Proxy disabled, linked accounts now use the deployment default",
+      "disabled": "Proxy disabled",
       "deleted": "Proxy deleted",
       "deleteSummary": "Deleted {removed} of {total} proxies",
       "refreshFailed": "List update failed — refresh to check the result"

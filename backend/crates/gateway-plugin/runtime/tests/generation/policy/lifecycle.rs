@@ -324,28 +324,151 @@ async fn sdk_waiting_next_obeys_request_deadline_and_client_cancellation() {
 }
 
 #[tokio::test]
-async fn request_middleware_never_delegates_when_total_in_flight_capacity_is_full() {
-    for policy in [PluginFailurePolicy::Delegate, PluginFailurePolicy::Reject] {
-        let package = crate::support::package_with_contributions(
-            crate::support::worker(),
-            Contributions::from([crate::support::contribution(
-                Capability::Middleware,
-                vec![Stage::Request],
-                vec!["openai".into()],
-                vec!["openai".into()],
-            )]),
-        );
-        let (cache, runtime) = setup_package_with_limits(
+async fn request_middleware_rejects_when_total_in_flight_capacity_is_full() {
+    let package = crate::support::package_with_contributions(
+        crate::support::worker(),
+        Contributions::from([crate::support::contribution(
+            Capability::Middleware,
+            vec![Stage::Request],
+            vec!["openai".into()],
+            vec!["openai".into()],
+        )]),
+    );
+    let (cache, runtime) = setup_package_with_limits(
+        vec![InstanceFixture {
+            id: "busy-middleware",
+            configuration: serde_json::json!({}),
+            bindings: vec![binding(
+                MIDDLEWARE_CONTRIBUTION,
+                "request",
+                0,
+                PluginFailurePolicy::Reject,
+            )],
+        }],
+        package,
+        RpcLimits {
+            maximum_calls: 1,
+            ..Default::default()
+        },
+    )
+    .await;
+    let generation = prepare(&runtime).await;
+    let plan = runtime
+        .execution_registry()
+        .middleware(&generation)
+        .unwrap();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let first = tokio::spawn({
+        let plan = plan.clone();
+        async move {
+            plan.handle(
+                middleware_context(ClientTransport::HttpJson),
+                MiddlewareRequest::new("openai", middleware_headers(), Bytes::from_static(b"{}")),
+                gateway_core::middleware::compose(Vec::new(), move |_| {
+                    Box::pin(async move {
+                        entered.send(()).unwrap();
+                        std::future::pending().await
+                    })
+                }),
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(3), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let result = plan
+        .handle(
+            middleware_context(ClientTransport::HttpJson),
+            MiddlewareRequest::new("openai", middleware_headers(), Bytes::from_static(b"{}")),
+            gateway_core::middleware::compose(Vec::new(), |_| {
+                Box::pin(async { panic!("RPC 过载不能跳过请求中间件") })
+            }),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(MiddlewareError::Gateway(error)) if error.kind() == gateway_core::error::GatewayErrorKind::MiddlewareCapacityUnavailable)
+    );
+    first.abort();
+    assert!(matches!(first.await, Err(error) if error.is_cancelled()));
+    drop(plan);
+    drop(generation);
+    runtime.shutdown().await;
+    super::super::wait_until_empty(cache.path()).await;
+}
+
+fn failing_next<I, O, E: Send + 'static>(
+    calls: &Arc<AtomicUsize>,
+    error: E,
+) -> gateway_core::middleware::Next<I, O, E> {
+    let calls = Arc::clone(calls);
+    gateway_core::middleware::compose(Vec::new(), move |_| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move { Err(error) })
+    })
+}
+
+#[tokio::test]
+async fn all_middleware_mounts_stop_on_failure_and_preserve_explicit_next_errors() {
+    use gateway_core::engine::middleware::{
+        http as http_core, service as service_core, websocket as ws,
+    };
+    let stages = [
+        Stage::Http,
+        Stage::WebSocket,
+        Stage::Service,
+        Stage::Request,
+        Stage::Attempt,
+        Stage::Outbound,
+    ];
+    let formats = ["http", "websocket", "service", "openai", "outbound"].map(String::from);
+    let worker = std::fs::read(env!("CARGO_BIN_EXE_gateway-plugin-test-middleware")).unwrap();
+    let package = crate::support::package_with_contributions(
+        &worker,
+        Contributions::from([crate::support::contribution(
+            Capability::Middleware,
+            stages.to_vec(),
+            formats.to_vec(),
+            formats.to_vec(),
+        )]),
+    );
+    for (configuration, unavailable, after_next) in [
+        (
+            serde_json::json!({"call_budgets_ms":"invalid"}),
+            true,
+            false,
+        ),
+        (serde_json::json!({"mode":"middleware_fault"}), false, false),
+        (
+            serde_json::json!({"mode":"middleware_fault","after_next":true}),
+            false,
+            true,
+        ),
+    ] {
+        let (cache, runtime) = setup_package(
             vec![InstanceFixture {
-                id: "busy-middleware",
-                configuration: serde_json::json!({}),
-                bindings: vec![binding(MIDDLEWARE_CONTRIBUTION, "request", 0, policy)],
+                id: "all-mounts",
+                configuration,
+                bindings: [
+                    "http",
+                    "websocket",
+                    "service",
+                    "request",
+                    "attempt",
+                    "outbound",
+                ]
+                .map(|stage| {
+                    binding(
+                        MIDDLEWARE_CONTRIBUTION,
+                        stage,
+                        0,
+                        PluginFailurePolicy::Reject,
+                    )
+                })
+                .into(),
             }],
-            package,
-            RpcLimits {
-                maximum_calls: 1,
-                ..Default::default()
-            },
+            package.clone(),
         )
         .await;
         let generation = prepare(&runtime).await;
@@ -353,45 +476,94 @@ async fn request_middleware_never_delegates_when_total_in_flight_capacity_is_ful
             .execution_registry()
             .middleware(&generation)
             .unwrap();
-        let (entered, waiting) = tokio::sync::oneshot::channel();
-        let first = tokio::spawn({
-            let plan = plan.clone();
-            async move {
-                plan.handle(
-                    middleware_context(ClientTransport::HttpJson),
-                    MiddlewareRequest::new(
-                        "openai",
-                        middleware_headers(),
-                        Bytes::from_static(b"{}"),
-                    ),
-                    gateway_core::middleware::compose(Vec::new(), move |_| {
-                        Box::pin(async move {
-                            entered.send(()).unwrap();
-                            std::future::pending().await
-                        })
-                    }),
-                )
-                .await
+        let calls = Arc::new(AtomicUsize::new(0));
+        let check_error = |error| {
+            if unavailable {
+                assert!(matches!(error, MiddlewareError::Fault));
+            } else if after_next {
+                assert!(matches!(error, MiddlewareError::Rejected));
+            } else {
+                assert!(matches!(
+                    error,
+                    MiddlewareError::Remote {
+                        rejected: false,
+                        ..
+                    }
+                ));
             }
-        });
-        tokio::time::timeout(Duration::from_secs(3), waiting)
-            .await
-            .unwrap()
-            .unwrap();
+        };
+
         let result = plan
-            .handle(
-                middleware_context(ClientTransport::HttpJson),
-                MiddlewareRequest::new("openai", middleware_headers(), Bytes::from_static(b"{}")),
-                gateway_core::middleware::compose(Vec::new(), |_| {
-                    Box::pin(async { panic!("RPC 过载不能跳过请求中间件") })
-                }),
+            .handle_http(
+                http::context(),
+                http_core::Request::new(http_core::empty_body()),
+                failing_next(&calls, MiddlewareError::Rejected),
             )
             .await;
-        assert!(
-            matches!(result, Err(MiddlewareError::Gateway(error)) if error.kind() == gateway_core::error::GatewayErrorKind::MiddlewareCapacityUnavailable)
+        check_error(result.err().unwrap());
+        let result = plan
+            .handle_websocket(
+                websocket::context(ws::Direction::Incoming, Arc::default()),
+                ws::Message {
+                    kind: ws::Kind::Text,
+                    payload: Bytes::from_static(b"message"),
+                },
+                failing_next(&calls, MiddlewareError::Rejected),
+            )
+            .await;
+        check_error(result.err().unwrap());
+        for context in [
+            middleware_context(ClientTransport::HttpJson),
+            attempt_middleware_context(Arc::default()),
+        ] {
+            let result = plan
+                .handle(
+                    context,
+                    budget_request(),
+                    failing_next(&calls, MiddlewareError::Rejected),
+                )
+                .await;
+            check_error(result.err().unwrap());
+        }
+        let result = plan
+            .handle_outbound(
+                outbound::context(),
+                outbound::request(),
+                failing_next(&calls, MiddlewareError::Rejected),
+            )
+            .await;
+        check_error(result.err().unwrap());
+
+        let native_error = service_core::Error {
+            kind: "conflict".into(),
+            message: "native service error".into(),
+            details: Some(serde_json::json!({"revision":17})),
+        };
+        let error = plan
+            .handle_service(
+                service_core::Context {
+                    operation: "fixture.echo",
+                    request_id: "request".into(),
+                    call_id: "child".into(),
+                    parent_call_id: None,
+                    cancellation: CancellationToken::new(),
+                    extensions: ExtensionCallScope::default(),
+                    plan: plan.clone(),
+                },
+                serde_json::Value::Null,
+                failing_next(&calls, native_error.clone()),
+            )
+            .await
+            .unwrap_err();
+        if after_next {
+            assert_eq!(error, native_error);
+        } else {
+            assert_eq!(error.kind, "unavailable");
+        }
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            if after_next { stages.len() } else { 0 }
         );
-        first.abort();
-        assert!(matches!(first.await, Err(error) if error.is_cancelled()));
         drop(plan);
         drop(generation);
         runtime.shutdown().await;

@@ -71,6 +71,11 @@ pub struct UsageRecordData {
 pub struct UsageRecord {
     pub id: String,
     pub data: UsageRecordData,
+    pub provider_origin: Option<String>,
+    pub provider_instance_id: Option<String>,
+    pub provider_operation: Option<String>,
+    pub client_status_code: Option<u16>,
+    pub upstream_status_code: Option<u16>,
     pub billing_snapshot: Option<serde_json::Value>,
     pub provider_observation: Option<serde_json::Value>,
 }

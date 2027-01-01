@@ -94,6 +94,7 @@ pub(super) fn prepare_plugins(
     config: PluginRuntimeConfig,
     http: Arc<gateway_host::outbound::HttpClient>,
 ) -> Arc<PluginRuntime> {
+    let ports = store.provider_ports();
     Arc::new(
         PluginRuntime::new(
             store.admin_ports().plugins(),
@@ -102,6 +103,7 @@ pub(super) fn prepare_plugins(
             http,
             Arc::new(gateway_host::process::ProcessSupervisor::default()),
         )
-        .with_oauth_pending(store.provider_ports().oauth_pending()),
+        .with_provider_ports(ports.leases(), ports.session_affinity(), ports.cooldowns())
+        .with_oauth_pending(ports.oauth_pending()),
     )
 }

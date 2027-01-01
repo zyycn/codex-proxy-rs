@@ -141,6 +141,17 @@ async fn deleting_pricing_removes_both_layers_and_preserves_other_models_and_fro
         "multiplierBps":10000,
         "bands":{"standard":{"input":"2","output":"10","cacheRead":"0","cacheWrite":"1"}}
     });
+    let mut plugin_price = value.clone();
+    plugin_price["multiplierBps"] = json!(15000);
+    // 预置同名模型和空目录，内置平台的同步、覆盖及删除均不得重写它们
+    sqlx::query(
+        "update runtime_settings set pricing_overrides_json = $1, pricing_synced_json = $2 where id = 1",
+    )
+    .bind(json!({"p-team":{"shared":plugin_price}, "p-empty":{}}))
+    .bind(json!({"p-team":{"shared":value}, "p-empty":{}}))
+    .execute(&database.pool)
+    .await
+    .unwrap();
     settings
         .sync_pricing(
             serde_json::from_value(json!({
@@ -191,11 +202,11 @@ async fn deleting_pricing_removes_both_layers_and_preserves_other_models_and_fro
     let stored = settings.load_pricing().await.unwrap();
     assert_eq!(
         serde_json::to_value(&stored.overrides).unwrap(),
-        json!({"openai":{"untouched":value}})
+        json!({"openai":{"untouched":value},"p-team":{"shared":plugin_price},"p-empty":{}})
     );
     assert_eq!(
         serde_json::to_value(&stored.synced).unwrap(),
-        json!({"openai":{"untouched":value},"xai":{"shared":value}})
+        json!({"openai":{"untouched":value},"xai":{"shared":value},"p-team":{"shared":value},"p-empty":{}})
     );
     assert_eq!(stored.synced_at, synced_at);
     let current = repository.load_runtime_snapshot().await.unwrap();
@@ -204,6 +215,8 @@ async fn deleting_pricing_removes_both_layers_and_preserves_other_models_and_fro
             .unwrap();
     assert_eq!(current_pricing["openai"].len(), 1);
     assert!(current_pricing["xai"].contains_key("shared"));
+    assert_eq!(current_pricing["p-team"]["shared"].multiplier_bps, 15000);
+    assert_eq!(current_pricing["p-team"], frozen_pricing["p-team"]);
     assert_eq!(frozen_pricing["openai"].len(), 4);
     let audits: i64 = sqlx::query_scalar(
         "select count(*) from admin_audit_events where action = 'pricing.update'",

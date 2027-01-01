@@ -326,7 +326,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             .and_then(|state| state.message.as_deref());
         let previous = to_i64(expected_revision.get()).map_err(core_store_error)?;
         let update = sqlx::query_scalar::<_, i64>(
-            "update provider_accounts
+            "update builtin_provider_accounts
              set name = case when $14 then name else $3 end,
                  email = case when $14 then email else $4 end,
                  plan_type = case when $14 then plan_type else $5 end,
@@ -410,7 +410,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         let unavailable = |e| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, e);
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         let changed: Option<(i64, bool)> = sqlx::query_as(
-            "update provider_accounts set provider_credentials_json=$3,
+            "update builtin_provider_accounts set provider_credentials_json=$3,
                  credential_revision=credential_revision+1, quota_warmup_revision=quota_warmup_revision+1,
                  updated_at=greatest(now(),updated_at)
              where id=$1 and credential_revision=$2
@@ -450,7 +450,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         let rows = sqlx::query(
             "select id, credential_revision, plan_type, provider_quota_json, quota_observed_at, \
                     quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes \
-             from provider_accounts \
+             from builtin_provider_accounts \
              where id = any($1) and quota_observed_at is not null",
         )
         .bind(account_ids)
@@ -573,7 +573,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         observed_at: std::time::SystemTime,
     ) -> Result<bool, CoreStoreError> {
         let result = sqlx::query(
-            "update provider_accounts
+            "update builtin_provider_accounts
              set access_token_expires_at = least(access_token_expires_at, $3),
                  updated_at = greatest(now(), updated_at, $3)
              where id = $1 and credential_revision = $2

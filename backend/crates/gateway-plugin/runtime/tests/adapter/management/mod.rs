@@ -1,6 +1,7 @@
 //! 验证插件管理调用的身份持有、版本绑定与权限撤销
 
 mod callback;
+mod domains;
 mod registration;
 
 use std::collections::BTreeMap;

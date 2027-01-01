@@ -4,8 +4,8 @@ use futures::{FutureExt, future::BoxFuture};
 use gateway_core::account::AccountRuntimeSignals;
 use gateway_core::concurrency::{ConcurrencyQueuePolicy, QueueRejection};
 use gateway_core::engine::policy::{
-    AccountScheduleDecision, AccountScheduleInput, ModelRouteDecision, ModelRouteInput,
-    RequestPolicyContext, RequestPolicyFault, RequestPolicyPlan,
+    AccountScheduleDecision, AccountScheduleInput, AccountScheduleRule, ModelRouteDecision,
+    ModelRouteInput, RequestPolicyContext, RequestPolicyFault, RequestPolicyPlan,
 };
 use gateway_core::provider_ports::{
     ProviderConcurrencyPool, ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeasePort,
@@ -336,8 +336,9 @@ async fn queue_enabled_without_affinity_still_uses_a_free_account() {
 }
 
 #[derive(Debug)]
-struct Scheduler {
-    decision: AccountScheduleDecision,
+enum Scheduler {
+    Fixed(AccountScheduleDecision),
+    Once(std::sync::Mutex<Option<AccountScheduleDecision>>),
 }
 
 impl RequestPolicyPlan for Scheduler {
@@ -352,7 +353,14 @@ impl RequestPolicyPlan for Scheduler {
         &self,
         _: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
-        let decision = self.decision.clone();
+        let decision = match self {
+            Self::Fixed(decision) => decision.clone(),
+            Self::Once(decision) => decision
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or(AccountScheduleDecision::Delegate { rules: vec![] }),
+        };
         Box::pin(async move { Ok(decision) })
     }
 }
@@ -384,24 +392,11 @@ async fn affinity_wait_respects_explicit_policy_choices_but_not_delegated_fallba
                 max_waiting: 1,
                 timeout: Duration::from_secs(2),
             }),
-            Some(RequestPolicyContext::new(
-                Arc::new(Scheduler {
-                    decision: if explicit {
-                        AccountScheduleDecision::Pick(
-                            ProviderAccountId::new("acct_second").unwrap(),
-                        )
-                    } else {
-                        AccountScheduleDecision::Delegate
-                    },
-                }),
-                ExtensionSetReference::new(
-                    ExtensionSetId::new("capacity-test".into()).unwrap(),
-                    Arc::new(ExtensionLease),
-                ),
-                ModelRequestId::new("req_capacity_contract").unwrap(),
-                ClientApiKeyId::new("key_codex_contract").unwrap(),
-                vec![],
-            )),
+            Some(scheduling_policy(Scheduler::Fixed(if explicit {
+                AccountScheduleDecision::Pick(ProviderAccountId::new("acct_second").unwrap())
+            } else {
+                AccountScheduleDecision::Delegate { rules: vec![] }
+            }))),
         );
         let url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
         let request = SelectCodexCredential {
@@ -425,22 +420,200 @@ async fn affinity_wait_respects_explicit_policy_choices_but_not_delegated_fallba
 }
 
 fn filtered_policy(ids: &[&str]) -> RequestPolicyContext {
+    scheduling_policy(Scheduler::Fixed(AccountScheduleDecision::Delegate {
+        rules: ids
+            .iter()
+            .map(|id| AccountScheduleRule::Exclude {
+                account_id: ProviderAccountId::new(*id).unwrap(),
+            })
+            .collect(),
+    }))
+}
+
+fn delay_decision(delays: &[(&str, u32)]) -> AccountScheduleDecision {
+    AccountScheduleDecision::Delegate {
+        rules: delays
+            .iter()
+            .map(|(id, ms)| AccountScheduleRule::Delay {
+                account_id: ProviderAccountId::new(*id).unwrap(),
+                delay_ms: NonZeroU32::new(*ms).unwrap(),
+            })
+            .collect(),
+    }
+}
+
+fn scheduling_policy(scheduler: Scheduler) -> RequestPolicyContext {
     RequestPolicyContext::new(
-        Arc::new(Scheduler {
-            decision: AccountScheduleDecision::DelegateFiltered(
-                ids.iter()
-                    .map(|id| ProviderAccountId::new(*id).unwrap())
-                    .collect(),
-            ),
-        }),
+        Arc::new(scheduler),
         ExtensionSetReference::new(
-            ExtensionSetId::new("filter-test".into()).unwrap(),
+            ExtensionSetId::new("scheduler-test".into()).unwrap(),
             Arc::new(ExtensionLease),
         ),
         ModelRequestId::new("req_capacity_contract").unwrap(),
         ClientApiKeyId::new("key_codex_contract").unwrap(),
         vec![],
     )
+}
+
+#[tokio::test]
+async fn mixed_rules_skip_excluded_and_delayed_accounts_before_the_first_lease() {
+    let store = Arc::new(MemoryAccountStore::default());
+    for id in ["acct_first", "acct_second", "acct_fallback"] {
+        create_account(&store, id, id);
+    }
+    store.set_scheduling("acct_second", None, AccountWeight::new(100).unwrap());
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let key = bind_first(&affinity).await;
+    let selector = selector_with_affinity(&store, leases.clone(), affinity);
+    let policy = scheduling_policy(Scheduler::Fixed(AccountScheduleDecision::Delegate {
+        rules: vec![
+            AccountScheduleRule::Exclude {
+                account_id: ProviderAccountId::new("acct_first").unwrap(),
+            },
+            AccountScheduleRule::Delay {
+                account_id: ProviderAccountId::new("acct_second").unwrap(),
+                delay_ms: NonZeroU32::new(250).unwrap(),
+            },
+        ],
+    }));
+    let attempt = capacity_attempt(account_policy(), Some(policy));
+    let selected = selector
+        .select(&SelectCodexCredential {
+            protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+            upstream_model: "gpt-5.4",
+            request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+            attempt: &attempt,
+            session_affinity_key: Some(&key),
+        })
+        .now_or_never()
+        .expect("the remaining account is immediately available")
+        .unwrap();
+    assert_eq!(selected.account_id().as_str(), "acct_fallback");
+    let requests = leases.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].account_id(), selected.account_id());
+    // 延迟账号仍保留在容量观测范围内，只有实际准入计入在途请求
+    let capacity = selected.capacity_snapshot().unwrap();
+    assert_eq!((capacity.used_slots(), capacity.total_slots()), (1, 4));
+}
+
+#[tokio::test]
+async fn delayed_delegation_waits_for_the_first_ready_account_or_the_strict_owner() {
+    for strict in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_first", "test-first");
+        create_account(&store, "acct_second", "test-second");
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let affinity = Arc::new(MemorySessionAffinity::default());
+        let key = bind_first(&affinity).await;
+        let selector = selector_with_affinity(&store, leases.clone(), affinity);
+        let delay = if strict {
+            delay_decision(&[("acct_first", 30)])
+        } else {
+            delay_decision(&[("acct_first", 5000), ("acct_second", 30)])
+        };
+        let attempt = capacity_attempt(
+            account_policy().with_queue(ConcurrencyQueuePolicy {
+                max_waiting: 1,
+                timeout: Duration::from_secs(2),
+            }),
+            Some(scheduling_policy(Scheduler::Once(Some(delay).into()))),
+        );
+        let url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
+        let request = SelectCodexCredential {
+            protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+            upstream_model: "gpt-5.4",
+            request_url: &url,
+            attempt: &attempt,
+            session_affinity_key: strict.then_some(&key),
+        };
+        let started = std::time::Instant::now();
+        let mut pending = Box::pin(selector.select(&request));
+        assert!(pending.as_mut().now_or_never().is_none());
+        assert!(leases.requests.lock().unwrap().is_empty());
+        let selected = pending.await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        assert_eq!(
+            selected.account_id().as_str(),
+            if strict { "acct_first" } else { "acct_second" }
+        );
+        assert_eq!(leases.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn policy_delay_respects_queue_limits_and_cancellation_without_attempting_a_lease() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_first", "test-first");
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
+    let attempt = |max_waiting, timeout| {
+        capacity_attempt(
+            account_policy().with_queue(ConcurrencyQueuePolicy {
+                max_waiting,
+                timeout,
+            }),
+            Some(scheduling_policy(Scheduler::Fixed(delay_decision(&[(
+                "acct_first",
+                10,
+            )])))),
+        )
+    };
+    let disabled = attempt(0, Duration::ZERO);
+    let request = SelectCodexCredential {
+        protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+        upstream_model: "gpt-5.4",
+        request_url: &url,
+        attempt: &disabled,
+        session_affinity_key: None,
+    };
+    assert!(matches!(
+        selector.select(&request).await,
+        Err(CredentialSelectionError::CapacityUnavailable { .. })
+    ));
+    let head = attempt(1, Duration::from_secs(2));
+    let queued = SelectCodexCredential {
+        attempt: &head,
+        ..request
+    };
+    let mut pending = Box::pin(selector.select(&queued));
+    assert!(pending.as_mut().now_or_never().is_none());
+    let account = ProviderAccountId::new("acct_first").unwrap();
+    assert!(leases.waiting.has_waiters(&account));
+    let next = attempt(1, Duration::from_millis(20));
+    let next_request = SelectCodexCredential {
+        attempt: &next,
+        ..request
+    };
+    assert!(matches!(
+        selector.select(&next_request).await,
+        Err(CredentialSelectionError::QueueRejected(
+            QueueRejection::Full
+        ))
+    ));
+    head.cancellation().cancel();
+    assert!(matches!(
+        pending.await,
+        Err(CredentialSelectionError::Cancelled)
+    ));
+    assert!(!leases.waiting.has_waiters(&account));
+    // 插件每次重新要求延迟，队列仍按首次入队的时限结束
+    let timeout = attempt(1, Duration::from_millis(80));
+    assert!(matches!(
+        selector
+            .select(&SelectCodexCredential {
+                attempt: &timeout,
+                ..request
+            })
+            .await,
+        Err(CredentialSelectionError::QueueRejected(
+            QueueRejection::Timeout
+        ))
+    ));
+    assert!(!leases.waiting.has_waiters(&account));
+    assert!(leases.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -813,12 +986,14 @@ async fn busy_leases_do_not_consume_the_next_round_robin_assignment() {
 
 #[tokio::test]
 async fn round_robin_counts_delegated_assignments_and_skips_explicit_picks() {
-    for decision in [
-        AccountScheduleDecision::Delegate,
-        AccountScheduleDecision::DelegateFiltered(BTreeSet::from([ProviderAccountId::new(
-            "acct_second",
-        )
-        .unwrap()])),
+    for (rules, third) in [
+        (vec![], "acct_second"),
+        (
+            vec![AccountScheduleRule::Exclude {
+                account_id: ProviderAccountId::new("acct_second").unwrap(),
+            }],
+            "acct_fallback",
+        ),
     ] {
         let store = Arc::new(MemoryAccountStore::default());
         for id in ["acct_first", "acct_second", "acct_fallback"] {
@@ -831,23 +1006,14 @@ async fn round_robin_counts_delegated_assignments_and_skips_explicit_picks() {
                     RotationStrategy::RoundRobin,
                     NonZeroU32::new(2).unwrap(),
                 ),
-                Some(RequestPolicyContext::new(
-                    Arc::new(Scheduler { decision }),
-                    ExtensionSetReference::new(
-                        ExtensionSetId::new("rr-policy".into()).unwrap(),
-                        Arc::new(ExtensionLease),
-                    ),
-                    ModelRequestId::new("req_capacity_contract").unwrap(),
-                    ClientApiKeyId::new("key_codex_contract").unwrap(),
-                    vec![],
-                )),
+                Some(scheduling_policy(Scheduler::Fixed(decision))),
             )
         };
         let url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
         let picked = attempt_for(AccountScheduleDecision::Pick(
             ProviderAccountId::new("acct_second").unwrap(),
         ));
-        let delegated = attempt_for(decision.clone());
+        let delegated = attempt_for(AccountScheduleDecision::Delegate { rules });
         let mut actual = Vec::new();
         for (session, attempt) in [
             ("pick", &picked),
@@ -869,11 +1035,6 @@ async fn round_robin_counts_delegated_assignments_and_skips_explicit_picks() {
                 .unwrap();
             actual.push(selected.account_id().as_str().to_owned());
         }
-        let third = if matches!(decision, AccountScheduleDecision::Delegate) {
-            "acct_second"
-        } else {
-            "acct_fallback"
-        };
         assert_eq!(
             actual,
             [

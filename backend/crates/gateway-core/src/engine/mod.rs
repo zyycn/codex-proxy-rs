@@ -21,6 +21,7 @@ pub mod provider;
 mod recent_request_persistence;
 pub mod response_control;
 mod retry;
+pub mod scheduling;
 pub mod session_protection;
 pub mod upstream_adapter;
 
@@ -40,8 +41,7 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::account::{
-    AccountCandidate, AccountEligibilityPolicy, AccountRelation, AccountSelection,
-    AccountSelectionContext, AccountSelectionPolicy, FastMode, ProviderAccountId,
+    AccountEligibilityPolicy, AccountRelation, AccountSelectionPolicy, FastMode, ProviderAccountId,
 };
 use crate::engine::continuation::{ContinuationBinding, NativeContinuationPin};
 use crate::error::{
@@ -614,7 +614,7 @@ impl RequestAttemptContext {
 #[derive(Debug, Clone)]
 pub struct AttemptContext {
     request: RequestAttemptContext,
-    journal: Option<Arc<dyn budget::ClientChargeJournal>>,
+    budget: budget::ClientBudgetRegistration,
     attempt_index: NonZeroU32,
     deadline: Deadline,
     account_selection_policy: AccountSelectionPolicy,
@@ -629,9 +629,15 @@ pub struct AttemptContext {
 }
 
 impl AttemptContext {
+    /// 预算受限的 Key 须在发送前确认模型可计价
+    #[must_use]
+    pub const fn requires_pricing(&self) -> bool {
+        self.budget.requires_pricing
+    }
+
     /// 账号队首在申请容量前复核登记时冻结的准入版本
     pub async fn verify_admission_revision(&self) -> Result<(), ProviderError> {
-        if let Some(journal) = &self.journal {
+        if let Some(journal) = &self.budget.journal {
             journal
                 .verify_revision()
                 .await
@@ -809,7 +815,7 @@ impl AttemptContext {
         };
         Self {
             request,
-            journal: None,
+            budget: budget::ClientBudgetRegistration::default(),
             attempt_index,
             deadline: deadline.into(),
             account_selection_policy,
@@ -1195,32 +1201,6 @@ impl AttemptContext {
     pub const fn cancellation(&self) -> &CancellationToken {
         &self.cancellation
     }
-
-    /// 使用冻结策略选择账号；没有匹配策略时委托现有 `AccountSelector`
-    pub async fn select_account<'a>(
-        &self,
-        provider: &ProviderKind,
-        model: Option<&str>,
-        candidates: &'a [AccountCandidate],
-        context: &mut AccountSelectionContext,
-        ownership: policy::AccountScheduleOwnership<'_>,
-    ) -> Result<Option<AccountSelection<'a>>, policy::AccountPolicyError> {
-        match self.request.request_policy() {
-            Some(policy) => {
-                policy
-                    .select_account(
-                        self.attempt_index,
-                        provider,
-                        model,
-                        candidates,
-                        context,
-                        ownership,
-                    )
-                    .await
-            }
-            None => Ok(crate::account::AccountSelector.select(candidates, context)),
-        }
-    }
 }
 
 /// 创建唯一 `model_requests` 行所需的入口事实
@@ -1252,6 +1232,14 @@ pub struct NewModelRequest {
     pub deadline_at: Deadline,
 }
 
+/// 请求所用的注册身份与业务操作，不依赖写入时的在线平台
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderExecutionIdentity {
+    pub kind: ProviderKind,
+    pub origin: provider::ProviderOrigin,
+    pub operation: Option<String>,
+}
+
 /// 每次真实上游发送前对同一 `model_requests` 行的更新
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptRecord {
@@ -1262,6 +1250,8 @@ pub struct AttemptRecord {
     pub attempt_count: NonZeroU32,
     pub trigger: AttemptTrigger,
     pub provider_kind: ProviderKind,
+    pub provider_origin: provider::ProviderOrigin,
+    pub provider_operation: Option<String>,
     pub provider_account_ref: Option<ProviderAccountId>,
     pub upstream_model_id: Option<UpstreamModelId>,
     pub upstream_transport: String,
@@ -1346,6 +1336,11 @@ pub struct ModelRequestFailureObservation {
 #[derive(Debug)]
 pub struct ModelRequestFinalization {
     pub request_id: ModelRequestId,
+    /// 最后一次合法尝试的身份，零次尝试时保留已进入准备的执行器，未选择则为空
+    pub provider: Option<ProviderExecutionIdentity>,
+    /// 重试观测写入可能丢失，终态与平台一起保留最后一次真实尝试的账号和模型
+    pub provider_account_ref: Option<ProviderAccountId>,
+    pub upstream_model_id: Option<UpstreamModelId>,
     pub outcome: ExecutionOutcome,
     pub send_state: UpstreamSendState,
     pub attempt_count: u32,
@@ -1543,8 +1538,8 @@ pub enum EngineError {
 /// Engine 只组合 Store 与 Provider Registry；重试算法完全位于 coordinator
 pub struct GatewayEngine<S: ?Sized> {
     store: Arc<S>,
-    journal: Option<Arc<dyn budget::ClientChargeJournal>>,
-    providers: provider::ProviderRegistry,
+    budget: budget::ClientBudgetRegistration,
+    providers: extensions::FrozenProviders,
     client_retry: Option<Arc<dyn client_retry::ClientRetryStore>>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
 }
@@ -1552,9 +1547,16 @@ pub struct GatewayEngine<S: ?Sized> {
 impl<S: ?Sized> GatewayEngine<S> {
     #[must_use]
     pub const fn new(store: Arc<S>, providers: provider::ProviderRegistry) -> Self {
+        Self::from_frozen(store, extensions::FrozenProviders::builtins(providers))
+    }
+
+    const fn from_frozen(store: Arc<S>, providers: extensions::FrozenProviders) -> Self {
         Self {
             store,
-            journal: None,
+            budget: budget::ClientBudgetRegistration {
+                journal: None,
+                requires_pricing: false,
+            },
             providers,
             client_retry: None,
             account_error_protection: None,
@@ -1582,11 +1584,6 @@ impl<S: ?Sized> GatewayEngine<S> {
     #[must_use]
     pub const fn store(&self) -> &Arc<S> {
         &self.store
-    }
-
-    #[must_use]
-    pub const fn providers(&self) -> &provider::ProviderRegistry {
-        &self.providers
     }
 }
 

@@ -87,6 +87,7 @@ impl AnalyticsSnapshot<'_> {
             and a.bucket_start >= w.lo and a.bucket_start < w.hi where a.collection=",
         )
         .push_bind(AGGREGATE_COLLECTION);
+        contributions::push_contribution_scope(&mut q, &ProviderScope::Builtin);
         push_contribution_totals(&mut q, None, true, true, false);
         for row in q
             .build()
@@ -152,8 +153,9 @@ impl AnalyticsSnapshot<'_> {
             ))
             .push_bind(SCHEMA_VERSION)
             .push(" and histogram_version=")
-            .push_bind(HISTOGRAM_VERSION)
-            .push(" offset 0) a");
+            .push_bind(HISTOGRAM_VERSION);
+            query::push_summary_scope(&mut q, "account_model", &ProviderScope::Builtin)?;
+            q.push(" offset 0) a");
             push_account_summary_totals(&mut q, true);
             for row in q
                 .build()
@@ -242,8 +244,10 @@ impl AnalyticsSnapshot<'_> {
             left join model_requests mr on mr.provider_account_ref=w.account_id
              and coalesce(mr.upstream_model_id,mr.requested_model_id,'')=r.model
              and mr.completed_at >= w.lo and mr.completed_at < w.hi
-             and mr.recovered_at is null and {completed} group by r.slot,r.model"
+             and mr.recovered_at is null and {completed}"
         ));
+        push_provider_scope(&mut q, Some(&ProviderScope::Builtin))?;
+        q.push(" group by r.slot,r.model");
         for row in q
             .build()
             .fetch_all(&mut *self.tx)
@@ -277,6 +281,7 @@ enum WindowFacts {
 
 impl WindowFacts {
     fn push_matching(self, query: &mut QueryBuilder<Postgres>, complete_projection: bool) {
+        let builtin = builtin_provider_predicate("mr.provider_kind", Some("mr.provider_origin"));
         let started = match self {
             Self::Incoming => "mr.started_at < w.lo",
             _ => "mr.started_at >= w.lo and mr.started_at < w.hi",
@@ -293,7 +298,7 @@ impl WindowFacts {
                     select w.slot, f.* from ranges w cross join lateral (
                         select * from request_analytics_facts mr
                         where mr.provider_account_ref=w.account_id and {started}
-                        and mr.recovered_at is null offset 0
+                        and {builtin} and mr.recovered_at is null offset 0
                     ) f) "
             ));
             return;
@@ -328,7 +333,7 @@ impl WindowFacts {
             query.push(" join request_analytics_pending_requests p on p.request_id=mr.id");
         }
         query.push(format!(
-            " join ranges w on w.account_id=mr.provider_account_ref where {started}"
+            " join ranges w on w.account_id=mr.provider_account_ref where {started} and {builtin}"
         ));
         if let Some(completed) = completed {
             query.push(format!(

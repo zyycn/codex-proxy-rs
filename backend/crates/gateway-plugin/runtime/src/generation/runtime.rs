@@ -21,6 +21,8 @@ use gateway_admin::{
     },
 };
 use gateway_core::{
+    account::ProviderAccountId,
+    concurrency::ConcurrencyWaitQueue,
     engine::{
         authentication::{ClientIdentityPort, FrontendAuthenticationExtensionIndex},
         extensions::ExecutionExtensionIndex,
@@ -29,7 +31,10 @@ use gateway_core::{
         policy::RequestPolicyExtensionIndex,
     },
     lifecycle::CancellationToken,
-    provider_ports::OAuthPendingFlowPort,
+    provider_ports::{
+        OAuthPendingFlowPort, ProviderConcurrencyPool, ProviderCooldownPort, ProviderLeasePort,
+        ProviderSessionAffinityPort,
+    },
 };
 use std::{
     collections::BTreeMap,
@@ -53,6 +58,7 @@ pub struct PluginRuntimeConfig {
 
 /// 只索引有主人的候选；当前代次仅由 Core 的发布视图持有
 pub struct PluginRuntime {
+    pub(super) provider_capacity: Option<ProviderCapacity>,
     pub(super) usage_ports: Arc<crate::callback::usage::UsagePorts>,
     pub(super) request_limits: Arc<crate::callback::request_limits::RequestLimits>,
     pub(super) service_ports: Arc<crate::callback::services::ServicePorts>,
@@ -85,6 +91,14 @@ pub struct PluginRuntime {
     pub(super) oauth_pending: Option<Arc<dyn OAuthPendingFlowPort>>,
     pub(super) http: Arc<gateway_host::outbound::HttpClient>,
 }
+
+pub(super) struct ProviderCapacity {
+    pub(super) leases: Arc<dyn ProviderLeasePort>,
+    pub(super) affinity: Arc<dyn ProviderSessionAffinityPort>,
+    pub(super) cooldowns: Arc<dyn ProviderCooldownPort>,
+    pub(super) queue: Arc<ConcurrencyWaitQueue<ProviderAccountId>>,
+}
+
 impl PluginRuntime {
     #[must_use]
     pub fn new(
@@ -96,6 +110,7 @@ impl PluginRuntime {
     ) -> Self {
         let restart_circuit = config.restart_circuit;
         Self {
+            provider_capacity: None,
             usage_ports: Arc::default(),
             store,
             state,
@@ -133,6 +148,24 @@ impl PluginRuntime {
             oauth_pending: None,
             http,
         }
+    }
+
+    #[must_use]
+    pub fn with_provider_ports(
+        mut self,
+        leases: Arc<dyn ProviderLeasePort>,
+        affinity: Arc<dyn ProviderSessionAffinityPort>,
+        cooldowns: Arc<dyn ProviderCooldownPort>,
+    ) -> Self {
+        // 同一账号的旧流和新请求必须竞争同一个本地队位或集群队位
+        let queue = Arc::new(leases.wait_queue(ProviderConcurrencyPool::Shared));
+        self.provider_capacity = Some(ProviderCapacity {
+            leases,
+            affinity,
+            cooldowns,
+            queue,
+        });
+        self
     }
 
     #[must_use]

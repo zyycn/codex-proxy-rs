@@ -456,11 +456,14 @@ impl PluginStateStore for LifecycleFixture {
         _: PluginStateConfiguration,
     ) -> PluginStateStoreResult<PluginStateTransition> {
         let mut data = self.data.lock().unwrap();
-        let current = &data.snapshot.instances[0];
+        let current = data
+            .snapshot
+            .instances
+            .iter()
+            .find(|item| item.id == instance_id);
         if data.transition_active
-            || current.enabled
-            || current.id != instance_id
-            || current.revision != expected_instance_revision
+            || current
+                .is_none_or(|item| item.enabled || item.revision != expected_instance_revision)
             || artifact_sha256 != NEW_ARTIFACT
         {
             return Err(PluginStateStoreError::new(

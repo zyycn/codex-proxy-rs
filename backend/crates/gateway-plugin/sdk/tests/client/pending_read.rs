@@ -29,7 +29,7 @@ impl PluginHandler for Reader {
     fn call(&self, call: PluginCall) -> CallFuture<'_> {
         Box::pin(async move {
             let bytes = if call.method == "backup" {
-                let mut archive = call.host.create_backup().await?;
+                let mut archive = call.host.backups().create().await?;
                 self.0.interrupt(archive.read()).await;
                 let bytes = archive.read().await?.unwrap();
                 assert!(archive.read().await?.is_none());
@@ -37,7 +37,8 @@ impl PluginHandler for Reader {
             } else if call.method == "http" {
                 let mut response = call
                     .host
-                    .http(
+                    .http()
+                    .send(
                         HttpRequest {
                             method: "GET".into(),
                             url: "https://example.test/stream".into(),
@@ -51,7 +52,8 @@ impl PluginHandler for Reader {
             } else {
                 let UpstreamWebSocketUpgrade::Connected { connection, .. } = call
                     .host
-                    .upstream_websocket(UpstreamWebSocketRequest {
+                    .upstream()
+                    .websocket(UpstreamWebSocketRequest {
                         path: "responses".into(),
                         query: vec![],
                         headers: vec![],

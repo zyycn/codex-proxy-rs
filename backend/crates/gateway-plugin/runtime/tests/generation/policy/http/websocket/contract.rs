@@ -140,7 +140,6 @@ async fn real_plugin_controls_upgrade_and_concurrent_duplex_with_large_binary_fr
     let (_cache, runtime, generation, plan) = http_plugin_with_configuration(
         serde_json::json!({"http":true,"mode":"upgrade", "call_budgets_ms":{"http":500}}),
         RpcLimits::default(),
-        PluginFailurePolicy::Reject,
     )
     .await;
     let (request, send, mut receive, dropped) = upgrade_request();

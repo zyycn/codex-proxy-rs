@@ -4,5 +4,5 @@ mod dispatch;
 pub(crate) mod middleware;
 mod outbound;
 
-pub(super) use dispatch::call;
-pub(super) use outbound::{HttpCallbacks, http_error};
+pub(super) use dispatch::Internal;
+pub(super) use outbound::{HttpCallbacks, Method, http_error};

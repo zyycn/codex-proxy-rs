@@ -1,5 +1,6 @@
 //! 通用用量维护的原生统计、重试、原子性、重建与资源预算验收
 
+mod provider;
 mod read;
 
 use super::{TestDatabase, drain_analytics, observability_query_budget, observability_repository};
@@ -26,7 +27,9 @@ fn filter() -> UsageRecordFilter {
     UsageRecordFilter {
         start_ms: start().timestamp_millis(),
         end_ms: (start() + TimeDelta::days(1)).timestamp_millis(),
+        scope: None,
         provider: None,
+        provider_operation: None,
         model: None,
         account_ref: None,
         client_key_ref: None,
@@ -140,6 +143,7 @@ async fn detail_crud_is_retry_safe_atomic_and_updates_native_statistics() {
     assert_eq!(
         store
             .get_record(GetUsageRecord {
+                scope: None,
                 id: "audit-conflict".into()
             })
             .await
@@ -185,7 +189,10 @@ async fn detail_crud_is_retry_safe_atomic_and_updates_native_statistics() {
     assert_eq!(err.kind, UsageErrorKind::InvalidInput);
     assert_eq!(
         store
-            .get_record(GetUsageRecord { id: "a".into() })
+            .get_record(GetUsageRecord {
+                scope: None,
+                id: "a".into()
+            })
             .await
             .unwrap()
             .data
@@ -224,7 +231,10 @@ async fn detail_crud_is_retry_safe_atomic_and_updates_native_statistics() {
         .unwrap();
     drain_analytics(&db.pool).await;
     let row = store
-        .get_record(GetUsageRecord { id: "a".into() })
+        .get_record(GetUsageRecord {
+            scope: None,
+            id: "a".into(),
+        })
         .await
         .unwrap();
     assert!(matches!(row.data.cost, UsageCost::Known { .. }));
@@ -242,7 +252,10 @@ async fn detail_crud_is_retry_safe_atomic_and_updates_native_statistics() {
     );
     assert!(
         store
-            .get_record(GetUsageRecord { id: "b".into() })
+            .get_record(GetUsageRecord {
+                scope: None,
+                id: "b".into()
+            })
             .await
             .is_err()
     );
@@ -500,7 +513,10 @@ async fn timeout_and_cancellation_release_connections_and_rollback_the_whole_bat
     lock.rollback().await.unwrap();
     assert_eq!(
         store
-            .get_record(GetUsageRecord { id: "first".into() })
+            .get_record(GetUsageRecord {
+                scope: None,
+                id: "first".into()
+            })
             .await
             .unwrap_err()
             .kind,
@@ -509,6 +525,7 @@ async fn timeout_and_cancellation_release_connections_and_rollback_the_whole_bat
     assert_eq!(
         store
             .get_record(GetUsageRecord {
+                scope: None,
                 id: "locked".into()
             })
             .await
@@ -542,6 +559,7 @@ async fn timeout_and_cancellation_release_connections_and_rollback_the_whole_bat
     assert_eq!(
         store
             .get_record(GetUsageRecord {
+                scope: None,
                 id: "cancelled".into()
             })
             .await
@@ -557,7 +575,7 @@ async fn timeout_and_cancellation_release_connections_and_rollback_the_whole_bat
 }
 
 #[tokio::test]
-async fn unassigned_correction_changes_totals_without_inventing_dimension_members() {
+async fn unassigned_correction_changes_global_totals_only() {
     let Some(db) = TestDatabase::create("usage_global_correction").await else {
         return;
     };
@@ -578,25 +596,33 @@ async fn unassigned_correction_changes_totals_without_inventing_dimension_member
         .unwrap();
     let repo = observability_repository(&db.pool);
     let range = ObservabilityRange::new(start(), start() + TimeDelta::days(1)).unwrap();
-    let summary = repo
-        .usage_insights_observation(
-            range,
-            NativeFilter::default(),
-            gateway_admin::model::observability::Granularity::Hour,
-            true,
-        )
-        .await
-        .map(|snapshot| snapshot.overview)
-        .unwrap();
-    assert_eq!(
-        (
-            summary.requests.request_count,
-            summary.requests.total_tokens
-        ),
-        (1, 150)
-    );
-    assert_eq!(summary.providers.len(), 1);
-    assert_eq!(summary.providers[0].request_count, 2);
+    for (scope, expected) in [
+        (ProviderScope::Builtin, (2, 200)),
+        (ProviderScope::All, (1, 150)),
+    ] {
+        let summary = repo
+            .usage_insights_observation(
+                range,
+                NativeFilter {
+                    scope,
+                    ..Default::default()
+                },
+                gateway_admin::model::observability::Granularity::Hour,
+                true,
+            )
+            .await
+            .map(|snapshot| snapshot.overview)
+            .unwrap();
+        assert_eq!(
+            (
+                summary.requests.request_count,
+                summary.requests.total_tokens
+            ),
+            expected
+        );
+        assert_eq!(summary.providers.len(), 1);
+        assert_eq!(summary.providers[0].request_count, 2);
+    }
     db.close().await;
 }
 
@@ -690,14 +716,20 @@ async fn full_usage_batches_preserve_input_order_and_partial_updates() {
         .unwrap();
     assert_eq!(updated.changed_ids, ids);
     let first = store
-        .get_record(GetUsageRecord { id: ids[0].clone() })
+        .get_record(GetUsageRecord {
+            scope: None,
+            id: ids[0].clone(),
+        })
         .await
         .unwrap();
     assert_eq!(first.data.tokens.input_tokens, Some(UsageCount(0)));
     assert_eq!(first.data.tokens.total_tokens, None);
     assert_eq!(first.data.cost, UsageCost::Unavailable);
     let second = store
-        .get_record(GetUsageRecord { id: ids[1].clone() })
+        .get_record(GetUsageRecord {
+            scope: None,
+            id: ids[1].clone(),
+        })
         .await
         .unwrap();
     assert_eq!(second.data.tokens, data(42).tokens);
@@ -783,7 +815,10 @@ async fn repeated_targets_see_prior_changes_and_keep_per_operation_audits() {
     assert_eq!(result.changed_ids, ["b", "a", "b", "b", "b", "a", "a"]);
     for (id, total) in [("b", 4), ("a", 5)] {
         let got = store
-            .get_record(GetUsageRecord { id: id.into() })
+            .get_record(GetUsageRecord {
+                scope: None,
+                id: id.into(),
+            })
             .await
             .unwrap();
         assert_eq!(got.data, data(total));
@@ -910,7 +945,10 @@ async fn running_and_missing_targets_report_first_error_and_rollback_earlier_wri
     assert_eq!(err.kind, UsageErrorKind::InvalidInput);
     assert_eq!(
         store
-            .get_record(GetUsageRecord { id: "first".into() })
+            .get_record(GetUsageRecord {
+                scope: None,
+                id: "first".into()
+            })
             .await
             .unwrap_err()
             .kind,
@@ -919,6 +957,7 @@ async fn running_and_missing_targets_report_first_error_and_rollback_earlier_wri
     assert_eq!(
         store
             .get_record(GetUsageRecord {
+                scope: None,
                 id: "req_running".into()
             })
             .await

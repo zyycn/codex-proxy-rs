@@ -1,4 +1,4 @@
-//! 插件能力、调用阶段、失败策略与贡献声明的线协议定义
+//! 插件能力、调用阶段、挂载方式与贡献声明的线协议定义
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -7,79 +7,102 @@ use std::{
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 
-/// 能力描述插件提供的处理器，不承担宿主资源授权
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Capability {
-    FrontendAuthentication,
-    Scheduler,
-    ModelRouter,
-    ModelCatalog,
-    RetryPolicy,
-    Middleware,
-    UpstreamAdapter,
+/// 宿主在发布前解析扩展项时使用的绑定方式，不改变插件的资源访问权限
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingKind {
+    /// 随实例注册，不声明请求绑定
+    Registration,
+    /// 入口认证器与执行身份的显式映射
+    Authentication,
+    /// 按事件订阅旁路投递
     Observer,
-    CommandLine,
-    Management,
-    Maintenance,
+    /// 按请求范围、阶段和顺序挂载
+    Request,
+}
+
+// 能力名同时用于 JSON 键和默认贡献 ID，清单、注册和宿主均从此读取版本与阶段
+macro_rules! capabilities {
+    ($($variant:ident => ($id:literal, $version:literal, $binding:ident, [$($stage:ident),+]);)+) => {
+        /// 能力描述插件提供的处理器，不承担宿主资源授权
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        pub enum Capability {
+            $(#[serde(rename = $id)] $variant,)+
+        }
+
+        impl Capability {
+            /// SDK 支持的全部扩展点
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            /// 稳定能力标识
+            #[must_use]
+            pub const fn identifier(self) -> &'static str {
+                match self { $(Self::$variant => $id,)+ }
+            }
+
+            /// SDK 能描述的行为合同版本，具体宿主可以只开放其中一部分
+            #[must_use]
+            pub const fn contract_versions(self) -> &'static [u32] {
+                match self { $(Self::$variant => &[$version],)+ }
+            }
+
+            /// 发布前需要解析的绑定类型
+            #[must_use]
+            pub const fn binding_kind(self) -> BindingKind {
+                match self { $(Self::$variant => BindingKind::$binding,)+ }
+            }
+
+            /// 可出现在清单中的阶段，不包括附属的注册与公开管理方法
+            #[must_use]
+            pub const fn allowed_stages(self) -> &'static [Stage] {
+                match self { $(Self::$variant => &[$(Stage::$stage),+],)+ }
+            }
+        }
+    };
+}
+
+capabilities! {
+    FrontendAuthentication => ("frontend_authentication", 2, Authentication, [Authentication]);
+    Scheduler => ("scheduler", 6, Request, [Scheduling]);
+    ModelRouter => ("model_router", 2, Request, [Routing]);
+    ModelCatalog => ("model_catalog", 2, Registration, [Registration]);
+    Provider => ("provider", 1, Registration, [Registration]);
+    RetryPolicy => ("retry_policy", 2, Request, [Retry]);
+    Middleware => ("middleware", 7, Request, [Http, WebSocket, Service, Request, Attempt, Outbound]);
+    UpstreamAdapter => ("upstream_adapter", 5, Request, [Upstream]);
+    Observer => ("observer", 2, Observer, [Observation]);
+    CommandLine => ("command_line", 1, Registration, [CommandLine]);
+    Management => ("management", 2, Registration, [Management]);
+    Maintenance => ("maintenance", 1, Registration, [Maintenance]);
 }
 
 impl Capability {
-    /// SDK 能描述的行为合同版本；具体宿主可以只开放其中一部分
-    #[must_use]
-    pub const fn contract_versions(self) -> &'static [u32] {
-        match self {
-            Self::Middleware => &[7],
-            Self::FrontendAuthentication
-            | Self::ModelRouter
-            | Self::ModelCatalog
-            | Self::RetryPolicy
-            | Self::Observer
-            | Self::Management => &[2],
-            Self::Scheduler => &[4],
-            Self::UpstreamAdapter => &[5],
-            Self::CommandLine | Self::Maintenance => &[1],
-        }
-    }
-
-    /// 稳定能力标识；默认扩展项 ID 由它派生，不受显示名称影响
-    #[must_use]
-    pub const fn identifier(self) -> &'static str {
-        match self {
-            Self::FrontendAuthentication => "frontend_authentication",
-            Self::Scheduler => "scheduler",
-            Self::ModelRouter => "model_router",
-            Self::ModelCatalog => "model_catalog",
-            Self::RetryPolicy => "retry_policy",
-            Self::Middleware => "middleware",
-            Self::UpstreamAdapter => "upstream_adapter",
-            Self::Observer => "observer",
-            Self::CommandLine => "command_line",
-            Self::Management => "management",
-            Self::Maintenance => "maintenance",
-        }
-    }
-
-    /// 固定调用阶段；只有中间件需要作者显式选择挂载边界
+    /// 固定调用阶段，只有中间件需要作者显式选择挂载边界
     #[must_use]
     pub const fn fixed_stages(self) -> &'static [Stage] {
         match self {
-            Self::FrontendAuthentication => &[Stage::Authentication],
-            Self::Scheduler => &[Stage::Scheduling],
-            Self::ModelRouter => &[Stage::Routing],
-            Self::ModelCatalog => &[Stage::Registration],
-            Self::RetryPolicy => &[Stage::Retry],
             Self::Middleware => &[],
-            Self::UpstreamAdapter => &[Stage::Upstream],
-            Self::Observer => &[Stage::Observation],
-            Self::CommandLine => &[Stage::CommandLine],
-            Self::Management => &[Stage::Management],
-            Self::Maintenance => &[Stage::Maintenance],
+            _ => self.allowed_stages(),
         }
+    }
+
+    /// 中间件可以任意排序选择多个不同的挂载阶段，其他能力必须完全匹配固定阶段
+    #[must_use]
+    pub fn accepts_stages(self, stages: &[Stage]) -> bool {
+        let fixed = self.fixed_stages();
+        if !fixed.is_empty() {
+            return stages == fixed;
+        }
+        let allowed = self.allowed_stages();
+        !stages.is_empty()
+            && stages.len() <= allowed.len()
+            && stages
+                .iter()
+                .enumerate()
+                .all(|(index, stage)| allowed.contains(stage) && !stages[..index].contains(stage))
     }
 }
 
-/// 调用阶段描述当前处理器位置，不限定插件访问宿主资源
+/// 调用阶段描述当前处理器位置，具体资源约束由宿主按父调用核验
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -106,14 +129,6 @@ pub enum Stage {
     PublicManagement,
     /// 宿主针对已发布实例签发的幂等维护调用
     Maintenance,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FailurePolicy {
-    Reject,
-    Delegate,
-    Observe,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

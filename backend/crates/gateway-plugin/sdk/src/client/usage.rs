@@ -1,6 +1,6 @@
 //! 用量查询的按需批次读取，取消等待保留同一次 RPC
 
-use super::{HostClient, payload_call, pending_read::PendingRead};
+use super::{HostClient, Usage, callback::payload_call, pending_read::PendingRead};
 use crate::{PluginFault, call::services::usage::*};
 
 pub struct UsageReader {
@@ -10,29 +10,26 @@ pub struct UsageReader {
     read: PendingRead<Result<UsageReadBatch, PluginFault>>,
 }
 
-impl HostClient {
+impl Usage<'_> {
     /// 在一次只读快照内扫描保留的原生请求事实
     ///
     /// # Errors
     /// 查询无效、存储超时或父调用终结时返回错误
-    pub async fn scan_usage_records(
-        &self,
-        request: ScanUsageRecords,
-    ) -> Result<UsageReader, PluginFault> {
-        let opened = payload_call(self, RECORDS_SCAN, request).await?;
-        Ok(UsageReader::new(self.clone(), opened))
+    pub async fn scan_records(self, request: ScanUsageRecords) -> Result<UsageReader, PluginFault> {
+        let opened = payload_call(self.0, RECORDS_SCAN, request).await?;
+        Ok(UsageReader::new(self.0.clone(), opened))
     }
 
     /// 查询完整分组统计，首行包含全局总计
     ///
     /// # Errors
     /// 查询无效、统计未就绪、存储超时或父调用终结时返回错误
-    pub async fn query_usage_statistics(
-        &self,
+    pub async fn query_statistics(
+        self,
         request: QueryUsageStatistics,
     ) -> Result<UsageReader, PluginFault> {
-        let opened = payload_call(self, STATISTICS_QUERY, request).await?;
-        Ok(UsageReader::new(self.clone(), opened))
+        let opened = payload_call(self.0, STATISTICS_QUERY, request).await?;
+        Ok(UsageReader::new(self.0.clone(), opened))
     }
 }
 

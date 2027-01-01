@@ -65,7 +65,7 @@ impl ExecutionService for Execution {
     fn client_model_catalog<'a>(
         &'a self,
         client: &'a AuthenticatedClient,
-        protocol: &'a str,
+        filter: gateway_core::routing::ModelCatalogFilter<'a>,
         _: &'a str,
         _: Option<&'a axum::http::HeaderValue>,
     ) -> BoxFuture<
@@ -76,7 +76,10 @@ impl ExecutionService for Execution {
         >,
     > {
         use gateway_core::routing::{ModelPresentation, PublicModelDescriptor, PublicModelProfile};
-        assert_eq!(protocol, GENAI_PROTOCOL);
+        assert_eq!(
+            filter,
+            gateway_core::routing::ModelCatalogFilter::Protocol(GENAI_PROTOCOL)
+        );
         Box::pin(async {
             Ok(self.catalog.clone().unwrap_or_else(|| {
                 client

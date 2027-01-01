@@ -128,14 +128,22 @@ pub(super) fn provider_denial(
         .transpose()
 }
 
+/// 动态端点的目标平台由认证快照决定，读取正文前只验证客户端身份
+pub(super) async fn authenticate_bearer_client(
+    service: &DataPlaneService,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedClient, ClientAccessError> {
+    let request = client_authentication_request(headers, ClientKeyHeaders::Bearer)?;
+    Ok(service.authenticate(request).await?)
+}
+
 /// 固定平台的端点在解析正文、升级连接或访问原生服务前完成校验
 pub(crate) async fn authenticate_provider_client(
     service: &DataPlaneService,
     headers: &HeaderMap,
     provider: &str,
 ) -> Result<AuthenticatedClient, ClientAccessError> {
-    let request = client_authentication_request(headers, ClientKeyHeaders::Bearer)?;
-    let client = service.authenticate(request).await?;
+    let client = authenticate_bearer_client(service, headers).await?;
     if provider == super::openai::PROVIDER
         && let Some(error) = openai_client_rejection(client.snapshot(), headers)
     {

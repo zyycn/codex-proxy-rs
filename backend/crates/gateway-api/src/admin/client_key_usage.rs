@@ -86,7 +86,7 @@ async fn statistics<S: SessionState>(
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(Statistics {
-            budget: ClientBudgetView::from((budget, TimePresenter::new(tz))),
+            budget: ClientBudgetView::new(&budget, TimePresenter::new(tz)),
             dates,
             as_of: range.end.timestamp_millis(),
             overview,

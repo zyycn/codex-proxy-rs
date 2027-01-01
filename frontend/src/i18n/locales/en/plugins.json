@@ -20,7 +20,10 @@
       "priorityHelp": "Lower values run first",
       "whenPluginFails": "When the plugin fails",
       "continueToNextHandler": "Continue to the next handler",
-      "rejectRequest": "Reject request"
+      "rejectRequest": "Reject request",
+      "stopRetrying": "Stop retrying",
+      "recordFailure": "Log the error only",
+      "unsupportedPolicy": "{name} · Select “{policy}”"
     },
     "capabilities": {
       "moreCapabilities": "{count} more declared capabilities"
@@ -167,8 +170,7 @@
       "loading": "Loading extensions"
     },
     "frontendAuth": {
-      "exclusiveCertification": "Exclusive certification",
-      "fallbackApiKeyIfNoMatch": "Fallback API key if no match",
+      "fallbackApiKeyIfNoMatch": "Use API key",
       "disabled": "(disabled)",
       "configuredUnavailable": "Configured but unavailable",
       "invalidBinding": "Client authentication requires the authentication phase and a supported unmatched-identity policy",
@@ -183,11 +185,10 @@
       "helpTitle": "About client authentication",
       "description": "The plugin identifies external callers, the host maps each identity to an existing client API key and applies its limits, account scope, and concurrency policy",
       "loginNotice": "Applies to client API requests, independently of admin sign-in",
-      "unmatchedProcessing": "Unmatched processing",
+      "unmatchedProcessing": "When the plugin reports no match",
       "unmatchedHandlingInstructions": "Unmatched handling instructions",
-      "exclusiveHelp": "Exclusive authentication rejects requests when the plugin finds no identity",
-      "fallbackToApiKeyWhenNoMatch": "Fallback to API key when no match is found: When the plugin does not recognize the identity, it will continue to use the host’s original API key for authentication",
-      "rejectionHelp": "Explicit plugin rejection or a failed call always rejects the request, without fallback",
+      "fallbackToApiKeyWhenNoMatch": "The host can use API key authentication only when the plugin explicitly reports no match",
+      "rejectionHelp": "The host rejects the request if the plugin denies access, fails, returns an invalid result or identifies a user with no mapping",
       "unmatchedLabel": "Unmatched identity policy",
       "identityMapping": "Identity mapping",
       "identityMappingDescription": "Identity mapping description",
@@ -467,19 +468,25 @@
       "pluginProductDeletionFailed": "plugin product deletion failed"
     },
     "instances": {
+      "versionTarget": "Target instance",
+      "add": "Add instance",
+      "name": "Instance name",
+      "createDisabled": "Create as disabled",
+      "created": "Instance created and left disabled",
       "saveFailed": "Failed to save plugin configuration",
       "versionMissing": "The selected version no longer exists, select another version",
       "loadFailed": "Failed to load enabled configuration",
       "configurationEnablementFailed": "Configuration enablement failed",
       "switchedCurrentConfiguration": "Switched current configuration",
       "pluginSettingsApplied": "Plugin settings applied",
-      "savedDisabled": "Settings saved, plugin remains disabled",
-      "pluginDisabled": "Plugin disabled",
-      "pluginDeactivationFailed": "Plugin deactivation failed",
+      "savedDisabled": "Settings saved, instance remains disabled",
+      "pluginDisabled": "Instance disabled",
+      "pluginDeactivationFailed": "Failed to disable instance",
       "deleted": "Configuration, secrets, and private data permanently deleted",
       "pluginInstanceDeletionFailed": "plugin instance deletion failed"
     },
     "uninstall": {
+      "waitForDrain": "Make sure {name} is disabled and wait for active requests to finish before trying again",
       "newConfiguration": "A new plugin configuration appeared, close this dialog and confirm the uninstall scope again",
       "versionChanged": "“{name}” changed versions, confirm the uninstall scope again",
       "removingConfiguration": "Disabling and deleting configuration: {name}",
@@ -494,6 +501,7 @@
     "fallbackVersionLoadingFailed": "Fallback version loading failed",
     "pluginVersionRollbackFailed": "plugin version rollback failed",
     "fields": {
+      "provider": "Model provider",
       "requestCompletionAndUsage": "Request completion and usage",
       "upstreamWebsocketEvents": "Upstream WebSocket events",
       "requestScheduling": "Request scheduling",

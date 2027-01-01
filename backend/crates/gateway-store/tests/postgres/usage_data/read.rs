@@ -18,7 +18,7 @@ fn scan(batch_size: u16) -> UsageReadQuery {
     })
 }
 
-async fn statistics(
+pub(super) async fn statistics(
     store: &PgUsageDataStore,
     filter: UsageReadFilter,
     group_by: UsageGrouping,
@@ -183,6 +183,7 @@ async fn scan_delivers_ten_thousand_records_from_one_snapshot() {
     );
     let current = store
         .get_record(GetUsageRecord {
+            scope: None,
             id: "request_09000".into(),
         })
         .await
@@ -539,6 +540,14 @@ async fn admin_key_model_statistics_keep_local_days_and_missing_model_through_ro
     };
     let mut other = priced.clone();
     other.client_key_ref = "another_key".into();
+    // 同一 Key 的插件模型和未选平台的请求横跨明细与汇总两种读取路径
+    let mut plugin = unassigned.clone();
+    plugin.provider = Some("p-video".into());
+    plugin.model = Some("video".into());
+    let mut gateway = unassigned.clone();
+    gateway.provider = None;
+    gateway.account_ref = None;
+    gateway.outcome = UsageOutcome::Failed;
     writer
         .write_records(records(vec![
             UsageRecordChange::Put {
@@ -553,6 +562,14 @@ async fn admin_key_model_statistics_keep_local_days_and_missing_model_through_ro
                 id: "other".into(),
                 data: Box::new(other),
             },
+            UsageRecordChange::Put {
+                id: "plugin".into(),
+                data: Box::new(plugin),
+            },
+            UsageRecordChange::Put {
+                id: "gateway".into(),
+                data: Box::new(gateway),
+            },
         ]))
         .await
         .unwrap();
@@ -563,13 +580,14 @@ async fn admin_key_model_statistics_keep_local_days_and_missing_model_through_ro
     )
     .unwrap();
     let id = ClientApiKeyId::new("key_usage").unwrap();
-    // 非整桶的边缘强制读窄事实，再对照整日汇总
+    // 非整桶的边缘强制读窄事实，再对照 15 分钟与整小时汇总
     for range in [
         TimeRange::new(
             start() - TimeDelta::milliseconds(1),
             start() + TimeDelta::hours(5) + TimeDelta::milliseconds(1),
         )
         .unwrap(),
+        TimeRange::new(start(), start() + TimeDelta::minutes(315)).unwrap(),
         range,
     ] {
         use gateway_admin::model::observability::KeyUsageMetric;
@@ -606,6 +624,13 @@ async fn admin_key_model_statistics_keep_local_days_and_missing_model_through_ro
     }
     use gateway_admin::model::observability::KeyUsageMetric;
     let mut imported = Vec::new();
+    for (key, provider) in [("plugin", Some("p-video".into())), ("gateway", None)] {
+        let UsageAggregateChange::Put { mut aggregate } = contribution(key, 100, 200, "20") else {
+            unreachable!()
+        };
+        aggregate.identity.dimensions.provider = provider;
+        imported.push(UsageAggregateChange::Put { aggregate });
+    }
     for index in 0..6 {
         let UsageAggregateChange::Put { mut aggregate } =
             contribution(&format!("rank-{index}"), 3 + index, 42, "0.2")
@@ -633,6 +658,7 @@ async fn admin_key_model_statistics_keep_local_days_and_missing_model_through_ro
         .await
         .unwrap();
     assert_eq!(result.model_count, 8);
+    assert_eq!(result.totals.requests, 36);
     assert_eq!(result.series.len(), 6);
     assert_eq!(result.series[0].model.as_deref(), Some("extra-5"));
     assert!(result.series[5].model.is_none());

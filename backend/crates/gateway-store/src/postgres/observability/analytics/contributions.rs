@@ -2,6 +2,14 @@
 
 use super::query::ReadSelection;
 use super::*;
+
+pub(super) fn push_contribution_scope(query: &mut QueryBuilder<Postgres>, scope: &ProviderScope) {
+    if *scope == ProviderScope::Builtin {
+        query
+            .push(" and ")
+            .push(builtin_provider_predicate("dimensions[1]", None));
+    }
+}
 use futures::TryStreamExt;
 
 pub(super) struct ContributionQuery<'a> {
@@ -89,6 +97,7 @@ impl AnalyticsSnapshot<'_> {
             ""
         };
         q.push(format!(" as output_bucket,{name} as name,{provider}counts,costs from request_analytics_1h where collection=")).push_bind(AGGREGATE_COLLECTION).push(" and bucket_start >= ").push_bind(range.start).push(" and bucket_start < ").push_bind(range.end);
+        push_contribution_scope(&mut q, &filter.scope);
         for (index, value) in [
             (1, &filter.provider_kind),
             (2, &filter.model),

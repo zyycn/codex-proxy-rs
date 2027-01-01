@@ -14,6 +14,7 @@ use gateway_plugin_sdk::{
 use sha2::{Digest as _, Sha256};
 pub mod environment;
 pub mod native;
+pub mod provider;
 pub mod request_context;
 pub mod store;
 
@@ -49,6 +50,7 @@ pub fn contribution_for_id(
         Capability::RetryPolicy => "retryPolicy",
         Capability::Middleware => "middleware",
         Capability::UpstreamAdapter => "upstreamAdapter",
+        Capability::Provider => "provider",
         Capability::Observer => "observer",
         Capability::CommandLine => "commandLine",
         Capability::Management => "management",

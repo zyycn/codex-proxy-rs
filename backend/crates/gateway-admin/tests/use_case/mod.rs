@@ -11,6 +11,7 @@ mod freeze_recovery;
 mod import_tasks;
 mod observability;
 mod peer_link;
+mod plugin_resources;
 mod plugins;
 mod proxies;
 mod settings;
@@ -53,12 +54,12 @@ use gateway_admin::{
             TimeRange, UsageDetail, UsageFilter, UsagePage, UsageQuery, UsageSummaryObservation,
         },
         provider_credentials::{
-            AuthorizationCommit, AuthorizationStarted, CompleteAuthorization, CredentialDetails,
-            CredentialExportScope, CredentialImportCommit, CredentialImportResult,
-            CredentialMutationResult, CredentialRotationCommit, PrepareCredentialImport,
-            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
-            PreparedCredentialImport, PreparedCredentialRotation, ProviderExport,
-            ProviderExportCredentialInput, ProviderModels, ProviderQuota,
+            AuthorizationCommit, AuthorizationStarted, BuiltinAccountIdentity,
+            CompleteAuthorization, CredentialDetails, CredentialImportCommit,
+            CredentialImportResult, CredentialMutationResult, CredentialRotationCommit,
+            PrepareCredentialImport, PrepareCredentialRefresh, PrepareCredentialRotation,
+            PreparedAuthorizationCommit, PreparedCredentialImport, PreparedCredentialRotation,
+            ProviderExport, ProviderExportCredentialInput, ProviderModels, ProviderQuota,
         },
         settings::{AdminApiKey, AdminApiKeyMutation, ReplaceRuntimeSettings, RuntimeSettings},
         system::{SystemOperationAccepted, SystemUpdateDetail, SystemUpdateStatus, SystemVersion},
@@ -591,10 +592,10 @@ impl AccountStore for UnavailableStore {
         Err(unavailable("credential"))
     }
 
-    async fn credential_export_scopes(
+    async fn builtin_account_identities(
         &self,
         _: &[ProviderAccountId],
-    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
+    ) -> AdminStoreResult<BTreeMap<String, BuiltinAccountIdentity>> {
         Err(unavailable("credential export"))
     }
 
@@ -874,6 +875,7 @@ impl ObservabilityStore for UnavailableStore {
     async fn diagnostic_errors(
         &self,
         _target: &gateway_admin::model::diagnostics::DiagnosticTarget,
+        _scope: &gateway_admin::model::usage_data::ProviderScope,
         _limit: u16,
     ) -> AdminStoreResult<Vec<gateway_admin::model::observability::OpsError>> {
         Err(unavailable("diagnostic errors"))
@@ -959,7 +961,11 @@ impl ObservabilityStore for UnavailableStore {
         Err(unavailable("usage records"))
     }
 
-    async fn usage_record_detail(&self, _: &str) -> AdminStoreResult<UsageDetail> {
+    async fn usage_record_detail(
+        &self,
+        _: &str,
+        _scope: &gateway_admin::model::usage_data::ProviderScope,
+    ) -> AdminStoreResult<UsageDetail> {
         Err(unavailable("usage detail"))
     }
 

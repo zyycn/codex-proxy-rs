@@ -8,6 +8,7 @@ mod call_resources;
 mod client;
 mod data;
 mod dispatch;
+mod endpoint;
 pub(crate) mod error;
 mod facts;
 pub(crate) mod http;
@@ -19,6 +20,7 @@ mod model;
 pub(crate) mod outbound;
 mod ports;
 pub(crate) mod private_state;
+mod provider;
 mod proxies;
 mod replay;
 pub(crate) mod request_limits;
@@ -34,12 +36,14 @@ pub(crate) use affinity::PluginAffinityPortSlot;
 use call_resources::{CallResources, HttpStream};
 pub(crate) use client::PluginClientIdentityPortSlot;
 use gateway_plugin_sdk::{ErrorCode, PluginFault};
+pub(crate) use invocation::EndpointInvocation;
 pub(crate) use keys::PluginClientKeyPortSlot;
 pub(crate) use middleware::{
     MiddlewareBinding, MiddlewareBodyAuthority, MiddlewareCallback, MiddlewareCompletionBody,
     MiddlewareInvocation,
 };
 pub(crate) use model::PluginModelPortSlot;
+pub(crate) use provider::model_from_admin;
 pub(crate) use proxies::PluginProxyPortSlot;
 pub(crate) use resources::PluginResourcePorts;
 pub(crate) use scope::{CallbackScope, InvocationContext};

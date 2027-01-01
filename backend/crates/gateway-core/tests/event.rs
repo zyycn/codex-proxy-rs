@@ -323,6 +323,23 @@ fn validator_should_accept_reasoning_and_tool_call_stream() {
 }
 
 #[test]
+fn provider_metadata_rejects_nul_in_nested_keys_and_values_without_rewriting_text() {
+    for invalid in [
+        r#"{"bad\u0000key":true}"#,
+        r#"{"rows":[{"bad\u0000key":1}]}"#,
+        r#"{"rows":[{"name":"a\u0000b"}]}"#,
+        r#"{"rows":[["\u0000"]]}"#,
+        r#"{"name":"\u0000","name":"later"}"#,
+        r#"{"name":"\\\u0000"}"#,
+    ] {
+        assert!(ProviderResponseMetadata::new(invalid.into()).is_none());
+    }
+    let valid = r#"{ "rows":[{"\\u0000":"\\u0000","备注":"\n\t\u0001"},null,1e3,false] }"#;
+    let metadata = ProviderResponseMetadata::new(valid.into()).unwrap();
+    assert_eq!(metadata.as_json(), valid);
+}
+
+#[test]
 fn response_observation_snapshots_preserve_values_without_copying_large_payloads() {
     let metadata = format!("{{\"raw\":\"{}\"}}", "a".repeat(32 * 1024 - 10));
     let observation =

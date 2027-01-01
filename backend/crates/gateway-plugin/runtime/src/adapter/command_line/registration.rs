@@ -18,8 +18,12 @@ pub(crate) async fn prepare(
     if declaration.stages != [Stage::CommandLine] {
         return Err(AdminError::invalid("命令行能力必须声明 command_line 阶段"));
     }
-    let registration: CommandRegistration =
-        crate::adapter::read_registration(&session, "command_line.register", "插件命令").await?;
+    let registration: CommandRegistration = crate::adapter::read_registration(
+        &session,
+        gateway_plugin_sdk::client::methods::COMMAND_LINE_REGISTER.name(),
+        "插件命令",
+    )
+    .await?;
     if registration.commands.len() > 32 {
         return Err(AdminError::invalid("每个插件最多注册 32 个命令"));
     }

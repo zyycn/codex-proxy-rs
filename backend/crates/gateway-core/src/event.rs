@@ -545,26 +545,37 @@ pub struct ProviderResponseTimings {
 
 /// Provider 已筛选的响应观测 JSON
 ///
-/// Core 只验证它是有界 JSON object，并在请求终态原样交给存储层；字段语义、
-/// 脱敏和版本演进均由所属 Provider 负责
-/// 这样 Provider 专有协议不会渗入路由
-/// 或管理领域
+/// Core 校验对象大小和可存储性，在请求终态原样交给存储层
+/// 字段语义、脱敏和版本演进均由所属 Provider 负责
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderResponseMetadata(Arc<str>);
 
 impl ProviderResponseMetadata {
     const MAX_BYTES: usize = 32 * 1024;
 
-    /// 从 Provider 已筛选的 JSON object 创建观测快照
+    /// 观测须为不超过 32 KiB 的 JSON 对象，键和字符串值均不得包含 NUL
     #[must_use]
     pub fn new(json: String) -> Option<Self> {
         if json.len() > Self::MAX_BYTES {
             return None;
         }
-        serde_json::from_str::<Value>(&json)
-            .ok()
-            .filter(Value::is_object)
-            .map(|_| Self(json.into()))
+        if !serde_json::from_str::<Value>(&json).ok()?.is_object() || Self::contains_nul(&json) {
+            return None;
+        }
+        Some(Self(json.into()))
+    }
+
+    // 合法 JSON 只能用 \u0000 表示 NUL。直接查原文也能覆盖被重复键遮住的值。
+    fn contains_nul(json: &str) -> bool {
+        json.match_indices(r"\u0000").any(|(offset, _)| {
+            // 前面有奇数个连续反斜线时，这个反斜线自身已被转义。
+            json.as_bytes()[..offset]
+                .iter()
+                .rev()
+                .take_while(|&&byte| byte == b'\\')
+                .count()
+                .is_multiple_of(2)
+        })
     }
 
     /// 返回不透明的 JSON 文本，供持久化 adapter 原样验证和写入
@@ -805,6 +816,12 @@ pub enum GatewayEvent {
     Completed(ResponseMeta),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct EndpointResponseHead {
+    status: u16,
+    headers: Vec<ProviderResponseHeader>,
+}
+
 /// Provider 单个上游事件产生的事实与可选协议原生表达
 ///
 /// 一个值至少包含一个 canonical fact 或一条 wire event
@@ -814,6 +831,7 @@ pub enum GatewayEvent {
 pub struct ProviderEvent {
     canonical: Vec<GatewayEvent>,
     wire: Option<Box<ProtocolWireEvent>>,
+    endpoint_head: Option<Arc<EndpointResponseHead>>,
     observation: Option<Box<ProviderResponseObservation>>,
     session_update: Option<Box<ProviderSessionState>>,
     reconnect_websocket: bool,
@@ -829,6 +847,7 @@ impl ProviderEvent {
         Self {
             canonical: vec![event],
             wire: None,
+            endpoint_head: None,
             observation: None,
             session_update: None,
             reconnect_websocket: false,
@@ -851,6 +870,7 @@ impl ProviderEvent {
         Self {
             canonical: Vec::new(),
             wire: Some(Box::new(wire)),
+            endpoint_head: None,
             observation: None,
             session_update: None,
             reconnect_websocket: false,
@@ -866,6 +886,7 @@ impl ProviderEvent {
         Self {
             canonical,
             wire: Some(Box::new(wire)),
+            endpoint_head: None,
             observation: None,
             session_update: None,
             reconnect_websocket: false,
@@ -881,6 +902,7 @@ impl ProviderEvent {
         Self {
             canonical: Vec::new(),
             wire: None,
+            endpoint_head: None,
             observation: Some(Box::new(observation)),
             session_update: None,
             reconnect_websocket: false,
@@ -888,6 +910,20 @@ impl ProviderEvent {
             replayable_prelude: false,
             middleware_origin_wire: None,
         }
+    }
+
+    /// 动态端点的客户端响应头随事件交付，不能被 Core 消费上游观测时移除
+    #[must_use]
+    pub fn with_endpoint_head(mut self, status: u16, headers: Vec<ProviderResponseHeader>) -> Self {
+        self.endpoint_head = Some(Arc::new(EndpointResponseHead { status, headers }));
+        self
+    }
+
+    #[must_use]
+    pub fn endpoint_head(&self) -> Option<(u16, &[ProviderResponseHeader])> {
+        self.endpoint_head
+            .as_ref()
+            .map(|head| (head.status, head.headers.as_slice()))
     }
 
     /// 提示下游在本次成功终态交付后重连，不创建下一轮的 Provider 会话状态
@@ -1016,7 +1052,7 @@ impl ProviderEvent {
     /// 返回该封套是否仍包含可交付客户端的表达
     #[must_use]
     pub fn has_client_event(&self) -> bool {
-        !self.canonical.is_empty() || self.wire.is_some()
+        !self.canonical.is_empty() || self.wire.is_some() || self.endpoint_head.is_some()
     }
 }
 

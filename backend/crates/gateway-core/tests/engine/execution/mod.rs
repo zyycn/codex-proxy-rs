@@ -3,12 +3,13 @@
 mod identity;
 mod journal;
 mod outbound;
+mod providers;
 use gateway_core::engine::extensions::{ExecutionExtensionIndex, ExecutionExtensionPlans};
 use gateway_core::engine::probe::AccountProbeTarget;
 use gateway_core::engine::upstream_adapter::{UpstreamAdapterPlan, UpstreamAdapterSelection};
 use gateway_core::operation::Feature;
 use gateway_core::routing::{
-    ContributedModel, ContributedModelAlias,
+    ContributedModel, ContributedModelAlias, ModelCatalogFilter,
     extensions::{ExtensionSetId, ExtensionSetLease, ExtensionSetReference},
 };
 use gateway_protocol::request::Daybreak;
@@ -1141,16 +1142,16 @@ struct ChargedProvider {
 
 #[derive(Debug)]
 struct FixedRoutingPolicy {
-    decision: ModelRouteDecision,
+    decision: Result<ModelRouteDecision, RequestPolicyFault>,
     inputs: Mutex<Vec<ModelRouteInput>>,
 }
 
 #[derive(Debug)]
 struct RetryTestPolicy {
-    decision: gateway_core::engine::policy::RetryDecision,
+    decision: Result<RetryDecision, RequestPolicyFault>,
     facts: Arc<Mutex<Vec<gateway_core::engine::policy::RetryFacts>>>,
     observe_effect: bool,
-    fail: bool,
+    gate: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl RequestPolicyPlan for RetryTestPolicy {
@@ -1173,20 +1174,18 @@ impl RequestPolicyPlan for RetryTestPolicy {
     fn retry_decision(
         &self,
         input: gateway_core::engine::policy::RetryInput,
-    ) -> BoxFuture<'static, Result<gateway_core::engine::policy::RetryDecision, RequestPolicyFault>>
-    {
+    ) -> BoxFuture<'static, Result<RetryDecision, RequestPolicyFault>> {
         if self.observe_effect {
             input.execution_effects().observe();
         }
         self.facts.lock().unwrap().push(input.facts);
         let decision = self.decision;
-        let fail = self.fail;
+        let gate = self.gate.lock().unwrap().take();
         Box::pin(async move {
-            if fail {
-                Err(RequestPolicyFault)
-            } else {
-                Ok(decision)
+            if let Some(gate) = gate {
+                gate.await.expect("重试策略等待被丢弃");
             }
+            decision
         })
     }
 }
@@ -1348,74 +1347,22 @@ fn generation_and_retry_use_only_groups_authorizing_the_entire_operation() {
 
 #[test]
 fn retry_policy_can_stop_but_cannot_bypass_replay_safety() {
-    use gateway_core::engine::policy::RetryDecision;
-    for (
-        decision,
-        send_state,
-        replay_safe,
-        observe_effect,
-        fail,
-        expected_allowed,
-        expected_calls,
-    ) in [
-        (
-            RetryDecision::Stop,
-            UpstreamSendState::NotSent,
-            true,
-            false,
-            false,
-            true,
-            1,
-        ),
-        (
-            RetryDecision::Retry,
-            UpstreamSendState::NotSent,
-            true,
-            false,
-            false,
-            true,
-            2,
-        ),
-        (
-            RetryDecision::Retry,
-            UpstreamSendState::Ambiguous,
-            true,
-            false,
-            false,
-            false,
-            1,
-        ),
-        (
-            RetryDecision::Retry,
-            UpstreamSendState::Sent,
-            false,
-            false,
-            false,
-            false,
-            1,
-        ),
-        (
-            RetryDecision::Retry,
-            UpstreamSendState::NotSent,
-            true,
-            true,
-            false,
-            true,
-            1,
-        ),
-        (
-            RetryDecision::Delegate,
-            UpstreamSendState::NotSent,
-            true,
-            true,
-            true,
-            true,
-            1,
-        ),
+    use RetryDecision::{Delegate, Retry, Stop};
+    use UpstreamSendState::{Ambiguous, NotSent, Sent};
+    for (decision, send_state, observe_effect, expected_allowed, expected_calls, fault) in [
+        (Ok(Stop), NotSent, false, true, 1, false),
+        (Ok(Delegate), NotSent, false, true, 2, false),
+        (Ok(Retry), NotSent, false, true, 2, false),
+        (Ok(Retry), Ambiguous, false, false, 1, true),
+        (Ok(Retry), Sent, false, false, 1, true),
+        (Ok(Retry), NotSent, true, true, 1, false),
+        (Ok(Delegate), NotSent, true, true, 1, false),
+        (Err(RequestPolicyFault), NotSent, true, true, 1, true),
+        (Err(RequestPolicyFault), NotSent, false, true, 1, true),
     ] {
         block_on(async {
             let error = ProviderError::new(ProviderErrorKind::Transport, send_state);
-            let error = if replay_safe {
+            let error = if send_state != Sent {
                 error.with_replay_safe()
             } else {
                 error
@@ -1434,16 +1381,17 @@ fn retry_policy_can_stop_but_cannot_bypass_replay_safety() {
                         decision,
                         facts: facts.clone(),
                         observe_effect,
-                        fail,
+                        gate: Mutex::default(),
                     }),
                 )
                 .unwrap();
+            let store = Arc::new(TrackingExecutionStore::default());
             let service = DefaultExecutionService::new(
                 RuntimeSnapshotHandle::new(request_policy_snapshot(
                     generation,
                     &[ProviderKind::new("openai").unwrap()],
                 )),
-                Arc::new(TrackingExecutionStore::default()),
+                store.clone(),
                 ProviderRegistry::new([provider.clone() as Arc<dyn Provider>]).unwrap(),
                 Arc::new(Admissions::default()),
                 Arc::new(UnusedContinuation),
@@ -1455,14 +1403,192 @@ fn retry_policy_can_stop_but_cannot_bypass_replay_safety() {
                 .start(request(&service, ClientTransport::HttpJson))
                 .await
                 .unwrap();
-            assert!(started.session.collect_uncommitted().await.is_err());
+            assert!(matches!(
+                started.session.collect_uncommitted().await,
+                Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::Transport
+            ));
             assert_eq!(provider.calls.lock().unwrap().len(), expected_calls);
             let observed = facts.lock().unwrap();
+            assert_eq!(observed.len(), expected_calls);
             assert_eq!(observed[0].retry_allowed, expected_allowed);
             assert_eq!(observed[0].send_state, send_state);
             assert_eq!(observed[0].remaining_routing_attempts, 31);
+            let finalizations = store.finalizations.lock().unwrap();
+            assert_eq!(finalizations.len(), 1);
+            let finalization = &finalizations[0];
+            assert_eq!(
+                finalization.send_state,
+                if observe_effect {
+                    Ambiguous
+                } else {
+                    send_state
+                }
+            );
+            let trace: Value =
+                serde_json::from_str(finalization.diagnostic_trace_json.as_deref().unwrap())
+                    .unwrap();
+            let evidence = trace["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| event["stage"] == "retry.policy")
+                .unwrap();
+            assert_eq!(evidence["data"]["policyFault"], fault);
+            assert_eq!(evidence["data"]["policyStopped"], decision == Ok(Stop));
         });
     }
+}
+
+#[test]
+fn retry_policy_fault_or_cancellation_after_interrupted_read_never_restarts_or_switches_provider() {
+    use futures::FutureExt;
+    for (behavior, failure) in [
+        (
+            ObservationProviderBehavior::CapacityFailure,
+            Some(ProviderErrorKind::NoEligibleAccount),
+        ),
+        (
+            ObservationProviderBehavior::RetryableFailure,
+            Some(ProviderErrorKind::Transport),
+        ),
+        (ObservationProviderBehavior::CapacityFailure, None),
+        (ObservationProviderBehavior::RetryableFailure, None),
+    ] {
+        block_on(async {
+            let first = Arc::new(ObservationProvider {
+                name: "openai",
+                behavior,
+                calls: AtomicUsize::new(0),
+            });
+            let second = Arc::new(ObservationProvider {
+                name: "xai",
+                behavior: ObservationProviderBehavior::CompleteWithUsage,
+                calls: AtomicUsize::new(0),
+            });
+            let generation = super::extensions::reference("retry-interrupted");
+            let policies = RequestPolicyExtensionIndex::default();
+            let (release, gate) = oneshot::channel();
+            let facts = Arc::new(Mutex::new(Vec::new()));
+            let _owner = policies
+                .register(
+                    generation.id().clone(),
+                    Arc::new(RetryTestPolicy {
+                        decision: Err(RequestPolicyFault),
+                        facts: facts.clone(),
+                        observe_effect: false,
+                        gate: Mutex::new(Some(gate)),
+                    }),
+                )
+                .unwrap();
+            let admissions = Arc::new(Admissions::default());
+            let budget = Arc::new(Budget {
+                active: admissions.active.clone(),
+                ..Default::default()
+            });
+            let service = DefaultExecutionService::new(
+                RuntimeSnapshotHandle::new(fallback_observation_snapshot(generation)),
+                Arc::new(TrackingExecutionStore::default()),
+                ProviderRegistry::new([
+                    first.clone() as Arc<dyn Provider>,
+                    second.clone() as Arc<dyn Provider>,
+                ])
+                .unwrap(),
+                admissions.clone(),
+                Arc::new(UnusedContinuation),
+                Arc::new(RecordingClientApiKeyUsage::default()),
+                Arc::new(crate::RecordingDiagnostics::default()),
+            )
+            .with_request_policies(policies)
+            .with_budget(budget.clone());
+            let mut started = service
+                .start(request(&service, ClientTransport::HttpSse))
+                .await
+                .unwrap();
+            assert!(started.session.next_event().now_or_never().is_none());
+            assert!(facts.lock().unwrap()[0].retry_allowed);
+            assert!(started.session.next_event().now_or_never().is_none());
+            if let Some(failure) = failure {
+                release.send(()).unwrap();
+                let Err(EngineError::Provider(error)) = started.session.next_event().await else {
+                    panic!("策略故障后应保留原 Provider 错误");
+                };
+                assert_eq!(error.kind(), failure);
+                if failure == ProviderErrorKind::Transport {
+                    assert_eq!(error.upstream_status(), Some(503));
+                    assert_eq!(error.retry_after(), Some(Duration::from_millis(750)));
+                }
+            } else {
+                started.session.cancel();
+                assert!(matches!(
+                    started.session.next_event().await,
+                    Err(EngineError::Cancelled)
+                ));
+                assert!(release.is_canceled());
+            }
+            assert!(started.session.next_event().await.unwrap().is_none());
+            assert_eq!(first.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(second.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(facts.lock().unwrap().len(), 1);
+            assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
+            let charges = budget.charges.lock().unwrap();
+            assert_eq!(charges.len(), 1);
+            assert_eq!(charges[0].amount_usd, Decimal::ZERO);
+        });
+    }
+}
+
+#[test]
+fn retry_policy_fault_after_delivery_preserves_usage_and_releases_admission() {
+    block_on(async {
+        let generation = super::extensions::reference("retry-charged");
+        let policies = RequestPolicyExtensionIndex::default();
+        let facts = Arc::new(Mutex::new(Vec::new()));
+        let _owner = policies
+            .register(
+                generation.id().clone(),
+                Arc::new(RetryTestPolicy {
+                    decision: Err(RequestPolicyFault),
+                    facts: facts.clone(),
+                    observe_effect: false,
+                    gate: Mutex::default(),
+                }),
+            )
+            .unwrap();
+        let admissions = Arc::new(Admissions::default());
+        let budget = Arc::new(Budget {
+            active: admissions.active.clone(),
+            ..Default::default()
+        });
+        let provider = Arc::new(ChargedProvider {
+            fail: true,
+            ..Default::default()
+        });
+        let service = DefaultExecutionService::new(
+            RuntimeSnapshotHandle::new(start_snapshot().with_extensions(Some(generation))),
+            Arc::new(TrackingExecutionStore::default()),
+            ProviderRegistry::new([provider.clone() as Arc<dyn Provider>]).unwrap(),
+            admissions.clone(),
+            Arc::new(UnusedContinuation),
+            Arc::new(RecordingClientApiKeyUsage::default()),
+            Arc::new(crate::RecordingDiagnostics::default()),
+        )
+        .with_request_policies(policies)
+        .with_budget(budget.clone());
+        let mut started = service
+            .start(request(&service, ClientTransport::HttpSse))
+            .await
+            .unwrap();
+        consume_charged_prefix(started.session.as_mut()).await;
+        assert!(matches!(started.session.next_event().await,
+            Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::InvalidRequest
+        ));
+        assert_eq!(provider.policies.lock().unwrap().len(), 1);
+        let facts = facts.lock().unwrap();
+        assert_eq!(facts.len(), 1);
+        assert!(!facts[0].retry_allowed);
+        assert_eq!(facts[0].send_state, UpstreamSendState::Sent);
+        assert_cleanup_completed(&admissions, &budget, &started.request_id);
+    });
 }
 
 impl RequestPolicyPlan for FixedRoutingPolicy {
@@ -1472,14 +1598,14 @@ impl RequestPolicyPlan for FixedRoutingPolicy {
     ) -> BoxFuture<'static, Result<ModelRouteDecision, RequestPolicyFault>> {
         self.inputs.lock().unwrap().push(input);
         let decision = self.decision.clone();
-        Box::pin(async move { Ok(decision) })
+        Box::pin(async move { decision })
     }
 
     fn schedule_account(
         &self,
         _: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
-        Box::pin(async { Ok(AccountScheduleDecision::Delegate) })
+        Box::pin(async { Ok(AccountScheduleDecision::Delegate { rules: vec![] }) })
     }
 }
 
@@ -1508,7 +1634,7 @@ impl RequestPolicyPlan for NestedRoutingPolicy {
         &self,
         _: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
-        Box::pin(async { Ok(AccountScheduleDecision::Delegate) })
+        Box::pin(async { Ok(AccountScheduleDecision::Delegate { rules: vec![] }) })
     }
 }
 
@@ -1528,7 +1654,7 @@ impl RequestPolicyPlan for EffectObservingPolicy {
         &self,
         _: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
-        Box::pin(async { Ok(AccountScheduleDecision::Delegate) })
+        Box::pin(async { Ok(AccountScheduleDecision::Delegate { rules: vec![] }) })
     }
 }
 
@@ -2415,10 +2541,10 @@ fn model_routing_policy_selects_native_provider() {
         let generation = super::extensions::reference(&format!("route-{target}"));
         let policy_index = RequestPolicyExtensionIndex::default();
         let policy = Arc::new(FixedRoutingPolicy {
-            decision: ModelRouteDecision::Route {
+            decision: Ok(ModelRouteDecision::Route {
                 provider: Some(ProviderKind::new(target).unwrap()),
                 model: None,
-            },
+            }),
             inputs: Mutex::new(Vec::new()),
         });
         let _owner = policy_index
@@ -2461,54 +2587,76 @@ fn model_routing_policy_selects_native_provider() {
 }
 
 #[test]
-fn model_routing_reject_stops_before_provider_execution() {
-    block_on(async {
-        let provider = Arc::new(ObservationProvider {
-            name: "openai",
-            behavior: ObservationProviderBehavior::CompleteWithUsage,
-            calls: AtomicUsize::new(0),
+fn model_routing_rejection_and_faults_stop_before_provider_execution() {
+    for (decision, kind) in [
+        (
+            Ok(ModelRouteDecision::Reject),
+            GatewayErrorKind::PolicyDenied,
+        ),
+        (Err(RequestPolicyFault), GatewayErrorKind::Internal),
+        (
+            Ok(ModelRouteDecision::Route {
+                provider: None,
+                model: None,
+            }),
+            GatewayErrorKind::Internal,
+        ),
+        (
+            Ok(ModelRouteDecision::Route {
+                provider: Some(ProviderKind::new("xai").unwrap()),
+                model: None,
+            }),
+            GatewayErrorKind::PolicyDenied,
+        ),
+    ] {
+        block_on(async {
+            let provider = Arc::new(ObservationProvider {
+                name: "openai",
+                behavior: ObservationProviderBehavior::CompleteWithUsage,
+                calls: AtomicUsize::new(0),
+            });
+            let provider_index =
+                ProviderRegistry::new([provider.clone() as Arc<dyn Provider>]).unwrap();
+            let generation = super::extensions::reference("route-reject");
+            let policy_index = RequestPolicyExtensionIndex::default();
+            let policy: Arc<dyn RequestPolicyPlan> = Arc::new(FixedRoutingPolicy {
+                decision,
+                inputs: Mutex::new(Vec::new()),
+            });
+            let _owner = policy_index
+                .register(generation.id().clone(), policy)
+                .unwrap();
+            let admissions = Arc::new(Admissions::default());
+            let budget = Arc::new(Budget {
+                active: admissions.active.clone(),
+                ..Default::default()
+            });
+            let service = DefaultExecutionService::new(
+                RuntimeSnapshotHandle::new(request_policy_snapshot(
+                    generation,
+                    &[ProviderKind::new("openai").unwrap()],
+                )),
+                Arc::new(TrackingExecutionStore::default()),
+                provider_index.clone(),
+                admissions.clone(),
+                Arc::new(UnusedContinuation),
+                Arc::new(RecordingClientApiKeyUsage::default()),
+                Arc::new(crate::RecordingDiagnostics::default()),
+            )
+            .with_request_policies(policy_index)
+            .with_budget(budget.clone());
+            assert!(matches!(
+                service.start(request(&service, ClientTransport::HttpJson)).await,
+                Err(error) if error.kind() == kind
+            ));
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(admissions.limits.lock().unwrap().len(), 1);
+            assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
+            let charges = budget.charges.lock().unwrap();
+            assert_eq!(charges.len(), 1);
+            assert_eq!(charges[0].amount_usd, Decimal::ZERO);
         });
-        let provider_index =
-            ProviderRegistry::new([provider.clone() as Arc<dyn Provider>]).unwrap();
-        let generation = super::extensions::reference("route-reject");
-        let policy_index = RequestPolicyExtensionIndex::default();
-        let policy: Arc<dyn RequestPolicyPlan> = Arc::new(FixedRoutingPolicy {
-            decision: ModelRouteDecision::Reject,
-            inputs: Mutex::new(Vec::new()),
-        });
-        let _owner = policy_index
-            .register(generation.id().clone(), policy)
-            .unwrap();
-        let admissions = Arc::new(Admissions::default());
-        let budget = Arc::new(Budget {
-            active: admissions.active.clone(),
-            ..Default::default()
-        });
-        let service = DefaultExecutionService::new(
-            RuntimeSnapshotHandle::new(request_policy_snapshot(
-                generation,
-                &[ProviderKind::new("openai").unwrap()],
-            )),
-            Arc::new(TrackingExecutionStore::default()),
-            provider_index.clone(),
-            admissions.clone(),
-            Arc::new(UnusedContinuation),
-            Arc::new(RecordingClientApiKeyUsage::default()),
-            Arc::new(crate::RecordingDiagnostics::default()),
-        )
-        .with_request_policies(policy_index)
-        .with_budget(budget.clone());
-        assert!(matches!(
-            service.start(request(&service, ClientTransport::HttpJson)).await,
-            Err(error) if error.kind() == GatewayErrorKind::PolicyDenied
-        ));
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(admissions.limits.lock().unwrap().len(), 1);
-        assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
-        let charges = budget.charges.lock().unwrap();
-        assert_eq!(charges.len(), 1);
-        assert_eq!(charges[0].amount_usd, Decimal::ZERO);
-    });
+    }
 }
 
 #[test]
@@ -2525,10 +2673,10 @@ fn model_routing_cannot_expand_the_frozen_key_model_scope() {
         let generation = super::extensions::reference("route-model-scope");
         let policy_index = RequestPolicyExtensionIndex::default();
         let policy: Arc<dyn RequestPolicyPlan> = Arc::new(FixedRoutingPolicy {
-            decision: ModelRouteDecision::Route {
+            decision: Ok(ModelRouteDecision::Route {
                 provider: None,
                 model: Some(PublicModelId::new("gpt-blocked").unwrap()),
-            },
+            }),
             inputs: Mutex::new(Vec::new()),
         });
         let _owner = policy_index
@@ -2672,21 +2820,19 @@ impl Provider for PolicySelectingProvider {
                 first_output_latency_ms: None,
             },
         }];
-        let mut selection = AccountSelectionContext {
-            policy: attempt.account_selection_policy(),
-            now: SystemTime::now(),
-            excluded_accounts: attempt.excluded_accounts().clone(),
-            busy_accounts: Default::default(),
-            preferred_account: attempt.required_account().cloned(),
-            bound_session_account: None,
-            preferred_account_overrides_weight: true,
-            round_robin_cursor: 0,
-            eligibility: AccountEligibilityPolicy::Enforce,
-            account_scope: attempt.account_scope().cloned(),
-            reserved_concurrency: 0,
-        };
+        let mut selection = AccountSelectionContext::new(
+            attempt.account_selection_policy(),
+            AccountEligibilityPolicy::Enforce,
+        );
+        selection.excluded_accounts = attempt.excluded_accounts().clone();
+        selection.preferred_account = attempt.required_account().cloned();
+        selection.preferred_account_overrides_weight = true;
+        selection.account_scope = attempt.account_scope().cloned();
         match attempt
+            .request_policy_context()
+            .expect("scheduler is registered")
             .select_account(
+                attempt.attempt_index(),
                 request.candidate().provider(),
                 request
                     .candidate()
@@ -3700,7 +3846,7 @@ use gateway_core::engine::observation::{
 use gateway_core::engine::policy::{
     AccountPolicyError, AccountScheduleDecision, AccountScheduleInput, ModelRouteDecision,
     ModelRouteInput, RequestPolicyExtensionIndex, RequestPolicyFault, RequestPolicyPlan,
-    RequestPolicyScope, RequestPolicyStage,
+    RequestPolicyScope, RequestPolicyStage, RetryDecision,
 };
 use gateway_core::engine::probe::{AccountProbe, AccountProbeErrorSource, AccountProbeRequest};
 use gateway_core::engine::provider::{
@@ -4200,8 +4346,13 @@ fn client_catalog_limits_live_features_to_published_routes_and_native_accounts_b
         )
         .with_execution_extensions(extensions.clone());
         let client = service.authenticate("sk_start_test").unwrap();
-        let entries =
-            block_on(service.client_model_catalog(&client, "openai", "0.154.0", None)).unwrap();
+        let entries = block_on(service.client_model_catalog(
+            &client,
+            ModelCatalogFilter::Generation("openai"),
+            "0.154.0",
+            None,
+        ))
+        .unwrap();
         assert_eq!(entries.len(), 2);
         for entry in entries {
             let gateway_core::routing::PublicModelDescriptor::Native {
@@ -4237,7 +4388,7 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
             protocol: "openai".into(),
             id: PublicModelId::new(id).unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
-            accounts: [ProviderAccountId::new(account).unwrap()].into(),
+            accounts: Arc::new([ProviderAccountId::new(account).unwrap()].into()),
             capabilities: ModelCapabilities::new([OperationKind::Generate].into(), None),
             presentation: gateway_core::routing::ModelPresentation::new(
                 Some(format!("Plugin {id}")),
@@ -4278,7 +4429,12 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
             Arc::new(crate::RecordingDiagnostics::default()),
         );
         let client = service.authenticate("sk_start_test").expect("authenticate");
-        let result = block_on(service.client_model_catalog(&client, "openai", "0.154.0", None));
+        let result = block_on(service.client_model_catalog(
+            &client,
+            ModelCatalogFilter::Generation("openai"),
+            "0.154.0",
+            None,
+        ));
         if matches!(provider, CatalogProvider::Unavailable) {
             assert!(
                 result.is_err(),
@@ -4370,7 +4526,7 @@ fn client_catalog_prefers_scoped_profiles_in_provider_order() {
             .into(),
             id: PublicModelId::new(id).unwrap(),
             provider: kind.clone(),
-            accounts: [ProviderAccountId::new(account).unwrap()].into(),
+            accounts: Arc::new([ProviderAccountId::new(account).unwrap()].into()),
             capabilities: capabilities.clone(),
             presentation: presentation("Plugin", id).with_agent_tools(true, true),
         });
@@ -4406,8 +4562,13 @@ fn client_catalog_prefers_scoped_profiles_in_provider_order() {
             Arc::new(crate::RecordingDiagnostics::default()),
         );
         let client = service.authenticate("sk_start_test").unwrap();
-        let models =
-            block_on(service.client_model_catalog(&client, "openai", "0.154.0", None)).unwrap();
+        let models = block_on(service.client_model_catalog(
+            &client,
+            ModelCatalogFilter::Generation("openai"),
+            "0.154.0",
+            None,
+        ))
+        .unwrap();
         let profiles = models
             .iter()
             .map(|entry| {

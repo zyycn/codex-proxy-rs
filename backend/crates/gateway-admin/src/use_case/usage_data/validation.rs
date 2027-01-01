@@ -143,7 +143,27 @@ pub(super) fn page(
     })
 }
 
+pub(super) fn scope(scope: Option<&ProviderScope>) -> UsageDataResult<()> {
+    match scope {
+        Some(ProviderScope::PluginInstance(id)) => uuid::Uuid::parse_str(id)
+            .map(|_| ())
+            .map_err(|_| UsageDataError::invalid("插件实例 ID 格式无效")),
+        Some(ProviderScope::Provider(provider)) => text(provider, 128),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn query(filter: &UsageRecordFilter) -> UsageDataResult<()> {
+    scope(filter.scope.as_ref())?;
+    if let Some(operation) = &filter.provider_operation
+        && (operation.is_empty()
+            || operation.len() > 128
+            || operation.chars().any(char::is_control))
+    {
+        return Err(UsageDataError::invalid(
+            "平台操作名须为 1～128 字节且不含控制字符",
+        ));
+    }
     if filter.start_ms >= filter.end_ms
         || chrono::DateTime::from_timestamp_millis(filter.start_ms).is_none()
         || chrono::DateTime::from_timestamp_millis(filter.end_ms).is_none()

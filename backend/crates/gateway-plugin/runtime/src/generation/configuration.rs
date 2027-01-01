@@ -9,8 +9,10 @@ use gateway_admin::model::{
     AdminError,
     plugins::{instances::PluginInstance, state::PluginStateConfiguration},
 };
-use gateway_plugin_sdk::{Capability, Manifest, Stage};
+use gateway_plugin_sdk::Manifest;
 use secrecy::ExposeSecret as _;
+
+use super::bindings::BindingPlan;
 
 /// 制品摘要绑定不可变 schema；缓存不持有实例配置与敏感值
 #[derive(Default)]
@@ -51,11 +53,17 @@ impl ConfigurationSchemas {
     }
 }
 
+pub(super) struct ValidatedConfiguration {
+    pub(super) configuration: serde_json::Value,
+    pub(super) state: PluginStateConfiguration,
+    pub(super) bindings: BindingPlan,
+}
+
 pub(super) fn validate(
     instance: &PluginInstance,
     manifest: &Manifest,
     schemas: &ConfigurationSchemas,
-) -> Result<(serde_json::Value, PluginStateConfiguration), AdminError> {
+) -> Result<ValidatedConfiguration, AdminError> {
     if instance.enabled && !instance.trusted_process {
         return Err(AdminError::invalid("插件制品尚未接受安装"));
     }
@@ -68,41 +76,11 @@ pub(super) fn validate(
     if instance.enabled && !ready {
         return Err(AdminError::invalid("请填写插件必填配置"));
     }
-    let mut bindings = BTreeSet::new();
-    for binding in &instance.bindings {
-        let resolved = crate::contribution::resolve(manifest, binding)?;
-        let capability = resolved.capability;
-        if matches!(
-            capability,
-            Capability::Management | Capability::CommandLine | Capability::Maintenance
-        ) {
-            return Err(AdminError::invalid("管理页面、命令行与维护无需功能绑定"));
-        }
-        let stage: Stage = serde_json::from_value(serde_json::Value::String(binding.stage.clone()))
-            .map_err(|_| AdminError::invalid("插件调用阶段不合法"))?;
-        if (capability != Capability::Observer && !bindings.insert((capability, stage)))
-            || !resolved.declaration.stages.contains(&stage)
-        {
-            return Err(AdminError::invalid("插件能力或阶段未声明，或者重复绑定"));
-        }
-        if capability != Capability::Observer && binding.event.is_some() {
-            return Err(AdminError::invalid("事件订阅只能用于观察绑定"));
-        }
-        if capability != Capability::FrontendAuthentication && !binding.identity_bindings.is_empty()
-        {
-            return Err(AdminError::invalid("身份映射只能用于客户端认证绑定"));
-        }
-    }
-    crate::adapter::observer::validate_bindings(manifest, &instance.bindings)?;
-    crate::adapter::policy::validate_bindings(manifest, &instance.bindings)?;
-    crate::adapter::middleware::validate_bindings(manifest, &instance.bindings)?;
-    crate::adapter::catalog::validate_bindings(manifest, &instance.bindings)?;
-    crate::adapter::upstream_adapter::validate_bindings(manifest, &instance.bindings)?;
-    crate::adapter::frontend_authentication::validate_bindings(manifest, &instance.bindings)?;
-    Ok((
+    Ok(ValidatedConfiguration {
         configuration,
-        crate::package::state_configuration(manifest)?,
-    ))
+        state: crate::package::state_configuration(manifest)?,
+        bindings: BindingPlan::compile(manifest, &instance.bindings)?,
+    })
 }
 
 pub(super) fn configuration_ready(

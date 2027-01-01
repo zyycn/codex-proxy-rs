@@ -504,7 +504,7 @@ async fn exports_and_request_writes_leave_a_connection_for_admission_and_settlem
         .await
         .unwrap();
     let ids = [ProviderAccountId::new("acct_shared").unwrap()];
-    let mut export = accounts.credential_export_scopes(&ids);
+    let mut export = accounts.builtin_account_identities(&ids);
     let mut write = requests.create_model_request(super::execution::accepted_request("req_shared"));
     assert!(futures::poll!(&mut export).is_pending());
     assert!(futures::poll!(&mut write).is_pending());
@@ -522,6 +522,7 @@ async fn exports_and_request_writes_leave_a_connection_for_admission_and_settlem
             )
             .await
             .unwrap()
+            .journal
             .unwrap();
         billing.settle(charge).await.unwrap();
         drop(journal);

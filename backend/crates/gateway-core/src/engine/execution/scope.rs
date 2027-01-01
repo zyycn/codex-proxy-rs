@@ -34,17 +34,25 @@ pub(super) enum ExecutionTarget {
 }
 
 impl ExecutionTarget {
-    pub(super) fn public_model(&self) -> Option<&PublicModelId> {
+    pub(super) fn public_model<'a>(
+        &'a self,
+        operation: &'a Operation,
+    ) -> Option<&'a PublicModelId> {
         match self {
             Self::Model(model) => Some(model),
-            Self::ProviderEndpoint { .. } => None,
+            Self::ProviderEndpoint { .. } => match operation {
+                Operation::ProviderHttp(request) => {
+                    request.matched_endpoint()?.requested_model.as_ref()
+                }
+                _ => None,
+            },
         }
     }
 
-    pub(super) fn into_public_model(self) -> Option<PublicModelId> {
+    pub(super) fn into_public_model(self, operation: &Operation) -> Option<PublicModelId> {
         match self {
             Self::Model(model) => Some(model),
-            Self::ProviderEndpoint { .. } => None,
+            Self::ProviderEndpoint { .. } => self.public_model(operation).cloned(),
         }
     }
 }
@@ -73,7 +81,7 @@ pub(super) struct AuthorizedExecution {
 
 pub(super) struct ExecutionStartGuard {
     pub(super) admission: ExecutionAdmission,
-    pub(super) journal: Option<Arc<dyn crate::engine::budget::ClientChargeJournal>>,
+    pub(super) budget: crate::engine::budget::ClientBudgetRegistration,
     pub(super) active_request: Option<ActiveRequestLease>,
     pub(super) admission_decision_ms: Option<u64>,
 }
@@ -82,6 +90,7 @@ pub(super) struct PreparedExecutionStart {
     pub(super) request_id: ModelRequestId,
     pub(super) started_at: SystemTime,
     pub(super) plan: crate::routing::RoutingPlan,
+    pub(super) providers: crate::engine::extensions::FrozenProviders,
     pub(super) extensions: CoordinationExtensions,
     pub(super) authorization: AuthorizedExecution,
     pub(super) guard: ExecutionStartGuard,

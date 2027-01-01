@@ -157,10 +157,10 @@ impl PluginsService {
             let artifact = artifacts
                 .get(&instance.artifact_sha256)
                 .ok_or_else(|| AdminError::not_found("插件制品不存在"))?;
-            views.push(
-                self.instance_view(instance, &artifact.metadata, &mut diagnostics)
-                    .await?,
-            );
+            let view = self
+                .instance_view(instance, &artifact.metadata, &mut diagnostics)
+                .await?;
+            views.push(view);
         }
         Ok(views)
     }

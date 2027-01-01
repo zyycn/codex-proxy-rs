@@ -106,7 +106,12 @@ impl ManagementEntry {
             .map_err(|_| AdminError::invalid("插件管理回调范围无效"))?;
         let reply = self
             .session
-            .call("management.handle", context, params, request.body)
+            .call(
+                gateway_plugin_sdk::client::methods::MANAGEMENT_HANDLE.name(),
+                context,
+                params,
+                request.body,
+            )
             .await
             .map_err(|_| {
                 AdminError::unavailable("插件管理调用未完成；副作用可能已发生，请查询后再重试")

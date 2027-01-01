@@ -1,13 +1,15 @@
 //! 验证插件路由和账号调度决策的类型合同与附加字段透传边界
 
+use std::num::NonZeroU32;
+
 use gateway_plugin_sdk::call::policy::{
     AccountScheduleCandidate, AccountScheduleDecision, AccountScheduleRequest, AccountScheduleRole,
-    ModelRouteDecision, ModelRouteRequest, PolicyHeader,
+    AccountScheduleRule, ModelRouteDecision, ModelRouteRequest, PolicyHeader,
 };
 use serde_json::json;
 
 #[test]
-fn route_and_scheduler_decisions_ignore_unused_fields() {
+fn route_and_schedule_requests_round_trip_and_preserve_decision_shapes() {
     let route = ModelRouteRequest {
         request_id: "req_policy".into(),
         operation: "generate".into(),
@@ -77,29 +79,94 @@ fn route_and_scheduler_decisions_ignore_unused_fields() {
 }
 
 #[test]
-fn filtered_delegation_has_an_explicit_exclusion_list() {
-    let decision = AccountScheduleDecision::DelegateFiltered {
-        exclude_account_ids: vec!["acct_candidate".into()],
+fn delegation_preserves_mixed_rules_and_accepts_an_empty_list() {
+    let decision = AccountScheduleDecision::Delegate {
+        rules: vec![
+            AccountScheduleRule::Exclude {
+                account_id: "acct_a".into(),
+            },
+            AccountScheduleRule::Delay {
+                account_id: "acct_b".into(),
+                delay_ms: NonZeroU32::new(250).unwrap(),
+            },
+            AccountScheduleRule::Delay {
+                account_id: "acct_c".into(),
+                delay_ms: NonZeroU32::MAX,
+            },
+            AccountScheduleRule::Score {
+                account_id: "acct_d".into(),
+                score: 0,
+            },
+            AccountScheduleRule::Score {
+                account_id: "acct_e".into(),
+                score: 100,
+            },
+        ],
     };
-    let wire = json!({"decision":"delegate_filtered","exclude_account_ids":["acct_candidate"]});
+    let wire = json!({"decision":"delegate","rules":[
+        {"account_id":"acct_a","action":"exclude"},
+        {"account_id":"acct_b","action":"delay","delay_ms":250},
+        {"account_id":"acct_c","action":"delay","delay_ms":4294967295_u32},
+        {"account_id":"acct_d","action":"score","score":0},
+        {"account_id":"acct_e","action":"score","score":100},
+    ]});
     assert_eq!(serde_json::to_value(&decision).unwrap(), wire);
     assert_eq!(
         serde_json::from_value::<AccountScheduleDecision>(wire).unwrap(),
         decision
     );
+    assert_eq!(
+        serde_json::from_value::<AccountScheduleDecision>(
+            json!({"decision":"delegate","rules":[]})
+        )
+        .unwrap(),
+        AccountScheduleDecision::Delegate { rules: vec![] }
+    );
+}
+
+#[test]
+fn delegation_requires_an_array_of_complete_rules() {
     for invalid in [
-        json!({"decision":"delegate_filtered"}),
-        json!({"decision":"delegate_filtered","exclude_account_ids":null}),
+        json!({"decision":"delegate"}),
+        json!({"decision":"delegate","rules":[],"unexpected":true}),
+        json!({"decision":"pick","account_id":"acct_a","rules":[]}),
+        json!({"decision":"delegate","rules":[{"account_id":"acct_a","action":"exclude","delay_ms":100}]}),
+        json!({"decision":"delegate","rules":null}),
+        json!({"decision":"delegate","rules":{}}),
+        json!({"decision":"delegate","rules":[{"account_id":"acct_a","action":"unknown"}]}),
+        json!({"decision":"delegate","rules":[{"account_id":"acct_a","action":"delay"}]}),
+        json!({"decision":"delegate","rules":[{"account_id":"acct_a","action":"score"}]}),
+        json!({"decision":"delegate","rules":[{"account_id":"acct_a","action":"score","score":1,"delay_ms":100}]}),
+        json!({"decision":"delegate","rules":[{"action":"exclude"}]}),
+        json!({"decision":"delegate","rules":[{"account_id":1,"action":"exclude"}]}),
     ] {
         assert!(serde_json::from_value::<AccountScheduleDecision>(invalid).is_err());
     }
-    assert_eq!(
-        serde_json::from_value::<AccountScheduleDecision>(
-            json!({"decision":"delegate_filtered","exclude_account_ids":[],"threshold":90})
-        )
-        .unwrap(),
-        AccountScheduleDecision::DelegateFiltered {
-            exclude_account_ids: vec![]
-        }
-    );
+}
+
+#[test]
+fn score_requires_an_integer_between_zero_and_one_hundred() {
+    for score in [json!(-1), json!(0.5), json!(101), json!(256), json!("10")] {
+        let wire = json!({"decision":"delegate","rules":[
+            {"account_id":"acct_a","action":"score","score":score}
+        ]});
+        assert!(serde_json::from_value::<AccountScheduleDecision>(wire).is_err());
+    }
+}
+
+#[test]
+fn delay_requires_positive_integer_milliseconds() {
+    for delay in [
+        json!(0),
+        json!(-1),
+        json!(0.5),
+        json!(4294967296_u64),
+        json!("10"),
+    ] {
+        let wire = json!({"decision":"delegate","rules":[
+            {"account_id":"acct_a","action":"exclude"},
+            {"account_id":"acct_b","action":"delay","delay_ms":delay},
+        ]});
+        assert!(serde_json::from_value::<AccountScheduleDecision>(wire).is_err());
+    }
 }

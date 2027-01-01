@@ -8,7 +8,10 @@ use axum::{
     response::Response,
 };
 use chrono::Utc;
-use gateway_admin::model::observability::{RequestMetrics, RequestOutcome, UsageRecordStatus};
+use gateway_admin::model::{
+    observability::{RequestMetrics, RequestOutcome, UsageRecordStatus},
+    usage_data::ProviderScope,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -184,25 +187,32 @@ async fn overview_scopes_every_query_and_projects_only_key_visible_fields() {
             "analytics",
         ],
     );
-    assert_fields(
-        &data["key"],
-        &[
-            "name",
-            "prefix",
-            "maxConcurrency",
-            "requestsPerMinute",
-            "dailyLimitUsd",
-            "dailyUsedUsd",
-            "dailyResetsAt",
-            "dailyResetsAtDisplay",
-            "weeklyLimitUsd",
-            "weeklyUsedUsd",
-            "weeklyResetsAt",
-            "weeklyResetsAtDisplay",
-        ],
+    let (daily, weekly) = {
+        let key = fixture.client_key.lock().unwrap();
+        let budget = &key.as_ref().unwrap().budget;
+        (
+            chrono::DateTime::<Utc>::from(budget.daily_window.unwrap().end),
+            chrono::DateTime::<Utc>::from(budget.weekly_window.unwrap().end),
+        )
+    };
+    let timezone = fixture.services.timezone();
+    assert_eq!(
+        data["key"],
+        json!({
+            "name": "Development",
+            "prefix": "cpr_live",
+            "maxConcurrency": 0,
+            "requestsPerMinute": 0,
+            "dailyLimitUsd": "1",
+            "weeklyLimitUsd": "5",
+            "dailyUsedUsd": "0.640001",
+            "weeklyUsedUsd": "2.35",
+            "dailyResetsAt": daily,
+            "dailyResetsAtDisplay": timezone.local(daily).format("%Y-%m-%d %H:%M:%S").to_string(),
+            "weeklyResetsAt": weekly,
+            "weeklyResetsAtDisplay": timezone.local(weekly).format("%Y-%m-%d %H:%M:%S").to_string(),
+        })
     );
-    assert_eq!(data["key"]["dailyUsedUsd"], "0.640001");
-    assert_eq!(data["key"]["maxConcurrency"], 0);
     assert_eq!(data["summary"]["totalTokens"], 1100);
     assert_eq!(data["summary"]["reasoningOutputTokens"], 40);
     assert_eq!(data["trend"][0]["reasoningOutputTokens"], 40);
@@ -225,6 +235,7 @@ async fn overview_scopes_every_query_and_projects_only_key_visible_fields() {
         .iter()
         .chain(observations.trends.iter())
     {
+        assert_eq!(filter.scope, ProviderScope::Builtin);
         assert_eq!(filter.client_api_key_ref.as_deref(), Some("key-42"));
         assert!(filter.provider_account_ref.is_none());
         assert!(filter.provider_kind.is_none());
@@ -360,6 +371,7 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
         UsageRecordStatus::All,
     ]) {
         assert_eq!(query.status, status);
+        assert_eq!(query.filter.scope, ProviderScope::Builtin);
         assert_eq!(query.filter.client_api_key_ref.as_deref(), Some("key-42"));
         assert_eq!(query.filter.model_contains.as_deref(), Some("coding"));
         assert!(query.filter.provider_account_ref.is_none());

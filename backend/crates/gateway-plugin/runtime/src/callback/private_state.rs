@@ -28,6 +28,12 @@ use gateway_plugin_sdk::{
 
 use crate::RpcReply;
 
+super::dispatch::methods! {
+    Get => wire::STATE_GET,
+    Put => wire::STATE_PUT,
+    Delete => wire::STATE_DELETE,
+}
+
 pub(crate) struct PluginPrivateState {
     store: Arc<dyn PluginStateStore>,
     configuration: PluginStateConfiguration,
@@ -82,9 +88,9 @@ impl PluginPrivateState {
         Ok(())
     }
 
-    pub(crate) async fn call(
+    pub(super) async fn call(
         &self,
-        method: &str,
+        method: Method,
         params: serde_json::Value,
         payload: &[u8],
     ) -> Result<RpcReply, PluginFault> {
@@ -98,7 +104,7 @@ impl PluginPrivateState {
             .clone()
             .ok_or_else(denied_fault)?;
         let result = match method {
-            wire::STATE_GET => {
+            Method::Get => {
                 let request: StateGetRequest =
                     serde_json::from_value(params).map_err(|_| invalid_fault())?;
                 self.authorize(&request.namespace)?;
@@ -114,7 +120,7 @@ impl PluginPrivateState {
                     });
                 serde_json::to_value(StateGetResult { record }).map_err(|_| internal_fault())?
             }
-            wire::STATE_PUT => {
+            Method::Put => {
                 let request: StatePutRequest =
                     serde_json::from_value(params).map_err(|_| invalid_fault())?;
                 if !self.authorize(&request.namespace)?.is_valid(&request.value) {
@@ -138,7 +144,7 @@ impl PluginPrivateState {
                 })
                 .map_err(|_| internal_fault())?
             }
-            wire::STATE_DELETE => {
+            Method::Delete => {
                 let request: StateDeleteRequest =
                     serde_json::from_value(params).map_err(|_| invalid_fault())?;
                 self.authorize(&request.namespace)?;
@@ -156,7 +162,6 @@ impl PluginPrivateState {
                     .map_err(map_store_fault)?;
                 serde_json::to_value(StateDeleteResult { deleted }).map_err(|_| internal_fault())?
             }
-            _ => return Err(denied_fault()),
         };
         Ok(RpcReply {
             result,

@@ -85,7 +85,8 @@ impl PluginHandler for TestHandler {
                 "key_facts" => {
                     let result = call
                         .host
-                        .key_facts(gateway_plugin_sdk::call::data::ClientKeyFactsQuery {
+                        .keys()
+                        .facts(gateway_plugin_sdk::call::data::ClientKeyFactsQuery {
                             client_key_id: "key_1".into(),
                         })
                         .await?;
@@ -97,11 +98,10 @@ impl PluginHandler for TestHandler {
                 "get_budget" => {
                     let result = call
                         .host
-                        .get_key_budget(
-                            gateway_plugin_sdk::call::key_budgets::GetKeyBudgetRequest {
-                                client_key_id: "key_1".into(),
-                            },
-                        )
+                        .keys()
+                        .get_budget(gateway_plugin_sdk::call::key_budgets::GetKeyBudgetRequest {
+                            client_key_id: "key_1".into(),
+                        })
                         .await?;
                     Ok(CallReply::unary(
                         serde_json::to_value(result).unwrap(),
@@ -111,7 +111,8 @@ impl PluginHandler for TestHandler {
                 "update_budget_limits" => {
                     let result = call
                         .host
-                        .update_key_budget_limits(
+                        .keys()
+                        .update_budget_limits(
                             gateway_plugin_sdk::call::key_budgets::UpdateKeyBudgetLimitsRequest {
                                 client_key_id: "key_1".into(),
                                 daily_limit_usd: None,
@@ -127,7 +128,8 @@ impl PluginHandler for TestHandler {
                 "refresh_quota" => {
                     let result = call
                         .host
-                        .refresh_account_quota(gateway_plugin_sdk::call::data::QuotaFactsQuery {
+                        .accounts()
+                        .refresh_quota(gateway_plugin_sdk::call::data::QuotaFactsQuery {
                             account_id: "acct_1".into(),
                         })
                         .await?;
@@ -143,14 +145,16 @@ impl PluginHandler for TestHandler {
                     };
                     let keys = call
                         .host
-                        .list_keys(KeyListRequest {
+                        .keys()
+                        .list(KeyListRequest {
                             cursor: None,
                             limit: 10,
                         })
                         .await?;
                     let result = call
                         .host
-                        .reset_key_budget(ResetKeyBudgetRequest {
+                        .keys()
+                        .reset_budget(ResetKeyBudgetRequest {
                             client_key_id: keys.keys[0].id.clone(),
                             period: BudgetPeriod::Weekly,
                         })
@@ -487,10 +491,33 @@ async fn send_call_with_timeout(
     .unwrap();
 }
 
-async fn send_control(host: &mut HostPeer, message: Message) {
+pub(super) async fn send_control(host: &mut HostPeer, message: Message) {
     write_frame(&mut host.writer, &Frame::control(message))
         .await
         .unwrap();
+}
+
+pub(super) async fn reply_callback(
+    host: &mut HostPeer,
+    expected: &str,
+    result: Value,
+    payload: Vec<u8>,
+) -> Frame {
+    let frame = receive(host).await;
+    let Message::Callback { id, method, .. } = &frame.message else {
+        panic!("expected callback")
+    };
+    assert_eq!(method, expected);
+    write_frame(
+        &mut host.writer,
+        &Frame {
+            message: Message::Result { id: *id, result },
+            payload,
+        },
+    )
+    .await
+    .unwrap();
+    frame
 }
 
 pub(super) async fn receive(host: &mut HostPeer) -> Frame {

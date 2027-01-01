@@ -368,6 +368,15 @@ struct ProxyFacts {
     page: Option<gateway_admin::model::proxies::ProxyPage>,
 }
 
+pub(crate) fn single_proxy_resolution(
+    resolution: Result<gateway_core::account::OutboundProxy, AdminError>,
+) -> Arc<dyn gateway_admin::ports::proxy::PluginProxyAccess> {
+    Arc::new(ProxyFacts {
+        resolutions: std::sync::Mutex::new([resolution].into()),
+        page: None,
+    })
+}
+
 #[async_trait]
 impl gateway_admin::ports::proxy::PluginProxyAccess for ProxyFacts {
     async fn resolve(&self, id: &str) -> Result<gateway_core::account::OutboundProxy, AdminError> {
@@ -480,10 +489,7 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                     "disabled" => Err(AdminError::invalid("代理已禁用")),
                     _ => Ok(proxy),
                 };
-                let proxies = Arc::new(ProxyFacts {
-                    resolutions: std::sync::Mutex::new([resolution].into()),
-                    page: None,
-                });
+                let proxies = single_proxy_resolution(resolution);
                 management_queries(None, Some(proxies), json!({"sdk_session":true,"data_queries":[{
                     "method":"host.http.proxy", "params":{"proxy_id":"proxy_login", "request":request},
                 }]})).await

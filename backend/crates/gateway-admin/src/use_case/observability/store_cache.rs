@@ -336,8 +336,12 @@ impl ObservabilityStore for CachedObservabilityStore {
     async fn list_usage_records(&self, query: UsageQuery) -> AdminStoreResult<UsagePage> {
         self.inner.list_usage_records(query).await
     }
-    async fn usage_record_detail(&self, request_id: &str) -> AdminStoreResult<UsageDetail> {
-        self.inner.usage_record_detail(request_id).await
+    async fn usage_record_detail(
+        &self,
+        request_id: &str,
+        scope: &crate::model::usage_data::ProviderScope,
+    ) -> AdminStoreResult<UsageDetail> {
+        self.inner.usage_record_detail(request_id, scope).await
     }
     async fn list_ops_errors(&self, query: OpsErrorQuery) -> AdminStoreResult<OpsErrorPage> {
         self.inner.list_ops_errors(query).await
@@ -346,8 +350,9 @@ impl ObservabilityStore for CachedObservabilityStore {
     async fn diagnostic_errors(
         &self,
         target: &crate::model::diagnostics::DiagnosticTarget,
+        scope: &crate::model::usage_data::ProviderScope,
         limit: u16,
     ) -> AdminStoreResult<Vec<crate::model::observability::OpsError>> {
-        self.inner.diagnostic_errors(target, limit).await
+        self.inner.diagnostic_errors(target, scope, limit).await
     }
 }

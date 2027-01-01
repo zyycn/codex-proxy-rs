@@ -1,14 +1,35 @@
 //! 为具体入口登记回调作用域和一次性中间件绑定，不持有 RPC 调度状态
 
-use std::sync::{Arc, Weak};
+use std::{
+    collections::btree_map::Entry,
+    sync::{Arc, Weak},
+};
 
-use gateway_core::{account::OutboundProxy, lifecycle::CancellationToken};
+use gateway_core::{
+    account::OutboundProxy,
+    engine::{
+        extensions::ExtensionCallScope, nested::ExecutionEffects,
+        upstream_adapter::UpstreamAccountConnection,
+    },
+    lifecycle::CancellationToken,
+    operation::HttpUpload,
+};
 use gateway_plugin_sdk::{CallContext, PluginFault};
 
 use super::{
     CallbackScope, InvocationContext, MiddlewareBinding, MiddlewareCallback, PluginCallbacks,
-    denied, upstream,
+    denied, endpoint::EndpointInput, upstream,
 };
+
+pub(crate) struct EndpointInvocation<'a> {
+    pub managed: Option<Arc<upstream::ManagedUpstream>>,
+    pub extensions: ExtensionCallScope,
+    pub request_body_limit: usize,
+    pub account: Option<&'a dyn UpstreamAccountConnection>,
+    pub effects: Option<Arc<ExecutionEffects>>,
+    pub upload: Option<&'a HttpUpload>,
+    pub websocket: bool,
+}
 
 impl PluginCallbacks {
     pub(crate) fn bind_middleware(
@@ -21,12 +42,10 @@ impl PluginCallbacks {
             .pending_middleware
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pending
-            .insert(resource_scope_id.clone(), Arc::clone(&invocation))
-            .is_some()
-        {
+        let Entry::Vacant(slot) = pending.entry(resource_scope_id.clone()) else {
             return Err(gateway_core::engine::middleware::MiddlewareError::InvalidState);
-        }
+        };
+        slot.insert(Arc::clone(&invocation));
         Ok(MiddlewareBinding::new(
             Arc::clone(self),
             resource_scope_id,
@@ -102,20 +121,40 @@ impl PluginCallbacks {
     pub(crate) fn prepare_upstream(
         &self,
         context: &CallContext,
-        managed: Arc<upstream::ManagedUpstream>,
-        extension_scope: gateway_core::engine::extensions::ExtensionCallScope,
+        managed: Option<Arc<upstream::ManagedUpstream>>,
+        extension_scope: ExtensionCallScope,
         request_body_limit: usize,
+        account: &dyn UpstreamAccountConnection,
+        effects: Option<Arc<ExecutionEffects>>,
     ) -> Result<Arc<CallbackScope>, PluginFault> {
-        if context.stage != gateway_plugin_sdk::Stage::Upstream
-            || context.account_id.as_deref() != Some(managed.account.account_id().as_str())
-            || context.credential_revision != Some(managed.account.credential_revision().get())
-        {
-            return Err(denied());
-        }
-        let mut scope = CallbackScope::new(context, managed.account.outbound_proxy().cloned())
-            .with_upstream(managed);
-        scope.extension_scope = extension_scope;
-        scope.request_body_limit = Some(request_body_limit);
+        let scope = upstream_scope(
+            context,
+            managed,
+            extension_scope,
+            request_body_limit,
+            Some(account),
+            effects,
+        )?;
+        self.register_scope(context, scope)
+    }
+
+    pub(crate) fn prepare_endpoint(
+        &self,
+        context: &CallContext,
+        invocation: EndpointInvocation<'_>,
+    ) -> Result<Arc<CallbackScope>, PluginFault> {
+        let mut scope = upstream_scope(
+            context,
+            invocation.managed,
+            invocation.extensions,
+            invocation.request_body_limit,
+            invocation.account,
+            invocation.effects,
+        )?;
+        scope.endpoint = Some(Box::new(EndpointInput::new(
+            invocation.upload,
+            invocation.websocket,
+        )?));
         self.register_scope(context, scope)
     }
 
@@ -240,4 +279,28 @@ impl PluginCallbacks {
         scopes.insert(context.resource_scope_id.clone(), Arc::downgrade(&scope));
         Ok(scope)
     }
+}
+
+fn upstream_scope(
+    context: &CallContext,
+    managed: Option<Arc<upstream::ManagedUpstream>>,
+    extensions: ExtensionCallScope,
+    request_body_limit: usize,
+    account: Option<&dyn UpstreamAccountConnection>,
+    effects: Option<Arc<ExecutionEffects>>,
+) -> Result<CallbackScope, PluginFault> {
+    if context.stage != gateway_plugin_sdk::Stage::Upstream
+        || context.account_id.as_deref() != account.map(|value| value.account_id().as_str())
+        || context.credential_revision != account.map(|value| value.credential_revision().get())
+    {
+        return Err(denied());
+    }
+    // 自行出站与托管出站沿用同一尝试的账号、代理、子调用预算及副作用记录
+    let proxy = account.and_then(|value| value.outbound_proxy()).cloned();
+    let mut scope = CallbackScope::new(context, proxy);
+    scope.upstream = managed;
+    scope.execution_effects = effects;
+    scope.extension_scope = extensions;
+    scope.request_body_limit = Some(request_body_limit);
+    Ok(scope)
 }

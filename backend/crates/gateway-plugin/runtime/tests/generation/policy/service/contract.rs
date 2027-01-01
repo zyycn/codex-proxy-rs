@@ -516,7 +516,7 @@ async fn usage_sdk_calls_preserve_exact_counts_and_write_actor() {
     let services = admin.services();
     runtime.bind_services(&services.public_services()).unwrap();
     runtime.bind_usage_queries(&services.usage_data()).unwrap();
-    environment.prepare_empty_analytics().await;
+    environment.refresh_usage_analytics().await;
     assert_eq!(
         services
             .public_services()
@@ -529,6 +529,7 @@ async fn usage_sdk_calls_preserve_exact_counts_and_write_actor() {
         .usage_data()
         .get_record(GetUsageRecord {
             id: "sdk-usage".into(),
+            scope: None,
         })
         .await
         .unwrap();
@@ -545,6 +546,95 @@ async fn usage_sdk_calls_preserve_exact_counts_and_write_actor() {
             .all(|actor| actor.starts_with("plugin:test/example:"))
     );
 
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn usage_provider_defaults_to_its_instance_and_can_request_all() {
+    use gateway_admin::model::plugins::management::PluginManagementRequest;
+    use gateway_plugin_sdk::call::services::{CALL_METHOD, usage};
+    use serde_json::Value;
+
+    let Some(environment) = Environment::create().await else {
+        return;
+    };
+    let service = |name: &str, input: Value| json!({"method":CALL_METHOD, "params":{"operation":name, "input":input}});
+    // 插件写入的内置平台历史记录和无归属贡献不会自动归入该插件实例
+    let mut queries = vec![
+        service(
+            "usage.records.write",
+            json!({"changes":[{
+                "kind":"put","id":"native","data":{
+                    "client_key_ref":"key","provider":"openai","model":"chat","protocol":"openai",
+                    "operation":"responses","endpoint":"/v1/responses","client_transport":"http_sse",
+                    "started_at_ms":1780272000000_i64,"completed_at_ms":1780272001000_i64,
+                    "outcome":"succeeded","tokens":{},"cost":{"kind":"unavailable"}
+                }
+            }]}),
+        ),
+        service(
+            "usage.aggregates.write",
+            json!({"changes":[{
+                "kind":"put","aggregate":{
+                    "identity":{"bucket_start_ms":1780272000000_i64,"dimensions":{},"key":"external"},
+                    "counts":{"request_count":"5"},"costs":{}
+                }
+            }]}),
+        ),
+    ];
+    for scope in [Value::Null, json!("all")] {
+        let filter = json!({"start_ms":1780272000000_i64,"end_ms":1780272002000_i64,"scope":scope});
+        queries.extend([
+            service("usage.records.get", json!({"id":"native","scope":scope})),
+            service("usage.records.list", json!({"filter":filter})),
+            service("usage.aggregates.list", json!({"filter":filter})),
+            json!({"method":usage::RECORDS_SCAN, "query":{"filter":{"records":filter}}}),
+            json!({"method":usage::STATISTICS_QUERY, "query":{
+                "filter":{"records":filter},"group_by":"provider_operation"
+            }}),
+        ]);
+    }
+    let mut config = crate::generation::provider_config("https://unused.invalid");
+    config["data_queries"] = Value::Array(queries);
+    let (runtime, core) = environment.plugin(config).await;
+    let admin = environment.bind_admin_accounts(&runtime, &core).await;
+    let services = admin.services();
+    runtime.bind_services(&services.public_services()).unwrap();
+    runtime.bind_usage_queries(&services.usage_data()).unwrap();
+    environment.refresh_usage_analytics().await;
+    let management = services.plugin_management();
+    let target = management.views().await.unwrap().remove(0).target;
+    let response = management
+        .handle(
+            &target,
+            PluginManagementRequest {
+                request_context: None,
+                headers: Vec::new(),
+                method: "GET".into(),
+                path: "facts".into(),
+                query: String::new(),
+                content_type: None,
+                body: Vec::new(),
+                request_id: "usage-scopes".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let results: Vec<Value> = serde_json::from_slice(&response.body).unwrap();
+    assert!(results[..2].iter().all(|result| result.get("Ok").is_some()));
+    let (own, all) = results[2..].split_at(5);
+    assert_eq!(own[0]["Err"]["kind"], "not_found");
+    assert_eq!(all[0]["Ok"]["id"], "native");
+    for index in [1, 2] {
+        assert_eq!(own[index]["Ok"]["items"], json!([]));
+        assert_eq!(all[index]["Ok"]["items"].as_array().unwrap().len(), 1);
+    }
+    assert_eq!(own[3]["batch"]["items"], json!([]));
+    assert_eq!(all[3]["batch"]["items"][0]["value"]["id"], "native");
+    for (rows, count) in [(own, "0"), (all, "1")] {
+        let total = &rows[4]["batch"]["items"][0]["value"];
+        assert_eq!(total["metrics"]["contribution_count"], count);
+    }
     runtime.shutdown().await;
 }
 

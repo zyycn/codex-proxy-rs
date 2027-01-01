@@ -5,7 +5,7 @@
 //! wire body 与连接级事实随 [`ProtocolPayload`] 或 [`RawJsonPayload`] 不透明传递，
 //! 纯协议事实由协议层解析，私有字段与会话由对应 Provider 解释
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -15,6 +15,7 @@ use gateway_protocol::request::{Daybreak, RequestFacts, StringDigests, request_f
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::identity::{ExtensionSetId, ProviderKind, PublicModelId, UpstreamModelId};
 use crate::validation::{OperationError, validate_text};
 
 /// 网关支持的稳定 operation 分类
@@ -29,7 +30,7 @@ pub enum OperationKind {
     Search,
     /// 使用目标模型的真实 tokenizer 计数，不允许 Core 估算
     CountTokens,
-    /// Provider 声明并映射到固定上游目标的账号认证 HTTP 操作
+    /// 内置平台固定 HTTP 操作或独立平台注册的通用端点
     ProviderHttp,
 }
 
@@ -843,11 +844,57 @@ impl fmt::Debug for TokenCountRequest {
     }
 }
 
+/// 端点声明的账号使用方式
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointAccount {
+    #[default]
+    None,
+    Schedule,
+    Bound {
+        parameter: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderEndpoint {
+    pub method: String,
+    pub path: String,
+    pub operation: String,
+    pub model: Option<String>,
+    pub account: EndpointAccount,
+    pub websocket: bool,
+}
+
+/// 路径参数和实际路径仅供执行，调试输出只包含注册模板
+#[derive(Clone, PartialEq, Eq)]
+pub struct EndpointMatch {
+    pub provider: ProviderKind,
+    pub endpoint: ProviderEndpoint,
+    pub path: String,
+    pub parameters: BTreeMap<String, String>,
+    pub upstream_model: Option<UpstreamModelId>,
+    pub requested_model: Option<PublicModelId>,
+    pub(crate) generation: ExtensionSetId,
+}
+
+impl fmt::Debug for EndpointMatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EndpointMatch")
+            .field("provider", &self.provider)
+            .field("endpoint", &self.endpoint)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
 /// API 可公开的 Provider HTTP method 集合；不自动包含 `HEAD` 或任意 method
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProviderHttpMethod {
     Get,
     Post,
+    /// 实际动词由本次注册端点持有
+    Custom,
 }
 
 impl ProviderHttpMethod {
@@ -856,6 +903,7 @@ impl ProviderHttpMethod {
         match self {
             Self::Get => "GET",
             Self::Post => "POST",
+            Self::Custom => "CUSTOM",
         }
     }
 }
@@ -897,10 +945,16 @@ impl fmt::Debug for ProviderHttpHeader {
     }
 }
 
-/// Provider 显式声明的账号认证 HTTP 操作
+#[derive(Clone, PartialEq, Eq)]
+enum HttpEndpoint {
+    Native(String),
+    Registered(Arc<EndpointMatch>),
+}
+
+/// Provider 显式声明的 HTTP 操作
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderHttpRequest {
-    endpoint: String,
+    endpoint: HttpEndpoint,
     method: ProviderHttpMethod,
     query: Option<String>,
     headers: Vec<ProviderHttpHeader>,
@@ -926,6 +980,52 @@ impl ProviderHttpRequest {
             && endpoint
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+        if !valid_endpoint || method == ProviderHttpMethod::Custom {
+            return Err(OperationError::EmptyField {
+                field: "provider_http_request",
+            });
+        }
+        Self::build(
+            HttpEndpoint::Native(endpoint),
+            method,
+            query,
+            headers,
+            payload,
+        )
+    }
+
+    pub fn for_endpoint(
+        matched: EndpointMatch,
+        query: Option<String>,
+        headers: Vec<ProviderHttpHeader>,
+        payload: RawHttpPayload,
+    ) -> Result<Self, OperationError> {
+        if payload.protocol() != "provider-http" {
+            return Err(OperationError::EmptyField {
+                field: "provider_http_request",
+            });
+        }
+        let method = match matched.endpoint.method.as_str() {
+            "GET" => ProviderHttpMethod::Get,
+            "POST" => ProviderHttpMethod::Post,
+            _ => ProviderHttpMethod::Custom,
+        };
+        Self::build(
+            HttpEndpoint::Registered(Arc::new(matched)),
+            method,
+            query,
+            headers,
+            payload,
+        )
+    }
+
+    fn build(
+        endpoint: HttpEndpoint,
+        method: ProviderHttpMethod,
+        query: Option<String>,
+        headers: Vec<ProviderHttpHeader>,
+        payload: RawHttpPayload,
+    ) -> Result<Self, OperationError> {
         let valid_query = query.as_ref().is_none_or(|query| {
             query.len() <= 8 * 1024 && !query.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | 0))
         });
@@ -947,7 +1047,7 @@ impl ProviderHttpRequest {
                         .filter(|total| *total <= 32 * 1024)
                 })
                 .is_some();
-        if !valid_endpoint || !valid_query || !valid_headers {
+        if !valid_query || !valid_headers {
             return Err(OperationError::EmptyField {
                 field: "provider_http_request",
             });
@@ -963,7 +1063,18 @@ impl ProviderHttpRequest {
 
     #[must_use]
     pub fn endpoint(&self) -> &str {
-        &self.endpoint
+        match &self.endpoint {
+            HttpEndpoint::Native(endpoint) => endpoint,
+            HttpEndpoint::Registered(matched) => &matched.endpoint.operation,
+        }
+    }
+
+    #[must_use]
+    pub fn matched_endpoint(&self) -> Option<&EndpointMatch> {
+        match &self.endpoint {
+            HttpEndpoint::Native(_) => None,
+            HttpEndpoint::Registered(matched) => Some(matched),
+        }
     }
 
     #[must_use]
@@ -991,7 +1102,7 @@ impl fmt::Debug for ProviderHttpRequest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ProviderHttpRequest")
-            .field("endpoint", &self.endpoint)
+            .field("endpoint", &self.endpoint())
             .field("method", &self.method)
             .field("query", &self.query.as_ref().map(|_| "<present>"))
             .field("header_count", &self.headers.len())

@@ -12,6 +12,12 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
 };
 
+super::dispatch::methods! {
+    Create => wire::BACKUP_CREATE,
+    Read => wire::BACKUP_STREAM_READ,
+    Close => wire::BACKUP_STREAM_CLOSE,
+}
+
 pub(crate) struct BackupPort {
     service: Weak<BackupExporter>,
     slots: Arc<Semaphore>,
@@ -38,7 +44,7 @@ pub(super) async fn call(
     port: Option<&BackupPort>,
     context: &CallContext,
     call: &CallResources,
-    method: &str,
+    method: Method,
     params: serde_json::Value,
     payload: &[u8],
 ) -> Result<RpcReply, PluginFault> {
@@ -46,7 +52,7 @@ pub(super) async fn call(
         return Err(invalid());
     }
     let slot = call.backup.get_or_init(Box::default);
-    let mut current = if method == wire::BACKUP_STREAM_CLOSE {
+    let mut current = if method == Method::Close {
         // 允许取消 read 等待后立即关闭，等已发出的本地读取交还文件
         slot.lock().await
     } else {
@@ -54,7 +60,7 @@ pub(super) async fn call(
             .map_err(|_| PluginFault::new(ErrorCode::Conflict, "备份归档正在操作中"))?
     };
     match method {
-        wire::BACKUP_CREATE => {
+        Method::Create => {
             if params != serde_json::json!({}) {
                 return Err(invalid());
             }
@@ -79,6 +85,7 @@ pub(super) async fn call(
                 sha256: source.sha256.clone(),
             };
             let result = serde_json::to_value(metadata).map_err(|_| invalid())?;
+            let _active = call.active_state()?;
             *current = Some(Archive {
                 remaining: source.size_bytes,
                 source,
@@ -89,7 +96,7 @@ pub(super) async fn call(
                 payload: vec![],
             })
         }
-        wire::BACKUP_STREAM_READ => {
+        Method::Read => {
             let request: wire::StreamRead =
                 serde_json::from_value(params).map_err(|_| invalid())?;
             let archive = current
@@ -121,7 +128,7 @@ pub(super) async fn call(
                 payload,
             })
         }
-        wire::BACKUP_STREAM_CLOSE => {
+        Method::Close => {
             let request: wire::StreamClose =
                 serde_json::from_value(params).map_err(|_| invalid())?;
             if current
@@ -136,6 +143,5 @@ pub(super) async fn call(
                 payload: vec![],
             })
         }
-        _ => Err(invalid()),
     }
 }

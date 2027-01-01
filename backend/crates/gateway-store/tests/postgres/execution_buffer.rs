@@ -6,25 +6,27 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
+use gateway_admin::{model::usage_data::ProviderScope, ports::store::ObservabilityStore as _};
 use gateway_core::account::ProviderAccountId;
 use gateway_core::engine::{
     AttemptRecord, ExecutionStore, IntermediateFailure, ModelRequestFinalization, ModelRequestId,
-    NewModelRequest, ProbeFailure, RecoveryReport,
+    NewModelRequest, ProbeFailure, ProviderExecutionIdentity, RecoveryReport,
 };
 use gateway_core::error::{
     OpaqueUpstreamValue, ProviderError, ProviderErrorKind, StoreError, StoreErrorKind,
 };
 use gateway_core::lifecycle::CancellationToken;
-use gateway_core::routing::{ProviderKind, UpstreamModelId};
+use gateway_core::routing::{ProviderKind, ProviderOrigin, UpstreamModelId};
 use gateway_core::task::{DaemonTask as _, WorkerDaemonContext};
 use gateway_core::upstream::UpstreamSendState;
 use gateway_store::postgres::BufferedExecutionStore;
 use tokio::sync::{Notify, Semaphore};
 
 use super::{
-    TestDatabase,
-    execution::{accepted_request, early_failure},
-    observability_repository,
+    TestDatabase, admin_observability_store,
+    execution::{
+        accepted_request, early_failure, endpoints::endpoint_attempt, successful_core_finalization,
+    },
 };
 
 #[derive(Default)]
@@ -594,6 +596,53 @@ async fn observation_byte_budget_drops_payload_without_waiting_for_the_database(
 }
 
 #[tokio::test]
+async fn execution_identity_counts_towards_attempt_and_finalization_byte_budgets() {
+    let (baseline, _baseline_writer) =
+        BufferedExecutionStore::new(Arc::new(RecordingStore::default()));
+    let (store, _writer) = BufferedExecutionStore::new(Arc::new(RecordingStore::default()));
+    let request = accepted_request("req_identity_budget");
+    let attempt = endpoint_attempt(&request, "p-vision");
+    let mut builtin = attempt.clone();
+    builtin.provider_kind = ProviderKind::new("openai").unwrap();
+    builtin.provider_origin = ProviderOrigin::Builtin;
+    builtin.provider_operation = None;
+    let identity_bytes = attempt.provider_kind.as_str().len()
+        + attempt.provider_origin.instance_id().unwrap().len()
+        + attempt.provider_origin.plugin_id().unwrap().len()
+        + attempt.provider_operation.as_deref().unwrap().len();
+    baseline.record_attempt(builtin).await.unwrap();
+    store.record_attempt(attempt.clone()).await.unwrap();
+    let attempt_bytes = store.stats().queued_bytes;
+    let baseline_bytes = baseline.stats().queued_bytes;
+    assert_eq!(
+        attempt_bytes,
+        baseline_bytes - "openai".len() + identity_bytes
+    );
+
+    let id = request.id.as_str();
+    let mut result = successful_core_finalization(id);
+    result.provider = Some(ProviderExecutionIdentity {
+        kind: attempt.provider_kind,
+        origin: attempt.provider_origin,
+        operation: attempt.provider_operation,
+    });
+    result.provider_account_ref = Some(ProviderAccountId::new("acct_last").unwrap());
+    result.upstream_model_id = Some(UpstreamModelId::new("last-model").unwrap());
+    baseline
+        .finalize_model_request(successful_core_finalization(id))
+        .await
+        .unwrap();
+    store.finalize_model_request(result).await.unwrap();
+    assert_eq!(
+        store.stats().queued_bytes - attempt_bytes,
+        baseline.stats().queued_bytes - baseline_bytes
+            + identity_bytes
+            + "acct_last".len()
+            + "last-model".len()
+    );
+}
+
+#[tokio::test]
 async fn final_error_body_counts_towards_the_observation_byte_budget() {
     let inner = Arc::new(RecordingStore::default());
     let (store, _writer) = BufferedExecutionStore::with_limits(
@@ -654,8 +703,8 @@ async fn zero_attempt_create_and_finalize_drain_in_order_with_trace() {
     assert_eq!(stats.dropped_total, 0);
     assert_eq!(stats.queued_items, 0);
     assert_eq!(stats.queued_bytes, 0);
-    let detail = observability_repository(&database.pool)
-        .usage_record_detail(request.id.as_str())
+    let detail = admin_observability_store(&database.pool)
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("queued failure detail");
     assert_eq!(detail.request.outcome.as_str(), "failed");
@@ -756,9 +805,9 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
         .run(WorkerDaemonContext::new(cancellation))
         .await
         .expect("drain create only");
-    let repository = observability_repository(&database.pool);
+    let repository = admin_observability_store(&database.pool);
     let pending = repository
-        .usage_record_detail(request.id.as_str())
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("pending record");
     assert_eq!(pending.request.outcome.as_str(), "running");
@@ -773,7 +822,7 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
         1
     );
     let recovered = repository
-        .usage_record_detail(request.id.as_str())
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("recovered record");
     assert_eq!(recovered.request.outcome.as_str(), "incomplete");
@@ -803,7 +852,7 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
     assert_eq!(store.stats().write_failure_total, 0);
     assert_eq!(
         repository
-            .usage_record_detail(request.id.as_str())
+            .usage_record_detail(request.id.as_str(), &ProviderScope::All)
             .await
             .expect("unchanged recovery"),
         recovered
@@ -949,8 +998,8 @@ async fn zero_attempt_postgres_write_failures_are_not_retried_and_do_not_stop_th
             .requests,
         1
     );
-    let recovered = observability_repository(&database.pool)
-        .usage_record_detail("req_zero_attempt_finalize_rejected")
+    let recovered = admin_observability_store(&database.pool)
+        .usage_record_detail("req_zero_attempt_finalize_rejected", &ProviderScope::All)
         .await
         .expect("recovered detail");
     assert_eq!(

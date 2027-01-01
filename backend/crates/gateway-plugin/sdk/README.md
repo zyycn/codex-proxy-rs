@@ -5,27 +5,34 @@ Rust 插件只需依赖 `gateway-plugin-sdk`。SDK `0.1.0` 处于实验阶段，
 | 开发任务 | 入口 |
 | --- | --- |
 | 编写插件 | [Workbench 示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md) · [清单](docs/manifest.md) · [能力与回调](docs/capabilities.md) · [AI 协作](../../../../.agents/skills/cpr-plugin-dev/SKILL.md) |
+| 调用宿主 | [按领域查找方法](docs/capabilities.md#宿主资源回调) · [管理接口与队列](docs/capabilities.md#调用宿主管理接口) · [公开服务](docs/capabilities.md#公开服务) |
+| 参与账号调度 | [声明能力](docs/manifest.md#扩展项简写) · [候选与调度规则](docs/capabilities.md#账号调度) |
+| 接入独立平台 | [注册 Provider](docs/providers.md#注册平台) · [自定义端点](docs/providers.md#自定义端点) · [管理账号和目录](docs/providers.md#管理账号和目录) · [执行请求](docs/providers.md#执行请求) |
 | 处理并发与通信 | [并发与期限](#并发与期限) · [声明调用预算](#声明调用预算) · [帧与会话](#帧与会话) |
 | 打包与部署 | [CLI 打包](../../../apps/plugin-cli/README.md) → [安装并启用](../../../../docs/plugins.md#安装) → [确认运行状态](../../../../docs/plugins.md#确认运行状态) |
 | 修改 SDK | [生成服务合同](#生成服务合同) · [验证命令](#验证命令) · [与独立插件联调](../../../../docs/development.md#本地-sdk-验证) |
+
+宿主从[标准扩展点](docs/capabilities.md#能力与方法)调用插件。插件通过当前调用的 `host` 使用[宿主服务](docs/capabilities.md#宿主资源回调)。处理器返回有效决定才能继续相应策略链，插件故障不会触发自动委托
 
 ## 模块与依赖
 
 | 入口 | 职责 |
 | --- | --- |
-| 根门面 | 清单、能力声明、调用上下文、消息与帧、公开错误 |
+| 根门面 | 清单、能力声明、挂载方式、调用上下文、消息与帧、公开错误 |
 | `call::frontend_authentication` | 数据面认证信封、认证器标识与外部 principal 结果 |
 | `call::model` | 宿主模型调用的 canonical 事实、原生 wire 与有界事件编解码 |
 | `call::middleware` | HTTP、WebSocket 消息、公开服务、模型请求、attempt 与上游出站准备的洋葱调用、单次 next 与惰性正文合同 |
 | `call::services` | 公开服务的类型化操作、输入输出及错误合同，`usage` 提供[用量查询、维护与计价](docs/usage-data.md) |
 | `call::upstream_adapter` | 内置 OpenAI / xAI 的[受管上游适配器](docs/upstream-adapters.md)注册、执行、出站与续接合同 |
+| `call::provider` | [独立 Provider](docs/providers.md) 的平台注册、模型目录、账号管理、标准模型执行及 HTTP 与 WebSocket 端点合同 |
 | `call::policy` | 模型路由、账号调度与重试决策合同 |
 | `call::catalog` | 直接指向上游模型的别名，以及由同实例适配器提供的模型，见[模型目录](docs/capabilities.md#模型目录) |
 | `call::data` | 账号事实、当前额度与历史额度观测 |
+| `call::queues` | 账号与 Client Key 的实时队列查询和计数快照 |
 | `call::observation` | 请求完成、用量、费用与实际上游 WebSocket 响应事件的统一观察合同 |
 | `call::host` | 账号、私有状态、[业务归档](docs/capabilities.md#业务归档)、受管 HTTP、模型、亲和、日志及调用内流的宿主回调合同 |
 | `call::management` | 管理 API、页面与资源声明、公开回调，以及 CLI 命令与待保存账号 |
-| `client` | 通过 `io` feature 开启的 `PluginBuilder`、会话、中间件与异步帧收发，可通过 `HostClient` [调用宿主管理接口](docs/capabilities.md#调用宿主管理接口) |
+| `client` | 通过 `io` feature 开启的 `PluginBuilder`、会话、中间件、`HostClient` 和异步帧收发 |
 
 ```rust
 use gateway_plugin_sdk::{Frame, Message, PluginFault};
@@ -36,7 +43,9 @@ use gateway_plugin_sdk::client::{read_frame, write_frame};
 
 默认 feature 不引入异步运行时。启用 `io` 后，用 `PluginBuilder` 按清单组合处理器，再交给 `PluginSession::run` 管理握手、父调用关联、回调、流控、取消和关闭。仅实现中间件时也可使用 `MiddlewarePlugin`。参见[类型化作者入口](docs/capabilities.md#类型化作者入口)和[洋葱中间件](docs/capabilities.md#洋葱中间件)。
 
-`ResponseStream::channel` 提供有界流生产入口，`ResponseStream::pull` 按消费进度驱动生产者。`PluginCall` 的宿主客户端和资源仅在当前父调用内有效。插件程序自行选择运行时和启动入口。
+`call.host` 是当前父调用的 `HostClient`。通过 `call.host.accounts().facts(query)` 查询账号、`call.host.settings().load()` 读取设置、`call.host.queues().snapshot(query)` 查看队列。升级 SDK 时须将平铺的业务方法改为[对应领域入口](docs/capabilities.md#宿主资源回调)并重新构建。底层 `call` 和 `service` 仍可用
+
+`ResponseStream::channel` 提供有界流生产入口，`ResponseStream::pull` 按消费进度驱动生产者。插件程序自行选择运行时和启动入口。
 `SessionConfig.maximum_stream_chunk_bytes` 默认 1 MiB，决定单个传输分片的最大字节数。
 SDK 按宿主授予的信用切分大事件，插件按完整事件生产和消费。不同能力的业务限制见[能力合同](docs/capabilities.md)
 模型请求中间件默认接收完整正文，内存占用随正文增长。`request` 和 `attempt` 可按阶段省略正文，WebSocket 可只订阅指定下行错误，见[清单](docs/manifest.md#扩展项简写)。HTTP 与下游 WebSocket 中间件使用惰性正文句柄，透传不复制正文
@@ -156,7 +165,7 @@ RPC v9 按顺序传输大端 `u32` 帧头长度、大端 `u64` 载荷长度、JS
 | 成功的 `End` | `data_bytes` 为 0，载荷为空 |
 | 其他控制消息 | 载荷为空 |
 
-入口快照、中间件、受管 HTTP 和受管上游适配器的字节型头值在 JSON 中使用标准带填充的 Base64 字符串。
+入口快照、中间件、受管 HTTP、独立 Provider 和受管上游适配器的字节型头值在 JSON 中使用标准带填充的 Base64 字符串。
 具名头保留 `{name, value}`，二元组保留 `[name, value]`，追加操作和尾部头使用相同编码。顺序、重复项和非 UTF-8 字节原样保留，Rust 字节值类型为 `Vec<u8>`。
 错误 JSON 保存 `code`、`send_state`、`http_status`、`message` 和可选的 `details`。
 有原始响应时，`response` 描述状态码 `status`、可空的 `content_type_bytes`、有序的 `headers[{name, value_bytes}]` 和 `body_bytes`。

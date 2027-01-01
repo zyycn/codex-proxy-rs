@@ -2,6 +2,7 @@
 
 mod budget;
 mod call;
+mod capability;
 #[cfg(feature = "io")]
 mod client;
 mod manifest;

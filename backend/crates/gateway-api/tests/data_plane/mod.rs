@@ -2,6 +2,7 @@
 
 mod auth;
 mod chat_completions;
+mod endpoints;
 mod error;
 mod genai;
 mod group_permissions;

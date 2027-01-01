@@ -19,7 +19,7 @@ async fn credential_export_checks_selected_scopes_and_audits_every_existing_acco
             .await
             .unwrap();
     }
-    let scopes = store.credential_export_scopes(&ids).await.unwrap();
+    let scopes = store.builtin_account_identities(&ids).await.unwrap();
     let selected = ids.clone().map(|id| {
         let scope = &scopes[id.as_str()];
         assert_eq!(scope.provider_kind, provider);

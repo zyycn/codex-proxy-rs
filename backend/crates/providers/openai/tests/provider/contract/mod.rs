@@ -360,7 +360,7 @@ async fn native_openai_claims_rewritten_session_affinity_before_send() {
         .await
         .expect("rewritten session should keep the selected account");
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_provider_contract"
     );
     assert_eq!(affinity.binding_count(), 1);
@@ -2594,7 +2594,7 @@ async fn quota_snapshot_race_reloads_and_sends_the_request_once() {
         )
         .await
         .expect("concurrent quota observation must not fail prepare");
-    assert_eq!(stream.metadata().provider_account_id(), original.id());
+    assert_eq!(stream.metadata().account_id().unwrap(), original.id());
     assert_eq!(
         store.credential_loads(),
         1,
@@ -2928,7 +2928,7 @@ async fn exhausted_account_pool_does_not_mask_a_remaining_healthy_account() {
         .await
         .expect("remaining account is selected");
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_scope_new"
     );
     assert!(server.received_requests().await.unwrap().is_empty());
@@ -3668,7 +3668,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
         )
         .await
         .expect("root selection");
-    let root_account = root_stream.metadata().provider_account_id().clone();
+    let root_account = root_stream.metadata().account_id().unwrap().clone();
     drop(root_stream);
     let generation = Operation::Generate(generate_with_session_context(
         "shared-root",
@@ -3682,7 +3682,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
         )
         .await
         .expect("first selection");
-    let first_account = first.metadata().provider_account_id().clone();
+    let first_account = first.metadata().account_id().unwrap().clone();
     assert_eq!(
         first_account, root_account,
         "new child inherits the root account"
@@ -3732,7 +3732,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
         .await
         .expect("search selection");
     assert_eq!(
-        same.metadata().provider_account_id(),
+        same.metadata().account_id().unwrap(),
         &first_account,
         "session affinity outranks the other account's weight"
     );
@@ -3780,7 +3780,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
             .expect("busy fallback")
     };
     assert_eq!(
-        fallback.metadata().provider_account_id().as_str(),
+        fallback.metadata().account_id().unwrap().as_str(),
         other_account
     );
     fallback
@@ -3805,7 +3805,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
         .await
         .expect("resumed responses");
     assert_eq!(
-        resumed.metadata().provider_account_id().as_str(),
+        resumed.metadata().account_id().unwrap().as_str(),
         other_account,
         "successful failover is shared back to Responses"
     );
@@ -3842,7 +3842,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
             .await
             .expect("image selection");
         assert_eq!(
-            selected_image.metadata().provider_account_id().as_str(),
+            selected_image.metadata().account_id().unwrap().as_str(),
             other_account
         );
         drop(selected_image);
@@ -3859,7 +3859,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
             .await
             .expect("root after child migration");
         assert_eq!(
-            root_stream.metadata().provider_account_id().as_str(),
+            root_stream.metadata().account_id().unwrap().as_str(),
             other_account
         );
         drop(root_stream);
@@ -8405,7 +8405,7 @@ async fn thread_spawn_children_share_one_binding_scoped_by_client_and_root() {
             .await
             .expect("prepare provider stream");
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_thread_spawn_affinity"
         );
         drop(stream);
@@ -8485,7 +8485,7 @@ async fn queued_children_follow_root_migration_without_interrupting_the_running_
         )
         .await
         .expect("parent selection");
-    let root_account = parent.metadata().provider_account_id().clone();
+    let root_account = parent.metadata().account_id().unwrap().clone();
     let parent_task = tokio::spawn(async move {
         let mut completed = false;
         while let Some(event) = parent.next().await {
@@ -8532,7 +8532,7 @@ async fn queued_children_follow_root_migration_without_interrupting_the_running_
         .await
         .expect("initial child selection");
     assert_eq!(
-        child.metadata().provider_account_id(),
+        child.metadata().account_id().unwrap(),
         &root_account,
         "root preference outranks B's weight"
     );
@@ -8561,7 +8561,7 @@ async fn queued_children_follow_root_migration_without_interrupting_the_running_
     );
     let resumed_child = queued_child.await.unwrap();
     assert_eq!(
-        resumed_child.metadata().provider_account_id().as_str(),
+        resumed_child.metadata().account_id().unwrap().as_str(),
         "acct_subagent_b"
     );
     drop(resumed_child);
@@ -8580,7 +8580,7 @@ async fn queued_children_follow_root_migration_without_interrupting_the_running_
             .await
             .expect("child busy fallback");
         assert_eq!(
-            child.metadata().provider_account_id().as_str(),
+            child.metadata().account_id().unwrap().as_str(),
             "acct_subagent_b"
         );
         let mut completed = false;
@@ -8621,7 +8621,7 @@ async fn queued_children_follow_root_migration_without_interrupting_the_running_
             .await
             .expect("selection after parent completion");
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             expected,
             "thread {thread}"
         );
@@ -8686,7 +8686,7 @@ async fn failed_child_after_migration_does_not_restore_the_old_session_account()
             .await
             .expect("initial binding");
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_a"
         );
         drop(stream);
@@ -8725,7 +8725,7 @@ async fn failed_child_after_migration_does_not_restore_the_old_session_account()
         .await
         .expect("child fallback selection");
     assert_eq!(
-        child.metadata().provider_account_id().as_str(),
+        child.metadata().account_id().unwrap().as_str(),
         "acct_subagent_b"
     );
     let error = loop {
@@ -8750,7 +8750,7 @@ async fn failed_child_after_migration_does_not_restore_the_old_session_account()
             .await
             .expect("binding after failure");
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_subagent_b",
             "new requests follow the admitted session account"
         );
@@ -13907,7 +13907,7 @@ async fn continuation_full_client_replay_selects_another_account() {
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_provider_contract"
         );
         while let Some(event) = stream.next().await {
@@ -14028,7 +14028,7 @@ async fn continuation_full_client_replay_selects_another_account() {
             .await
             .unwrap();
         assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
+            stream.metadata().account_id().unwrap().as_str(),
             "acct_affinity_switch_b"
         );
         let mut completed = false;
@@ -14433,7 +14433,7 @@ async fn invalid_oauth_candidate_does_not_block_another_websocket_account() {
         .await
         .expect("healthy account remains eligible");
     assert_eq!(
-        stream.metadata().provider_account_id().as_str(),
+        stream.metadata().account_id().unwrap().as_str(),
         "acct_provider_contract"
     );
 }

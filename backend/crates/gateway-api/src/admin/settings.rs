@@ -367,7 +367,7 @@ where
     let pricing = state
         .admin_services()
         .settings()
-        .pricing()
+        .builtin_pricing()
         .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(
@@ -466,7 +466,7 @@ where
     let result = state
         .admin_services()
         .settings()
-        .load()
+        .builtin_load()
         .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(
@@ -488,7 +488,7 @@ where
     let result = state
         .admin_services()
         .settings()
-        .replace(&auth.context().mutation_context(), command)
+        .builtin_replace(&auth.context().mutation_context(), command)
         .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(

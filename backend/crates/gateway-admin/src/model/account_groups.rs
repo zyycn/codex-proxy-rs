@@ -119,6 +119,7 @@ pub struct AccountGroupRecord {
     pub description: Option<String>,
     pub color: AccountGroupColor,
     pub enabled: bool,
+    /// 内置账号数，与下方平台明细及账号选择器一致
     pub member_count: u64,
     pub provider_counts: BTreeMap<String, u64>,
     pub client_key_count: u64,
@@ -208,7 +209,7 @@ pub struct SetAccountGroupEnabled {
     pub enabled: bool,
 }
 
-/// 删除未被 Client Key 引用的账号分组
+/// 删除未被 Client Key 或外部资源占用的账号分组
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteAccountGroup {
     pub id: AccountGroupId,

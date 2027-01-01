@@ -1,19 +1,23 @@
 //! 验证执行记录端口的请求、尝试、恢复租约与快照持久化
 
+pub(super) mod endpoints;
 mod source_governance;
 
 use std::time::{Duration as StdDuration, SystemTime};
 
 use chrono::{DateTime, Duration, Utc};
 use gateway_admin::{
-    model::observability as admin_observability, ports::store::ObservabilityStore as _,
+    model::{observability as admin_observability, usage_data::ProviderScope},
+    ports::store::ObservabilityStore as _,
 };
+use gateway_core::account::{AccountHistorySnapshot, ProviderAccountId};
 use gateway_core::diagnostics::{MAX_TRACE_SNAPSHOT_BYTES, TraceContext};
 use gateway_core::engine::observation::SessionTransportRecovery;
 use gateway_core::engine::{
     ExecutionOutcome, ExecutionStore, ModelRequestFailureObservation,
     ModelRequestFinalization as CoreModelRequestFinalization, ModelRequestId,
     ModelRequestTimings as CoreModelRequestTimings, NewModelRequest as CoreNewModelRequest,
+    ProviderExecutionIdentity,
 };
 use gateway_core::error::{
     GatewayError, GatewayErrorKind, ProviderConnectionObservation, StoreErrorKind,
@@ -21,7 +25,10 @@ use gateway_core::error::{
 use gateway_core::metering::{CalculatedCost, CostEstimate, Usage};
 use gateway_core::operation::OperationKind;
 use gateway_core::policy::ClientApiKeyId;
-use gateway_core::routing::{AccountRoutingSnapshot, ConfigRevision, ProviderKind, PublicModelId};
+use gateway_core::routing::{
+    AccountRoutingSnapshot, ConfigRevision, ProviderKind, ProviderOrigin, PublicModelId,
+    UpstreamModelId,
+};
 use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
 use gateway_store::postgres::{
     ModelRequestAttemptStart, ModelRequestRepository, NewModelRequest, ObservabilityPageSize,
@@ -31,6 +38,14 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::{TestDatabase, admin_observability_store, observability_repository};
+
+pub(super) fn builtin_identity() -> ProviderExecutionIdentity {
+    ProviderExecutionIdentity {
+        kind: ProviderKind::new("openai").unwrap(),
+        origin: ProviderOrigin::Builtin,
+        operation: None,
+    }
+}
 
 #[test]
 fn model_request_rejects_empty_historical_client_key_ref() {
@@ -172,7 +187,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         capacity_total_slots: None,
         model_request_id: "req_merged".to_owned(),
         attempt_count: 1,
-        provider_kind: "openai".to_owned(),
+        provider: builtin_identity(),
         account_snapshot: None,
         provider_account_ref: Some("acct_merged".to_owned()),
         upstream_model_id: None,
@@ -232,7 +247,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
             capacity_total_slots: Some(4),
             model_request_id: "req_merged".to_owned(),
             attempt_count: 2,
-            provider_kind: "openai".to_owned(),
+            provider: builtin_identity(),
             account_snapshot: None,
             provider_account_ref: Some("acct_merged".to_owned()),
             upstream_model_id: None,
@@ -253,7 +268,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
             reasoning_effort: None,
             model_request_id: "req_merged".into(),
             attempt_count: 3,
-            provider_kind: "openai".into(),
+            provider: builtin_identity(),
             account_snapshot: None,
             provider_account_ref: Some("acct_merged".into()),
             upstream_model_id: None,
@@ -566,7 +581,7 @@ async fn billing_snapshot_survives_later_price_changes_and_usage_detail_reads() 
     .unwrap();
     let observation = admin_observability_store(&database.pool);
     let original = observation
-        .usage_record_detail("req_billing_snapshot")
+        .usage_record_detail("req_billing_snapshot", &ProviderScope::Builtin)
         .await
         .unwrap();
     let Some(admin_observability::UsageBilling::Calculated(saved)) = &original.request.billing
@@ -582,14 +597,14 @@ async fn billing_snapshot_survives_later_price_changes_and_usage_detail_reads() 
         .await
         .unwrap();
     let after = observation
-        .usage_record_detail("req_billing_snapshot")
+        .usage_record_detail("req_billing_snapshot", &ProviderScope::Builtin)
         .await
         .unwrap();
     assert_eq!(original.request.billing, after.request.billing);
     sqlx::query("update model_requests set billing_snapshot_json = billing_snapshot_json - 'longContextBillingApplied' where id = 'req_billing_snapshot'")
         .execute(&database.pool).await.unwrap();
     let legacy = observation
-        .usage_record_detail("req_billing_snapshot")
+        .usage_record_detail("req_billing_snapshot", &ProviderScope::Builtin)
         .await
         .unwrap();
     let Some(admin_observability::UsageBilling::Calculated(legacy)) = legacy.request.billing else {
@@ -683,8 +698,11 @@ async fn expired_image_request_should_be_recovered_as_failed() {
     database.close().await;
 }
 
-fn successful_core_finalization(id: &str) -> CoreModelRequestFinalization {
+pub(super) fn successful_core_finalization(id: &str) -> CoreModelRequestFinalization {
     CoreModelRequestFinalization {
+        provider: None,
+        provider_account_ref: None,
+        upstream_model_id: None,
         diagnostic_trace_json: None,
         request_id: ModelRequestId::new(id).expect("request id"),
         outcome: ExecutionOutcome::Succeeded,
@@ -744,7 +762,7 @@ async fn clock_rollback_preserves_terminal_outcomes_and_errors_after_recovery() 
                 capacity_total_slots: None,
                 model_request_id: id.clone(),
                 attempt_count: 1,
-                provider_kind: "openai".to_owned(),
+                provider: builtin_identity(),
                 account_snapshot: None,
                 provider_account_ref: Some("acct_clock_rollback".to_owned()),
                 upstream_model_id: Some("coding".to_owned()),
@@ -1097,6 +1115,29 @@ async fn successful_new_chain_should_mark_recent_continuation_failure_recovered(
     assert!(candidate.before.is_none());
     assert_eq!(recovered.3, Some(4_000));
     assert!(recovered.4.is_some_and(|latency| latency >= 4_000));
+
+    sqlx::query(
+        "update model_requests set provider_kind='p-other', provider_origin='plugin'
+          where id='req_continuation_recovery'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let audit = admin_observability_store(&database.pool);
+    let id = "req_continuation_failed";
+    let detail = audit
+        .usage_record_detail(id, &ProviderScope::Builtin)
+        .await
+        .unwrap();
+    assert!(detail.replay.is_none());
+    assert!(detail.related_requests.is_empty());
+    let replay = audit
+        .usage_record_detail(id, &ProviderScope::All)
+        .await
+        .unwrap()
+        .replay
+        .unwrap();
+    assert_eq!(replay.recovery.unwrap().id, "req_continuation_recovery");
     database.close().await;
 }
 
@@ -1894,6 +1935,9 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
         json!({"outcome": "failed", "errorKind": "no_available_provider", "attemptCount": 0}),
     );
     CoreModelRequestFinalization {
+        provider: None,
+        provider_account_ref: None,
+        upstream_model_id: None,
         request_id: request.id.clone(),
         outcome: ExecutionOutcome::Failed,
         send_state: UpstreamSendState::NotSent,
@@ -1947,7 +1991,7 @@ fn zero_attempt_range(request: &CoreNewModelRequest) -> ObservabilityRange {
 }
 
 #[tokio::test]
-async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() {
+async fn unassigned_failure_is_retained_without_becoming_a_builtin_error() {
     let Some(database) = TestDatabase::create("zero_attempt_queries").await else {
         return;
     };
@@ -1970,8 +2014,13 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
         .expect("finalize zero-attempt failure with trace");
 
     let repository = observability_repository(&database.pool);
-    let detail = repository
-        .usage_record_detail(request.id.as_str())
+    let admin = admin_observability_store(&database.pool);
+    assert!(matches!(
+        repository.usage_record_detail(request.id.as_str()).await,
+        Err(gateway_store::StoreError::NotFound { .. })
+    ));
+    let detail = admin
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("load failed request detail");
     assert_eq!(detail.request.outcome.as_str(), "failed");
@@ -1996,6 +2045,9 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
     let row = stored_row(&database.pool, request.id.as_str()).await;
     for field in [
         "provider_kind",
+        "provider_origin",
+        "provider_instance_id",
+        "provider_operation",
         "provider_account_ref",
         "provider_account_name_snapshot",
         "provider_account_email_snapshot",
@@ -2049,9 +2101,20 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
         .list_ops_errors(query.clone())
         .await
         .expect("ops errors");
-    assert_eq!(errors.total, 1);
-    assert_eq!(errors.items.len(), 1);
-    let error = &errors.items[0];
+    assert_eq!(errors.total, 0);
+    assert!(errors.items.is_empty());
+    let errors = admin
+        .diagnostic_errors(
+            &gateway_admin::model::diagnostics::DiagnosticTarget::Request(
+                request.id.as_str().into(),
+            ),
+            &ProviderScope::All,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(errors.len(), 1);
+    let error = &errors[0];
     assert_eq!(error.source, "model_request");
     assert_eq!(error.request_id.as_deref(), Some(request.id.as_str()));
     assert_eq!(error.attempt_index, None);
@@ -2086,14 +2149,6 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
         assert_eq!(page.total, 0);
         assert!(page.items.is_empty());
     }
-    let admin = admin_observability_store(&database.pool);
-    let admin_detail = admin
-        .usage_record_detail(request.id.as_str())
-        .await
-        .expect("admin detail");
-    assert_eq!(admin_detail.trace, Some(trace));
-    assert_eq!(admin_detail.request.attempt_count, 0);
-    assert!(admin_detail.attempts.is_empty());
     let admin_errors = admin
         .list_ops_errors(admin_observability::OpsErrorQuery {
             range: admin_observability::TimeRange::new(query.range.start, query.range.end)
@@ -2107,10 +2162,8 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
         })
         .await
         .expect("admin ops errors without provider facts");
-    assert_eq!(admin_errors.total, 1);
-    assert_eq!(admin_errors.items.len(), 1);
-    assert_eq!(admin_errors.items[0].attempt_index, None);
-    assert_eq!(admin_errors.items[0].provider_kind, None);
+    assert_eq!(admin_errors.total, 0);
+    assert!(admin_errors.items.is_empty());
     database.close().await;
 }
 
@@ -2291,8 +2344,9 @@ async fn zero_attempt_recovery_respects_deadline_and_does_not_invent_a_trace() {
         recovered
     );
     let repository = observability_repository(&database.pool);
-    let detail = repository
-        .usage_record_detail(request.id.as_str())
+    let audit = admin_observability_store(&database.pool);
+    let detail = audit
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("recovered detail");
     assert_eq!(detail.request.outcome.as_str(), "incomplete");
@@ -2317,12 +2371,11 @@ async fn zero_attempt_recovery_respects_deadline_and_does_not_invent_a_trace() {
         })
         .await
         .expect("recovered ops error");
-    assert_eq!(errors.total, 1);
-    assert_eq!(errors.items[0].failure_kind, "process_interrupted");
-    assert_eq!(errors.items[0].attempt_index, None);
+    assert_eq!(errors.total, 0);
+    assert!(errors.items.is_empty());
     assert_eq!(
-        repository
-            .usage_record_detail(active.id.as_str())
+        audit
+            .usage_record_detail(active.id.as_str(), &ProviderScope::All)
             .await
             .expect("active detail")
             .request
@@ -2390,21 +2443,7 @@ async fn zero_attempt_failure_does_not_enter_successful_usage_or_cost_aggregates
         .await
         .map(|snapshot| snapshot.overview)
         .expect("usage after failure");
-    assert_eq!(
-        after.requests.request_count,
-        before.requests.request_count + 1
-    );
-    assert_eq!(
-        after.requests.failure_count,
-        before.requests.failure_count + 1
-    );
-    assert_eq!(after.requests.success_count, before.requests.success_count);
-    assert_eq!(after.requests.total_tokens, before.requests.total_tokens);
-    assert_eq!(
-        after.requests.latency_sum_ms,
-        before.requests.latency_sum_ms
-    );
-    assert_eq!(after.requests.latency_count, before.requests.latency_count);
+    assert_eq!(after.requests, before.requests);
     assert_eq!(after.attempts, before.attempts);
     let successes = repository
         .usage_insights_observation(
@@ -2436,6 +2475,7 @@ async fn zero_attempt_failure_does_not_enter_successful_usage_or_cost_aggregates
     assert!(successes.analytics.coverage_start.is_some());
     assert!(successes.analytics.coverage_end >= before.analytics.coverage_end);
     let filter = UsageRecordFilter {
+        scope: ProviderScope::All,
         request_id: Some(request.id.as_str().to_owned()),
         ..Default::default()
     };
@@ -2525,7 +2565,14 @@ async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
             })
             .await
             .unwrap();
-        let detail = repository.usage_record_detail(&id).await.unwrap();
+        assert!(matches!(
+            repository.usage_record_detail(&id).await,
+            Err(gateway_store::StoreError::NotFound { .. })
+        ));
+        let detail = admin_observability_store(&database.pool)
+            .usage_record_detail(&id, &ProviderScope::All)
+            .await
+            .unwrap();
         assert_eq!(
             detail.request.error_kind.as_deref(),
             Some(limit.error_kind())
@@ -2546,30 +2593,32 @@ async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
         assert!(detail.attempts.is_empty());
     }
     let page_size = ObservabilityPageSize::new(10).unwrap();
-    let page = repository
-        .list_usage_records(UsageRecordQuery {
-            range,
-            current_page: 1,
-            page_size,
-            filter: UsageRecordFilter {
-                client_api_key_name: Some("queue-test".to_owned()),
-                status_code: Some(429),
-                ..Default::default()
-            },
-            status: admin_observability::UsageRecordStatus::Error(Some(
-                admin_observability::UsageErrorOrigin::Proxy,
-            )),
-        })
-        .await
-        .unwrap();
+    let mut query = UsageRecordQuery {
+        range,
+        current_page: 1,
+        page_size,
+        filter: UsageRecordFilter {
+            client_api_key_name: Some("queue-test".to_owned()),
+            status_code: Some(429),
+            ..Default::default()
+        },
+        status: admin_observability::UsageRecordStatus::Error(Some(
+            admin_observability::UsageErrorOrigin::Proxy,
+        )),
+    };
+    let page = repository.list_usage_records(query.clone()).await.unwrap();
+    assert_eq!(page.total, 0);
+    assert!(page.items.is_empty());
+    query.filter.scope = ProviderScope::All;
+    let page = repository.list_usage_records(query).await.unwrap();
     assert_eq!(page.total, 4);
     assert_eq!(page.items.len(), 4);
 
-    for (status_code, client_status_code, upstream_status_code, total) in [
-        (Some(429), None, None, 1),
-        (None, Some(429), None, 1),
-        (None, None, Some(429), 0),
-        (None, Some(429), Some(429), 0),
+    for (status_code, client_status_code, upstream_status_code) in [
+        (Some(429), None, None),
+        (None, Some(429), None),
+        (None, None, Some(429)),
+        (None, Some(429), Some(429)),
     ] {
         let page = repository
             .list_ops_errors(OpsErrorQuery {
@@ -2587,7 +2636,7 @@ async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
             })
             .await
             .unwrap();
-        assert_eq!(page.total, total);
+        assert_eq!(page.total, 0);
     }
     let extra: bool = sqlx::query_scalar(
         "select exists(select from model_request_leases)
@@ -2601,7 +2650,10 @@ async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
     let insights = repository
         .usage_insights_observation(
             range,
-            Default::default(),
+            UsageRecordFilter {
+                scope: ProviderScope::All,
+                ..Default::default()
+            },
             admin_observability::Granularity::FifteenMinutes,
             true,
         )
@@ -2823,7 +2875,14 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             reasoning_effort: None,
             model_request_id: id.clone(),
             attempt_count: 1,
-            provider_kind: "openai".to_owned(),
+            provider: ProviderExecutionIdentity {
+                kind: ProviderKind::new("p-previous").unwrap(),
+                origin: ProviderOrigin::Plugin {
+                    instance_id: uuid::Uuid::now_v7().to_string(),
+                    plugin_id: "previous".into(),
+                },
+                operation: Some("generate".into()),
+            },
             account_snapshot: None,
             provider_account_ref: Some("account_before_retry".to_owned()),
             upstream_model_id: Some("model".to_owned()),
@@ -2847,12 +2906,21 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             .await
             .unwrap();
         let committed = stored_row(&database.pool, &id).await;
+        assert_eq!(committed["provider_origin"], "plugin");
+        assert!(committed["provider_instance_id"].is_string());
+        attempt.provider = builtin_identity();
         attempt.attempt_count = 2;
         attempt.provider_account_ref = Some("account_after_retry".to_owned());
         attempt.upstream_transport = "http_sse".to_owned();
         attempt.http_version = Some("HTTP/2".to_owned());
         attempt.account_selection_wait_ms = Some(7);
-        attempt.capacity_used_slots = Some(2);
+        // 不同平台可能没有容量快照，只有请求累计等待保留
+        let slots = if transport == "websocket" {
+            Some((2, 10))
+        } else {
+            None
+        };
+        (attempt.capacity_used_slots, attempt.capacity_total_slots) = slots.unzip();
         assert_eq!(
             store
                 .begin_model_request_attempt(attempt.clone())
@@ -2869,6 +2937,10 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             retried["client_status_code"],
             committed["client_status_code"]
         );
+        assert_eq!(retried["provider_kind"], "openai");
+        assert_eq!(retried["provider_origin"], "builtin");
+        assert!(retried["provider_instance_id"].is_null());
+        assert!(retried["provider_operation"].is_null());
         assert_eq!(retried["upstream_send_state"], "sent");
         assert_eq!(retried["provider_account_ref"], "account_after_retry");
         assert_eq!(retried["upstream_transport"], "http_sse");
@@ -2877,8 +2949,12 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             12
         );
         assert_eq!(
-            retried["request_observation_json"]["scheduling"]["capacityUsedSlots"],
-            2
+            retried["capacity_used_slots"].as_u64(),
+            attempt.capacity_used_slots
+        );
+        assert_eq!(
+            retried["capacity_total_slots"].as_u64(),
+            attempt.capacity_total_slots
         );
         assert_eq!(
             retried["request_observation_json"]["transport"]["httpVersion"],
@@ -2935,7 +3011,7 @@ async fn concurrent_retry_updates_keep_request_context_and_clear_previous_transp
         reasoning_effort: None,
         model_request_id: request.id.as_str().to_owned(),
         attempt_count: 1,
-        provider_kind: "openai".to_owned(),
+        provider: builtin_identity(),
         account_snapshot: None,
         provider_account_ref: Some("deleted_account".to_owned()),
         upstream_model_id: Some("model".to_owned()),
@@ -3007,4 +3083,83 @@ async fn concurrent_retry_updates_keep_request_context_and_clear_previous_transp
         1_000
     );
     database.close().await;
+}
+
+#[tokio::test]
+async fn terminal_retry_identity_survives_a_dropped_attempt_observation() {
+    let Some(db) = TestDatabase::create("retry_identity").await else {
+        return;
+    };
+    let store = crate::postgres::execution_store(&db.pool);
+    let id = "req_retry_missing_observation";
+    let request = accepted_request(id);
+    let attempt = ModelRequestAttemptStart {
+        model_request_id: id.into(),
+        attempt_count: 1,
+        provider: builtin_identity(),
+        account_snapshot: Some(AccountHistorySnapshot {
+            name: "previous".into(),
+            email: None,
+            authentication_kind: "oauth".into(),
+            plan_type_snapshot: None,
+            plan_type_display_snapshot: None,
+            notes_snapshot: None,
+        }),
+        provider_account_ref: Some("acct_first".into()),
+        upstream_model_id: Some("first-model".into()),
+        upstream_transport: "websocket".into(),
+        http_version: Some("HTTP/1.1".into()),
+        reasoning_effort: Some("high".into()),
+        capacity_used_slots: Some(1),
+        capacity_total_slots: Some(4),
+        account_selection_wait_ms: Some(42),
+    };
+    store.create_model_request(request).await.unwrap();
+    store.begin_model_request_attempt(attempt).await.unwrap();
+    let before = stored_row(&db.pool, id).await;
+    assert_eq!(before["provider_account_name_snapshot"], "previous");
+    assert_eq!(before["provider_origin"], "builtin");
+
+    // 第二次尝试已实际发送，持久化进度缺失，先前的平台与账号不能认领本次结果
+    let mut result = successful_core_finalization(id);
+    let instance = uuid::Uuid::now_v7().to_string();
+    result.attempt_count = 2;
+    result.provider = Some(ProviderExecutionIdentity {
+        kind: ProviderKind::new("p-vision").unwrap(),
+        origin: ProviderOrigin::Plugin {
+            instance_id: instance.clone(),
+            plugin_id: "test.vision".into(),
+        },
+        operation: Some("generate".into()),
+    });
+    result.provider_account_ref = Some(ProviderAccountId::new("acct_last").unwrap());
+    result.upstream_model_id = Some(UpstreamModelId::new("last-model").unwrap());
+    result.upstream_transport = Some("http_sse".into());
+    result.http_version = None;
+    result.downstream_committed_at = Some(result.completed_at);
+    ExecutionStore::finalize_model_request(&store, result)
+        .await
+        .unwrap();
+    let row = stored_row(&db.pool, id).await;
+    assert_eq!(row["attempt_count"], 2);
+    assert_eq!(row["provider_kind"], "p-vision");
+    assert_eq!(row["provider_origin"], "plugin");
+    assert_eq!(row["provider_instance_id"], instance);
+    assert_eq!(row["provider_operation"], "generate");
+    assert_eq!(row["provider_account_ref"], "acct_last");
+    assert_eq!(row["upstream_model_id"], "last-model");
+    assert_eq!(row["upstream_transport"], "http_sse");
+    assert_eq!(row["admission_decision_ms"], 2);
+    for field in [
+        "provider_account_name_snapshot",
+        "provider_account_authentication_kind_snapshot",
+        "http_version",
+        "capacity_used_slots",
+        "capacity_total_slots",
+        "account_selection_wait_ms",
+        "reasoning_effort",
+    ] {
+        assert_eq!(row.get(field), Some(&Value::Null), "{field}");
+    }
+    db.close().await;
 }

@@ -56,10 +56,16 @@ impl ProviderLeasePort for MemoryPorts {
     ) -> BoxFuture<'_, Result<ProviderLeaseAcquisition, ProviderStoreError>> {
         Box::pin(async move {
             let (leases, limit) = match request {
-                ProviderLeaseRequest::Scheduling(request) => (
-                    &self.accounts[request.account_id()].active_leases,
-                    request.max_concurrent().limit(),
-                ),
+                ProviderLeaseRequest::Scheduling(request) => {
+                    self.lease_attempts
+                        .lock()
+                        .unwrap()
+                        .push(request.account_id().clone());
+                    (
+                        &self.accounts[request.account_id()].active_leases,
+                        request.max_concurrent().limit(),
+                    )
+                }
                 ProviderLeaseRequest::Refresh(_) | ProviderLeaseRequest::RefreshCapacity(_) => {
                     (&self.refresh_leases, None)
                 }

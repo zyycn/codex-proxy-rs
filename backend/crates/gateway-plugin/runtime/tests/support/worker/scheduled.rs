@@ -121,6 +121,9 @@ impl PluginHandler for Handler {
                             .unwrap(),
                     ))
                 }
+                "management.handle" if self.configuration["host_domains"] == true => {
+                    host_domains(&call).await
+                }
                 "management.handle" if self.configuration.get("backup_marker").is_some() => {
                     let facts =
                         backup(&call, self.configuration["backup_marker"].as_str().unwrap())
@@ -139,9 +142,10 @@ impl PluginHandler for Handler {
                         };
                         let query: GetKeyBudgetWindowRequest =
                             serde_json::from_value(query.clone()).unwrap();
-                        let before = call.host.get_key_budget_window(query.clone()).await?;
+                        let before = call.host.keys().get_budget_window(query.clone()).await?;
                         call.host
-                            .set_key_budget_window(SetKeyBudgetWindowRequest {
+                            .keys()
+                            .set_budget_window(SetKeyBudgetWindowRequest {
                                 client_key_id: query.client_key_id.clone(),
                                 period: query.period,
                                 expected_revision: before.revision,
@@ -151,7 +155,7 @@ impl PluginHandler for Handler {
                                 }),
                             })
                             .await?;
-                        let after = call.host.get_key_budget_window(query).await?;
+                        let after = call.host.keys().get_budget_window(query).await?;
                         vec![json!(before), json!(after)]
                     } else {
                         self.queries(&call, "data_queries").await
@@ -234,10 +238,10 @@ async fn backup(call: &PluginCall, marker: &str) -> Result<serde_json::Value, Pl
             .err()
             .unwrap()
             .into_plugin_fault();
-        let create = call.host.create_backup().await.err().unwrap();
+        let create = call.host.backups().create().await.err().unwrap();
         return Ok(json!([read.code, create.code]));
     }
-    let mut first = call.host.create_backup().await?;
+    let mut first = call.host.backups().create().await?;
     if call.params["query"] == "hold" {
         std::fs::write(marker, &first.metadata().backup_id).unwrap();
         return std::future::pending().await;
@@ -245,7 +249,7 @@ async fn backup(call: &PluginCall, marker: &str) -> Result<serde_json::Value, Pl
     first.close().await?;
     first.close().await?;
     assert!(first.read().await?.is_none());
-    let mut archive = call.host.create_backup().await?;
+    let mut archive = call.host.backups().create().await?;
     let mut hash = Sha256::new();
     let mut size = 0_u64;
     let mut chunks = 0;
@@ -263,4 +267,48 @@ async fn backup(call: &PluginCall, marker: &str) -> Result<serde_json::Value, Pl
     assert_eq!(metadata.size_bytes, size);
     assert_eq!(metadata.sha256, hex::encode(hash.finalize()));
     Ok(json!({"backup_id": metadata.backup_id, "file_name": metadata.file_name, "chunks": chunks}))
+}
+
+async fn host_domains(call: &PluginCall) -> Result<CallReply, PluginFault> {
+    use gateway_plugin_sdk::call::{
+        data::AccountFactsQuery, queues::QueueQuery, services::settings,
+    };
+
+    let accounts = call
+        .host
+        .accounts()
+        .facts(AccountFactsQuery {
+            provider_id: None,
+            cursor: None,
+            limit: 10,
+        })
+        .await?;
+    let current = call.host.settings().load().await.unwrap();
+    let revision = current.config_revision;
+    let mut command = settings::ReplaceRuntimeSettings::from(current);
+    command.expected_revision = settings::Revision::new(revision.get() + 1).unwrap();
+    let mutation = settings::MutationContext {
+        actor: settings::MutationActor::System,
+        request_id: call.context.request_id.clone().unwrap(),
+    };
+    let Err(conflict) = call.host.settings().replace((mutation, command)).await else {
+        panic!("不应提交版本过期的设置")
+    };
+    let queues = call
+        .host
+        .queues()
+        .snapshot(QueueQuery {
+            account_ids: accounts
+                .accounts
+                .into_iter()
+                .map(|row| row.account_id)
+                .collect(),
+            client_key_ids: Vec::new(),
+        })
+        .await?;
+    Ok(CallReply::unary(
+        json!({"status":200,"content_type":"application/octet-stream"}),
+        serde_json::to_vec(&json!({"revision":revision,"conflict":conflict.kind,"queues":queues}))
+            .unwrap(),
+    ))
 }

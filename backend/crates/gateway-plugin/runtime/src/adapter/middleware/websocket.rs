@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use super::MiddlewareEntry;
 use crate::callback::websocket_middleware::Invocation;
-use gateway_admin::model::plugins::instances::PluginFailurePolicy;
 use gateway_core::{engine::middleware::MiddlewareError, engine::middleware::websocket as core};
 use gateway_plugin_sdk::{
     Stage,
@@ -17,13 +16,7 @@ pub(super) async fn invoke(
     message: core::Message,
     next: core::Next,
 ) -> Result<Option<core::Message>, MiddlewareError> {
-    let Some(ports) = &entry.invocation else {
-        return if entry.failure_policy == PluginFailurePolicy::Delegate {
-            next.run(message).await
-        } else {
-            Err(MiddlewareError::Fault)
-        };
-    };
+    let ports = entry.invocation.as_ref().ok_or(MiddlewareError::Fault)?;
     let invocation = Invocation::new(next, context.sender.clone());
     let input = wire::Call {
         connection_id: context.connection_id.clone(),
@@ -67,17 +60,19 @@ pub(super) async fn invoke(
     let reply = tokio::select! {
         biased;
         () = context.cancellation.cancelled() => return Err(MiddlewareError::Fault),
-        reply = ports.session.call(HANDLE_METHOD, call, serde_json::to_value(input).map_err(|_| MiddlewareError::InvalidState)?, Vec::new()) => reply.map_err(crate::callback::error::rpc_middleware)?,
+        reply = ports.session.call(HANDLE_METHOD, call, serde_json::to_value(input).map_err(|_| MiddlewareError::InvalidState)?, Vec::new()) => reply.map_err(|error| invocation.downstream_error.rpc_failure(error))?,
     };
+    let invalid = || invocation.downstream_error.invalid_response();
     let output: Option<wire::Message> = ports
         .session
         .decode_response(Stage::WebSocket, reply.result)
-        .map_err(|_| MiddlewareError::InvalidState)?;
+        .map_err(|_| invalid())?;
     match output {
         Some(message) => invocation
             .decode(message, reply.payload)
             .map(Some)
-            .map_err(|_| MiddlewareError::InvalidState),
-        None => Ok(None),
+            .map_err(|_| invalid()),
+        None if reply.payload.is_empty() => Ok(None),
+        None => Err(invalid()),
     }
 }

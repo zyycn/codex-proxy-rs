@@ -57,7 +57,7 @@ pub(crate) fn metadata(value: &ProviderCallMetadata) -> facts::ProviderCallMetad
         upstream_model: value
             .upstream_model()
             .map(|value| value.as_str().to_owned()),
-        provider_account_id: value.provider_account_id().as_str().to_owned(),
+        provider_account_id: value.account_id().map(|id| id.as_str().to_owned()),
         upstream_request_id: value
             .upstream_request_id()
             .map(|value| value.as_str().to_owned()),

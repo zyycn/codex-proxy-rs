@@ -361,6 +361,12 @@ pub(super) fn map_selection_error(error: GrokSessionSelectorError) -> ProviderEr
 
 fn selection_failure(error: &GrokSessionSelectorError) -> ProviderError {
     let (kind, retry_after, message, code) = match error {
+        GrokSessionSelectorError::Cancelled => {
+            return provider_error(ProviderErrorKind::Cancelled, UpstreamSendState::NotSent);
+        }
+        GrokSessionSelectorError::Timeout => {
+            return provider_error(ProviderErrorKind::Timeout, UpstreamSendState::NotSent);
+        }
         GrokSessionSelectorError::SessionMigrationBlocked => {
             return ProviderError::session_migration_blocked();
         }
@@ -426,7 +432,7 @@ fn selection_failure(error: &GrokSessionSelectorError) -> ProviderError {
             );
         }
         GrokSessionSelectorError::PolicyUnavailable => {
-            return provider_error(ProviderErrorKind::Unavailable, UpstreamSendState::NotSent);
+            return ProviderError::account_policy_unavailable();
         }
         GrokSessionSelectorError::InvalidSession(_) => {
             return provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent);

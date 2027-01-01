@@ -1,4 +1,4 @@
-//! 公开服务写入主体由受信宿主边界设置，插件输入不能覆盖
+//! 公开服务调用主体由受信宿主边界设置，插件输入不能覆盖
 
 use crate::model::usage_data::UsageActor;
 use crate::model::{AdminError, MutationActor, MutationContext};
@@ -15,6 +15,15 @@ pub async fn scope_actor<F: Future>(actor: UsageActor, future: F) -> F::Output {
 
 pub(super) async fn scope_captured<F: Future>(actor: Option<UsageActor>, future: F) -> F::Output {
     ACTOR.scope(actor, future).await
+}
+
+pub(super) fn with_usage_actor(mut apply: impl FnMut(&UsageActor)) {
+    if ACTOR
+        .try_with(|actor| apply(actor.as_ref().unwrap_or(&UsageActor::System)))
+        .is_err()
+    {
+        apply(&UsageActor::System);
+    }
 }
 
 pub(super) fn current_actor() -> Result<UsageActor, crate::model::usage_data::UsageDataError> {

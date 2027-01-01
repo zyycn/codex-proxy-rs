@@ -1,6 +1,7 @@
 //! 快照编译与客户端读取需要的 Provider 目录合同，不暴露执行或账号选择能力
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 
@@ -61,14 +62,23 @@ pub struct ContributedModelAlias {
     pub target: UpstreamModelId,
 }
 
-/// 适配模型的冻结账号支持事实；没有选择账号或改写请求的能力
+/// 本代独立平台的限定名与实际型号，账号和协议能力由同一实例的模型贡献提供
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContributedProvider {
+    pub owner: String,
+    pub plugin_id: String,
+    pub provider: ProviderKind,
+    pub models: BTreeMap<PublicModelId, UpstreamModelId>,
+}
+
+/// 适配器或独立平台的冻结账号支持事实，没有选择账号或改写请求的能力
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContributedModel {
     pub owner: String,
     pub protocol: String,
     pub id: PublicModelId,
     pub provider: ProviderKind,
-    pub accounts: BTreeSet<ProviderAccountId>,
+    pub accounts: Arc<BTreeSet<ProviderAccountId>>,
     pub capabilities: ModelCapabilities,
     pub presentation: ModelPresentation,
 }
@@ -92,6 +102,22 @@ pub struct ProviderModelDescriptor {
 pub enum ProviderModelContent {
     Native(RawJsonPayload),
     Adapted(ModelPresentation),
+}
+
+/// 客户端入口指定目录用途，同一协议下可以同时提供生成与自定义操作
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelCatalogFilter<'a> {
+    Protocol(&'a str),
+    Generation(&'a str),
+}
+
+impl<'a> ModelCatalogFilter<'a> {
+    #[must_use]
+    pub const fn protocol(self) -> &'a str {
+        match self {
+            Self::Protocol(protocol) | Self::Generation(protocol) => protocol,
+        }
+    }
 }
 
 /// 对外目录按条目保留原生正文或使用通用画像适配
@@ -148,7 +174,7 @@ pub struct ProviderModelCapabilities {
     upstream_model: UpstreamModelId,
     capabilities: ModelCapabilities,
     presentation: Option<ModelPresentation>,
-    catalog_accounts: Option<BTreeSet<ProviderAccountId>>,
+    pub(super) catalog_accounts: Option<Arc<BTreeSet<ProviderAccountId>>>,
 }
 
 impl ProviderModelCapabilities {
@@ -170,15 +196,24 @@ impl ProviderModelCapabilities {
 
     /// 声明发现此模型的账号；仅用于目录可见性，不作为推理能力白名单
     #[must_use]
-    pub fn with_catalog_accounts(mut self, accounts: BTreeSet<ProviderAccountId>) -> Self {
+    pub fn with_catalog_accounts(self, accounts: BTreeSet<ProviderAccountId>) -> Self {
+        self.with_shared_catalog_accounts(Arc::new(accounts))
+    }
+
+    /// 同一发布代次的多个模型可以共用一份目录来源
+    #[must_use]
+    pub fn with_shared_catalog_accounts(
+        mut self,
+        accounts: Arc<BTreeSet<ProviderAccountId>>,
+    ) -> Self {
         self.catalog_accounts = Some(accounts);
         self
     }
 
     /// 未提供账号来源的 Provider 沿用 Provider 级目录；空集合表示无可展示来源
     #[must_use]
-    pub const fn catalog_accounts(&self) -> Option<&BTreeSet<ProviderAccountId>> {
-        self.catalog_accounts.as_ref()
+    pub fn catalog_accounts(&self) -> Option<&BTreeSet<ProviderAccountId>> {
+        self.catalog_accounts.as_deref()
     }
 
     #[must_use]
@@ -222,6 +257,9 @@ pub struct ProviderCatalogUnavailable;
 
 /// 快照编译与对账使用的对象安全目录端口
 pub trait ProviderCatalogPort: Send + Sync {
+    /// 目录和配置均已稳定，发布前可以在本代次内绑定执行器
+    fn prepare_registry(&self, _snapshot: &super::RuntimeSnapshot) {}
+
     /// Provider 解释认证类型，快照只冻结直连事实；未知扩展不默认获得转供资格
     fn is_direct_account(&self, _provider: &ProviderKind, _authentication_kind: &str) -> bool {
         false

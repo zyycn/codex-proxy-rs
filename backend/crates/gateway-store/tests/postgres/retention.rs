@@ -50,7 +50,7 @@ async fn long_retention_round_trips_and_cleans_only_expired_requests() {
             days
         );
         let policy = retention.load_policy().await.unwrap();
-        assert_eq!(policy.days(RetentionTarget::ModelRequests), days);
+        assert_eq!(policy.days(RetentionTarget::ModelRequests), Some(days));
         assert_eq!(
             retention
                 .purge_batch(
@@ -73,13 +73,75 @@ async fn long_retention_round_trips_and_cleans_only_expired_requests() {
             .await
             .unwrap()
             .days(RetentionTarget::ModelRequests),
-        1
+        Some(1)
     );
     let remaining: Vec<String> = sqlx::query_scalar("select id from model_requests order by id")
         .fetch_all(&database.pool)
         .await
         .unwrap();
     assert_eq!(remaining, ["recent"]);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn expiry_removes_unmarked_history_without_rebuilding_or_merging_new_plugin_usage() {
+    let Some(database) = TestDatabase::create("retention_provider_origin").await else {
+        return;
+    };
+    let pool = &database.pool;
+    let start = "2026-10-15T12:00:00Z"
+        .parse::<chrono::DateTime<Utc>>()
+        .unwrap();
+    seed(pool, "old", start, &[]).await;
+    drain_analytics(pool).await;
+    // 模拟升级前已发布的统计。旧事实没有来源，原始汇总键与内置请求一致
+    sqlx::query("update request_analytics_facts set provider_origin=null where id='old'")
+        .execute(pool)
+        .await
+        .unwrap();
+    for (id, provider, origin) in [
+        ("new", "openai", "builtin"),
+        ("extension", "p-one", "plugin"),
+    ] {
+        seed(pool, id, start + ChronoDuration::minutes(2), &[]).await;
+        sqlx::query("update model_requests set provider_kind=$2,provider_origin=$3 where id=$1")
+            .bind(id)
+            .bind(provider)
+            .bind(origin)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    drain_analytics(pool).await;
+    let repository = PgRetentionRepository::new(pool.clone(), observability_query_budget());
+    let policy = RetentionPolicy::try_new(7, 7, 7).unwrap();
+    let cutoff = start + ChronoDuration::minutes(2);
+    let counts = || {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+        "select (select request_count from request_analytics_15m where collection='global' and dimensions='{}'),
+                (select request_count from request_analytics_1h where collection='global' and dimensions='{plugin}'),
+                (select request_count from request_analytics_1d_counts where collection='key')"
+    ).fetch_one(pool)
+    };
+    assert_eq!(counts().await.unwrap(), (2, 1, 2));
+    let deleted = repository
+        .purge_batch(
+            RetentionTarget::ModelRequests,
+            cutoff + ChronoDuration::days(7),
+            policy,
+            NonZeroU32::new(10).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    drain_analytics(pool).await;
+    assert_eq!(counts().await.unwrap(), (1, 1, 1));
+    let remaining: Vec<String> =
+        sqlx::query_scalar("select id from request_analytics_facts order by id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, ["extension", "new"]);
     database.close().await;
 }
 

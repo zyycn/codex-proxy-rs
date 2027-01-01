@@ -46,12 +46,12 @@ use gateway_admin::{
             UsageOverview, UsagePage, UsageQuery, UsageSummaryObservation,
         },
         provider_credentials::{
-            AuthorizationCommit, AuthorizationStarted, CompleteAuthorization, CredentialDetails,
-            CredentialExportScope, CredentialImportCommit, CredentialImportResult,
-            CredentialMutationResult, CredentialRotationCommit, PrepareCredentialImport,
-            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
-            PreparedCredentialImport, PreparedCredentialRotation, ProviderExport,
-            ProviderExportCredentialInput, ProviderModels, ProviderQuota,
+            AuthorizationCommit, AuthorizationStarted, BuiltinAccountIdentity,
+            CompleteAuthorization, CredentialDetails, CredentialImportCommit,
+            CredentialImportResult, CredentialMutationResult, CredentialRotationCommit,
+            PrepareCredentialImport, PrepareCredentialRefresh, PrepareCredentialRotation,
+            PreparedAuthorizationCommit, PreparedCredentialImport, PreparedCredentialRotation,
+            ProviderExport, ProviderExportCredentialInput, ProviderModels, ProviderQuota,
         },
         settings::{
             AdminApiKey, AdminApiKeyMutation, ModelMappings, ReplaceRuntimeSettings,
@@ -716,6 +716,7 @@ pub(super) struct MemoryObservations {
     pub concurrency_selections: Vec<bool>,
     pub trends: Vec<(TimeRange, UsageFilter)>,
     pub records: Vec<UsageQuery>,
+    pub diagnostic_scopes: Vec<gateway_admin::model::usage_data::ProviderScope>,
     pub errors: Vec<OpsErrorQuery>,
 }
 
@@ -1413,11 +1414,23 @@ impl AccountStore for UnusedStore {
         Err(unavailable("plugin credential"))
     }
 
-    async fn credential_export_scopes(
+    async fn builtin_account_identities(
         &self,
-        _: &[ProviderAccountId],
-    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
-        Err(unavailable("credential export"))
+        ids: &[ProviderAccountId],
+    ) -> AdminStoreResult<BTreeMap<String, BuiltinAccountIdentity>> {
+        Ok(ids
+            .iter()
+            .filter(|id| id.as_str() == "acct_b")
+            .map(|id| {
+                (
+                    id.as_str().to_owned(),
+                    BuiltinAccountIdentity {
+                        provider_kind: ProviderKind::new("openai").unwrap(),
+                        authentication_kind: "api_key".into(),
+                    },
+                )
+            })
+            .collect())
     }
 
     async fn load_credentials_for_export(
@@ -1594,8 +1607,14 @@ impl ObservabilityStore for UnusedStore {
     async fn diagnostic_errors(
         &self,
         target: &gateway_admin::model::diagnostics::DiagnosticTarget,
+        scope: &gateway_admin::model::usage_data::ProviderScope,
         limit: u16,
     ) -> AdminStoreResult<Vec<gateway_admin::model::observability::OpsError>> {
+        self.observations
+            .lock()
+            .unwrap()
+            .diagnostic_scopes
+            .push(scope.clone());
         let errors = self.ops_errors.lock().expect("ops errors");
         Ok(errors
             .iter()
@@ -1741,7 +1760,16 @@ impl ObservabilityStore for UnusedStore {
         })
     }
 
-    async fn usage_record_detail(&self, request_id: &str) -> AdminStoreResult<UsageDetail> {
+    async fn usage_record_detail(
+        &self,
+        request_id: &str,
+        scope: &gateway_admin::model::usage_data::ProviderScope,
+    ) -> AdminStoreResult<UsageDetail> {
+        self.observations
+            .lock()
+            .unwrap()
+            .diagnostic_scopes
+            .push(scope.clone());
         self.usage_detail
             .lock()
             .expect("usage detail")
@@ -2310,6 +2338,12 @@ impl gateway_admin::ports::store::QueueStore for UnusedStore {
         &self,
         ids: &[gateway_core::policy::ClientApiKeyId],
     ) -> Vec<gateway_admin::model::observability::QueueCounts> {
-        vec![Default::default(); ids.len()]
+        vec![
+            gateway_admin::model::observability::QueueCounts {
+                waiting: Some(1),
+                in_flight: Some(4)
+            };
+            ids.len()
+        ]
     }
 }

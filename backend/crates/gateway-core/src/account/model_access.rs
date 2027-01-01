@@ -89,7 +89,9 @@ impl AccountModelAccess {
         }
     }
 
-    pub(crate) fn allows_optional_model(&self, upstream_model: Option<&str>) -> bool {
+    /// 没有可识别的模型时只接受不限制模型的账号或分组
+    #[must_use]
+    pub fn allows_optional_model(&self, upstream_model: Option<&str>) -> bool {
         upstream_model.map_or(self.mode == AccountModelAccessMode::All, |model| {
             self.allows(model)
         })

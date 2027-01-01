@@ -6,6 +6,9 @@ use super::model::ExecutionEvent;
 
 mod codec;
 
+pub(crate) use codec::decode_request;
+pub(super) use codec::encode_request;
+
 pub const REGISTER_METHOD: &str = "upstream_adapter.register";
 pub const EXECUTE_METHOD: &str = "upstream_adapter.execute";
 
@@ -149,6 +152,8 @@ pub struct UpstreamAdapterEvent {
     pub observation: Option<super::model::facts::ResponseObservation>,
     pub continuation: Option<UpstreamContinuation>,
     pub failure: Option<UpstreamFailure>,
+    /// 独立 Provider 按插件价目结算的美元金额，十进制字符串
+    pub cost_usd: Option<String>,
 }
 
 impl UpstreamAdapterEvent {
@@ -159,7 +164,31 @@ impl UpstreamAdapterEvent {
             observation: None,
             continuation: None,
             failure: None,
+            cost_usd: None,
         }
+    }
+
+    /// 独立 Provider 在标准完成事件上报告本次美元费用，免费时显式传入 `"0"`
+    #[must_use]
+    pub fn report_cost_usd(mut self, cost: impl Into<String>) -> Self {
+        self.cost_usd = Some(cost.into());
+        self
+    }
+
+    /// 独立 Provider 用业务对象替换本次观测中的平台数据，保留其余上游事实
+    /// 默认自行执行，受管上游须先按注册的传输方式设置 `observation`
+    ///
+    /// # Errors
+    /// 业务数据须为 JSON 对象，紧凑编码后最多 32 KiB
+    pub fn with_provider_data(
+        mut self,
+        data: serde_json::Value,
+    ) -> Result<Self, super::model::ExecutionEncodingError> {
+        let json = super::model::codec::encode_provider_data(&data)?;
+        self.observation
+            .get_or_insert_with(|| super::model::facts::ResponseObservation::new("plugin"))
+            .provider_metadata = Some(json);
+        Ok(self)
     }
 
     /// 编码有界事件，wire 原字节仍使用 GPE2 二进制段

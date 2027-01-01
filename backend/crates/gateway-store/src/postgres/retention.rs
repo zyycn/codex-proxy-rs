@@ -55,22 +55,9 @@ impl RetentionStore for PgRetentionRepository {
         policy: RetentionPolicy,
         limit: NonZeroU32,
     ) -> AdminStoreResult<u64> {
-        let Some(cutoff) = retention_cutoff(now, policy.days(target)) else {
-            return Ok(0);
-        };
-        let oldest_sql = match target {
-            RetentionTarget::ModelRequests => {
-                "select completed_at from model_requests where outcome <> 'running' order by completed_at limit 1"
-            }
-            RetentionTarget::OpsEvents => {
-                "select created_at from ops_events where model_request_id is null order by created_at limit 1"
-            }
-            RetentionTarget::AdminAuditEvents => {
-                "select created_at from admin_audit_events order by created_at limit 1"
-            }
-        };
-        let sql = match target {
-            RetentionTarget::ModelRequests => {
+        let (oldest_sql, sql) = match target {
+            RetentionTarget::ModelRequests => (
+                "select completed_at from model_requests where outcome <> 'running' order by completed_at limit 1",
                 "delete from model_requests
                  where ctid in (
                    select ctid from model_requests
@@ -79,9 +66,10 @@ impl RetentionStore for PgRetentionRepository {
                     order by completed_at
                     limit $2
                     for update skip locked
-                 )"
-            }
-            RetentionTarget::OpsEvents => {
+                 )",
+            ),
+            RetentionTarget::OpsEvents => (
+                "select created_at from ops_events where model_request_id is null order by created_at limit 1",
                 "delete from ops_events
                  where ctid in (
                    select ctid from ops_events
@@ -90,9 +78,10 @@ impl RetentionStore for PgRetentionRepository {
                     order by created_at
                     limit $2
                     for update skip locked
-                 )"
-            }
-            RetentionTarget::AdminAuditEvents => {
+                 )",
+            ),
+            RetentionTarget::AdminAuditEvents => (
+                "select created_at from admin_audit_events order by created_at limit 1",
                 "delete from admin_audit_events
                  where ctid in (
                    select ctid from admin_audit_events
@@ -100,9 +89,40 @@ impl RetentionStore for PgRetentionRepository {
                     order by created_at
                     limit $2
                     for update skip locked
-                 )"
+                 )",
+            ),
+            RetentionTarget::PluginEndpointAccounts => {
+                // 与绑定查询共用数据库时钟，不受宿主时钟偏差和历史保留天数影响
+                // 按本批已锁定的行位置直接删除，避免再对绑定表做连接
+                let sql = "delete from plugin_endpoint_accounts
+                     where ctid = any(array(
+                       select ctid from plugin_endpoint_accounts
+                        where expires_at <= now()
+                        order by expires_at
+                        limit $1
+                        for update skip locked
+                     ))";
+                return self.delete_batch(None, sql, limit).await;
             }
         };
+        let Some(cutoff) = policy
+            .days(target)
+            .and_then(|days| retention_cutoff(now, days))
+        else {
+            return Ok(0);
+        };
+        self.delete_batch(Some((oldest_sql, cutoff)), sql, limit)
+            .await
+    }
+}
+
+impl PgRetentionRepository {
+    async fn delete_batch(
+        &self,
+        history: Option<(&'static str, DateTime<Utc>)>,
+        sql: &'static str,
+        limit: NonZeroU32,
+    ) -> AdminStoreResult<u64> {
         // 跳过正在写入的父行；级联与投影触发器仍可能等锁，单批需有服务端截止时间
         let mut connection = self
             .budget
@@ -121,14 +141,20 @@ impl RetentionStore for PgRetentionRepository {
             .execute(&mut *transaction)
             .await
             .map_err(|source| unavailable("set retention lock timeout", source))?;
-        let oldest: Option<DateTime<Utc>> = sqlx::query_scalar(oldest_sql)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|source| unavailable("read oldest retained record", source))?;
         // 无过期行时避免触发语句级统计更新，也不向数据库传递越界日期
-        let deleted = if oldest.is_some_and(|oldest| oldest < cutoff) {
-            sqlx::query(sql)
-                .bind(cutoff)
+        let mut delete = sqlx::query(sql);
+        let expired = if let Some((oldest_sql, cutoff)) = history {
+            let oldest: Option<DateTime<Utc>> = sqlx::query_scalar(oldest_sql)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(|source| unavailable("read oldest retained record", source))?;
+            delete = delete.bind(cutoff);
+            oldest.is_some_and(|oldest| oldest < cutoff)
+        } else {
+            true
+        };
+        let deleted = if expired {
+            delete
                 .bind(i64::from(limit.get()))
                 .execute(&mut *transaction)
                 .await

@@ -357,7 +357,7 @@ macro_rules! account_projection {
                     a.quota_exhaustion_deadline, a.quota_group_limited_until, a.quota_limit_window_minutes,
                     a.last_error_reason, a.last_error_message",
             $extra,
-            " from provider_accounts a
+            " from builtin_provider_accounts a
               left join outbound_proxies p on p.id = a.outbound_proxy_id ",
             $suffix
         )

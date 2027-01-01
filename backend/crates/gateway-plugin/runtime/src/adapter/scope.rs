@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use gateway_admin::model::{AdminError, plugins::instances::PluginCapabilityBinding};
+use gateway_admin::model::{
+    AdminError,
+    plugins::instances::{PluginCapabilityBinding, PluginFailurePolicy},
+};
 use gateway_core::{
     engine::{
         observation::{RequestObservation, WebSocketResponseObservation},
@@ -12,6 +15,7 @@ use gateway_core::{
     policy::ClientApiKeyId,
     routing::{AccountGroupId, PublicModelId},
 };
+use gateway_plugin_sdk::Stage;
 
 /// 由 Admin 已冻结引用编译出的通用请求绑定范围
 ///
@@ -80,6 +84,13 @@ impl BindingScope {
             providers,
             models,
         })
+    }
+
+    pub(crate) fn is_global(&self) -> bool {
+        self.client_keys.is_empty()
+            && self.account_groups.is_empty()
+            && self.providers.is_empty()
+            && self.models.is_empty()
     }
 
     pub(crate) fn has_provider_condition(&self) -> bool {
@@ -162,4 +173,48 @@ impl BindingScope {
 
 fn disjoint_when_both_constrained<T: Ord>(left: &BTreeSet<T>, right: &BTreeSet<T>) -> bool {
     !left.is_empty() && !right.is_empty() && left.is_disjoint(right)
+}
+
+pub(crate) struct BoundStage {
+    pub(crate) stage: Stage,
+    pub(crate) order: i32,
+    pub(crate) scope: BindingScope,
+}
+
+impl BoundStage {
+    pub(crate) fn compile(
+        stage: Stage,
+        binding: &PluginCapabilityBinding,
+    ) -> Result<Self, AdminError> {
+        if binding.failure_policy != PluginFailurePolicy::Reject {
+            return Err(AdminError::invalid("请求处理绑定的故障策略必须为 reject"));
+        }
+        let scope = BindingScope::compile(binding)?;
+        match stage {
+            Stage::Http | Stage::WebSocket | Stage::Service if !scope.is_global() => {
+                return Err(AdminError::invalid(
+                    "入口和公开服务不能绑定 Key、分组、Provider 或模型条件",
+                ));
+            }
+            Stage::Request | Stage::Routing if scope.has_provider_condition() => {
+                return Err(AdminError::invalid(
+                    "Provider 尚未冻结的阶段不能绑定 Provider 条件",
+                ));
+            }
+            Stage::Upstream
+                if binding
+                    .provider_ids
+                    .iter()
+                    .any(|id| !matches!(id.as_str(), "openai" | "xai")) =>
+            {
+                return Err(AdminError::invalid("上游适配器只能绑定内置 OpenAI 或 xAI"));
+            }
+            _ => {}
+        }
+        Ok(Self {
+            stage,
+            order: binding.order,
+            scope,
+        })
+    }
 }

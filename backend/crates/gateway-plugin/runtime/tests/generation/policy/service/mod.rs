@@ -90,6 +90,7 @@ async fn usage_reader_lifecycle(ending: &str) {
             .usage_data()
             .get_record(gateway_admin::model::usage_data::GetUsageRecord {
                 id: "held-usage".into(),
+                scope: None,
             })
             .await
             .unwrap()

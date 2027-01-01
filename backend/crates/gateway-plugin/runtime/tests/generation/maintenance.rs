@@ -767,3 +767,54 @@ async fn unrelated_publications_preserve_inflight_maintenance_and_replacement_wa
     runtime.shutdown().await;
     super::wait_until_empty(cache.path()).await;
 }
+
+#[tokio::test]
+async fn provider_maintenance_shares_the_same_versioned_account_and_group_operations() {
+    use gateway_plugin_sdk::call::provider;
+
+    let Some(environment) = Environment::create().await else {
+        eprintln!("SKIP: plugin integration environment absent");
+        return;
+    };
+    let marker = environment
+        .directory
+        .path()
+        .join("provider-maintenance.jsonl");
+    let mut config = super::provider_config("https://provider.invalid");
+    let native = environment.account(None).await;
+    let group = environment.account_group_with_account(&native).await;
+    config["maintenance_fixture"] = json!(true);
+    config["maintenance_marker"] = json!(marker);
+    config["data_queries"] = json!([
+        {"method":provider::SAVE_PROVIDER_ACCOUNT,"query":{
+            "resource_key":"synced","name":"Synced","enabled":true,"authentication_kind":"bearer",
+            "max_concurrency":1,"requests_per_minute":0,
+            "credential":{"schema_version":3,"material":{"type":"fixture"}}
+        }},
+        {"method":provider::CHANGE_PROVIDER_GROUPS,"query_from_account":0,
+            "query":{"account_id":"$account","group_ids":[group.as_str()]}},
+        {"method":provider::LIST_PROVIDER_ACCOUNTS,"query":{}},
+        {"method":provider::LIST_PROVIDER_GROUPS,"query":{}},
+    ]);
+    environment.install_plugin(config).await;
+    let (runtime, core, resources, stop, task) = start(&environment, "provider maintenance").await;
+    let entry = wait_done(&marker, 0, "provider maintenance").await;
+    let results = &entry["results"];
+    assert_eq!(results[0]["name"], "Synced");
+    assert_eq!(results[1]["group_ids"], json!([group.as_str()]));
+    assert_eq!(results[2], json!([results[1]]));
+    assert!(
+        results[3]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == group.as_str())
+    );
+    stop.cancel();
+    task.await.unwrap();
+    drop(resources);
+    environment.release_plugin_accounts(&runtime);
+    drop(core);
+    drop(runtime);
+    environment.close().await;
+}

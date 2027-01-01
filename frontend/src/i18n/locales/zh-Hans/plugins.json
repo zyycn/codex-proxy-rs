@@ -20,7 +20,10 @@
       "priorityHelp": "数值较小的先执行",
       "whenPluginFails": "插件失败时",
       "continueToNextHandler": "交给后续处理",
-      "rejectRequest": "拒绝请求"
+      "rejectRequest": "拒绝请求",
+      "stopRetrying": "停止重试",
+      "recordFailure": "仅记录错误",
+      "unsupportedPolicy": "{name} · 请改用“{policy}”"
     },
     "capabilities": {
       "moreCapabilities": "另有 {count} 项声明能力"
@@ -167,8 +170,7 @@
       "loading": "正在加载扩展"
     },
     "frontendAuth": {
-      "exclusiveCertification": "独占认证",
-      "fallbackApiKeyIfNoMatch": "未匹配时回退 API密钥",
+      "fallbackApiKeyIfNoMatch": "使用 API密钥认证",
       "disabled": "（已停用）",
       "configuredUnavailable": "已配置但当前不可用",
       "invalidBinding": "客户端认证绑定必须使用认证阶段和受支持的未匹配处理",
@@ -183,11 +185,10 @@
       "helpTitle": "客户端认证说明",
       "description": "插件识别请求中的外部身份，宿主再将该身份映射到已有 API密钥，沿用这个 API密钥的限额、账号范围与并发策略",
       "loginNotice": "此功能用于客户端 API 请求，不替代管理端登录",
-      "unmatchedProcessing": "未匹配处理",
+      "unmatchedProcessing": "插件明确返回“未匹配”时",
       "unmatchedHandlingInstructions": "未匹配处理说明",
-      "exclusiveHelp": "独占认证：插件未识别到身份时拒绝请求",
-      "fallbackToApiKeyWhenNoMatch": "未匹配时回退 API密钥：插件未识别到身份时，继续使用宿主原有的 API密钥认证",
-      "rejectionHelp": "插件明确拒绝或调用失败时始终拒绝请求，不会回退",
+      "fallbackToApiKeyWhenNoMatch": "仅当插件明确返回“未匹配”时，才可转用宿主的 API密钥认证",
+      "rejectionHelp": "插件拒绝、调用失败、返回无效结果或身份没有映射时，宿主都会拒绝请求",
       "unmatchedLabel": "客户端认证未匹配处理",
       "identityMapping": "身份映射",
       "identityMappingDescription": "身份映射说明",
@@ -467,19 +468,25 @@
       "pluginProductDeletionFailed": "插件制品删除失败"
     },
     "instances": {
+      "versionTarget": "目标实例",
+      "add": "新增实例",
+      "name": "实例名称",
+      "createDisabled": "创建并保持停用",
+      "created": "实例已创建，尚未启用",
       "saveFailed": "插件配置保存失败",
       "versionMissing": "所选版本已不存在，请重新选择",
       "loadFailed": "启用配置加载失败",
       "configurationEnablementFailed": "配置启用失败",
       "switchedCurrentConfiguration": "已切换当前配置",
       "pluginSettingsApplied": "插件设置已应用",
-      "savedDisabled": "设置已保存，插件保持停用",
-      "pluginDisabled": "插件已停用",
-      "pluginDeactivationFailed": "插件停用失败",
+      "savedDisabled": "设置已保存，实例保持停用",
+      "pluginDisabled": "实例已停用",
+      "pluginDeactivationFailed": "实例停用失败",
       "deleted": "配置、密钥与私有数据已删除，无法恢复",
       "pluginInstanceDeletionFailed": "插件实例删除失败"
     },
     "uninstall": {
+      "waitForDrain": "请确认 {name} 已停用，等待在途请求结束后再试",
       "newConfiguration": "出现了新的插件配置，请关闭并重新确认卸载范围",
       "versionChanged": "“{name}”已切换版本，请重新确认卸载范围",
       "removingConfiguration": "正在停用并删除配置：{name}",
@@ -494,6 +501,7 @@
     "fallbackVersionLoadingFailed": "回退版本加载失败",
     "pluginVersionRollbackFailed": "插件版本回退失败",
     "fields": {
+      "provider": "模型提供商",
       "requestCompletionAndUsage": "请求完成与用量",
       "upstreamWebsocketEvents": "上游 WebSocket 事件",
       "requestScheduling": "请求调度",

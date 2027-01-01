@@ -5,6 +5,7 @@ pub mod auth;
 pub mod body;
 mod chat_completions;
 mod codex;
+mod endpoints;
 pub mod error;
 pub(crate) mod genai;
 pub mod generation;

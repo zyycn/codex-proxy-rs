@@ -22,7 +22,7 @@ use crate::{
     },
     ports::{
         provider::ProviderAdminRegistry,
-        proxy::{PluginProxyAccess, ProbeRoute, ProxyProbe, ProxyStore},
+        proxy::{PROXY_REFERENCE, PluginProxyAccess, ProbeRoute, ProxyProbe, ProxyStore},
         store::AdminStoreErrorKind,
     },
 };
@@ -454,7 +454,15 @@ impl ProxiesService for DefaultProxiesService {
             self.store
                 .delete(&command.id, command.revision, context)
                 .await
-                .map_err(|error| map_store_error(error, "proxy"))
+                .map_err(|error| {
+                    if error.kind() == AdminStoreErrorKind::Conflict
+                        && error.resource() == PROXY_REFERENCE
+                    {
+                        AdminError::conflict("代理仍在使用，暂时无法删除").with_source(error)
+                    } else {
+                        map_store_error(error, "proxy")
+                    }
+                })
         })
         .await;
         // 每项独立提交，即使后续失败也要发布已提交的最后一个版本
@@ -512,7 +520,7 @@ impl ProxiesService for DefaultProxiesService {
     }
 }
 
-fn validate_proxy_id(id: &str) -> Result<(), AdminError> {
+pub(super) fn validate_proxy_id(id: &str) -> Result<(), AdminError> {
     if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
         return Err(AdminError::invalid("代理 ID 不合法"));
     }
