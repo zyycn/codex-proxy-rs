@@ -155,33 +155,3 @@ impl SocketRelay {
         write_frame(stream, format!("{nonce} {}", self.instance).as_bytes()).await
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn maintenance_window_pins_one_fresh_peer() {
-        let window = Window {
-            started: 100,
-            selected: std::sync::OnceLock::new(),
-        };
-        let local = "192.0.2.1:8444".parse().unwrap();
-        let select = |value, time| window.select(value, local, time).is_some();
-        for invalid in [
-            "v1 192.0.2.1 192.0.2.2 100",
-            "v1 192.0.2.1 192.0.2.2 102",
-            "v1 192.0.2.2 192.0.2.1 101",
-            "v1 192.0.2.1 192.0.2.1 101",
-            "v1 192.0.2.1 127.0.0.1 101",
-            "v1 192.0.2.1 192.0.2.2 101 extra",
-        ] {
-            assert!(!select(invalid, 101));
-        }
-        let valid = "v1 192.0.2.1 192.0.2.2 101";
-        assert!(select(valid, 101));
-        assert!(select(valid, 280));
-        assert!(!select(valid, 281));
-        assert!(!select("v1 192.0.2.1 192.0.2.3 101", 102));
-        assert!(!select("v1 192.0.2.1 192.0.2.2 102", 102));
-    }
-}

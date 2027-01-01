@@ -25,7 +25,11 @@ use gateway_core::{
 use gateway_host::{SocketRelay, config::GatewayRelayConfig, serve::ConnectionTracker};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tokio::{io::AsyncWriteExt, net::TcpStream, sync::Notify};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::Notify,
+};
 
 use crate::support::host::{CHILD_PROCESS_ENV, child_command};
 
@@ -252,6 +256,22 @@ async fn mesh_relay_rejects_a_second_redemption_of_the_same_delegation() {
     let owner = Arc::new(CountingOwner::new());
     relay.serve(owner.clone());
 
+    // 未投射维护段时，健康帧不能返回实例、进入业务或消耗后续的合法授权。
+    let mut probe = TcpStream::connect(address).await.expect("connect mesh");
+    let payload = b"CPR-PAIR-v1 1 0123456789abcdef0123456789abcdef gateway-b";
+    probe
+        .write_u32(u32::try_from(payload.len()).unwrap())
+        .await
+        .unwrap();
+    probe.write_all(payload).await.unwrap();
+    let mut byte = [0];
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), probe.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
     let first_execution = owner.first_execution.notified();
     send_authorization(address, &header).await;
     tokio::time::timeout(Duration::from_secs(2), first_execution)
