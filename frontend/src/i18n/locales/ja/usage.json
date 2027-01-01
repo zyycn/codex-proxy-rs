@@ -156,8 +156,15 @@
     "usage": "使用量",
     "averageTtft": "平均 TTFT",
     "budget": {
-      "quotaOverview": "キーの上限（全リクエスト）",
+      "todaySQuota": "本日の利用枠",
+      "weeklyQuota": "週次利用枠",
+      "quotaOverview": "利用枠の概要",
       "noLimit": "上限なし",
+      "remaining": "残り / {value}",
+      "used": "{rate}% 使用済み",
+      "usedAmount": "{value} 使用済み",
+      "resetTime": "リセット日時",
+      "timingStartsAfterFirstUse": "初回利用時からカウント開始",
       "concurrencyLimit": "同時実行数の上限",
       "requestsPerMinute": "RPM"
     },
@@ -191,6 +198,7 @@
       "description": "リクエストの使用量、性能の推移、呼び出しエラーの履歴を確認できます",
       "dateRangeLabel": "集計期間は一度に最大 366 日まで選択できます",
       "requestDetails": "リクエスト履歴",
+      "recordsDescription": "成功・失敗したリクエストの履歴",
       "noRequestsMatchTheseFilters": "条件に一致するリクエスト履歴がありません",
       "viewErrorDetails": "エラーの詳細を表示",
       "viewUsageRecordDetails": "利用履歴の詳細を表示"

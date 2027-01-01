@@ -37,7 +37,12 @@
       "configure": "設定"
     },
     "day": "日",
+    "dailyUsage": "1 日の使用量",
     "week": "週",
+    "weeklyUsage": "1 週間の使用量",
+    "viewUsageAndCostsFor": "{name} の利用額を表示",
+    "costDetailsTitle": "利用額の詳細（USD）",
+    "confirmNextTime": "次回利用時に決定",
     "statistics": {
       "title": "利用統計",
       "heading": "利用統計 · {name}",
@@ -76,9 +81,12 @@
       "dailyQuota": "日次利用枠",
       "weeklyQuota": "週次利用枠",
       "keyQuotaReset": "キーの利用枠をリセットしました",
-      "description": "選択した期間の利用額をゼロにして、新しい期間をすぐに開始します。上限額と過去の料金は変わりません",
+      "description": "選択した期間の利用額をゼロにして、今から新しい期間を開始します",
       "targetKey": "対象キー",
       "resetScope": "リセット範囲",
+      "currentlyUsed": "現在の利用額",
+      "afterReset": "リセット後",
+      "remainUnchanged": "変更なし",
       "confirmReset": "リセットする"
     },
     "created": {
@@ -125,8 +133,9 @@
       "copyFullKey": "キー全体をコピー",
       "allAccounts": "すべてのアカウント",
       "keyPrefix": "キーの接頭辞",
-      "spendingLimits": "利用上限額",
-      "requestLimits": "リクエスト制限"
+      "quotaUsage": "利用枠の使用状況",
+      "requestLimits": "リクエスト制限",
+      "lastUsed": "最終利用"
     },
     "page": {
       "description": "API キーとアクセスできるアカウントを管理します",

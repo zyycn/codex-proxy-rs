@@ -870,15 +870,27 @@ async fn client_key_options_filter_bindings_before_paging_with_tied_timestamps()
 }
 
 #[tokio::test]
-async fn client_key_database_sort_is_stable_across_pages() {
+async fn client_key_database_sort_is_stable_and_keeps_null_last_used_at_last() {
     let Some(database) = TestDatabase::create("client_key_sort").await else {
         return;
     };
-    for (index, (id, name, enabled, created_at)) in [
-        ("key_sort_a", "Zulu", false, "2026-01-01T00:00:00Z"),
-        ("key_sort_b", "alpha", true, "2026-01-02T00:00:00Z"),
-        ("key_sort_c", "Beta", false, "2026-01-03T00:00:00Z"),
-        ("key_sort_d", "beta", true, "2026-01-03T00:00:00Z"),
+    for (index, (id, name, enabled, created_at, last_used_at)) in [
+        ("key_sort_a", "Zulu", false, "2026-01-01T00:00:00Z", None),
+        (
+            "key_sort_b",
+            "alpha",
+            true,
+            "2026-01-02T00:00:00Z",
+            Some("2026-01-03T00:00:00Z"),
+        ),
+        (
+            "key_sort_c",
+            "Beta",
+            false,
+            "2026-01-03T00:00:00Z",
+            Some("2026-01-01T00:00:00Z"),
+        ),
+        ("key_sort_d", "beta", true, "2026-01-03T00:00:00Z", None),
     ]
     .into_iter()
     .enumerate()
@@ -886,8 +898,9 @@ async fn client_key_database_sort_is_stable_across_pages() {
         sqlx::query(
             "insert into client_api_keys (
                id, name, key, enabled, max_concurrency, requests_per_minute,
-               created_at, updated_at
-             ) values ($1, $2, $3, $4, 0, 0, $5::timestamptz, $5::timestamptz)",
+               last_used_at, created_at, updated_at
+             ) values ($1, $2, $3, $4, 0, 0, $5::timestamptz, $6::timestamptz,
+                       $6::timestamptz)",
         )
         .bind(id)
         .bind(name)
@@ -896,13 +909,14 @@ async fn client_key_database_sort_is_stable_across_pages() {
             char::from(b'a' + index as u8).to_string().repeat(43)
         ))
         .bind(enabled)
+        .bind(last_used_at)
         .bind(created_at)
         .execute(&database.pool)
         .await
         .expect("seed sorted client key");
     }
     let repository = PgClientApiKeyRepository::new(database.pool.clone());
-    use ClientKeySortField::{CreatedAt, Enabled, Name};
+    use ClientKeySortField::{CreatedAt, Enabled, LastUsedAt, Name};
     use SortDirection::{Asc, Desc};
     let [a, b, c, d] = ["key_sort_a", "key_sort_b", "key_sort_c", "key_sort_d"];
     for (field, direction, expected) in [
@@ -912,6 +926,8 @@ async fn client_key_database_sort_is_stable_across_pages() {
         (Enabled, Desc, [d, b, c, a]),
         (CreatedAt, Asc, [a, b, c, d]),
         (CreatedAt, Desc, [d, c, b, a]),
+        (LastUsedAt, Asc, [c, b, a, d]),
+        (LastUsedAt, Desc, [b, c, d, a]),
     ] {
         let sort = ClientKeySort { field, direction };
         let mut cursor = None;

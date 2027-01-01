@@ -158,6 +158,14 @@ impl TimePresenter {
             RelativeTimeView::Absolute { value } => value,
         }
     }
+
+    pub(crate) fn relative_optional(
+        self,
+        value: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> String {
+        value.map_or_else(|| "—".to_owned(), |value| self.relative(value, now))
+    }
 }
 
 /// 后端按查询锚点与部署时区决定展示方式，前端只本地化分类和单位

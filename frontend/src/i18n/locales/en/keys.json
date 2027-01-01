@@ -37,7 +37,12 @@
       "configure": "Configure"
     },
     "day": "Day",
+    "dailyUsage": "Daily usage",
     "week": "Week",
+    "weeklyUsage": "Weekly usage",
+    "viewUsageAndCostsFor": "View usage and costs for {name}",
+    "costDetailsTitle": "Cost details (USD)",
+    "confirmNextTime": "Confirm next time",
     "statistics": {
       "title": "Usage statistics",
       "heading": "Usage statistics · {name}",
@@ -76,9 +81,12 @@
       "dailyQuota": "Daily quota",
       "weeklyQuota": "Weekly quota",
       "keyQuotaReset": "Key quota reset",
-      "description": "Restart the selected periods now with zero usage. Limits and past charges stay the same",
+      "description": "Clear spending for the selected periods and start them again now",
       "targetKey": "Target key",
       "resetScope": "Reset scope",
+      "currentlyUsed": "Currently used",
+      "afterReset": "After reset",
+      "remainUnchanged": "Remain unchanged",
       "confirmReset": "Confirm reset"
     },
     "created": {
@@ -125,8 +133,9 @@
       "copyFullKey": "Copy full key",
       "allAccounts": "All accounts",
       "keyPrefix": "Prefix",
-      "spendingLimits": "Spending limits",
-      "requestLimits": "Limits"
+      "quotaUsage": "Quota",
+      "requestLimits": "Limits",
+      "lastUsed": "Last used"
     },
     "page": {
       "description": "Manage API keys and account access",

@@ -18,7 +18,7 @@ export interface ApiKeyValidity {
   expiresAt: string | null
 }
 
-export interface ApiKey {
+export interface ApiKey extends ApiKeyBudget {
   validity: ApiKeyValidity
   validityStatus: 'scheduled' | 'active' | 'expired'
   startsAtDisplay: string | null
@@ -33,12 +33,13 @@ export interface ApiKey {
   enabled: boolean
   maxConcurrency: number
   requestsPerMinute: number
-  dailyLimitUsd: string
-  weeklyLimitUsd: string
   createdAt: string
   createdAtDisplay: string
   updatedAt: string
   updatedAtDisplay: string
+  lastUsedAt: string | null
+  lastUsedAtDisplay: string
+  lastUsedAtFullDisplay: string | null
   routingScope: ApiKeyRoutingScope
   groups: AccountGroupRef[]
   providerKinds: string[]
@@ -211,8 +212,18 @@ export interface KeyModelRow {
   activeDays: number
   peakRequests: number
 }
+export interface ApiKeyBudget {
+  dailyLimitUsd: string
+  dailyUsedUsd: string
+  dailyResetsAt: string | null
+  dailyResetsAtDisplay: string | null
+  weeklyLimitUsd: string
+  weeklyUsedUsd: string
+  weeklyResetsAt: string | null
+  weeklyResetsAtDisplay: string | null
+}
 export interface KeyStatistics {
-  budget: Pick<ApiKey, 'dailyLimitUsd' | 'weeklyLimitUsd'>
+  budget: ApiKeyBudget
   dates: string[]
   asOf: number
   totals: KeyUsageTotals

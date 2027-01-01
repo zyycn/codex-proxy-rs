@@ -1,6 +1,7 @@
 import type { RequestOptions } from '../request'
 import type { AnalyticsMetadata } from '../types/analytics'
 import type { DashboardHealthTimeline } from './dashboard'
+import type { ApiKeyBudget } from './keys'
 import type { UsageBilling, UsageLatencyDetails, UsageTokenDetails } from './usage'
 import request from '../request'
 
@@ -21,13 +22,11 @@ export interface KeyUsageMetrics {
   costIncomplete: boolean
 }
 
-export interface KeyUsageBudget {
+export interface KeyUsageBudget extends ApiKeyBudget {
   name: string
   prefix: string
   maxConcurrency: number
   requestsPerMinute: number
-  dailyLimitUsd: string
-  weeklyLimitUsd: string
 }
 
 export interface KeyUsageTrendPoint extends KeyUsageMetrics {

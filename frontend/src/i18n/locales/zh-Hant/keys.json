@@ -37,7 +37,12 @@
       "configure": "配置"
     },
     "day": "日",
+    "dailyUsage": "日用量",
     "week": "周",
+    "weeklyUsage": "周用量",
+    "viewUsageAndCostsFor": "查看 {name} 的費用用量",
+    "costDetailsTitle": "費用詳情（USD）",
+    "confirmNextTime": "下次使用時確定",
     "statistics": {
       "title": "用量統計",
       "heading": "用量統計 · {name}",
@@ -76,9 +81,12 @@
       "dailyQuota": "日額度",
       "weeklyQuota": "周額度",
       "keyQuotaReset": "已重置密鑰額度",
-      "description": "清零所選週期的已用額度，立即開始新週期。限額和歷史費用不變",
+      "description": "所選週期的已用金額歸零，新週期從現在開始",
       "targetKey": "目標密鑰",
       "resetScope": "重置範圍",
+      "currentlyUsed": "當前已用",
+      "afterReset": "重置後",
+      "remainUnchanged": "保持不變",
       "confirmReset": "確認重置"
     },
     "created": {
@@ -125,8 +133,9 @@
       "copyFullKey": "複製完整密鑰",
       "allAccounts": "全部賬號",
       "keyPrefix": "密鑰前綴",
-      "spendingLimits": "消費限額",
-      "requestLimits": "請求限制"
+      "quotaUsage": "額度使用",
+      "requestLimits": "請求限制",
+      "lastUsed": "最後使用"
     },
     "page": {
       "description": "管理 API密鑰及賬號訪問範圍",

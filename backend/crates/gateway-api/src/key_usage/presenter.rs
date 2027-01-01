@@ -11,7 +11,7 @@ use gateway_admin::model::{
 };
 use serde::Serialize;
 
-use crate::admin::client_keys::ClientBudgetLimitsView;
+use crate::admin::client_keys::ClientBudgetView;
 use crate::admin::observability::{
     BillingView, HealthTimelineView, PageData, TokenDetailsView, billing_view,
     health_timeline_view, usage_list_token_details,
@@ -69,7 +69,7 @@ struct KeyView {
     max_concurrency: u64,
     requests_per_minute: u64,
     #[serde(flatten)]
-    budget: ClientBudgetLimitsView,
+    budget: ClientBudgetView,
 }
 
 #[derive(Serialize)]
@@ -130,7 +130,7 @@ pub(super) fn overview(value: KeyUsageOverview, time: crate::time::TimePresenter
             prefix: key.prefix,
             max_concurrency: key.limits.max_concurrency,
             requests_per_minute: key.limits.requests_per_minute,
-            budget: key.budget.limits.into(),
+            budget: ClientBudgetView::new(&key.budget, time),
         },
         summary: metrics(
             &value.overview.requests,

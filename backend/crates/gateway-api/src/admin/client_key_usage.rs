@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse,
-    client_keys::ClientBudgetLimitsView, wire::map_admin_service_error,
+    client_keys::ClientBudgetView, wire::map_admin_service_error,
 };
 use crate::{SessionState, time::TimePresenter};
 
@@ -49,7 +49,7 @@ fn key_id(value: String) -> Result<ClientApiKeyId, AdminError> {
 
 #[derive(Serialize)]
 struct Statistics {
-    budget: ClientBudgetLimitsView,
+    budget: ClientBudgetView,
     dates: Vec<chrono::NaiveDate>,
     #[serde(rename = "asOf")]
     as_of: i64,
@@ -86,7 +86,7 @@ async fn statistics<S: SessionState>(
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(Statistics {
-            budget: budget.limits.into(),
+            budget: ClientBudgetView::new(&budget, TimePresenter::new(tz)),
             dates,
             as_of: range.end.timestamp_millis(),
             overview,

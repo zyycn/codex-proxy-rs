@@ -156,8 +156,15 @@
     "usage": "Usage",
     "averageTtft": "Avg. TTFT",
     "budget": {
-      "quotaOverview": "Key limits for all requests",
+      "todaySQuota": "Daily",
+      "weeklyQuota": "Weekly",
+      "quotaOverview": "Quota",
       "noLimit": "No limit",
+      "remaining": "Remaining / {value}",
+      "used": "{rate}% used",
+      "usedAmount": "Used: {value}",
+      "resetTime": "Resets",
+      "timingStartsAfterFirstUse": "Timing starts after first use",
       "concurrencyLimit": "Concurrency",
       "requestsPerMinute": "RPM"
     },
@@ -191,6 +198,7 @@
       "description": "Usage, performance, and errors",
       "dateRangeLabel": "Statistics date range, up to 366 days per selection",
       "requestDetails": "Request log",
+      "recordsDescription": "Successful and failed requests",
       "noRequestsMatchTheseFilters": "No requests match these filters",
       "viewErrorDetails": "View error details",
       "viewUsageRecordDetails": "View usage record details"

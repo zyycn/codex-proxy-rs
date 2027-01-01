@@ -209,11 +209,8 @@ watch([
               <BaseChart v-else-if="data" class="grow" :option="chart" :height="184" />
             </div>
           </section>
-          <section class="flex min-w-0 flex-col gap-4">
-            <h3 class="m-0 text-z-sm font-emphasis text-z-text-secondary">
-              {{ t('usage.budget.quotaOverview') }}
-            </h3>
-            <KeyUsageBudget :budget="{ ...apiKey, ...data?.budget }" />
+          <section class="flex min-w-0 flex-col" :aria-label="t('usage.budget.quotaOverview')">
+            <KeyUsageBudget :budget="{ ...apiKey, ...data?.budget }" compact />
           </section>
         </div>
         <ApiKeyModelUsageTable :key="apiKey.id" :key-id="apiKey.id" :statistics="data" :period="data?.period ?? period" :metric="displayMetric" :pending="loading && !data" />

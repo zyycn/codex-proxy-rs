@@ -1548,7 +1548,7 @@ sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关�
 
 | 方法 | 路由 | 查询 | 说明 |
 | --- | --- | --- | --- |
-| `GET` | `/api/key-usage/overview` | `period?`、`asOf?` 或 `startTime?`、`endTime?`，另含 `model?` | 用量汇总、趋势、密钥限额和锚点所在日期的健康时间线 |
+| `GET` | `/api/key-usage/overview` | `period?`、`asOf?` 或 `startTime?`、`endTime?`，另含 `model?` | 用量汇总、趋势、额度概览和锚点所在日期的健康时间线 |
 | `GET` | `/api/key-usage/records` | 同上，另含 `kind?`、`currentPage?`、`pageSize?` | 当前 Key 的请求记录 |
 | `GET` | `/api/key-usage/config` | 无 | 当前 Key 的客户端配置凭据 |
 | `GET` | `/api/key-usage/version` | 无 | 当前版本号和提交号 |
@@ -1561,8 +1561,7 @@ sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关�
 全部还包括取消与进行中的请求；一次请求只占一条记录。分页响应为 `{ items, currentPage, pageSize, total }`
 
 overview 返回 `asOf`、`asOfDisplay`、`startTime`、`endTime`、`key`、`summary`、`trend`、`healthTimeline`。
-`key` 仅包含名称、掩码前缀、并发、RPM、`dailyLimitUsd` 和 `weeklyLimitUsd`。零限额表示不限。
-限额不受日志日期或模型筛选影响。
+`key` 包含名称、掩码前缀、并发、RPM 和[日周额度窗口](#额度窗口与手动重置)。额度不受日志日期或模型筛选影响。
 健康时间线沿用管理端的自然日分桶与可用性语义，以 `asOf` 为锚点，不受所选周期长度和模型筛选影响
 
 汇总和趋势返回请求数、输入、输出、缓存读写、推理、总 Tokens 与 USD 成本；输入已包含缓存读写，
@@ -2767,7 +2766,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 | `POST` | `/api/admin/client-keys/update` | 更新字段 | 原子更新名称、分组范围和限额 |
 | `POST` | `/api/admin/client-keys/batch-update` | `ids` 和至少一个更新字段 | 原子更新 1 至 1000 个不同密钥，返回 `{ updated, configRevision }` |
 | `POST` | `/api/admin/client-keys/reset-budget` | `{ id, period }` | 管理员清零日／周已用金额；`period` 为 `daily`、`weekly` 或 `all` |
-| `GET` | `/api/admin/client-keys/statistics` | `id`、`period`、`metric`、`asOf` | 返回日、周限额、周期合计、模型数和所选指标的每日趋势 |
+| `GET` | `/api/admin/client-keys/statistics` | `id`、`period`、`metric`、`asOf` | 返回额度概览、周期合计、模型数和所选指标的每日趋势 |
 | `GET` | `/api/admin/client-keys/statistics/models` | `id`、`period`、`asOf` | 返回每个模型的周期汇总、活跃天数和单日最高请求数 |
 | `GET` | `/api/admin/client-keys/budget-reference-accounts` | `id`、可选 `search`、`cursor` | 按密钥账号范围搜索名称或邮箱，每批最多 20 条，仅返回账号标识和展示字段；`nextCursor` 为空表示已到末尾 |
 | `GET` | `/api/admin/client-keys/budget-alignment` | `id`、`accountId` | 预览当前可对齐的账号日／周窗口及密钥窗口版本 |
@@ -2790,7 +2789,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 | --- | --- | --- |
 | `limit` | `50` | 每页数量，整数 `1`–`65535` |
 | `search` | 不筛选 | 去除首尾空白后最多 256 字节，不能包含控制字符；空字符串等同于未提供 |
-| `sortBy` | `createdAt` | `name`、`enabled` 或 `createdAt` |
+| `sortBy` | `createdAt` | `name`、`enabled`、`createdAt` 或 `lastUsedAt` |
 | `sortDirection` | `desc` | `asc` 或 `desc` |
 | `cursor` | 从第一页开始 | 原样传入上次返回的 `nextCursor`；非空且最多 512 字节，不自行构造或解析 |
 
@@ -2799,11 +2798,13 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 游标绑定排序字段和方向；非法参数、未知查询字段、无效游标或排序不匹配均返回 `400` / `40001`
 
 搜索仅匹配名称和标签，不匹配密钥值或可见前缀；不区分大小写，使用字面量包含匹配，`%`、`_` 和 `\` 按普通字符处理。
-名称排序不区分大小写。排序值相同时按 Key ID 同方向排序
+名称排序不区分大小写。按 `lastUsedAt` 排序时，未使用过的 Key 始终排在最后。排序值相同时按 Key ID 同方向排序
+
+每项的 `lastUsedAt` 和[额度使用](#额度窗口与手动重置)反映密钥在所有平台的使用情况。`providerKinds` 只列出内置平台
 
 ### 统计与窗口对齐
 
-两个统计接口只计入该 Key 的[内置平台请求](#用量查询范围)。概览的 `budget` 只返回 `dailyLimitUsd` 和 `weeklyLimitUsd`
+周期合计、模型统计与趋势只计入该 Key 的[内置平台请求](#用量查询范围)。概览的 `budget` 单独返回当前[日周额度窗口](#额度窗口与手动重置)，与统计周期无关
 
 按部署时区和请求开始时间统计近 7 天（`7d`，默认）或 30 天（`30d`）。概览返回截止时间 `asOf`（Unix 毫秒），切换指标与读取明细时可用其固定统计区间。趋势按 `metric`（`costUsd`、`tokens`、`requests`）返回周期排名前五的模型，其余合为一条曲线（`model: null`）。模型优先取上游实际模型，缺失时回退到请求模型，两者都缺失时为空字符串
 
@@ -2888,7 +2889,11 @@ OpenAI Key 的 `installationSeed` 接受带连字符的 UUID，保存时规范�
 
 #### 额度窗口与手动重置
 
-列表以十进制字符串返回 `dailyLimitUsd`、`weeklyLimitUsd`。管理端列表、单 Key 统计和自助页均不返回已用金额、余额或窗口重置时间。内置平台和插件平台共用额度，实际准入按[统一账本](#预算检查与结算)判断
+密钥列表的每一项、单 Key 统计的 `budget` 和自助概览的 `key` 都返回当前额度窗口。限额 `dailyLimitUsd`、`weeklyLimitUsd` 为十进制字符串，零表示不限额
+
+- `dailyUsedUsd`、`weeklyUsedUsd` 为当前窗口已用金额，按[统一账本](#预算检查与结算)合计内置与插件平台的消费。有限额时页面用限额减去已用金额计算剩余，最低显示零
+- `dailyResetsAt`、`weeklyResetsAt` 为 RFC3339 重置时间，`dailyResetsAtDisplay`、`weeklyResetsAtDisplay` 为部署时区的显示值。窗口尚未开启时相应时间为空
+
 
 | 窗口 | 起止与续期 |
 | --- | --- |
@@ -3839,8 +3844,8 @@ errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 
 | 入口 | 平台范围 |
 | --- | --- |
-| `/api/admin/dashboard/*` 与 `/api/admin/usage/*` | 只含明确归属 `openai`、`xai` 或 `antigravity` 的内置平台请求和用量 |
-| [Key 自助页](#key-用量与客户端配置)与管理端的[单个 Key 统计](#统计与窗口对齐) | 仅当前 Key 的内置平台用量。实际消费和可用额度见[数据面额度查询](#api-key-额度查询) |
+| `/api/admin/dashboard/*` 与 `/api/admin/usage/*` | 只含明确归属宿主已注册内置平台的请求和用量 |
+| [Key 自助页](#key-用量与客户端配置)与管理端的[单个 Key 统计](#统计与窗口对齐) | 请求统计仅含当前 Key 的内置平台用量。[额度概览](#额度窗口与手动重置)按该 Key 的跨平台账本显示 |
 | [独立 Provider 的业务页面](plugins.md#独立-provider) | 插件的用量查询默认只看当前实例，插件可显式选择其他范围 |
 | `/api/admin/operations/errors` | 内置平台错误和[独立系统事件](#运维错误详情) |
 

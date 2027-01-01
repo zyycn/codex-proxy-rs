@@ -181,6 +181,7 @@ impl ClientApiKeyCursor {
             ClientKeySortField::Name => ClientKeyCursorValue::Name(record.name.clone()),
             ClientKeySortField::Enabled => ClientKeyCursorValue::Enabled(record.enabled),
             ClientKeySortField::CreatedAt => ClientKeyCursorValue::CreatedAt(record.created_at),
+            ClientKeySortField::LastUsedAt => ClientKeyCursorValue::LastUsedAt(record.last_used_at),
         };
         Self {
             sort,
@@ -1923,6 +1924,20 @@ fn push_client_key_cursor(statement: &mut QueryBuilder<Postgres>, cursor: &Clien
             statement.push_bind(cursor.id.clone());
             statement.push(")");
         }
+        ClientKeyCursorValue::LastUsedAt(Some(last_used_at)) => {
+            statement.push(" and (last_used_at is null or (last_used_at, id)");
+            statement.push(comparison);
+            statement.push("(");
+            statement.push_bind(*last_used_at);
+            statement.push(", ");
+            statement.push_bind(cursor.id.clone());
+            statement.push("))");
+        }
+        ClientKeyCursorValue::LastUsedAt(None) => {
+            statement.push(" and last_used_at is null and id");
+            statement.push(comparison);
+            statement.push_bind(cursor.id.clone());
+        }
     }
 }
 
@@ -1935,8 +1950,12 @@ fn push_client_key_order(statement: &mut QueryBuilder<Postgres>, sort: ClientKey
         ClientKeySortField::Name => statement.push(" order by lower(name)"),
         ClientKeySortField::Enabled => statement.push(" order by enabled"),
         ClientKeySortField::CreatedAt => statement.push(" order by created_at"),
+        ClientKeySortField::LastUsedAt => statement.push(" order by last_used_at"),
     };
     statement.push(direction);
+    if sort.field == ClientKeySortField::LastUsedAt {
+        statement.push(" nulls last");
+    }
     statement.push(", id");
     statement.push(direction);
 }

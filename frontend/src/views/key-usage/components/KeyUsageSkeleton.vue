@@ -63,10 +63,30 @@ const metrics = computed(() => ([
       </div>
     </ZCard>
     <ZCard :header="t('usage.budget.quotaOverview')" aria-busy="true">
-      <div class="grid flex-1 grid-cols-2 items-center gap-6" aria-hidden="true">
-        <div v-for="limit in 4" :key="limit" class="min-w-0">
-          <ZSkeleton shape="text" class="w-20 max-w-full" />
-          <ZSkeleton class="mt-3 h-7 w-24 max-w-full" />
+      <div class="flex flex-1 flex-col justify-between gap-6" aria-hidden="true">
+        <div class="grid flex-1 gap-6 sm:grid-cols-2">
+          <div v-for="label in [t('usage.budget.todaySQuota'), t('usage.budget.weeklyQuota')]" :key="label" class="flex min-w-0 flex-col justify-between gap-4">
+            <div>
+              <div class="text-z-sm text-z-text-secondary">
+                {{ label }}
+              </div>
+              <ZSkeleton class="mt-3 h-8 w-32 max-w-full" />
+            </div>
+            <div>
+              <ZSkeleton class="h-5 w-full" />
+              <div class="mt-2 flex justify-between gap-2">
+                <ZSkeleton shape="text" class="h-2.5 w-16" />
+                <ZSkeleton shape="text" class="h-2.5 w-8" />
+              </div>
+            </div>
+            <div class="grid gap-2">
+              <ZSkeleton shape="text" class="h-2.5 w-16" />
+              <ZSkeleton shape="text" class="h-2.5 w-36 max-w-full" />
+            </div>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <ZSkeleton v-for="limit in 2" :key="limit" class="h-10" />
         </div>
       </div>
     </ZCard>

@@ -187,20 +187,32 @@ async fn overview_scopes_every_query_and_projects_only_key_visible_fields() {
             "analytics",
         ],
     );
-    assert_fields(
-        &data["key"],
-        &[
-            "name",
-            "prefix",
-            "maxConcurrency",
-            "requestsPerMinute",
-            "dailyLimitUsd",
-            "weeklyLimitUsd",
-        ],
+    let (daily, weekly) = {
+        let key = fixture.client_key.lock().unwrap();
+        let budget = &key.as_ref().unwrap().budget;
+        (
+            chrono::DateTime::<Utc>::from(budget.daily_window.unwrap().end),
+            chrono::DateTime::<Utc>::from(budget.weekly_window.unwrap().end),
+        )
+    };
+    let timezone = fixture.services.timezone();
+    assert_eq!(
+        data["key"],
+        json!({
+            "name": "Development",
+            "prefix": "cpr_live",
+            "maxConcurrency": 0,
+            "requestsPerMinute": 0,
+            "dailyLimitUsd": "1",
+            "weeklyLimitUsd": "5",
+            "dailyUsedUsd": "0.640001",
+            "weeklyUsedUsd": "2.35",
+            "dailyResetsAt": daily,
+            "dailyResetsAtDisplay": timezone.local(daily).format("%Y-%m-%d %H:%M:%S").to_string(),
+            "weeklyResetsAt": weekly,
+            "weeklyResetsAtDisplay": timezone.local(weekly).format("%Y-%m-%d %H:%M:%S").to_string(),
+        })
     );
-    assert_eq!(data["key"]["dailyLimitUsd"], "1");
-    assert_eq!(data["key"]["weeklyLimitUsd"], "5");
-    assert_eq!(data["key"]["maxConcurrency"], 0);
     assert_eq!(data["summary"]["totalTokens"], 1100);
     assert_eq!(data["summary"]["reasoningOutputTokens"], 40);
     assert_eq!(data["trend"][0]["reasoningOutputTokens"], 40);
