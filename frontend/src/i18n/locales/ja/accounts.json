@@ -440,7 +440,6 @@
       "deleted": "アカウントを削除しました",
       "deletedAccountDeletedAccounts": "アカウントを {count} 件削除しました",
       "partialDeletion": "アカウントを {count} 件削除しました。残りは削除されていません（{value}）",
-      "batchDeletionFailed": "一括削除に失敗しました",
       "exportSelectionRequired": "エクスポートするアカウントを選択してください",
       "exported": "アカウントを {count} 件エクスポートしました",
       "exportFailed": "エクスポートに失敗しました",
@@ -454,8 +453,7 @@
       "refreshQuotaManually": "利用枠を手動で更新してください",
       "resetRefreshFailed": "利用枠をリセットしましたが、最新の利用枠を読み込めませんでした（{value}）",
       "statusRestored": "アカウントの状態を復旧しました",
-      "staleAccount": "アカウント {id} の表示データが古くなりました。選択し直してください",
-      "deletionResultUnknown": "削除結果が不明です。アカウント一覧を確認してください"
+      "staleAccount": "アカウント {id} の表示データが古くなりました。選択し直してください"
     },
     "usage": {
       "call": "呼び出し",
@@ -539,9 +537,7 @@
       "accountPlatformIsNotSupported": "サポート対象外のプラットフォームです",
       "apiKeyUnsupported": "このプラットフォームは API キーアカウントに対応していません",
       "apiKeyAccountAdded": "API キーアカウントを追加しました",
-      "importTasksCreated": "インポートタスクを {submitted} 件作成しました",
       "importTaskCreated": "インポートタスクを作成しました",
-      "partialSubmission": "一部のインポートタスクを作成しました。入力を変更せずに再試行すると残りを送信できます",
       "failedToStartAuthorization": "認可を開始できませんでした"
     },
     "importTasks": {
@@ -794,12 +790,11 @@
       "selectAccount": "アカウントを選択",
       "deleteDescription": "削除するとこのアカウントは振り分けの対象外になります。この操作は取り消せません",
       "batchDeleteDescription": "選択した {count} 件のアカウントを削除しますか？ この操作は取り消せません",
-      "thisAccount": "このアカウント",
       "delete": "{value} を削除しますか？"
     },
     "import": {
       "jsonFormatIsIncorrect": "JSON の形式が正しくありません",
-      "documentTooLarge": "1 件のインポートデータが 4 MiB を超えています。ファイルを分割して再試行してください",
+      "documentTooLarge": "インポートの容量が 4 MiB を超えています。データを減らして再試行してください。",
       "batchImportFileMustBeCprMulti": "一括インポートには CPR のマルチプラットフォーム用エクスポートファイルを使用してください",
       "invalidProvider": "一括インポートファイルに無効なプロバイダーデータが含まれています",
       "noAccounts": "一括ファイルにインポート可能なアカウントデータがありません",

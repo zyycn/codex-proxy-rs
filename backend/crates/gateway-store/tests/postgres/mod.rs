@@ -33,6 +33,7 @@ mod plugins;
 mod pricing;
 mod provider_accounts;
 mod proxies;
+mod proxy_mutations;
 mod query_budget;
 mod retention;
 mod runtime_settings;

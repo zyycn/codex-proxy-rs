@@ -31,6 +31,79 @@ fn quota_account(
 }
 
 #[tokio::test]
+async fn delete_should_validate_the_whole_selection_before_dispatching_to_providers() {
+    use serde_json::{Value, json};
+
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let app = admin::router::<AdminTestState>().with_state(fixture.state());
+    let send = async |body: Value, authenticated: bool| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/admin/accounts/delete")
+            .header("x-request-id", "delete-selected")
+            .header(header::CONTENT_TYPE, "application/json");
+        if authenticated {
+            request = request.header(header::COOKIE, "cpr_session=valid-session");
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 131072).await.unwrap();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+    let items = (0..=200)
+        .map(|i| {
+            json!({
+                "provider": if i % 2 == 0 { "openai" } else { "xai" },
+                "accountId": format!("acct_{i}")
+            })
+        })
+        .collect::<Vec<_>>();
+    let single = json!([items[0]]);
+    assert_eq!(
+        send(single.clone(), false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    for invalid in [
+        json!({"provider": "openai", "accountIds": ["acct_0"]}),
+        json!({"items": single}),
+        json!([{"provider":"openai","accountId":"acct_0","extra":true}]),
+    ] {
+        assert_eq!(
+            send(invalid, true).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    for invalid in [
+        json!([]),
+        json!(items),
+        json!([items[0], {"provider":"xai","accountId":"acct_0"}]),
+        json!([items[0], {"provider":"p-example","accountId":"acct_other"}]),
+        json!([items[0], {"provider":"xai","accountId":"bad-id"}]),
+    ] {
+        assert_eq!(send(invalid, true).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (status, response) = send(single, true).await;
+    assert_eq!(status, StatusCode::OK);
+    let results = response["data"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["status"], "failed");
+    assert_eq!(results[0]["httpStatus"], 404);
+
+    let (status, response) = send(json!(items[..200]), true).await;
+    assert_eq!(status, StatusCode::OK);
+    let results = response["data"].as_array().unwrap();
+    assert_eq!(results.len(), 200);
+    assert_eq!(results[0]["status"], "failed");
+    assert_eq!(results[0]["httpStatus"], 404);
+    assert_eq!(results[1]["status"], "skipped");
+}
+
+#[tokio::test]
 async fn quota_operations_match_account_list_capabilities() {
     use gateway_admin::model::provider_credentials::ProviderQuota;
     use gateway_core::routing::ProviderKind;

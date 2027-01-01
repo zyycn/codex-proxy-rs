@@ -75,14 +75,11 @@ export function getPluginManagementViews(options: RequestOptions = {}) {
   })
 }
 
-export function getPluginManagementResource(
-  target: PluginManagementTarget,
-  path: string,
-  options: RequestOptions = {},
-) {
-  return requestPluginManagementRaw({
-    url: `${pluginManagementTargetPath(target)}/resources/${encodePluginPath(path)}`,
-    method: 'GET',
+export function getPluginManagementResources(target: PluginManagementTarget, paths: string[], options: RequestOptions = {}) {
+  return request<{ contentType: string, body: string }[]>({
+    url: `${pluginManagementTargetPath(target)}/resources`,
+    method: 'POST',
+    data: paths,
     ...options,
   })
 }

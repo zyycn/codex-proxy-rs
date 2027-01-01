@@ -12,8 +12,8 @@ use axum::{
 use gateway_admin::model::{
     AdminError as ServiceError, PageSize, Revision,
     proxies::{
-        DeleteProxy, NewProxy, ProxyAccountListQuery, ProxyBatchResult, ProxyListQuery,
-        ProxyMutation, ProxyRecord, ProxyTestResult, ProxyTestTargets, TestProxy, UpdateProxy,
+        DeleteProxy, NewProxy, ProxyAccountListQuery, ProxyListQuery, ProxyMutation, ProxyRecord,
+        ProxyTestResult, ProxyTestTargets, TestProxy, UpdateProxy,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta,
     accounts::AccountGroupRefView,
+    wire::{BatchView, batch_response},
 };
 
 #[derive(Debug)]
@@ -379,53 +380,24 @@ where
     ))
 }
 
-#[derive(Serialize)]
-#[serde(tag = "status", rename_all = "camelCase")]
-enum BatchView<T> {
-    Succeeded {
-        data: T,
-    },
-    Failed {
-        #[serde(rename = "httpStatus")]
-        http_status: u16,
-        #[serde(flatten)]
-        error: super::wire::AdminErrorBody,
-    },
-    Skipped,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateOptions {
+    #[serde(default)]
+    test_after_create: bool,
 }
 
-fn batch_response<T, V: Serialize>(
-    results: Vec<ProxyBatchResult<T>>,
-    project: impl Fn(T) -> V,
-) -> axum::response::Response {
-    let diagnostic = results.iter().find_map(|result| match result {
-        ProxyBatchResult::Completed(Err(error)) if error.error_details().is_some() => {
-            Some(error.clone())
-        }
-        _ => None,
-    });
-    let items: Vec<BatchView<V>> = results
-        .into_iter()
-        .map(|result| match result {
-            ProxyBatchResult::Completed(Ok(value)) => BatchView::Succeeded {
-                data: project(value),
-            },
-            ProxyBatchResult::Completed(Err(error)) => {
-                let (http_status, error) = map_error(error).into_batch_error();
-                BatchView::Failed { http_status, error }
-            }
-            ProxyBatchResult::Skipped => BatchView::Skipped,
-        })
-        .collect();
-    let mut response = AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(items)).into_response();
-    if let Some(diagnostic) = diagnostic {
-        response.extensions_mut().insert(diagnostic);
-    }
-    response
+#[derive(Serialize)]
+struct CreatedView {
+    #[serde(flatten)]
+    mutation: MutationView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    test: Option<BatchView<ProxyView>>,
 }
 
 async fn create<S>(
     auth: AdminAuth,
+    AdminQuery(options): AdminQuery<CreateOptions>,
     State(state): State<S>,
     AdminJson(requests): AdminJson<Vec<serde_json::Value>>,
 ) -> Result<impl IntoResponse, AdminError>
@@ -455,11 +427,18 @@ where
     let results = state
         .admin_services()
         .proxies()
-        .create_batch(commands, &auth.context().mutation_context())
+        .create_batch(
+            commands,
+            options.test_after_create,
+            &auth.context().mutation_context(),
+        )
         .await
         .map_err(map_error)?;
-    Ok(batch_response(results, |value| {
-        MutationView::from((value, time))
+    Ok(batch_response(results, |created| CreatedView {
+        mutation: MutationView::from((created.mutation, time)),
+        test: created
+            .test
+            .map(|test| BatchView::project(test, |record| ProxyView::from((record, time)))),
     }))
 }
 
@@ -624,30 +603,25 @@ where
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TargetTestRequest {
-    proxy_id: String,
+    proxy_ids: Vec<String>,
     target_name: String,
     revision: Revision,
 }
 
-async fn test_target<S>(
+async fn test_target<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
     AdminJson(request): AdminJson<TargetTestRequest>,
-) -> Result<impl IntoResponse, AdminError>
-where
-    S: SessionState + Send + Sync,
-{
-    let (proxy_name, result) = state
+) -> Result<impl IntoResponse, AdminError> {
+    let results = state
         .admin_services()
         .proxies()
-        .test_target(&request.proxy_id, &request.target_name, request.revision)
+        .test_target_batch(request.proxy_ids, &request.target_name, request.revision)
         .await
         .map_err(map_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({
-            "proxyName": proxy_name, "result": result,
-        })),
+    Ok(batch_response(
+        results,
+        |(proxy_name, result)| serde_json::json!({"proxyName":proxy_name,"result":result}),
     ))
 }
 

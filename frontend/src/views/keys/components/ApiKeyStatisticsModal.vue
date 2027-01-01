@@ -163,7 +163,12 @@ async function load() {
     const asOf = data.value?.period === requestedPeriod
       ? data.value.asOf
       : undefined
-    const result = await getKeyStatistics(props.apiKey.id, requestedPeriod, requestedMetric, asOf, { signal: request.signal, silent: true })
+    const result = await getKeyStatistics({
+      id: props.apiKey.id,
+      period: requestedPeriod,
+      metric: requestedMetric,
+      asOf,
+    }, { signal: request.signal, silent: true })
     if (request.isCurrent(id)) {
       data.value = {
         ...result,

@@ -7,6 +7,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use gateway_admin::model::BatchResult;
 use serde::{Deserialize, Serialize};
 
 pub use crate::WireValidationError;
@@ -491,4 +492,55 @@ impl<T> AdminPageData<T> {
     pub fn into_parts(self) -> (Vec<T>, PageMeta) {
         (self.items, self.page)
     }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(super) enum BatchView<T> {
+    Succeeded {
+        data: T,
+    },
+    Failed {
+        #[serde(rename = "httpStatus")]
+        http_status: u16,
+        #[serde(flatten)]
+        error: AdminErrorBody,
+    },
+    Skipped,
+}
+
+impl<V> BatchView<V> {
+    pub(super) fn project<T>(result: BatchResult<T>, project: impl FnOnce(T) -> V) -> Self {
+        match result {
+            BatchResult::Completed(Ok(value)) => BatchView::Succeeded {
+                data: project(value),
+            },
+            BatchResult::Completed(Err(error)) => {
+                let (http_status, error) = map_admin_service_error(error).into_batch_error();
+                BatchView::Failed { http_status, error }
+            }
+            BatchResult::Skipped => BatchView::Skipped,
+        }
+    }
+}
+
+pub(super) fn batch_response<T, V: Serialize>(
+    results: Vec<BatchResult<T>>,
+    project: impl Fn(T) -> V,
+) -> axum::response::Response {
+    let diagnostic = results.iter().find_map(|result| match result {
+        BatchResult::Completed(Err(error)) if error.error_details().is_some() => {
+            Some(error.clone())
+        }
+        _ => None,
+    });
+    let items: Vec<BatchView<V>> = results
+        .into_iter()
+        .map(|result| BatchView::project(result, &project))
+        .collect();
+    let mut response = AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(items)).into_response();
+    if let Some(diagnostic) = diagnostic {
+        response.extensions_mut().insert(diagnostic);
+    }
+    response
 }

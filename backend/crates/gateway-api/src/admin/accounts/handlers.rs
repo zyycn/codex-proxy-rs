@@ -317,28 +317,25 @@ where
     ))
 }
 
-async fn delete_accounts<S>(
+async fn delete_accounts<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
-    AdminJson(request): AdminJson<AccountDeletionRequest>,
-) -> Result<impl IntoResponse, AdminError>
-where
-    S: SessionState + Send + Sync,
-{
-    let (provider, command) = request
-        .into_command(auth.context().mutation_context())
+    AdminJson(request): AdminJson<Vec<super::credentials::AccountDeletionItem>>,
+) -> Result<impl IntoResponse, AdminError> {
+    let items = request
+        .into_iter()
+        .map(super::credentials::AccountDeletionItem::into_item)
+        .collect::<Result<_, _>>()
         .map_err(map_wire_error)?;
-    let result = state
+    let results = state
         .admin_services()
         .credentials()
-        .for_provider(&provider)
-        .map_err(map_service_error)?
-        .delete(command)
+        .delete(&auth.context().mutation_context(), items)
         .await
         .map_err(map_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(AccountDeletionData::from(result)),
+    Ok(super::super::wire::batch_response(
+        results,
+        |revision| serde_json::json!({"configRevision": revision}),
     ))
 }
 

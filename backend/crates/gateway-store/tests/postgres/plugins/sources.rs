@@ -20,7 +20,10 @@ use gateway_store::postgres::{
 };
 
 use super::{
-    super::TestDatabase,
+    super::{
+        TestDatabase,
+        proxies::{create_proxy, delete_proxy},
+    },
     artifacts::{artifact, context, initialize_revision},
 };
 
@@ -260,20 +263,20 @@ async fn source_proxy_is_revision_fenced_and_referenced_until_the_artifact_is_de
     initialize_revision(&database).await;
     let plugins = PgPluginStore::new(database.pool.clone());
     let proxies = PgProxyRepository::new(database.pool.clone());
-    let saved = proxies
-        .create(
-            NewProxy {
-                auto_location: false,
-                test: None,
-                location: None,
-                name: "Plugin source".into(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:18080").unwrap(),
-            },
-            &context(),
-        )
-        .await
-        .unwrap()
-        .record;
+    let saved = create_proxy(
+        &proxies,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            location: None,
+            name: "Plugin source".into(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:18080").unwrap(),
+        },
+        &context(),
+    )
+    .await
+    .unwrap()
+    .record;
     let source = PluginSource::Github {
         repository: "example/plugin".into(),
         tag: "v1.0.0".into(),
@@ -338,8 +341,7 @@ async fn source_proxy_is_revision_fenced_and_referenced_until_the_artifact_is_de
         panic!("stale proxy revision must reject the artifact")
     };
     assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
-    let blocked = proxies
-        .delete(&updated.id, updated.revision, &context())
+    let blocked = delete_proxy(&proxies, &updated.id, updated.revision, &context())
         .await
         .unwrap_err();
     assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
@@ -369,34 +371,37 @@ async fn source_proxy_is_revision_fenced_and_referenced_until_the_artifact_is_de
             .unwrap(),
         audit_count
     );
-    let update_proxy = proxies
-        .create(
-            NewProxy {
-                name: "Updates".into(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:18082").unwrap(),
-                auto_location: false,
-                location: None,
-                test: None,
-            },
-            &context(),
-        )
-        .await
-        .unwrap()
-        .record;
+    let update_proxy = create_proxy(
+        &proxies,
+        NewProxy {
+            name: "Updates".into(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:18082").unwrap(),
+            auto_location: false,
+            location: None,
+            test: None,
+        },
+        &context(),
+    )
+    .await
+    .unwrap()
+    .record;
     let mut binding = plugins.list_update_sources().await.unwrap().remove(0);
     binding.outbound_proxy_id = Some(update_proxy.id.clone());
     plugins
         .change_update_source(binding, &context())
         .await
         .unwrap();
-    let blocked = proxies
-        .delete(&update_proxy.id, update_proxy.revision, &context())
-        .await
-        .unwrap_err();
+    let blocked = delete_proxy(
+        &proxies,
+        &update_proxy.id,
+        update_proxy.revision,
+        &context(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
     assert_eq!(blocked.resource(), PROXY_UPDATE_SOURCE);
-    let blocked = proxies
-        .delete(&updated.id, updated.revision, &context())
+    let blocked = delete_proxy(&proxies, &updated.id, updated.revision, &context())
         .await
         .expect_err("历史制品仍引用该代理时不得删除");
     assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
@@ -405,12 +410,15 @@ async fn source_proxy_is_revision_fenced_and_referenced_until_the_artifact_is_de
         .delete_artifact(&installed.artifact.metadata.sha256, &context())
         .await
         .unwrap();
-    proxies
-        .delete(&update_proxy.id, update_proxy.revision, &context())
-        .await
-        .unwrap();
-    proxies
-        .delete(&updated.id, updated.revision, &context())
+    delete_proxy(
+        &proxies,
+        &update_proxy.id,
+        update_proxy.revision,
+        &context(),
+    )
+    .await
+    .unwrap();
+    delete_proxy(&proxies, &updated.id, updated.revision, &context())
         .await
         .unwrap();
     let removed_proxy_source = PluginSource::Github {

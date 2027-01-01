@@ -55,6 +55,7 @@ pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Route
         .route("/api/admin/plugins/extensions", get(views::<S>))
         .route("/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/callback-tickets", post(start_callback::<S>))
         .route("/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/api/{*path}", any(handle::<S>))
+        .route("/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/resources",post(resources::<S>))
         .route("/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/resources/{*path}", get(resource::<S>))
 }
 
@@ -342,6 +343,40 @@ async fn handle<S: SessionState + Send + Sync>(
         .await
         .map_err(map_admin_service_error)?;
     raw_response(result)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceData {
+    content_type: String,
+    body: String,
+}
+
+async fn resources<S: SessionState + Send + Sync>(
+    _: AdminAuth,
+    State(state): State<S>,
+    Path((instance_id, artifact_sha256, revision)): Path<(String, String, u64)>,
+    AdminJson(paths): AdminJson<Vec<String>>,
+) -> Result<impl IntoResponse, AdminError> {
+    let target = PluginManagementTarget {
+        instance_id,
+        artifact_sha256,
+        revision,
+    };
+    let items = state
+        .admin_services()
+        .plugin_management()
+        .resources(&target, &paths)
+        .await
+        .map_err(map_admin_service_error)?;
+    let data = items
+        .into_iter()
+        .map(|item| ResourceData {
+            content_type: item.content_type,
+            body: base64::engine::general_purpose::STANDARD.encode(item.body),
+        })
+        .collect::<Vec<_>>();
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
 }
 
 async fn resource<S: SessionState + Send + Sync>(

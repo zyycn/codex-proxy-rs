@@ -1,9 +1,10 @@
 import type { OutboundProxyRecord, TargetProbeResult } from '@/api'
 import { computed, ref } from 'vue'
-import { testProxyTarget } from '@/api'
-import { ApiError } from '@/api/request'
+import { MAX_PROXY_BATCH_SIZE, testProxyTargets } from '@/api'
 import { useRequestState } from '@/composables/useRequestState'
+import { checkBatchSelection } from '@/utils/batchSelection'
 import { errorMessage } from '@/utils/operation'
+import { proxyBatchFailure } from '../utils/batch'
 
 export type TargetTestProxy = Pick<OutboundProxyRecord, 'id' | 'name'> & Partial<Pick<OutboundProxyRecord, 'endpoint' | 'detectedLocation' | 'lastTest'>>
 export type ProxyTargetTestRow = Pick<TargetTestProxy, 'id' | 'name'> & { result: TargetProbeResult | null, error: string, running: boolean }
@@ -13,42 +14,49 @@ export function useProxyTargetTest(onStale: () => void) {
   const rows = ref<ProxyTargetTestRow[]>([])
 
   async function start(proxies: TargetTestProxy[], targetName: string, revision: number) {
+    if (request.loading.value || !checkBatchSelection(proxies.length, MAX_PROXY_BATCH_SIZE))
+      return
     rows.value = proxies.map(({ id, name }) => ({
       id,
       name,
       result: null,
       error: '',
-      running: false,
+      running: true,
     }))
+    const current = rows.value
     const run = request.start()
-    let stop = false
-    for (let offset = 0; offset < rows.value.length && !stop && request.isCurrent(run); offset += 2) {
-      await Promise.all(rows.value.slice(offset, offset + 2).map(async (row) => {
-        row.running = true
-        try {
-          const data = await testProxyTarget({ proxyId: row.id, targetName, revision }, { silent: true, signal: request.signal })
-          if (request.isCurrent(run)) {
-            row.name = data.proxyName
-            row.result = data.result
-          }
+    try {
+      const results = await testProxyTargets({
+        proxyIds: current.map(row => row.id),
+        targetName,
+        revision,
+      }, { silent: true, signal: request.signal })
+      if (!request.isCurrent(run))
+        return
+      for (const [index, row] of current.entries()) {
+        const item = results[index]
+        if (item?.status === 'succeeded') {
+          row.name = item.data.proxyName
+          row.result = item.data.result
         }
-        catch (cause) {
-          if (!request.isCurrent(run))
-            return
-          row.error = errorMessage(cause)
-          if (cause instanceof ApiError && ([401, 403, 409, 429].includes(cause.status) || cause.status >= 500 || cause.kind === 'network' || cause.kind === 'timeout')) {
-            stop = true
-            if (cause.status === 409)
-              onStale()
-          }
+        else {
+          row.error = proxyBatchFailure(item).message
         }
-        finally {
-          if (request.isCurrent(run))
-            row.running = false
-        }
-      }))
+      }
+      if (results.some(item => item.status === 'failed' && item.httpStatus === 409))
+        onStale()
     }
-    request.finish(run)
+    catch (cause) {
+      if (request.isCurrent(run)) {
+        for (const row of current)
+          row.error = errorMessage(cause)
+      }
+    }
+    finally {
+      for (const row of current)
+        row.running = false
+      request.finish(run)
+    }
   }
 
   return {

@@ -1,6 +1,7 @@
 {
   "common": {
     "errors": {
+      "deletionUnconfirmed": "Some deletions could not be confirmed. Refresh the list and check the remaining items before selecting again.",
       "canceled": "Request canceled",
       "timeout": "Request timed out",
       "network": "Could not connect to the service",
@@ -66,6 +67,7 @@
       "disable": "Disable"
     },
     "batch": {
+      "limitExceeded": "You selected {count} items. Submit up to {limit} at a time.",
       "actions": "Bulk actions",
       "selected": "{count} selected",
       "edit": "Edit",

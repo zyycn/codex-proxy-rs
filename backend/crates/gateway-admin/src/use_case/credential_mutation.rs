@@ -7,9 +7,8 @@ use crate::{
         AdminError, MutationContext, Revision,
         accounts::DeleteAccounts,
         provider_credentials::{
-            AuthorizationMutationTarget, CredentialDeletion, CredentialDeletionResult,
-            CredentialDetails, CredentialMutationResult, CredentialRotationCommit,
-            PendingAuthorizationMutation, PreparedAuthorizationCommit,
+            AuthorizationMutationTarget, CredentialDetails, CredentialMutationResult,
+            CredentialRotationCommit, PendingAuthorizationMutation, PreparedAuthorizationCommit,
             PreparedAuthorizationCredential, PreparedCredentialImport, PreparedCredentialRotation,
             ProviderQuotaRequest, StartAuthorization,
         },
@@ -402,14 +401,21 @@ pub(super) async fn delete_credentials(
     peer: Option<&dyn PeerUpstreamService>,
     accounts: &dyn AccountStore,
     provider: &dyn ProviderAdmin,
-    snapshot: &dyn SnapshotControl,
-    command: CredentialDeletion,
+    context: &MutationContext,
+    account_ids: &[ProviderAccountId],
     resource: &'static str,
-) -> Result<CredentialDeletionResult, AdminError> {
-    for account_id in &command.account_ids {
-        required_credential(accounts, provider.provider_kind(), account_id, resource).await?;
+) -> Result<Revision, AdminError> {
+    let identities = accounts
+        .builtin_account_identities(account_ids)
+        .await
+        .map_err(|error| map_store_error(error, resource))?;
+    if account_ids.iter().any(|id| {
+        identities
+            .get(id.as_str())
+            .is_none_or(|identity| &identity.provider_kind != provider.provider_kind())
+    }) {
+        return Err(AdminError::not_found("服务商凭据不存在"));
     }
-    let account_ids = command.account_ids;
     let revision = accounts
         .delete_accounts(
             DeleteAccounts {
@@ -418,23 +424,14 @@ pub(super) async fn delete_credentials(
                     .map(|account_id| account_id.as_str().to_owned())
                     .collect(),
             },
-            &command.context,
+            context,
         )
         .await
         .map_err(|error| map_store_error(error, resource))?;
-    for account_id in &account_ids {
+    for account_id in account_ids {
         notify_account_unavailable(peer, provider, account_id).await;
     }
-    publish_account_changes(
-        peer,
-        provider,
-        snapshot,
-        revision,
-        AccountFactsChange::updated(&account_ids),
-    )
-    .await?;
-    Ok(CredentialDeletionResult {
-        config_revision: revision,
-        account_ids,
-    })
+    super::notify_account_facts_changed(peer, provider, AccountFactsChange::updated(account_ids))
+        .await;
+    Ok(revision)
 }

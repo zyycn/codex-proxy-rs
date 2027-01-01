@@ -96,7 +96,10 @@ async function checkRule(showResult: boolean) {
       return false
     if (!showResult && (draft.value.matchMode === 'prefix' || preview.value))
       return true
-    const result = await previewPromptRewrite(draft.value, showResult ? sample.value : '', { signal: requestState.signal })
+    const result = await previewPromptRewrite({
+      rule: draft.value,
+      text: showResult ? sample.value : '',
+    }, { signal: requestState.signal })
     if (!requestState.isCurrent(id))
       return false
     if (showResult)

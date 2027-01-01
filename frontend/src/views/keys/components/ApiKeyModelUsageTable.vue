@@ -32,7 +32,7 @@ async function load() {
   const id = request.start()
   try {
     const rows = modelCount
-      ? await getKeyModelTotals(props.keyId, period, asOf, { signal: request.signal, silent: true })
+      ? await getKeyModelTotals({ id: props.keyId, period, asOf }, { signal: request.signal, silent: true })
       : []
     if (request.isCurrent(id)) {
       result.value = {

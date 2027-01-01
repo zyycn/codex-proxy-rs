@@ -191,6 +191,87 @@ async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
 }
 
 #[tokio::test]
+async fn batch_key_deletion_commits_one_ordered_prefix_and_rolls_back_on_audit_failure() {
+    use super::client_budgets::{context, key_id, seed};
+    use gateway_admin::{
+        model::{
+            BatchResult::{Completed, Skipped},
+            client_keys::DeleteClientKey,
+        },
+        ports::store::AdminStoreErrorKind,
+    };
+
+    let Some(database) = TestDatabase::create("batch_key_delete").await else {
+        return;
+    };
+    let store = PgAdminClientKeyStore::new(database.pool.clone());
+    for id in ["key_z", "key_m", "key_a"] {
+        seed(&database, id, "0", "0").await;
+    }
+    let commands = || {
+        ["key_z", "key_m", "key_missing", "key_a"]
+            .into_iter()
+            .map(|id| DeleteClientKey { id: key_id(id) })
+            .collect()
+    };
+    let state = || async {
+        sqlx::query_as::<_, (i64, Vec<String>, i64)>(
+            "select config_revision, array(select id from client_api_keys order by id),
+                    (select count(*) from admin_audit_events)
+             from runtime_settings where id = 1",
+        )
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
+    };
+    let initial = state().await;
+    sqlx::query("alter table admin_audit_events add constraint reject_key_delete check (entity_ref <> 'key_m')")
+        .execute(&database.pool).await.unwrap();
+    store
+        .delete_client_keys(commands(), &context())
+        .await
+        .unwrap_err();
+    assert_eq!(state().await, initial);
+    sqlx::query("alter table admin_audit_events drop constraint reject_key_delete")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
+    let results = store
+        .delete_client_keys(commands(), &context())
+        .await
+        .unwrap();
+    let [
+        Completed(Ok(first)),
+        Completed(Ok(second)),
+        Completed(Err(error)),
+        Skipped,
+    ] = results.as_slice()
+    else {
+        panic!("expected two deletions, one missing key and one skipped key");
+    };
+    assert_eq!(error.kind(), AdminStoreErrorKind::NotFound);
+    assert_eq!(first, second);
+    let revision = i64::try_from(first.get()).unwrap();
+    assert_eq!(revision, initial.0 + 1);
+    assert_eq!(
+        state().await,
+        (revision, vec!["key_a".to_owned()], initial.2 + 2)
+    );
+    let audits: Vec<String> = sqlx::query_scalar(
+        "select entity_ref from admin_audit_events
+         where action = 'delete' and entity_kind = 'client_api_key' and config_revision = $1
+         order by entity_ref",
+    )
+    .bind(revision)
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(audits, ["key_m", "key_z"]);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn batch_key_changes_preserve_unselected_fields_and_roll_back_the_whole_selection() {
     use gateway_admin::model::{
         MutationActor, MutationContext,

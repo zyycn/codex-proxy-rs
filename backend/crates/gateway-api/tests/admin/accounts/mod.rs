@@ -678,16 +678,14 @@ mod actions {
     use gateway_admin::model::{
         Revision,
         accounts::AccountConnectionTestEvent as DomainConnectionTestEvent,
-        provider_credentials::{
-            CredentialDeletionResult, CredentialImportResult, CredentialMutationResult,
-        },
+        provider_credentials::{CredentialImportResult, CredentialMutationResult},
     };
     use gateway_api::admin::accounts::{
-        AccountActionRequest, AccountConnectionTestEvent, AccountDeletionData,
-        AccountDeletionRequest, AccountExportData, AccountExportQuery, AccountIdQuery,
-        AccountImportData, AccountImportRequest, AccountMutationData, AccountRefreshRequest,
-        AccountResetCreditConsumeRequest, AccountTestQuery, CompleteAccountAuthorizationRequest,
-        StartAccountAuthorizationRequest, UpdateAccountRequest,
+        AccountActionRequest, AccountConnectionTestEvent, AccountExportData, AccountExportQuery,
+        AccountIdQuery, AccountImportData, AccountImportRequest, AccountMutationData,
+        AccountRefreshRequest, AccountResetCreditConsumeRequest, AccountTestQuery,
+        CompleteAccountAuthorizationRequest, StartAccountAuthorizationRequest,
+        UpdateAccountRequest,
     };
     use gateway_core::{
         account::ProviderAccountId, engine::probe::AccountProbeErrorSource,
@@ -945,38 +943,6 @@ mod actions {
         }
         payload["unknownField"] = json!(true);
         assert!(serde_json::from_value::<CompleteAccountAuthorizationRequest>(payload).is_err());
-    }
-
-    #[test]
-    fn account_deletion_should_validate_one_provider_batch_and_emit_account_ids() {
-        let request: AccountDeletionRequest = serde_json::from_value(json!({
-            "provider": "xai",
-            "accountIds": ["acct_1", "acct_2"]
-        }))
-        .expect("decode account deletion");
-        assert!(request.validate().is_ok());
-
-        let duplicate: AccountDeletionRequest = serde_json::from_value(json!({
-            "provider": "xai",
-            "accountIds": ["acct_1", "acct_1"]
-        }))
-        .expect("decode duplicate account deletion");
-        assert_eq!(duplicate.validate().unwrap_err().field(), "accountIds");
-
-        let response = AccountDeletionData::from(CredentialDeletionResult {
-            config_revision: Revision::new(9).expect("revision"),
-            account_ids: vec![
-                ProviderAccountId::new("acct_1").expect("account ID"),
-                ProviderAccountId::new("acct_2").expect("account ID"),
-            ],
-        });
-        assert_eq!(
-            serde_json::to_value(response).expect("serialize account deletion"),
-            json!({
-                "deletedCount": 2,
-                "accountIds": ["acct_1", "acct_2"]
-            })
-        );
     }
 
     #[test]

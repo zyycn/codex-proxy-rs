@@ -2,10 +2,10 @@
 
 use async_trait::async_trait;
 use gateway_admin::{
-    model::{MutationContext, Revision, proxies::*},
+    model::{BatchResult, MutationContext, Revision, proxies::*},
     ports::{
         proxy::{PROXY_ARTIFACT, ProbeRoute, ProxyProbe, ProxyStore},
-        store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
+        store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult, DeleteResults},
     },
 };
 use gateway_core::account::{OutboundProxy, ProviderAccountId};
@@ -13,6 +13,7 @@ use gateway_core::account::{OutboundProxy, ProviderAccountId};
 #[derive(Default)]
 pub(super) struct TestProxies {
     pub events: Option<super::accounts::EventLog>,
+    create_batches: std::sync::Mutex<Vec<Vec<NewProxy>>>,
     pub accounts: Option<Vec<ProxyAccountRef>>,
     pub record: Option<ProxyRecord>,
     pub records: Vec<ProxyRecord>,
@@ -100,10 +101,12 @@ impl ProxyStore for TestProxies {
             .or_else(|| self.records.iter().find(|record| record.id == id).cloned())
             .ok_or_else(|| super::unavailable("proxy"))
     }
-    async fn create(&self, _: NewProxy, _: &MutationContext) -> AdminStoreResult<ProxyMutation> {
-        if let Some(events) = &self.events {
-            events.lock().unwrap().push("proxy.create");
-        }
+    async fn create(
+        &self,
+        commands: Vec<NewProxy>,
+        _: &MutationContext,
+    ) -> AdminStoreResult<Vec<AdminStoreResult<ProxyMutation>>> {
+        self.create_batches.lock().unwrap().push(commands);
         Err(super::unavailable("proxy"))
     }
     async fn update(&self, _: UpdateProxy, _: &MutationContext) -> AdminStoreResult<ProxyMutation> {
@@ -111,21 +114,33 @@ impl ProxyStore for TestProxies {
     }
     async fn delete(
         &self,
-        id: &str,
-        _: Revision,
+        commands: Vec<DeleteProxy>,
         _: &MutationContext,
-    ) -> AdminStoreResult<Revision> {
+    ) -> AdminStoreResult<DeleteResults> {
         if let Some(events) = &self.events {
             events.lock().unwrap().push("proxy.delete");
         }
-        if id == "plugin_bound" {
-            return Err(AdminStoreError::new(
-                AdminStoreErrorKind::Conflict,
-                PROXY_ARTIFACT,
-                "private conflict detail",
-            ));
-        }
-        self.get(id).await.map(|record| record.revision)
+        let revision = Revision::new(2).unwrap();
+        commands
+            .into_iter()
+            .map(|command| {
+                let result = match command.id.as_str() {
+                    "plugin_bound" => Err(AdminStoreError::new(
+                        AdminStoreErrorKind::Conflict,
+                        PROXY_ARTIFACT,
+                        "private conflict detail",
+                    )),
+                    "unavailable" => return Err(super::unavailable("proxy")),
+                    _ => {
+                        assert!(self.records.iter().any(|record| {
+                            record.id == command.id && record.revision == command.revision
+                        }));
+                        Ok(revision)
+                    }
+                };
+                Ok(BatchResult::Completed(result))
+            })
+            .collect()
     }
     async fn record_test(
         &self,
@@ -469,42 +484,46 @@ async fn credential_import_keeps_proxy_reserved_until_commit_and_releases_on_err
 }
 
 #[tokio::test]
-async fn batch_create_stops_after_uncertain_store_failure_without_replaying() {
-    use super::accounts::{context, events, recorded};
+async fn batch_create_sends_valid_commands_once_and_aborts_without_publishing_on_store_failure() {
+    use super::accounts::{RecordingAccountPublication, context, events, recorded};
     use gateway_admin::model::AdminErrorKind;
+    use std::sync::Arc;
+
     let events = events();
+    let store = Arc::new(TestProxies::default());
     let services = super::AdminHarness::new()
-        .proxies(std::sync::Arc::new(TestProxies {
-            events: Some(events.clone()),
-            ..Default::default()
-        }))
+        .proxies(store.clone())
+        .snapshot(Arc::new(RecordingAccountPublication(events.clone())))
         .build()
         .await;
-    let commands = [" ", "First", "Skipped"]
+    let commands = ["First", " ", "Second"]
         .into_iter()
-        .map(|name| {
+        .enumerate()
+        .map(|(index, name)| {
             Ok(NewProxy {
                 name: name.to_owned(),
-                proxy: OutboundProxy::parse("http://proxy.example:8080").unwrap(),
+                proxy: OutboundProxy::parse(&format!("http://proxy-{index}.example:8080")).unwrap(),
                 auto_location: false,
                 location: None,
                 test: None,
             })
         })
         .collect();
-    let results = services
+    let error = services
         .proxies()
-        .create_batch(commands, &context("batch-create"))
+        .create_batch(commands, true, &context("batch-create"))
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::Unavailable);
+    let batches = store.create_batches.lock().unwrap();
+    assert_eq!(batches.len(), 1);
     assert!(
-        matches!(&results[0], ProxyBatchResult::Completed(Err(error)) if error.kind() == AdminErrorKind::Invalid)
+        batches[0]
+            .iter()
+            .map(|command| command.name.as_str())
+            .eq(["First", "Second"])
     );
-    assert!(
-        matches!(&results[1], ProxyBatchResult::Completed(Err(error)) if error.kind() == AdminErrorKind::Unavailable)
-    );
-    assert!(matches!(&results[2], ProxyBatchResult::Skipped));
-    assert_eq!(recorded(&events), vec!["proxy.create"]);
+    assert!(recorded(&events).is_empty());
 }
 
 struct GatedProxyProbe {
@@ -569,69 +588,124 @@ fn proxy_records() -> Vec<ProxyRecord> {
         .collect()
 }
 
-#[tokio::test]
-async fn batch_delete_publishes_committed_changes_once_and_stops_on_store_failure() {
-    use super::accounts::{RecordingAccountPublication, context, events, recorded};
+async fn deletion_fixture() -> (gateway_admin::AdminServices, super::accounts::EventLog) {
+    use super::accounts::{RecordingAccountPublication, events};
     use std::sync::Arc;
     let events = events();
-    let mut records = proxy_records();
-    records[1].revision = Revision::new(2).unwrap();
     let services = super::AdminHarness::new()
         .proxies(Arc::new(TestProxies {
             events: Some(events.clone()),
-            records,
+            records: proxy_records(),
             ..Default::default()
         }))
         .snapshot(Arc::new(RecordingAccountPublication(events.clone())))
         .build()
         .await;
-    let commands = [
-        "proxy_0",
-        "plugin_bound",
-        "proxy_1",
-        "unavailable",
-        "proxy_3",
-    ]
-    .into_iter()
-    .map(|id| {
-        Ok(DeleteProxy {
-            id: id.to_owned(),
-            revision: Revision::new(1).unwrap(),
-        })
-    })
-    .collect();
+    (services, events)
+}
+
+fn delete_proxy(id: &str) -> DeleteProxy {
+    DeleteProxy {
+        id: id.to_owned(),
+        revision: Revision::new(1).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn batch_delete_submits_valid_commands_once_and_restores_input_order() {
+    use super::accounts::{context, recorded};
+    use gateway_admin::model::{AdminError, AdminErrorKind};
+
+    let (services, events) = deletion_fixture().await;
+    let commands = vec![
+        Err(AdminError::invalid("invalid revision")),
+        Ok(delete_proxy("plugin_bound")),
+        Ok(delete_proxy("proxy_0")),
+        Ok(delete_proxy("")),
+        Ok(delete_proxy("proxy_1")),
+    ];
     let results = services
         .proxies()
         .delete_batch(commands, &context("batch-delete"))
         .await
         .unwrap();
-    let ProxyBatchResult::Completed(Err(conflict)) = &results[1] else {
-        panic!("expected a plugin binding conflict");
+    let [
+        BatchResult::Completed(Err(decode)),
+        BatchResult::Completed(Err(conflict)),
+        BatchResult::Completed(Ok(first)),
+        BatchResult::Completed(Err(invalid_id)),
+        BatchResult::Completed(Ok(last)),
+    ] = results.as_slice()
+    else {
+        panic!("unexpected batch results: {results:?}");
     };
-    assert_eq!(
-        conflict.kind(),
-        gateway_admin::model::AdminErrorKind::Conflict
-    );
+    assert_eq!(first.get(), 2);
+    assert_eq!(first, last);
+    assert_eq!(decode.message(), "invalid revision");
+    assert_eq!(invalid_id.kind(), AdminErrorKind::Invalid);
+    assert_eq!(conflict.kind(), AdminErrorKind::Conflict);
     assert!(conflict.message().contains("已安装的插件版本"));
     assert!(!conflict.message().contains("更新来源"));
     assert!(!conflict.message().contains("private conflict detail"));
-    assert!(
-        matches!(&results[2], ProxyBatchResult::Completed(Ok(revision)) if revision.get() == 2)
-    );
-    assert!(
-        matches!(&results[3], ProxyBatchResult::Completed(Err(error)) if error.kind() == gateway_admin::model::AdminErrorKind::Unavailable)
-    );
-    assert!(matches!(&results[4], ProxyBatchResult::Skipped));
     assert_eq!(
         recorded(&events),
-        vec![
-            "proxy.delete",
-            "proxy.delete",
-            "proxy.delete",
-            "proxy.delete",
-            "snapshot.publish_committed"
-        ]
+        ["proxy.delete", "snapshot.publish_committed"]
     );
+}
+
+#[tokio::test]
+async fn batch_delete_rejects_invalid_ids_without_calling_the_store() {
+    use super::accounts::{context, recorded};
+    use gateway_admin::model::AdminErrorKind;
+
+    let (services, events) = deletion_fixture().await;
+    let results = services
+        .proxies()
+        .delete_batch(vec![Ok(delete_proxy(""))], &context("invalid-delete"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(results.as_slice(), [BatchResult::Completed(Err(error))] if error.kind() == AdminErrorKind::Invalid)
+    );
+    assert!(recorded(&events).is_empty());
+}
+
+#[tokio::test]
+async fn batch_delete_without_success_does_not_publish_a_revision() {
+    use super::accounts::{context, recorded};
+    use gateway_admin::model::AdminErrorKind;
+
+    let (services, events) = deletion_fixture().await;
+    let results = services
+        .proxies()
+        .delete_batch(
+            vec![Ok(delete_proxy("plugin_bound"))],
+            &context("conflict-delete"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(results.as_slice(), [BatchResult::Completed(Err(error))] if error.kind() == AdminErrorKind::Conflict)
+    );
+    assert_eq!(recorded(&events), ["proxy.delete"]);
+}
+
+#[tokio::test]
+async fn batch_delete_store_failure_aborts_the_batch_without_publishing() {
+    use super::accounts::{context, recorded};
+    use gateway_admin::model::AdminErrorKind;
+
+    let (services, events) = deletion_fixture().await;
+    let commands = ["proxy_0", "unavailable", "proxy_1"]
+        .map(|id| Ok(delete_proxy(id)))
+        .into();
+    let error = services
+        .proxies()
+        .delete_batch(commands, &context("failed-delete"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::Unavailable);
+    assert_eq!(recorded(&events), ["proxy.delete"]);
 }
 
 #[tokio::test]
@@ -696,7 +770,7 @@ async fn batch_tests_share_capacity_preserve_order_and_release_slots_on_cancella
         .await
         .unwrap();
     for (index, result) in results.into_iter().enumerate() {
-        let ProxyBatchResult::Completed(Ok(record)) = result else {
+        let BatchResult::Completed(Ok(record)) = result else {
             panic!("probe failed after cancellation")
         };
         assert_eq!(record.id, format!("proxy_{index}"));

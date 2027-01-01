@@ -3,19 +3,20 @@ import { normalizeRgbaHexColor } from '@codex-proxy/ui'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   createAccountGroup,
-  deleteAccountGroup,
+  deleteAccountGroups,
   disableAccountGroup,
   enableAccountGroup,
   getAccountGroups,
+  MAX_ACCOUNT_GROUP_BATCH_SIZE,
   updateAccountGroup,
 } from '@/api'
 
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { useDeleteConfirmation } from '@/composables/useDeleteConfirmation'
 import { useIdSet } from '@/composables/useIdSet'
 import { usePagedQuery } from '@/composables/usePagedQuery'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
-import { errorMessage } from '@/utils/operation'
 import { DEFAULT_ACCOUNT_GROUP_COLOR } from '../constants'
 
 export interface AccountGroupFormValue {
@@ -30,18 +31,12 @@ export interface AccountGroupFormValue {
 export function useAccountGroups() {
   const searchQuery = shallowRef('')
   const showFormModal = shallowRef(false)
-  const showDeleteModal = shallowRef(false)
-  const showBatchDeleteModal = shallowRef(false)
   const showDisableModal = shallowRef(false)
   const selectedIds = ref<Set<string>>(new Set())
   const editingGroup = shallowRef<AccountGroup | null>(null)
-  const pendingDeleteGroup = shallowRef<AccountGroup | null>(null)
   const pendingDisableGroup = shallowRef<AccountGroup | null>(null)
-  const deleteCount = shallowRef(0)
   const form = ref<AccountGroupFormValue>(emptyForm())
   const savingAction = useAsyncAction()
-  const deletingAction = useAsyncAction()
-  const batchDeletingAction = useAsyncAction()
   const disablingAction = useAsyncAction()
   const updatingStatusGroups = useIdSet<string>()
 
@@ -63,15 +58,8 @@ export function useAccountGroups() {
     total: query.total.value,
   }))
   const saving = savingAction.loading
-  const deleting = deletingAction.loading
-  const batchDeleting = batchDeletingAction.loading
   const disabling = disablingAction.loading
   const updatingStatusGroupIds = updatingStatusGroups.ids
-
-  watch([showBatchDeleteModal, batchDeleting], ([open, busy]) => {
-    if (open && !busy)
-      deleteCount.value = selectedIds.value.size
-  })
 
   function openCreate() {
     editingGroup.value = null
@@ -171,73 +159,16 @@ export function useAccountGroups() {
     })
   }
 
-  function requestDelete(group: AccountGroup) {
-    pendingDeleteGroup.value = group
-    showDeleteModal.value = true
-  }
-
-  async function confirmDelete() {
-    const group = pendingDeleteGroup.value
-    if (!group || deleting.value)
-      return
-    await deletingAction.run(async () => {
-      await deleteAccountGroup({ id: group.id })
-      const remaining = new Set(selectedIds.value)
-      remaining.delete(group.id)
-      selectedIds.value = remaining
-      showDeleteModal.value = false
-      await query.execute()
-      ZNotification.success({
-        message: t('groups.actions.groupDeleted'),
-      })
-    }, {
-      onError: () => void query.execute(),
-    })
-  }
-
-  async function confirmBatchDelete() {
-    if (batchDeleting.value || selectedIds.value.size === 0)
-      return
-
-    let deletedCount = 0
-    await batchDeletingAction.run(async () => {
-      const failures: unknown[] = []
-      for (const groupId of [...selectedIds.value]) {
-        try {
-          await deleteAccountGroup({ id: groupId }, { silent: true })
-          deletedCount += 1
-          const remaining = new Set(selectedIds.value)
-          remaining.delete(groupId)
-          selectedIds.value = remaining
-        }
-        catch (error: unknown) {
-          failures.push(error)
-        }
-      }
-
-      if (failures.length > 0)
-        throw failures[0]
-
-      await query.execute()
-      showBatchDeleteModal.value = false
-      ZNotification.success({
-        message: t('groups.actions.deletedGroupDeletedGroups', { count: deletedCount }),
-      })
-    }, {
-      errorText: false,
-      onError: (error) => {
-        void query.execute().catch(() => undefined)
-        ZNotification.error({
-          message: deletedCount > 0
-            ? t('groups.actions.partialDeletion', {
-                count: deletedCount,
-                value: errorMessage(error, t('common.errors.operation')),
-              })
-            : errorMessage(error, t('groups.actions.batchDeletionFailed')),
-        })
-      },
-    })
-  }
+  const deletion = useDeleteConfirmation<AccountGroup>({
+    selectedIds,
+    limit: MAX_ACCOUNT_GROUP_BATCH_SIZE,
+    submit: ids => deleteAccountGroups(ids, { silent: true }),
+    reload: () => query.execute(),
+    success: (count, single) => single
+      ? t('groups.actions.groupDeleted')
+      : t('groups.actions.deletedGroupDeletedGroups', { count }),
+    partial: (count, value) => t('groups.actions.partialDeletion', { count, value }),
+  })
 
   function handlePageChange(page: number) {
     void query.execute({ page })
@@ -263,18 +194,13 @@ export function useAccountGroups() {
     pagination,
     searchQuery,
     showFormModal,
-    showDeleteModal,
-    showBatchDeleteModal,
+    ...deletion,
     showDisableModal,
     selectedIds,
     editingGroup,
-    pendingDeleteGroup,
     pendingDisableGroup,
-    deleteCount,
     form,
     saving,
-    deleting,
-    batchDeleting,
     disabling,
     updatingStatusGroupIds,
     openCreate,
@@ -282,9 +208,6 @@ export function useAccountGroups() {
     save,
     requestToggle,
     confirmDisable,
-    requestDelete,
-    confirmDelete,
-    confirmBatchDelete,
     handlePageChange,
     handlePageSizeChange,
   }

@@ -1,18 +1,21 @@
 //! 已冻结 Provider 的凭据工作流；Admin 保持事务、审计与发布的唯一所有权
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
-use gateway_core::runtime::SnapshotControl;
+use gateway_core::{account::ProviderAccountId, routing::ProviderKind, runtime::SnapshotControl};
 
 use crate::{
     model::{
-        AdminError,
+        AdminError, BatchResult, MutationContext, Revision,
         provider_credentials::{
             AuthorizationCommitResult, AuthorizationReceiptKey, AuthorizationStarted,
-            CompleteAuthorization, CredentialChange, CredentialDeletion, CredentialDeletionResult,
-            CredentialImportCommit, CredentialImportResult, CredentialMutationResult,
-            ImportCredentials, PrepareCredentialImport, PrepareCredentialRotation,
-            RotateCredential, StartAuthorization,
+            CompleteAuthorization, CredentialChange, CredentialImportCommit,
+            CredentialImportResult, CredentialMutationResult, ImportCredentials,
+            PrepareCredentialImport, PrepareCredentialRotation, RotateCredential,
+            StartAuthorization,
         },
     },
     ports::{
@@ -197,24 +200,64 @@ impl ProviderCredentials {
         .await?;
         Ok(result)
     }
-
-    pub async fn delete(
-        &self,
-        command: CredentialDeletion,
-    ) -> Result<CredentialDeletionResult, AdminError> {
-        delete_credentials(
-            self.upstream_info.as_deref(),
-            self.accounts.as_ref(),
-            self.provider.as_ref(),
-            self.snapshot.as_ref(),
-            command,
-            "provider credential",
-        )
-        .await
-    }
 }
 
 impl super::CredentialsService {
+    /// 按平台首次出现顺序提交，首个失败后保留剩余记录，结果映射回原始选择顺序
+    pub async fn delete(
+        &self,
+        context: &MutationContext,
+        items: Vec<(ProviderKind, ProviderAccountId)>,
+    ) -> Result<Vec<BatchResult<Revision>>, AdminError> {
+        if !(1..=200).contains(&items.len())
+            || items
+                .iter()
+                .map(|(_, id)| id)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != items.len()
+        {
+            return Err(AdminError::invalid("请选择 1 至 200 个不同的账号"));
+        }
+        let mut results: Vec<_> = (0..items.len()).map(|_| BatchResult::Skipped).collect();
+        let mut groups = BTreeMap::new();
+        for (index, (kind, id)) in items.into_iter().enumerate() {
+            let (indices, ids) = groups
+                .entry(kind)
+                .or_insert_with(|| (Vec::new(), Vec::new()));
+            indices.push(index);
+            ids.push(id);
+        }
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        groups.sort_unstable_by_key(|(_, (indices, _))| indices[0]);
+        let mut latest = None;
+        for (kind, (indices, account_ids)) in groups {
+            let result = match self.for_provider(&kind) {
+                Ok(scope) => {
+                    delete_credentials(
+                        self.upstream_info.as_deref(),
+                        self.accounts.as_ref(),
+                        scope.provider.as_ref(),
+                        context,
+                        &account_ids,
+                        "provider credential",
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            for index in indices {
+                results[index] = BatchResult::Completed(result.clone());
+            }
+            let Ok(revision) = result else { break };
+            latest = Some(revision);
+        }
+        if let Some(revision) = latest {
+            publish_committed(self.snapshot.as_ref(), revision).await?;
+        }
+        Ok(results)
+    }
+
     pub async fn complete_authorization(
         &self,
         kind: &gateway_core::routing::ProviderKind,

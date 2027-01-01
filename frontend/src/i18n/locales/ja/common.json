@@ -1,6 +1,7 @@
 {
   "common": {
     "errors": {
+      "deletionUnconfirmed": "一部の削除結果を確認できません。リストを更新し、残っている項目を確認してから選択し直してください。",
       "canceled": "リクエストをキャンセルしました",
       "timeout": "リクエストがタイムアウトしました",
       "network": "サービスに接続できません",
@@ -66,6 +67,7 @@
       "disable": "無効にする"
     },
     "batch": {
+      "limitExceeded": "{count} 件あります。一度に送信できるのは {limit} 件までです。",
       "actions": "一括操作",
       "selected": "{count} 件選択中",
       "edit": "編集",

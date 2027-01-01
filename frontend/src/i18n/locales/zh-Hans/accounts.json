@@ -440,7 +440,6 @@
       "deleted": "账号已删除",
       "deletedAccountDeletedAccounts": "已删除 {count} 个账号",
       "partialDeletion": "已删除 {count} 个账号，其余未删除：{value}",
-      "batchDeletionFailed": "批量删除失败",
       "exportSelectionRequired": "请选择要导出的账号",
       "exported": "已导出 {count} 个账号",
       "exportFailed": "导出失败",
@@ -454,8 +453,7 @@
       "refreshQuotaManually": "请手动刷新额度",
       "resetRefreshFailed": "额度已重置，但最新额度加载失败：{value}",
       "statusRestored": "账号状态已恢复",
-      "staleAccount": "账号 {id} 的页面数据已失效，请重新选择",
-      "deletionResultUnknown": "删除结果未知，请核对账号列表"
+      "staleAccount": "账号 {id} 的页面数据已失效，请重新选择"
     },
     "usage": {
       "call": "调用",
@@ -539,9 +537,7 @@
       "accountPlatformIsNotSupported": "账号平台不受支持",
       "apiKeyUnsupported": "当前平台不支持 API密钥账号",
       "apiKeyAccountAdded": "API密钥账号已添加",
-      "importTasksCreated": "已创建 {submitted} 个导入任务",
       "importTaskCreated": "导入任务已创建",
-      "partialSubmission": "部分导入任务已创建，保持输入不变重试可继续提交",
       "failedToStartAuthorization": "启动授权失败"
     },
     "importTasks": {
@@ -794,12 +790,11 @@
       "selectAccount": "选择账号",
       "deleteDescription": "删除后该账号将不再参与调度，此操作不可撤销",
       "batchDeleteDescription": "确定要删除选中的 {count} 个账号吗？此操作不可撤销",
-      "thisAccount": "该账号",
       "delete": "确定要删除 {value} 吗？"
     },
     "import": {
       "jsonFormatIsIncorrect": "JSON 格式不正确",
-      "documentTooLarge": "单条导入文档超过 4 MiB，请拆分文件后重试",
+      "documentTooLarge": "导入请求超过 4 MiB，请减少导入内容后重试",
       "batchImportFileMustBeCprMulti": "批量导入文件必须是 CPR 多平台导出文件",
       "invalidProvider": "批量导入文件包含无效的 Provider 文档",
       "noAccounts": "批量文件没有可导入的账号文档",

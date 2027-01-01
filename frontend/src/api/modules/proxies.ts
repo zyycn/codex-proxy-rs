@@ -1,8 +1,9 @@
 import type { RequestOptions } from '../request'
+import type { BatchResult } from '../types/batch'
 import type { RequestLocation, RequestLocationDetection } from '../types/location'
 import type { AccountUpstream } from './accounts'
 import type { AccountGroupRef } from './groups'
-import request from '../request'
+import request, { requestOnce } from '../request'
 
 export interface DetectedProxyLocation {
   location: RequestLocation
@@ -136,13 +137,14 @@ export function removeProxyAccount(data: ProxyAccountRemoveParam) {
 
 export const MAX_PROXY_BATCH_SIZE = 100
 
-export type ProxyBatchResult<T>
-  = | { status: 'succeeded', data: T }
-    | { status: 'failed', httpStatus: number, code: number, message: string }
-    | { status: 'skipped' }
+export type ProxyBatchResult<T> = BatchResult<T>
 
 interface ProxyMutation extends ProxyMutationResponse {
   record: OutboundProxyRecord
+}
+
+interface CreatedProxy extends ProxyMutation {
+  test?: ProxyBatchResult<OutboundProxyRecord>
 }
 
 export function getProxies(data: ProxyListParams, options: RequestOptions = {}) {
@@ -154,8 +156,8 @@ export function getProxies(data: ProxyListParams, options: RequestOptions = {}) 
   })
 }
 
-export function createProxy(data: ProxyCreateParam[], options: RequestOptions = {}) {
-  return request<ProxyBatchResult<ProxyMutation>[]>({
+export function createProxy(data: ProxyCreateParam[], options: RequestOptions & { params?: { testAfterCreate: boolean } } = {}) {
+  return requestOnce<ProxyBatchResult<CreatedProxy>[]>({
     url: '/api/admin/proxies/create',
     method: 'POST',
     data,
@@ -174,7 +176,7 @@ export function updateProxy(data: ProxyUpdateParam) {
 }
 
 export function deleteProxies(data: ProxyIdParam[], options: RequestOptions = {}) {
-  return request<ProxyBatchResult<ProxyMutationResponse>[]>({
+  return requestOnce<ProxyBatchResult<ProxyMutationResponse>[]>({
     url: '/api/admin/proxies/delete',
     method: 'POST',
     data,
@@ -183,7 +185,7 @@ export function deleteProxies(data: ProxyIdParam[], options: RequestOptions = {}
 }
 
 export function testProxy(data: ProxyTestParam[], options: RequestOptions = {}) {
-  return request<ProxyBatchResult<OutboundProxyRecord>[]>({
+  return requestOnce<ProxyBatchResult<OutboundProxyRecord>[]>({
     url: '/api/admin/proxies/test',
     method: 'POST',
     data,
@@ -235,13 +237,12 @@ export function saveProxyTestTargets(data: ProxyTestTargets, options: RequestOpt
   })
 }
 
-export function testProxyTarget(data: { proxyId: string, targetName: string, revision: number }, options: RequestOptions = {}) {
-  return request<{ proxyName: string, result: TargetProbeResult }>({
+export function testProxyTargets(data: { proxyIds: string[], targetName: string, revision: number }, options: RequestOptions = {}) {
+  return requestOnce<ProxyBatchResult<{ proxyName: string, result: TargetProbeResult }>[]>({
     url: '/api/admin/proxies/targets/test',
     method: 'POST',
     data,
-    timeout: 20000,
-    retry: false,
+    timeout: 20000 * Math.max(1, Math.ceil(data.proxyIds.length / 2)),
     ...options,
   })
 }

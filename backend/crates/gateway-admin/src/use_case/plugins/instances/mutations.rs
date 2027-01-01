@@ -16,7 +16,8 @@ use crate::{
         plugins::{
             instances::{
                 ConfigurePluginInstance, PluginInstance, PluginInstanceMutation,
-                PluginInstanceSnapshot,
+                PluginInstanceRuntime, PluginInstanceRuntimeStatus, PluginInstanceSnapshot,
+                UninstallPlugin,
             },
             state::PluginStateCommit,
         },
@@ -291,9 +292,91 @@ impl PluginsService {
         Ok(result)
     }
 
+    /// 仅操作用户确认过的配置和版本。每步复用已有提交、审计及发布流程。
+    pub async fn uninstall(
+        &self,
+        command: UninstallPlugin,
+        context: &MutationContext,
+    ) -> Result<(), AdminError> {
+        let artifacts = self.plugin_artifacts(&command.plugin_id).await?;
+        let confirmed = command.artifacts.iter().collect::<BTreeSet<_>>();
+        if confirmed.is_empty()
+            || confirmed.len() != command.artifacts.len()
+            || artifacts.len() != confirmed.len()
+            || artifacts.iter().any(|item| {
+                matches!(
+                    item.source,
+                    crate::model::plugins::PluginSource::Builtin { .. }
+                ) || !confirmed.contains(&item.metadata.sha256)
+            })
+        {
+            return Err(uninstall_conflict());
+        }
+        let detail = self
+            .plugin_detail(&command.plugin_id)
+            .await?
+            .ok_or_else(uninstall_conflict)?;
+        let expected = command
+            .instances
+            .iter()
+            .map(|item| (&item.id, item))
+            .collect::<BTreeMap<_, _>>();
+        if detail.has_builtin
+            || expected.len() != command.instances.len()
+            || expected.len() != detail.configurations.len()
+        {
+            return Err(uninstall_conflict());
+        }
+        // 所有配置通过范围、版本、在途请求检查后，才能停用第一个实例
+        for view in &detail.configurations {
+            let instance = &view.instance;
+            let snapshot = expected.get(&instance.id).ok_or_else(uninstall_conflict)?;
+            if instance.revision != snapshot.revision
+                || instance.artifact_sha256 != snapshot.artifact_sha256
+                || !confirmed.contains(&instance.artifact_sha256)
+            {
+                return Err(uninstall_conflict());
+            }
+            if removal_blocked(&view.runtime) {
+                return Err(AdminError::conflict(
+                    "插件实例仍有请求正在排空，请稍后再卸载",
+                ));
+            }
+        }
+        for view in detail.configurations {
+            let instance = view.instance;
+            let revision = if instance.enabled {
+                self.disable_instance_at(&instance.id, Some(instance.revision), context)
+                    .await?
+                    .instance
+                    .revision
+            } else {
+                instance.revision
+            };
+            self.delete_instance_at(&instance.id, Some(revision), context)
+                .await?;
+        }
+        for digest in command.artifacts {
+            self.delete(&digest, context).await?;
+        }
+        if !self.plugin_artifacts(&command.plugin_id).await?.is_empty() {
+            return Err(uninstall_conflict());
+        }
+        Ok(())
+    }
+
     pub async fn delete_instance(
         &self,
         id: &str,
+        context: &MutationContext,
+    ) -> Result<Revision, AdminError> {
+        self.delete_instance_at(id, None, context).await
+    }
+
+    async fn delete_instance_at(
+        &self,
+        id: &str,
+        expected: Option<Revision>,
         context: &MutationContext,
     ) -> Result<Revision, AdminError> {
         let snapshot = self
@@ -306,18 +389,19 @@ impl PluginsService {
             .iter()
             .find(|instance| instance.id == id)
             .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
+        if expected.is_some_and(|revision| instance.revision != revision) {
+            return Err(uninstall_conflict());
+        }
         if instance.enabled {
             return Err(AdminError::conflict("请先停用插件实例"));
         }
         // 本机正在排空的旧版本可能仍持有实例资源，共享请求租约由删除事务复核
-        if let Some(runtime) = self.diagnostics(&snapshot).await.instances.get(id)
-            && (!runtime.draining_revisions.is_empty()
-                || runtime.status
-                    == crate::model::plugins::instances::PluginInstanceRuntimeStatus::Draining
-                || runtime
-                    .load
-                    .as_ref()
-                    .is_some_and(|load| load.active_calls > 0))
+        if self
+            .diagnostics(&snapshot)
+            .await
+            .instances
+            .get(id)
+            .is_some_and(removal_blocked)
         {
             return Err(AdminError::conflict(
                 "插件实例仍有请求正在排空，请稍后再删除",
@@ -338,6 +422,15 @@ impl PluginsService {
         id: &str,
         context: &MutationContext,
     ) -> Result<PluginInstanceMutation, AdminError> {
+        self.disable_instance_at(id, None, context).await
+    }
+
+    async fn disable_instance_at(
+        &self,
+        id: &str,
+        expected: Option<Revision>,
+        context: &MutationContext,
+    ) -> Result<PluginInstanceMutation, AdminError> {
         let PluginInstanceSnapshot {
             config_revision,
             instances,
@@ -350,6 +443,9 @@ impl PluginsService {
             .into_iter()
             .find(|instance| instance.id == id)
             .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
+        if expected.is_some_and(|revision| instance.revision != revision) {
+            return Err(uninstall_conflict());
+        }
         instance.enabled = false;
         let result = self
             .store
@@ -359,4 +455,17 @@ impl PluginsService {
         publish_committed(self.snapshots.as_ref(), result.config_revision).await?;
         Ok(result)
     }
+}
+
+fn uninstall_conflict() -> AdminError {
+    AdminError::conflict("插件配置或版本已变化，请刷新后重新确认卸载范围")
+}
+
+fn removal_blocked(runtime: &PluginInstanceRuntime) -> bool {
+    !runtime.draining_revisions.is_empty()
+        || runtime.status == PluginInstanceRuntimeStatus::Draining
+        || runtime
+            .load
+            .as_ref()
+            .is_some_and(|load| load.active_calls > 0)
 }

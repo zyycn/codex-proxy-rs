@@ -40,7 +40,7 @@ async function loadPreview() {
   }
   const id = request.start()
   try {
-    const result = await previewKeyAlignment(props.apiKey.id, account, { signal: request.signal, silent: true })
+    const result = await previewKeyAlignment({ id: props.apiKey.id, accountId: account }, { signal: request.signal, silent: true })
     if (request.isCurrent(id)) {
       preview.value = result
       windowKey.value = result.windows[0]?.key

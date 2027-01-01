@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use gateway_admin::{
     model::{
-        MutationContext,
+        BatchResult, MutationContext,
         account_groups::AccountGroupRef as AdminAccountGroupRef,
         client_keys::{
             BatchUpdateClientKeys, BudgetReferenceAccountPage,
@@ -28,8 +28,8 @@ use gateway_admin::{
         settings::{validate_request_profile_count, validate_request_profiles},
     },
     ports::store::{
-        AdminStoreResult, BatchClientKeyProfileMerger, ClientKeyStore, PLUGIN_OWNERSHIP,
-        PLUGIN_TASK_BINDING,
+        AdminStoreResult, BatchClientKeyProfileMerger, ClientKeyStore, DeleteResults,
+        PLUGIN_OWNERSHIP, PLUGIN_TASK_BINDING,
     },
 };
 use gateway_core::{
@@ -1120,24 +1120,79 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         Ok((admin_revision(revision)?, self.required_record(&id).await?))
     }
 
-    async fn delete_client_key(
+    async fn delete_client_keys(
         &self,
-        command: DeleteClientKey,
+        commands: Vec<DeleteClientKey>,
         context: &MutationContext,
-    ) -> AdminStoreResult<gateway_admin::model::Revision> {
-        self.control_plane
-            .delete_client_api_key(
-                command.id.as_str(),
-                mutation_audit(
-                    context,
-                    MutationAuditOperation::ClientApiKeyDelete,
-                    command.id.as_str(),
-                    Vec::new(),
-                ),
-            )
+    ) -> AdminStoreResult<DeleteResults> {
+        let ids: Vec<_> = commands.iter().map(|command| command.id.as_str()).collect();
+        let map_error = |error| admin_store_error(ENTITY, error);
+        let mut tx = self.keys.pool.begin().await.map_err(|source| {
+            map_error(postgres_unavailable(
+                "begin client API key deletion",
+                source,
+            ))
+        })?;
+        let revision = super::bump_config_revision_in_transaction(&mut tx)
             .await
-            .map_err(|error| admin_store_error(ENTITY, error))
-            .and_then(admin_revision)
+            .map_err(map_error)?;
+        let committed = admin_revision(revision)?;
+        let mut bindings = lock_client_key_bindings(&mut tx, &ids)
+            .await
+            .map_err(map_error)?;
+        let mut results = Vec::with_capacity(ids.len());
+        let mut events = Vec::with_capacity(ids.len());
+        // 锁顺序与请求顺序无关，只删除首个失败项之前的密钥
+        for &id in &ids {
+            let error = match bindings.remove(id) {
+                Some((false, false)) => {
+                    events.push(mutation_audit(
+                        context,
+                        MutationAuditOperation::ClientApiKeyDelete,
+                        id,
+                        Vec::new(),
+                    ));
+                    results.push(BatchResult::Completed(Ok(committed)));
+                    continue;
+                }
+                Some((managed, _)) => StoreError::Conflict {
+                    source: None,
+                    entity: ENTITY,
+                    id: id.to_owned(),
+                    kind: crate::ConflictKind::ReferencedBy(if managed {
+                        PLUGIN_OWNERSHIP
+                    } else {
+                        PLUGIN_TASK_BINDING
+                    }),
+                },
+                None => StoreError::NotFound {
+                    source: None,
+                    entity: ENTITY,
+                    id: id.to_owned(),
+                },
+            };
+            results.push(BatchResult::Completed(Err(map_error(error))));
+            results.resize_with(ids.len(), || BatchResult::Skipped);
+            break;
+        }
+        if !events.is_empty() {
+            let deleted = sqlx::query("delete from client_api_keys where id = any($1)")
+                .bind(&ids[..events.len()])
+                .execute(&mut *tx)
+                .await
+                .map_err(|source| {
+                    map_error(postgres_unavailable("delete client API keys", source))
+                })?;
+            if deleted.rows_affected() != events.len() as u64 {
+                return Err(map_error(invalid(
+                    "locked client API key deletion count mismatch",
+                )));
+            }
+        }
+        super::commit_audited_batch(tx, revision, events)
+            .await
+            .map_err(map_error)?;
+        Ok(results)
     }
 }
 
@@ -1437,51 +1492,38 @@ pub(crate) async fn set_client_api_key_enabled_in_transaction(
     Ok(changed)
 }
 
-pub(crate) async fn delete_client_api_key_in_transaction(
+async fn lock_client_key_bindings(
     transaction: &mut Transaction<'_, Postgres>,
-    id: &str,
-) -> StoreResult<()> {
-    require_nonempty(ENTITY, "id", id)?;
+    ids: &[&str],
+) -> StoreResult<BTreeMap<String, (bool, bool)>> {
     // 新建任务持有外键共享锁，先锁 Key，再以新快照看到等待期间提交的绑定
-    let locked = sqlx::query("select 1 from client_api_keys where id = $1 for update")
-        .bind(id)
-        .fetch_optional(&mut **transaction)
-        .await
-        .map_err(|source| postgres_unavailable("lock client API key for deletion", source))?;
-    require_single_key(locked.is_some(), id)?;
-    // 复用过期行不会更换 Key，必须在锁定该行后再判断有效期
-    let blocked = sqlx::query_scalar::<_, bool>(
-        "with tasks as materialized (
-           select expires_at from plugin_endpoint_accounts
-           where client_api_key_id = $1 for update
-         ), ownership as materialized (
-           select exists (select 1 from plugin_client_api_key_resources where key_id = $1) as managed
-         ), deleted as (
-           delete from client_api_keys where id = $1
-             and not (select managed from ownership)
-             and not exists (select 1 from tasks where expires_at > statement_timestamp())
-           returning 1
-         )
-         select managed from ownership where not exists (select 1 from deleted)",
+    let locked = sqlx::query_scalar::<_, String>(
+        "select id from client_api_keys where id = any($1) order by id for update",
     )
-    .bind(id)
-    .fetch_optional(&mut **transaction)
+    .bind(ids)
+    .fetch_all(&mut **transaction)
     .await
-    .map_err(|source| postgres_unavailable("delete client API key in transaction", source))?;
-    if let Some(managed) = blocked {
-        // Key 已在本事务内锁定，除插件托管外只有有效任务绑定会阻止删除
-        return Err(StoreError::Conflict {
-            source: None,
-            entity: ENTITY,
-            id: id.to_owned(),
-            kind: crate::ConflictKind::ReferencedBy(if managed {
-                PLUGIN_OWNERSHIP
-            } else {
-                PLUGIN_TASK_BINDING
-            }),
-        });
-    }
-    Ok(())
+    .map_err(|source| postgres_unavailable("lock client API keys for deletion", source))?;
+    // 复用过期行不会更换 Key，必须在锁定该行后再判断有效期
+    let bindings = sqlx::query_as::<_, (String, bool, bool)>(
+        "with tasks as materialized (
+           select client_api_key_id, expires_at from plugin_endpoint_accounts
+           where client_api_key_id = any($1)
+           order by client_api_key_id, instance_id, task_digest for update
+         )
+         select k.id, r.key_id is not null,
+                k.id in (select client_api_key_id from tasks where expires_at > statement_timestamp())
+         from unnest($1::text[]) as k(id)
+         left join plugin_client_api_key_resources r on r.key_id = k.id",
+    )
+    .bind(&locked)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(|source| postgres_unavailable("check client API key bindings", source))?;
+    Ok(bindings
+        .into_iter()
+        .map(|(id, managed, active)| (id, (managed, active)))
+        .collect())
 }
 
 fn require_single_key(found: bool, id: &str) -> StoreResult<()> {

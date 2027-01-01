@@ -58,8 +58,7 @@
       "defaultProtocolLabel": "无协议代理的默认协议",
       "namePrefix": "名称前缀",
       "proxy": "代理",
-      "conflict": "代理已存在或配置冲突，未覆盖已有记录",
-      "stopped": "已停止后续添加"
+      "conflict": "代理已存在或配置冲突，未覆盖已有记录"
     },
     "batchTest": {
       "resultsTitle": "批量添加结果",
@@ -75,7 +74,6 @@
       "lineNumber": "第 {key} 行",
       "addedStatus": "已添加",
       "connectionIsNormal": "连接正常",
-      "stopped": "已停止后续测试",
       "proxyMissing": "所选代理已不存在，请刷新列表",
       "batchTestCompletedConnected": "批量测试完成，连接正常 {succeeded} 条",
       "unsuccessful": "未成功 {count} 条",
@@ -117,8 +115,7 @@
       "affectedAccounts": "将更新 {count} 个关联账号的出口",
       "pendingResultsHelp": "待确认项可能已保存，继续添加前请刷新核对",
       "saveAction": "保存代理",
-      "waitForCurrentOperationToEnd": "收尾中",
-      "stopSubsequentOperations": "停止后续",
+      "stopWaiting": "停止等待",
       "testing": "正在测试",
       "adding": "正在添加",
       "editItemsNotAdded": "修改未添加项",
@@ -126,7 +123,7 @@
       "testAfterAdding": "添加后测试",
       "add": "添加 {count} 条",
       "addProxy": "添加代理",
-      "stopHelp": "停止后仍会完成当前操作"
+      "stopHelp": "停止等待不会撤销已提交的操作，请刷新列表核对结果"
     },
     "region": {
       "connectionFailed": "连接失败",

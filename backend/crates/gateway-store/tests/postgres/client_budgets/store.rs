@@ -94,14 +94,19 @@ async fn deleting_a_key_preserves_its_ledger_and_settles_inflight_requests_once(
         .admit(key_id("original"), initial_revision())
         .await
         .unwrap();
-    keys.delete_client_key(
-        DeleteClientKey {
-            id: key_id("original"),
-        },
-        &context(),
-    )
-    .await
-    .unwrap();
+    let deleted = keys
+        .delete_client_keys(
+            vec![DeleteClientKey {
+                id: key_id("original"),
+            }],
+            &context(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        deleted.as_slice(),
+        [gateway_admin::model::BatchResult::Completed(Ok(_))]
+    ));
     assert!(
         keys.reveal_client_key(&key_id("original"))
             .await

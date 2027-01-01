@@ -1,6 +1,7 @@
 import type { RequestOptions } from '../../request'
+import type { BatchResult } from '../../types/batch'
 import type { Account, AccountIdParam, AccountModelAccess, AccountQuotaBucketSettings, AccountRefreshResponse } from './types'
-import request from '../../request'
+import request, { requestOnce } from '../../request'
 
 export interface AccountPageMeta {
   page: number
@@ -33,11 +34,6 @@ export interface AccountUpdateResponse {
 export interface AccountBatchUpdateResponse {
   accountIds: string[]
   configRevision: number
-}
-
-export interface AccountDeletionResponse {
-  deletedCount: number
-  accountIds: string[]
 }
 
 // 请求参数类型：仅定义 API 边界的形状，调用方不依赖显式声明。
@@ -75,6 +71,7 @@ interface AccountUpdateParam {
 }
 
 export const MAX_ACCOUNT_BATCH_UPDATE = 1000
+export const MAX_ACCOUNT_BATCH_DELETE = 200
 
 interface AccountBatchUpdateParam {
   quotaSettings?: Record<string, AccountQuotaBucketSettings>
@@ -87,11 +84,6 @@ interface AccountBatchUpdateParam {
   weight?: number
   modelAccess?: AccountModelAccess
   groupIds?: string[]
-}
-
-interface AccountDeleteParams {
-  provider: string
-  accountIds: string[]
 }
 
 interface AccountDetailResponse {
@@ -160,15 +152,15 @@ export function updateAccount(data: AccountUpdateParam) {
 }
 
 export function batchUpdateAccounts(data: AccountBatchUpdateParam) {
-  return request<AccountBatchUpdateResponse>({
+  return requestOnce<AccountBatchUpdateResponse>({
     url: '/api/admin/accounts/batch-update',
     method: 'POST',
     data,
   })
 }
 
-export function deleteAccounts(data: AccountDeleteParams, options: RequestOptions = {}) {
-  return request<AccountDeletionResponse>({
+export function deleteAccounts(data: { provider: string, accountId: string }[], options: RequestOptions = {}) {
+  return requestOnce<BatchResult<{ configRevision: number }>[]>({
     url: '/api/admin/accounts/delete',
     method: 'POST',
     data,

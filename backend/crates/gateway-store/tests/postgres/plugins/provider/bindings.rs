@@ -394,13 +394,23 @@ async fn native_key_deletion_protects_ownership_and_concurrent_task_bindings_unt
     let account = f.account("bound").await;
     let keys = PgAdminClientKeyStore::new(f.db.pool.clone());
     let ctx = context();
-    let delete = || {
-        keys.delete_client_key(
-            DeleteClientKey {
-                id: ClientApiKeyId::new(KEY).unwrap(),
-            },
-            &ctx,
-        )
+    let delete = || async {
+        let results = keys
+            .delete_client_keys(
+                vec![DeleteClientKey {
+                    id: ClientApiKeyId::new(KEY).unwrap(),
+                }],
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        let gateway_admin::model::BatchResult::Completed(result) =
+            results.into_iter().next().unwrap()
+        else {
+            panic!("the single key must be attempted");
+        };
+        result
     };
     let revision = f.store.load_instances().await.unwrap().config_revision;
     let instance = uuid::Uuid::parse_str(&f.owner.instance_id).unwrap();

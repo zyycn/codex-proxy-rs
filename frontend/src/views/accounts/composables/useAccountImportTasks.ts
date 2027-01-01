@@ -84,14 +84,14 @@ export function useAccountImportTasks(options: { reload: () => Promise<unknown> 
     void refresh()
   }
 
-  function created(task: AccountImportTask, reveal = true) {
+  function created(task: AccountImportTask) {
     tasks.value = [
       task,
       ...tasks.value.filter(entry => entry.taskId !== task.taskId),
     ]
     selectedId.value = task.taskId
     detail.value = null
-    if (open.value || !reveal)
+    if (open.value)
       void refresh()
     else
       open.value = true

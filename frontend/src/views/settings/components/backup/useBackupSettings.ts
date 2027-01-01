@@ -135,7 +135,7 @@ export function useBackupSettings() {
       return
     testing.value = true
     try {
-      const result = await testBackupStorage(storageRevision)
+      const result = await testBackupStorage({ storageRevision })
       savedVerified.value = result.ok && result.storageRevision === storageRevision
       if (savedVerified.value) {
         ZNotification.success({

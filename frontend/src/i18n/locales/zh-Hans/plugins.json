@@ -341,7 +341,6 @@
       "invalidVersion": "插件页面版本无效，请刷新后重试",
       "resourceCountLimit": "插件页面资源数量超过限制",
       "pageChanged": "插件页面已变更，请刷新后重试",
-      "pluginAssetReturnedHttp": "插件资源返回 HTTP {status}",
       "resourceTypeMismatch": "插件资源类型与注册值不一致：{path}",
       "pluginAssetExceedsMib": "插件资源超过 1 MiB：{path}",
       "resourceSizeLimit": "插件页面资源总量超过 8 MiB",
@@ -487,14 +486,10 @@
     },
     "uninstall": {
       "waitForDrain": "请确认 {name} 已停用，等待在途请求结束后再试",
-      "newConfiguration": "出现了新的插件配置，请关闭并重新确认卸载范围",
-      "versionChanged": "“{name}”已切换版本，请重新确认卸载范围",
-      "removingConfiguration": "正在停用并删除配置：{name}",
-      "newVersion": "已删除确认范围，但还有新安装的版本，请关闭并重新确认剩余内容",
+      "removing": "正在卸载插件",
       "completed": "插件已卸载，相关数据与来源设置已清理",
       "incomplete": "卸载尚未完成，可重试剩余步骤"
     },
-    "deletingVersion": "正在删除版本：{version}",
     "switchedTo": "已切换至 {version}",
     "versionSettingFailedToLoad": "版本设置加载失败",
     "versionSwitchingFailed": "版本切换失败",

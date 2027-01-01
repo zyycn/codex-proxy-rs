@@ -11,11 +11,10 @@ use crate::{Revision, StoreError, StoreResult, postgres_unavailable};
 use super::{
     AdminAuditEvent, NewClientApiKey, RuntimeSettings, RuntimeSettingsUpdate,
     UpdateClientApiKeyDetails, append_admin_audit_event_in_transaction,
-    bump_config_revision_in_transaction, delete_client_api_key_in_transaction,
-    insert_client_api_key_in_transaction, load_runtime_settings_from_pool,
-    load_runtime_settings_in_transaction, set_client_api_key_enabled_in_transaction,
-    update_admin_api_key_in_transaction, update_client_api_key_in_transaction,
-    update_runtime_settings_in_transaction,
+    bump_config_revision_in_transaction, insert_client_api_key_in_transaction,
+    load_runtime_settings_from_pool, load_runtime_settings_in_transaction,
+    set_client_api_key_enabled_in_transaction, update_admin_api_key_in_transaction,
+    update_client_api_key_in_transaction, update_runtime_settings_in_transaction,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,12 +61,6 @@ pub trait ControlPlaneRepository: Send + Sync {
         &self,
         id: &str,
         enabled: bool,
-        audit: AdminAuditEvent,
-    ) -> StoreResult<Revision>;
-
-    async fn delete_client_api_key(
-        &self,
-        id: &str,
         audit: AdminAuditEvent,
     ) -> StoreResult<Revision>;
 }
@@ -200,18 +193,6 @@ impl ControlPlaneRepository for PgControlPlaneRepository {
         )
         .await
     }
-
-    async fn delete_client_api_key(
-        &self,
-        id: &str,
-        audit: AdminAuditEvent,
-    ) -> StoreResult<Revision> {
-        self.apply_targeted_mutation(
-            ControlPlaneMutation::DeleteClientApiKey(id.to_owned()),
-            audit,
-        )
-        .await
-    }
 }
 
 enum ControlPlaneMutation {
@@ -219,7 +200,6 @@ enum ControlPlaneMutation {
     CreateClientApiKey(NewClientApiKey),
     UpdateClientApiKey(UpdateClientApiKeyDetails),
     SetClientApiKeyEnabled { id: String, enabled: bool },
-    DeleteClientApiKey(String),
     SetAdminApiKey(Option<String>),
 }
 
@@ -273,9 +253,6 @@ impl PgControlPlaneRepository {
                     audit.changed_fields =
                         set_client_api_key_enabled_in_transaction(&mut transaction, &id, enabled)
                             .await?;
-                }
-                ControlPlaneMutation::DeleteClientApiKey(id) => {
-                    delete_client_api_key_in_transaction(&mut transaction, &id).await?;
                 }
                 ControlPlaneMutation::SetAdminApiKey(key) => {
                     update_admin_api_key_in_transaction(&mut transaction, key).await?;

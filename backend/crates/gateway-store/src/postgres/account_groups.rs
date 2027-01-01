@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use gateway_admin::{
     model::{
-        MutationContext,
+        BatchResult, MutationContext,
         account_groups::{
             AccountGroupAccountSummary, AccountGroupCapacity, AccountGroupColor,
             AccountGroupListQuery, AccountGroupMemberFact, AccountGroupMutation,
@@ -18,7 +18,7 @@ use gateway_admin::{
         observability::DecimalAmount,
     },
     ports::store::{
-        AccountGroupStore, AdminStoreError, AdminStoreResult, CLIENT_KEY_REFERENCE,
+        AccountGroupStore, AdminStoreError, AdminStoreResult, CLIENT_KEY_REFERENCE, DeleteResults,
         PLUGIN_ACCOUNT_REFERENCE, PLUGIN_OWNERSHIP,
     },
 };
@@ -433,59 +433,75 @@ impl AccountGroupStore for PgAccountGroupRepository {
         })
     }
 
-    async fn delete_account_group(
+    async fn delete_account_groups(
         &self,
-        command: DeleteAccountGroup,
+        commands: Vec<DeleteAccountGroup>,
         context: &MutationContext,
-    ) -> AdminStoreResult<AccountGroupMutation> {
-        let id = command.id.clone();
-        let audit = mutation_audit(
-            context,
-            MutationAuditOperation::AccountGroupDelete,
-            id.as_str(),
-            Vec::new(),
-        );
-        let revision = self
-            .mutate(audit, |transaction| {
-                Box::pin(async move {
-                    // 删除条件和冲突原因取自同一快照，避免失败后重查遇到引用变更
-                    let blocked = sqlx::query_as::<_, (bool, bool, bool)>(
-                        "with refs as materialized (
-                           select exists (select 1 from plugin_account_group_resources where group_id = $1) as managed,
-                                  exists (select 1 from client_api_key_groups where account_group_id = $1) as has_keys,
-                                  exists (
-                                      select 1 from account_group_accounts m
-                                      join provider_accounts a on a.id = m.provider_account_id
-                                      where m.account_group_id = $1 and a.plugin_instance_id is not null
-                                  ) as has_accounts
-                         ), deleted as (
-                           delete from account_groups using refs
-                           where id = $1 and not managed and not has_keys and not has_accounts
-                           returning 1
-                         )
-                         select managed, has_keys, has_accounts from refs
-                         where not exists (select 1 from deleted)",
-                    )
-                    .bind(command.id.as_str())
-                    .fetch_optional(&mut **transaction)
-                    .await
-                    .map_err(|source| unavailable("delete account group", source))?;
-                    let reference = match blocked {
-                        None => return Ok(()),
-                        Some((true, _, _)) => PLUGIN_OWNERSHIP,
-                        Some((_, true, _)) => CLIENT_KEY_REFERENCE,
-                        Some((_, _, true)) => PLUGIN_ACCOUNT_REFERENCE,
-                        Some((false, false, false)) => return Err(not_found_store(command.id.as_str())),
-                    };
-                    Err(conflict(command.id.as_str(), ConflictKind::ReferencedBy(reference)))
-                })
-            })
-            .await?;
-        Ok(AccountGroupMutation {
-            config_revision: revision,
-            id,
-            record: None,
-        })
+    ) -> AdminStoreResult<DeleteResults> {
+        let ids: Vec<_> = commands.iter().map(|command| command.id.as_str()).collect();
+        let map_error = |error| admin_store_error(ENTITY, error);
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|source| map_error(unavailable("begin account group deletion", source)))?;
+        let revision = bump_config_revision_in_transaction(&mut transaction)
+            .await
+            .map_err(map_error)?;
+        let committed = admin_revision(revision)?;
+        // 引用判断与删除使用同一快照，按提交顺序返回冲突和不存在的分组
+        let rows = sqlx::query_as::<_, (String, bool, bool, bool, bool)>(
+            "with refs as materialized (
+               select input.id, input.ord,
+                      exists (select 1 from plugin_account_group_resources where group_id = input.id) as managed,
+                      exists (select 1 from client_api_key_groups where account_group_id = input.id) as has_keys,
+                      exists (
+                          select 1 from account_group_accounts m
+                          join provider_accounts a on a.id = m.provider_account_id
+                          where m.account_group_id = input.id and a.plugin_instance_id is not null
+                      ) as has_accounts
+               from unnest($1::text[]) with ordinality as input(id, ord)
+             ), deleted as (
+               delete from account_groups g using refs
+               where g.id = refs.id and not managed and not has_keys and not has_accounts
+               returning g.id
+             )
+             select refs.id, deleted.id is not null, managed, has_keys, has_accounts
+             from refs left join deleted on deleted.id = refs.id order by refs.ord",
+        )
+        .bind(ids)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|source| map_error(unavailable("delete account groups", source)))?;
+
+        let mut events = Vec::with_capacity(rows.len());
+        let mut results = Vec::with_capacity(rows.len());
+        for (id, deleted, managed, has_keys, has_accounts) in rows {
+            let result = if deleted {
+                events.push(mutation_audit(
+                    context,
+                    MutationAuditOperation::AccountGroupDelete,
+                    &id,
+                    Vec::new(),
+                ));
+                Ok(committed)
+            } else {
+                let error = match (managed, has_keys, has_accounts) {
+                    (true, _, _) => conflict(&id, ConflictKind::ReferencedBy(PLUGIN_OWNERSHIP)),
+                    (_, true, _) => conflict(&id, ConflictKind::ReferencedBy(CLIENT_KEY_REFERENCE)),
+                    (_, _, true) => {
+                        conflict(&id, ConflictKind::ReferencedBy(PLUGIN_ACCOUNT_REFERENCE))
+                    }
+                    _ => not_found_store(&id),
+                };
+                Err(map_error(error))
+            };
+            results.push(BatchResult::Completed(result));
+        }
+        super::commit_audited_batch(transaction, revision, events)
+            .await
+            .map_err(map_error)?;
+        Ok(results)
     }
 }
 

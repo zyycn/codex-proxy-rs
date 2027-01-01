@@ -1,19 +1,20 @@
 import type { Account, AccountImportTask } from '@/api'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { createAccountImportTask, importAccounts } from '@/api'
+import { createAccountImportTask, importAccounts, MAX_ACCOUNT_IMPORT_BYTES, MAX_ACCOUNT_IMPORT_ITEMS } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { providerAccounts } from '@/providers/accounts'
 import { isBuiltinProvider } from '@/providers/catalog'
+import { checkBatchSelection } from '@/utils/batchSelection'
 import { errorMessage, generateRequestId } from '@/utils/operation'
 import { accountCreateProvider, accountCreateSourceKey, accountImportSettings, emptyAccountCreateForm } from './accountCreate'
-import { accountImportBatches, accountImportDocuments, mixedImportDocuments } from './accountImport'
+import { accountImportDocuments, mixedImportDocuments } from './accountImport'
 import { useAccountAuthorization } from './useAccountAuthorization'
 
 export function useAccountOnboarding(options: {
   reload: () => Promise<unknown>
-  onImportTaskCreated: (task: AccountImportTask, reveal?: boolean) => void
+  onImportTaskCreated: (task: AccountImportTask) => void
 }) {
   const createModalOpen = shallowRef(false)
   const reauthorizingAccount = shallowRef<Account | null>(null)
@@ -22,9 +23,9 @@ export function useAccountOnboarding(options: {
   const authorization = useAccountAuthorization(() => finishCreate(reauthorizingAccount.value
     ? t('accounts.onboarding.reauthorized')
     : t('accounts.onboarding.accountAdded')))
-  let submissionIds: string[] = []
+  let submissionId: string | undefined
   watch(createForm, () => {
-    submissionIds = []
+    submissionId = undefined
   }, { deep: true, flush: 'sync' })
 
   const showCreateModal = computed({
@@ -57,7 +58,6 @@ export function useAccountOnboarding(options: {
       await authorization.complete()
       return
     }
-    let submitted = 0
     await creatingAccountAction.run(async () => {
       const settings = accountImportSettings(form)
       const outboundProxyId = form.proxyMode === 'proxy'
@@ -80,39 +80,28 @@ export function useAccountOnboarding(options: {
       const documents = form.source?.kind === 'bundle'
         ? mixedImportDocuments(form.importTexts.json)
         : accountImportDocuments(requireImportProvider(provider), mode, form.importTexts[mode])
-      for (const document of documents)
-        requireImportProvider(document.provider)
-      const batches = accountImportBatches(documents.map(entry => ({
-        provider: entry.provider,
+      if (!checkBatchSelection(documents.length, MAX_ACCOUNT_IMPORT_ITEMS))
+        return
+      const items = documents.map(entry => ({
+        provider: requireImportProvider(entry.provider),
         data: entry.document,
         settings: documents.length === 1
           ? settings
           : { ...settings, name: undefined },
         outboundProxyId,
-      })))
-      // 同一输入重试时复用每批标识，恢复丢失响应或部分提交，不重复执行 RT 交换
-      const ids = submissionIds
-      for (const [index, items] of batches.entries()) {
-        const task = await createAccountImportTask({ submissionId: ids[index] ??= generateRequestId(), items })
-        submitted += 1
-        const finished = index === batches.length - 1
-        if (finished)
-          showCreateModal.value = false
-        options.onImportTaskCreated(task, finished)
-      }
+      }))
+      // 响应丢失时用同一标识找回任务，避免重复执行 RT 交换
+      submissionId ??= generateRequestId()
+      const payload = { submissionId, items }
+      const bytes = new TextEncoder().encode(JSON.stringify(payload)).length
+      if (bytes > MAX_ACCOUNT_IMPORT_BYTES)
+        throw new Error(t('accounts.import.documentTooLarge'))
+      const task = await createAccountImportTask(payload)
+      showCreateModal.value = false
+      options.onImportTaskCreated(task)
       ZNotification.success({
-        message: submitted > 1
-          ? t('accounts.onboarding.importTasksCreated', { submitted })
-          : t('accounts.onboarding.importTaskCreated'),
+        message: t('accounts.onboarding.importTaskCreated'),
       })
-    }, {
-      onError: () => {
-        if (submitted) {
-          ZNotification.warning({
-            message: t('accounts.onboarding.partialSubmission'),
-          })
-        }
-      },
     })
   }
 

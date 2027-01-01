@@ -128,9 +128,9 @@ impl gateway_admin::ports::proxy::ProxyStore for TestPluginPorts {
 
     async fn create(
         &self,
-        _: gateway_admin::model::proxies::NewProxy,
+        _: Vec<gateway_admin::model::proxies::NewProxy>,
         _: &MutationContext,
-    ) -> AdminStoreResult<gateway_admin::model::proxies::ProxyMutation> {
+    ) -> AdminStoreResult<Vec<AdminStoreResult<gateway_admin::model::proxies::ProxyMutation>>> {
         Err(unavailable())
     }
 
@@ -144,10 +144,9 @@ impl gateway_admin::ports::proxy::ProxyStore for TestPluginPorts {
 
     async fn delete(
         &self,
-        _: &str,
-        _: Revision,
+        _: Vec<gateway_admin::model::proxies::DeleteProxy>,
         _: &MutationContext,
-    ) -> AdminStoreResult<Revision> {
+    ) -> AdminStoreResult<gateway_admin::ports::store::DeleteResults> {
         Err(unavailable())
     }
 

@@ -2,13 +2,14 @@
 
 use gateway_admin::{
     model::{
-        MutationActor, MutationContext, PageSize,
+        BatchResult::Completed,
+        MutationActor, MutationContext, PageSize, Revision,
         accounts::{BatchUpdateAccounts, UpdateAccount},
         proxies::*,
     },
     ports::{
         proxy::{PROXY_BUSY, ProxyStore},
-        store::{AccountStore, AdminStoreErrorKind},
+        store::{AccountStore, AdminStoreErrorKind, AdminStoreResult},
     },
 };
 use gateway_core::account::{AccountWeight, OutboundProxy, ProviderAccountId};
@@ -17,6 +18,40 @@ use gateway_store::postgres::{
 };
 
 use super::{TestDatabase, admin_account_store, provider_accounts::account};
+
+pub(super) async fn create_proxy(
+    store: &PgProxyRepository,
+    command: NewProxy,
+    context: &MutationContext,
+) -> AdminStoreResult<ProxyMutation> {
+    let mut results = store
+        .create(vec![command], context)
+        .await
+        .expect("单项创建事务应完成");
+    assert_eq!(results.len(), 1);
+    results.pop().unwrap()
+}
+
+pub(super) async fn delete_proxy(
+    store: &PgProxyRepository,
+    id: &str,
+    revision: Revision,
+    context: &MutationContext,
+) -> AdminStoreResult<Revision> {
+    let command = DeleteProxy {
+        id: id.to_owned(),
+        revision,
+    };
+    let mut results = store
+        .delete(vec![command], context)
+        .await
+        .expect("单项删除事务应完成");
+    assert_eq!(results.len(), 1);
+    let Completed(result) = results.pop().unwrap() else {
+        panic!("单项删除不应跳过");
+    };
+    result
+}
 
 #[tokio::test]
 async fn proxy_test_targets_survive_reload_and_reject_stale_replacements() {
@@ -57,20 +92,20 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
     let proxies = PgProxyRepository::new(database.pool.clone());
     let accounts = PgProviderAccountRepository::new(database.pool.clone());
     let location: RequestLocation = serde_json::from_value(serde_json::json!({"country":"JP", "region":"Tokyo", "city":"Tokyo", "timezone":"Asia/Tokyo"})).unwrap();
-    let mut saved = proxies
-        .create(
-            NewProxy {
-                auto_location: false,
-                test: None,
-                name: "Tokyo".to_owned(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:18080").unwrap(),
-                location: Some(location.clone()),
-            },
-            &context(),
-        )
-        .await
-        .unwrap()
-        .record;
+    let mut saved = create_proxy(
+        &proxies,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            name: "Tokyo".to_owned(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:18080").unwrap(),
+            location: Some(location.clone()),
+        },
+        &context(),
+    )
+    .await
+    .unwrap()
+    .record;
     assert_eq!(saved.location.as_ref(), Some(&location));
     proxies
         .record_test(&saved.id, saved.revision, success(), &context())
@@ -199,7 +234,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
     database.close().await;
 }
 
-fn context() -> MutationContext {
+pub(super) fn context() -> MutationContext {
     MutationContext {
         actor: MutationActor::System,
         request_id: "managed-proxy-test".to_owned(),
@@ -227,20 +262,20 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
         "country":"JP", "region":"Tokyo", "city":"Tokyo", "timezone":"Asia/Tokyo"
     }))
     .unwrap();
-    let mut saved = proxies
-        .create(
-            NewProxy {
-                auto_location: false,
-                test: None,
-                location: Some(location.clone()),
-                name: "启停测试".to_owned(),
-                proxy: OutboundProxy::parse("http://user:secret@127.0.0.1:18080").unwrap(),
-            },
-            &context(),
-        )
-        .await
-        .unwrap()
-        .record;
+    let mut saved = create_proxy(
+        &proxies,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            location: Some(location.clone()),
+            name: "启停测试".to_owned(),
+            proxy: OutboundProxy::parse("http://user:secret@127.0.0.1:18080").unwrap(),
+        },
+        &context(),
+    )
+    .await
+    .unwrap()
+    .record;
     assert!(saved.enabled);
     proxies
         .record_test(&saved.id, saved.revision, success(), &context())
@@ -466,20 +501,20 @@ async fn proxy_account_removal_preserves_settings_and_rejects_changed_bindings()
     };
     let store = PgProxyRepository::new(database.pool.clone());
     let context = context();
-    let saved = store
-        .create(
-            NewProxy {
-                auto_location: false,
-                test: None,
-                location: None,
-                name: "解绑测试".to_owned(),
-                proxy: OutboundProxy::parse("http://user:secret@127.0.0.1:17890").unwrap(),
-            },
-            &context,
-        )
-        .await
-        .unwrap()
-        .record;
+    let saved = create_proxy(
+        &store,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            location: None,
+            name: "解绑测试".to_owned(),
+            proxy: OutboundProxy::parse("http://user:secret@127.0.0.1:17890").unwrap(),
+        },
+        &context,
+    )
+    .await
+    .unwrap()
+    .record;
     sqlx::query(
         "insert into provider_accounts
          (id, provider_kind, name, email, authentication_kind, provider_credentials_json,
@@ -614,34 +649,34 @@ async fn proxy_accounts_paginate_thousands_of_accounts_and_search_without_loadin
     };
     let store = PgProxyRepository::new(database.pool.clone());
     let context = context();
-    let saved = store
-        .create(
-            NewProxy {
-                auto_location: false,
-                test: None,
-                location: None,
-                name: "分页测试".to_owned(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:17890").unwrap(),
-            },
-            &context,
-        )
-        .await
-        .unwrap()
-        .record;
-    let empty = store
-        .create(
-            NewProxy {
-                auto_location: false,
-                test: None,
-                location: None,
-                name: "无关联账号".to_owned(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:17891").unwrap(),
-            },
-            &context,
-        )
-        .await
-        .unwrap()
-        .record;
+    let saved = create_proxy(
+        &store,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            location: None,
+            name: "分页测试".to_owned(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:17890").unwrap(),
+        },
+        &context,
+    )
+    .await
+    .unwrap()
+    .record;
+    let empty = create_proxy(
+        &store,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            location: None,
+            name: "无关联账号".to_owned(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:17891").unwrap(),
+        },
+        &context,
+    )
+    .await
+    .unwrap()
+    .record;
     // 相同名称验证稳定排序；账号仅写入隔离测试数据库，不接触真实账号池
     sqlx::query(
         "insert into provider_accounts
@@ -793,20 +828,20 @@ async fn stale_proxy_mutations_release_locks_before_next_update() {
     };
     let store = PgProxyRepository::new(database.pool.clone());
     let context = context();
-    let mut saved = store
-        .create(
-            NewProxy {
-                name: "过期检测结果".to_owned(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:19090").unwrap(),
-                auto_location: true,
-                location: None,
-                test: None,
-            },
-            &context,
-        )
-        .await
-        .unwrap()
-        .record;
+    let mut saved = create_proxy(
+        &store,
+        NewProxy {
+            name: "过期检测结果".to_owned(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:19090").unwrap(),
+            auto_location: true,
+            location: None,
+            test: None,
+        },
+        &context,
+    )
+    .await
+    .unwrap()
+    .record;
     let stale_revision = saved.revision;
     saved = store
         .record_test(&saved.id, saved.revision, success(), &context)
@@ -856,8 +891,7 @@ async fn stale_proxy_mutations_release_locks_before_next_update() {
                 .update(command(stale_revision), &context)
                 .await
                 .unwrap_err(),
-            "delete" => stale_writer
-                .delete(&saved.id, stale_revision, &context)
+            "delete" => delete_proxy(&stale_writer, &saved.id, stale_revision, &context)
                 .await
                 .unwrap_err(),
             _ => unreachable!(),
@@ -884,22 +918,22 @@ async fn import_reservation_blocks_proxy_mutations_until_rotated_credentials_are
     let store = PgProxyRepository::new(database.pool.clone());
     let other_process = PgProxyRepository::new(database.pool.clone());
     let context = context();
-    let saved = store
-        .create(
-            NewProxy {
-                auto_location: false,
-                test: None,
-                location: None,
-                name: "导入出口".to_owned(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:8080")
-                    .unwrap()
-                    .with_max_websocket_connections(24),
-            },
-            &context,
-        )
-        .await
-        .unwrap()
-        .record;
+    let saved = create_proxy(
+        &store,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            location: None,
+            name: "导入出口".to_owned(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:8080")
+                .unwrap()
+                .with_max_websocket_connections(24),
+        },
+        &context,
+    )
+    .await
+    .unwrap()
+    .record;
     assert!(saved.last_test.is_none());
     store
         .record_test(
@@ -932,8 +966,7 @@ async fn import_reservation_blocks_proxy_mutations_until_rotated_credentials_are
             .await
             .is_err()
     );
-    let busy = other_process
-        .delete(&saved.id, saved.revision, &context)
+    let busy = delete_proxy(&other_process, &saved.id, saved.revision, &context)
         .await
         .unwrap_err();
     assert_eq!(busy.kind(), AdminStoreErrorKind::Conflict);
@@ -1016,35 +1049,35 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
     let admin = admin_account_store(&database.pool);
     let context = context();
     let old_proxy = OutboundProxy::parse("http://user:secret@127.0.0.1:8080").unwrap();
-    let created = store
-        .create(
+    let created = create_proxy(
+        &store,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            location: None,
+            name: "Office".to_owned(),
+            proxy: old_proxy.clone(),
+        },
+        &context,
+    )
+    .await
+    .unwrap()
+    .record;
+    assert_eq!(store.get(&created.id).await.unwrap().proxy, old_proxy);
+    assert!(
+        create_proxy(
+            &store,
             NewProxy {
                 auto_location: false,
                 test: None,
                 location: None,
-                name: "Office".to_owned(),
-                proxy: old_proxy.clone(),
+                name: "Duplicate".to_owned(),
+                proxy: old_proxy.clone()
             },
-            &context,
+            &context
         )
         .await
-        .unwrap()
-        .record;
-    assert_eq!(store.get(&created.id).await.unwrap().proxy, old_proxy);
-    assert!(
-        store
-            .create(
-                NewProxy {
-                    auto_location: false,
-                    test: None,
-                    location: None,
-                    name: "Duplicate".to_owned(),
-                    proxy: old_proxy.clone()
-                },
-                &context
-            )
-            .await
-            .is_err()
+        .is_err()
     );
     seed_paused_quota(&database, "acct_one").await;
     let paused_evidence = || async {
@@ -1174,8 +1207,7 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
         .unwrap();
 
     assert_eq!(
-        store
-            .delete(&created.id, created.revision, &context)
+        delete_proxy(&store, &created.id, created.revision, &context)
             .await
             .unwrap_err()
             .kind(),
@@ -1189,8 +1221,7 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
     );
     let preserved: Vec<serde_json::Value> = sqlx::query_scalar("select to_jsonb(a) - 'updated_at' - 'outbound_proxy_id' - 'outbound_proxy_url' from provider_accounts a order by id")
         .fetch_all(&database.pool).await.unwrap();
-    let deleted_revision = store
-        .delete(&created.id, edited.revision, &context)
+    let deleted_revision = delete_proxy(&store, &created.id, edited.revision, &context)
         .await
         .unwrap();
     let after_delete: Vec<serde_json::Value> = sqlx::query_scalar("select to_jsonb(a) - 'updated_at' - 'outbound_proxy_id' - 'outbound_proxy_url' from provider_accounts a order by id")
@@ -1303,19 +1334,19 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
         },
         ..success()
     };
-    let created = proxies
-        .create(
-            NewProxy {
-                name: "Auto".to_owned(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:19090").unwrap(),
-                location: Some(manual.clone()),
-                auto_location: true,
-                test: Some(detection.clone()),
-            },
-            &context(),
-        )
-        .await
-        .unwrap();
+    let created = create_proxy(
+        &proxies,
+        NewProxy {
+            name: "Auto".to_owned(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:19090").unwrap(),
+            location: Some(manual.clone()),
+            auto_location: true,
+            test: Some(detection.clone()),
+        },
+        &context(),
+    )
+    .await
+    .unwrap();
     let mut saved = created.record;
     assert_eq!(saved.effective_location(), Some(&detected));
     assert_eq!(saved.location, Some(manual.clone()));
@@ -1520,22 +1551,22 @@ async fn proxy_websocket_capacity_is_shared_by_bound_accounts_and_updates_withou
     };
     let proxies = PgProxyRepository::new(database.pool.clone());
     let accounts = PgProviderAccountRepository::new(database.pool.clone());
-    let mut saved = proxies
-        .create(
-            NewProxy {
-                auto_location: false,
-                test: None,
-                location: None,
-                name: "Limited".to_owned(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:18080")
-                    .unwrap()
-                    .with_max_websocket_connections(24),
-            },
-            &context(),
-        )
-        .await
-        .unwrap()
-        .record;
+    let mut saved = create_proxy(
+        &proxies,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            location: None,
+            name: "Limited".to_owned(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:18080")
+                .unwrap()
+                .with_max_websocket_connections(24),
+        },
+        &context(),
+    )
+    .await
+    .unwrap()
+    .record;
     assert_eq!(saved.proxy.max_websocket_connections(), 24);
     for id in ["acct_proxy_budget_a", "acct_proxy_budget_b"] {
         let mut input = account(id, id);

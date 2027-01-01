@@ -233,33 +233,37 @@ async fn enable_and_disable_routes_should_set_explicit_group_state() {
 }
 
 #[tokio::test]
-async fn delete_route_should_return_deleted_id_without_a_live_record() {
+async fn deleting_one_group_returns_a_conflict_or_committed_revision() {
     let fixture = authenticated_fixture().await;
     let blocked = request(
         router(&fixture),
         Method::POST,
         "/api/admin/account-groups/delete",
-        Some(json!({ "id": PRIMARY_GROUP_ID })),
+        Some(json!([PRIMARY_GROUP_ID])),
         true,
     )
     .await;
-    assert_eq!(blocked.status(), StatusCode::CONFLICT);
+    assert_eq!(blocked.status(), StatusCode::OK);
     let error = response_json(blocked).await;
-    assert!(error["message"].as_str().unwrap().contains("API 密钥"));
+    assert_eq!(error["data"][0]["status"], "failed");
+    assert_eq!(error["data"][0]["httpStatus"], 409);
+    let message = error["data"][0]["message"].as_str().unwrap();
+    assert!(message.contains("API 密钥"));
     assert!(!error.to_string().contains("private key association"));
 
     let response = request(
         router(&fixture),
         Method::POST,
         "/api/admin/account-groups/delete",
-        Some(json!({ "id": SECONDARY_GROUP_ID })),
+        Some(json!([SECONDARY_GROUP_ID])),
         true,
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let value = response_json(response).await;
-    assert_eq!(value["data"]["id"], SECONDARY_GROUP_ID);
-    assert!(value["data"]["record"].is_null());
+    assert_eq!(value["data"].as_array().unwrap().len(), 1);
+    assert_eq!(value["data"][0]["status"], "succeeded");
+    assert_eq!(value["data"][0]["data"]["configRevision"], 8);
 }
 
 #[tokio::test]
@@ -568,4 +572,39 @@ async fn subagent_and_model_policies_round_trip_independently() {
         send(update).await.status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
+}
+
+#[tokio::test]
+async fn batch_delete_keeps_group_conflicts_and_successes_in_order() {
+    let fixture = authenticated_fixture().await;
+    let path = "/api/admin/account-groups/delete";
+    let mut groups = vec![PRIMARY_GROUP_ID.to_owned(), SECONDARY_GROUP_ID.to_owned()];
+    groups.extend((0..999).map(|i| format!("grp_{i:032x}")));
+    for payload in [
+        json!([]),
+        json!([SECONDARY_GROUP_ID, SECONDARY_GROUP_ID]),
+        json!([SECONDARY_GROUP_ID, "invalid"]),
+        json!(groups),
+    ] {
+        let response = request(router(&fixture), Method::POST, path, Some(payload), true).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    // 超限请求不能先删除可用分组，缩到上限后它仍应可删
+    groups.pop();
+    let response = request(
+        router(&fixture),
+        Method::POST,
+        path,
+        Some(json!(groups)),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    let data: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(data["data"].as_array().unwrap().len(), 1000);
+    assert_eq!(data["data"][0]["httpStatus"], 409);
+    assert_eq!(data["data"][1]["status"], "succeeded");
+    assert_eq!(data["data"][999]["httpStatus"], 404);
+    assert!(!data.to_string().contains("private key association"));
 }

@@ -646,15 +646,20 @@ async fn client_key_deletion_revision_prevents_a_stale_authentication_mapping_co
     );
 
     let keys = PgAdminClientKeyStore::new(database.pool.clone());
-    let deleted_revision = keys
-        .delete_client_key(
-            DeleteClientKey {
+    let results = keys
+        .delete_client_keys(
+            vec![DeleteClientKey {
                 id: ClientApiKeyId::new(client_key_id).unwrap(),
-            },
+            }],
             &context(),
         )
         .await
-        .expect("deletion is an explicit revocation");
+        .unwrap();
+    let [gateway_admin::model::BatchResult::Completed(Ok(deleted_revision))] = results.as_slice()
+    else {
+        panic!("deletion is an explicit revocation");
+    };
+    let deleted_revision = *deleted_revision;
     assert!(deleted_revision.get() > saved.config_revision.get());
 
     let stale_error = match store

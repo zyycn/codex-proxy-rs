@@ -125,10 +125,10 @@ export function updateBackupStorage(data: UpdateBackupStoragePayload) {
   })
 }
 
-export function testBackupStorage(storageRevision: number) {
+export function testBackupStorage(data: { storageRevision: number }) {
   return request<ConnectionTestResult>({
     url: '/api/admin/settings/backups/storage/test',
-    data: { storageRevision },
+    data,
     method: 'POST',
   })
 }

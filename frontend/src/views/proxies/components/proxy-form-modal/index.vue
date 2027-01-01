@@ -94,7 +94,6 @@ const {
   protocol: batchProtocol,
   items: batchItems,
   busy: batchBusy,
-  stopping: batchStopping,
   testingRequested,
   parsed,
   inputError,
@@ -207,8 +206,8 @@ function clearForm() {
         </ZButton>
       </template>
       <template v-else-if="batchBusy">
-        <ZButton :disabled="batchStopping" @click="batch.stop()">
-          <Square class="size-3.5" />{{ batchStopping ? t('proxies.editor.waitForCurrentOperationToEnd') : t('proxies.editor.stopSubsequentOperations') }}
+        <ZButton @click="batch.stop()">
+          <Square class="size-3.5" />{{ t('proxies.editor.stopWaiting') }}
         </ZButton>
         <ZButton type="primary" loading>
           {{ batchTesting ? t('proxies.editor.testing') : t('proxies.editor.adding') }}

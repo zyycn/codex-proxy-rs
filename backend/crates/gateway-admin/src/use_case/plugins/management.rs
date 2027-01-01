@@ -89,6 +89,37 @@ impl PluginManagementService {
         Ok(views)
     }
 
+    /// 仅供已认证的管理页。沿用同一发布代次的资源授权，避免逐文件读取配置快照。
+    pub async fn resources(
+        &self,
+        target: &PluginManagementTarget,
+        paths: &[String],
+    ) -> Result<Vec<PluginManagementResponse>, AdminError> {
+        if !(1..=128).contains(&paths.len())
+            || paths.iter().collect::<std::collections::HashSet<_>>().len() != paths.len()
+        {
+            return Err(AdminError::invalid("管理页面资源列表不合法"));
+        }
+        let reference = self.authorize(target).await?;
+        let mut resources = Vec::with_capacity(paths.len());
+        let mut total = 0;
+        for path in paths {
+            let result = self
+                .runtime
+                .resource(&reference, target, path, false)
+                .await?;
+            if result.status != 200 || result.body.len() > 1024 * 1024 {
+                return Err(AdminError::bad_gateway("管理页面资源不可用"));
+            }
+            total += result.body.len();
+            if total > 8 * 1024 * 1024 {
+                return Err(AdminError::bad_gateway("管理页面资源超过容量上限"));
+            }
+            resources.push(result);
+        }
+        Ok(resources)
+    }
+
     pub async fn resource(
         &self,
         target: &PluginManagementTarget,

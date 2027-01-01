@@ -804,7 +804,7 @@ where
         )
         .route(
             "/api/admin/client-keys/delete",
-            post(delete_client_key::<S>),
+            post(delete_client_keys::<S>),
         )
 }
 
@@ -1076,22 +1076,30 @@ where
     )
 }
 
-async fn delete_client_key<S>(
+async fn delete_client_keys<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
-    AdminJson(payload): AdminJson<ClientKeyMutationRequest>,
-) -> Result<impl IntoResponse, AdminError>
-where
-    S: SessionState + Send + Sync,
-{
-    let id = payload.into_domain_id().map_err(map_wire_error)?;
-    mutation_response(
-        state
-            .admin_services()
-            .client_keys()
-            .delete(&auth.context().mutation_context(), DeleteClientKey { id })
-            .await,
-    )
+    AdminJson(ids): AdminJson<Vec<String>>,
+) -> Result<impl IntoResponse, AdminError> {
+    let commands = ids
+        .into_iter()
+        .map(|id| {
+            ClientKeyMutationRequest { id }
+                .into_domain_id()
+                .map(|id| DeleteClientKey { id })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_wire_error)?;
+    let results = state
+        .admin_services()
+        .client_keys()
+        .delete_batch(&auth.context().mutation_context(), commands)
+        .await
+        .map_err(map_service_error)?;
+    Ok(super::wire::batch_response(
+        results,
+        |revision| serde_json::json!({"configRevision":revision}),
+    ))
 }
 
 fn mutation_response(

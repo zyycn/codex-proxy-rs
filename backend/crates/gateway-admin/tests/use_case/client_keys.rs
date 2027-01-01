@@ -8,7 +8,7 @@ use gateway_core::policy::{ClientApiKeyId, PlaintextClientApiKey, RateLimits};
 
 use gateway_admin::{
     model::{
-        AdminErrorKind, MutationActor, MutationContext, PageSize, Revision,
+        AdminErrorKind, BatchResult, MutationActor, MutationContext, PageSize, Revision,
         client_keys::{
             ClientKeyCursor, ClientKeyCursorValue, ClientKeyListQuery, ClientKeyOptionsPage,
             ClientKeyOptionsQuery, ClientKeyPage, ClientKeyPageSize, ClientKeyRecord,
@@ -21,7 +21,8 @@ use gateway_admin::{
     },
     ports::provider::{ProviderAdmin, ProviderAdminRegistry},
     ports::store::{
-        AdminStoreError, AdminStoreErrorKind, AdminStoreResult, ClientKeyStore, PLUGIN_OWNERSHIP,
+        AdminStoreError, AdminStoreErrorKind, AdminStoreResult, ClientKeyStore, DeleteResults,
+        PLUGIN_OWNERSHIP,
     },
 };
 
@@ -33,6 +34,8 @@ struct TestClientKeyStore {
     list_response: Mutex<Option<ClientKeyPage>>,
     create_error: Option<AdminStoreErrorKind>,
     update_error: Option<AdminStoreErrorKind>,
+    deletion_batch_sizes: Mutex<Vec<usize>>,
+    published: Mutex<Vec<u64>>,
     resets: Mutex<Vec<gateway_admin::model::client_keys::ResetClientKeyBudget>>,
 }
 
@@ -204,35 +207,101 @@ impl ClientKeyStore for TestClientKeyStore {
         Err(unused())
     }
 
-    async fn delete_client_key(
+    async fn delete_client_keys(
         &self,
-        _: DeleteClientKey,
+        commands: Vec<DeleteClientKey>,
         _: &MutationContext,
-    ) -> AdminStoreResult<Revision> {
-        Err(AdminStoreError::new(
-            AdminStoreErrorKind::Conflict,
-            PLUGIN_OWNERSHIP,
-            "private binding",
-        ))
+    ) -> AdminStoreResult<DeleteResults> {
+        self.deletion_batch_sizes
+            .lock()
+            .unwrap()
+            .push(commands.len());
+        let revision = Revision::new(2).unwrap();
+        let mut results = Vec::with_capacity(commands.len());
+        for command in &commands {
+            if command.id.as_str() == "key_existing" {
+                results.push(BatchResult::Completed(Err(AdminStoreError::new(
+                    AdminStoreErrorKind::Conflict,
+                    PLUGIN_OWNERSHIP,
+                    "private binding",
+                ))));
+                results.resize_with(commands.len(), || BatchResult::Skipped);
+                break;
+            }
+            results.push(BatchResult::Completed(Ok(revision)));
+        }
+        Ok(results)
+    }
+}
+
+impl gateway_core::runtime::SnapshotControl for TestClientKeyStore {
+    fn publish_committed(
+        &self,
+        revision: gateway_core::routing::ConfigRevision,
+    ) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move { self.published.lock().unwrap().push(revision.get()) })
     }
 }
 
 #[tokio::test]
-async fn key_delete_conflict_reports_occupancy_without_disclosing_dependencies() {
+async fn batch_delete_checks_size_before_one_store_call_and_publishes_one_shared_revision() {
+    let store = Arc::new(TestClientKeyStore::default());
     let services = super::AdminHarness::new()
-        .client_keys(Arc::new(TestClientKeyStore::default()))
+        .client_keys(store.clone())
+        .snapshot(store.clone())
         .build()
         .await;
+    let commands = |count| {
+        (0..count)
+            .map(|i| DeleteClientKey {
+                id: ClientApiKeyId::new(format!("key_{i}")).unwrap(),
+            })
+            .collect()
+    };
     let error = services
         .client_keys()
-        .delete(
-            &mutation_context(),
-            DeleteClientKey {
-                id: ClientApiKeyId::new("key_existing").unwrap(),
-            },
-        )
+        .delete_batch(&mutation_context(), commands(1001))
         .await
         .unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::Invalid);
+    assert!(store.deletion_batch_sizes.lock().unwrap().is_empty());
+    assert!(store.published.lock().unwrap().is_empty());
+
+    let results = services
+        .client_keys()
+        .delete_batch(&mutation_context(), commands(1000))
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 1000);
+    assert!(results.iter().all(
+        |result| matches!(result, BatchResult::Completed(Ok(revision)) if revision.get() == 2)
+    ));
+    assert_eq!(*store.deletion_batch_sizes.lock().unwrap(), [1000]);
+    assert_eq!(*store.published.lock().unwrap(), [2]);
+}
+
+#[tokio::test]
+async fn key_delete_conflict_reports_occupancy_without_disclosing_dependencies() {
+    let store = Arc::new(TestClientKeyStore::default());
+    let services = super::AdminHarness::new()
+        .client_keys(store.clone())
+        .snapshot(store.clone())
+        .build()
+        .await;
+    let results = services
+        .client_keys()
+        .delete_batch(
+            &mutation_context(),
+            vec![DeleteClientKey {
+                id: ClientApiKeyId::new("key_existing").unwrap(),
+            }],
+        )
+        .await
+        .unwrap();
+    assert!(store.published.lock().unwrap().is_empty());
+    let [BatchResult::Completed(Err(error))] = results.as_slice() else {
+        panic!("expected one rejected deletion");
+    };
     assert_eq!(error.kind(), AdminErrorKind::Conflict);
     assert!(error.message().contains("插件托管"));
     assert!(error.message().contains("所属插件实例"));

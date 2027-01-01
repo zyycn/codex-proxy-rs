@@ -1,7 +1,7 @@
 import type { RequestOptions } from '../../request'
 
 import { API_BASE_URL } from '../../constants'
-import request from '../../request'
+import request, { requestOnce } from '../../request'
 
 export * from './extensions'
 
@@ -381,11 +381,11 @@ export function getPluginRuntime(options: RequestOptions = {}) {
   })
 }
 
-export function getPluginArtifacts(pluginId: string, options: RequestOptions = {}) {
+export function getPluginArtifacts(params: { pluginId: string }, options: RequestOptions = {}) {
   return request<PluginArtifact[]>({
     url: '/api/admin/plugins/artifacts',
     method: 'GET',
-    params: { pluginId },
+    params,
     ...options,
   })
 }
@@ -394,12 +394,12 @@ export function pluginArtifactIconPath(sha256: string, theme: 'light' | 'dark') 
   return `${API_BASE_URL}/api/admin/plugins/artifacts/${encodeURIComponent(sha256)}/icon?theme=${theme}`
 }
 
-export function uploadPluginArtifact(file: File, sha256: string, options: RequestOptions = {}) {
+export function uploadPluginArtifact(data: File, params: PluginArtifactParam, options: RequestOptions = {}) {
   return request<PluginArtifactMutationResponse>({
     url: '/api/admin/plugins/artifacts/upload',
     method: 'POST',
-    params: { sha256 },
-    data: file,
+    params,
+    data,
     headers: {
       'Content-Type': 'application/octet-stream',
     },
@@ -446,6 +446,19 @@ export function verifyRemotePlugin(data: VerifyRemotePluginRequest, options: Req
     method: 'POST',
     data,
     timeout: 120000,
+    ...options,
+  })
+}
+
+export function uninstallPlugin(data: {
+  pluginId: string
+  instances: Pick<PluginInstance, 'id' | 'revision' | 'artifactSha256'>[]
+  artifacts: string[]
+}, options: RequestOptions = {}) {
+  return requestOnce<null>({
+    url: '/api/admin/plugins/uninstall',
+    method: 'POST',
+    data,
     ...options,
   })
 }
@@ -530,7 +543,7 @@ export function getPluginInstances(options: RequestOptions = {}) {
 }
 
 export function createPluginInstance(data: ConfigurePluginInstanceRequest, options: RequestOptions = {}) {
-  return request<PluginInstanceMutationResponse>({
+  return requestOnce<PluginInstanceMutationResponse>({
     url: '/api/admin/plugins/instances',
     method: 'POST',
     data,
@@ -539,7 +552,7 @@ export function createPluginInstance(data: ConfigurePluginInstanceRequest, optio
 }
 
 export function updatePluginInstance(data: PluginInstanceUpdateParam, options: RequestOptions = {}) {
-  return request<PluginInstanceMutationResponse>({
+  return requestOnce<PluginInstanceMutationResponse>({
     url: '/api/admin/plugins/instances/update',
     method: 'POST',
     data,

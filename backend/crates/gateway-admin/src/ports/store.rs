@@ -117,6 +117,9 @@ impl AdminStoreError {
 
 pub type AdminStoreResult<T> = Result<T, AdminStoreError>;
 
+/// 同一次提交的成功项共享版本。业务冲突按输入顺序返回，事务故障由外层 Result 返回。
+pub type DeleteResults = Vec<crate::model::BatchResult<Revision, AdminStoreError>>;
+
 /// 在持有密钥行锁时用 Provider 准备好的纯合并操作更新原有画像
 pub type BatchClientKeyProfileMerger = Box<
     dyn Fn(&mut crate::model::client_keys::ProviderRequestProfileOverrides) -> AdminStoreResult<()>
@@ -509,11 +512,12 @@ pub trait ClientKeyStore: Send + Sync {
         context: &MutationContext,
     ) -> AdminStoreResult<(Revision, ClientKeyRecord)>;
 
-    async fn delete_client_key(
+    /// 首个被占用或不存在的密钥之后的项目不执行。
+    async fn delete_client_keys(
         &self,
-        command: DeleteClientKey,
+        commands: Vec<DeleteClientKey>,
         context: &MutationContext,
-    ) -> AdminStoreResult<Revision>;
+    ) -> AdminStoreResult<DeleteResults>;
 
     /// 局部更新预算上限，保留其他策略和账本；无变化时不产生配置版本或审计
     async fn update_client_key_budget_limits(
@@ -568,12 +572,12 @@ pub trait AccountGroupStore: Send + Sync {
         context: &MutationContext,
     ) -> AdminStoreResult<AccountGroupMutation>;
 
-    /// 仍有 API Key 引用分组时返回 Conflict
-    async fn delete_account_group(
+    /// 删除未被引用的分组，按项报告保留原因。
+    async fn delete_account_groups(
         &self,
-        command: DeleteAccountGroup,
+        commands: Vec<DeleteAccountGroup>,
         context: &MutationContext,
-    ) -> AdminStoreResult<AccountGroupMutation>;
+    ) -> AdminStoreResult<DeleteResults>;
 }
 
 /// 后台投影复用 Admin 与 Provider 的费用规则，Store 不重新解释价格

@@ -165,4 +165,14 @@ async fn import_tasks_should_require_admin_and_enforce_input_bounds() {
         .0,
         StatusCode::PAYLOAD_TOO_LARGE
     );
+    let (status, list) = send(
+        &fixture,
+        "GET",
+        "/api/admin/accounts/import-tasks",
+        Value::Null,
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["data"]["items"], json!([]));
 }

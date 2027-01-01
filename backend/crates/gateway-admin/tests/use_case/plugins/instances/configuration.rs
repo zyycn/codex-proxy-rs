@@ -262,3 +262,37 @@ async fn arbitrary_configuration_cannot_bypass_single_instance_for_non_provider_
         assert!(fixture.data.lock().unwrap().saves.is_empty());
     }
 }
+
+#[tokio::test]
+async fn uninstall_checks_all_versions_before_disabling_and_deletes_only_confirmed_resources() {
+    use gateway_admin::model::plugins::instances::{UninstallInstance, UninstallPlugin};
+    let fixture = LifecycleFixture::new(MigrationBehavior::Succeed);
+    let svc = service(fixture.clone(), Arc::new(Published::default()));
+    let instance = fixture.snapshot().instances.remove(0);
+    let command = || UninstallPlugin {
+        plugin_id: "test.lifecycle".into(),
+        artifacts: vec![OLD_ARTIFACT.into(), NEW_ARTIFACT.into()],
+        instances: vec![UninstallInstance {
+            id: instance.id.clone(),
+            artifact_sha256: instance.artifact_sha256.clone(),
+            revision: instance.revision,
+        }],
+    };
+    let mut stale = command();
+    stale.instances[0].revision = revision(9);
+    let mut missing = command();
+    missing.artifacts.pop();
+    let mut changed = command();
+    changed.instances.clear();
+    for invalid in [stale, missing, changed] {
+        let e = svc.uninstall(invalid, &context()).await.unwrap_err();
+        assert_eq!(e.kind(), AdminErrorKind::Conflict);
+        assert!(fixture.data.lock().unwrap().saves.is_empty());
+    }
+    svc.uninstall(command(), &context()).await.unwrap();
+    let data = fixture.data.lock().unwrap();
+    assert_eq!(data.saves.len(), 1);
+    assert!(!data.saves[0].enabled);
+    assert!(data.snapshot.instances.is_empty());
+    assert!(data.artifacts.is_empty());
+}

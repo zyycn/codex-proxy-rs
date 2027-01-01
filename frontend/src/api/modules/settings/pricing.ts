@@ -1,5 +1,5 @@
 import type { RequestOptions } from '../../request'
-import request from '../../request'
+import request, { requestOnce } from '../../request'
 
 export type PriceBand = 'standard' | 'fast' | 'ultrafast' | 'flex' | 'long_standard' | 'long_fast' | 'long_ultrafast' | 'long_flex' | 'image'
 
@@ -61,7 +61,7 @@ export function getPricing(options: RequestOptions = {}) {
 }
 
 export function updatePricing(data: UpdatePricingParam) {
-  return request<PricingMutationResponse>({
+  return requestOnce<PricingMutationResponse>({
     url: '/api/admin/settings/pricing/update',
     method: 'POST',
     data,
@@ -77,7 +77,7 @@ export function previewPricingSync() {
 }
 
 export function syncPricing(data: PricingSyncRequest) {
-  return request<PricingMutationResponse>({
+  return requestOnce<PricingMutationResponse>({
     url: '/api/admin/settings/pricing/sync',
     method: 'POST',
     data,

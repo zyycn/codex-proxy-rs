@@ -1,21 +1,21 @@
 //! 命名代理持有认证信息，内置账号保留解析后的 URL，插件账号只引用代理 ID
 
 use gateway_admin::model::audit::MutationAuditOperation;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use gateway_admin::{
     model::{
-        MutationContext, Revision as AdminRevision,
+        BatchResult, MutationContext, Revision as AdminRevision,
         account_groups::{AccountGroupColor, AccountGroupRef},
         proxies::*,
     },
     ports::{
-        proxy::{
-            PROXY_ARTIFACT, PROXY_BUSY, PROXY_REFERENCE, PROXY_UPDATE_SOURCE, ProxyImportGuard,
-            ProxyImportReservation, ProxyStore,
-        },
-        store::{AdminStoreError, AdminStoreResult, PLUGIN_ACCOUNT_REFERENCE},
+        proxy::{PROXY_BUSY, ProxyImportGuard, ProxyImportReservation, ProxyStore},
+        store::{AdminStoreError, AdminStoreResult, DeleteResults},
     },
 };
 use gateway_core::{
@@ -89,29 +89,6 @@ fn conflict(id: &str) -> StoreError {
         entity: ENTITY,
         id: id.to_owned(),
         kind: ConflictKind::InvalidTransition,
-    }
-}
-
-fn delete_error(id: &str, error: sqlx::Error) -> StoreError {
-    // PostgreSQL 18 为 RESTRICT 返回不同于普通外键违规的错误码
-    let Some(db) = error
-        .as_database_error()
-        .filter(|db| db.is_foreign_key_violation() || db.code().as_deref() == Some("23001"))
-    else {
-        return unavailable(error);
-    };
-    let reference = match db.constraint() {
-        // 代理已加行锁，所有内置账号均已在同一事务内解绑
-        Some("provider_accounts_outbound_proxy_id_fkey") => PLUGIN_ACCOUNT_REFERENCE,
-        Some("plugin_update_sources_outbound_proxy_id_fkey") => PROXY_UPDATE_SOURCE,
-        Some("plugin_artifacts_outbound_proxy_id_fkey") => PROXY_ARTIFACT,
-        _ => PROXY_REFERENCE,
-    };
-    StoreError::Conflict {
-        source: Some(error.into()),
-        entity: ENTITY,
-        id: id.to_owned(),
-        kind: ConflictKind::ReferencedBy(reference),
     }
 }
 
@@ -747,9 +724,9 @@ impl ProxyStore for PgProxyRepository {
 
     async fn create(
         &self,
-        command: NewProxy,
+        commands: Vec<NewProxy>,
         context: &MutationContext,
-    ) -> AdminStoreResult<ProxyMutation> {
+    ) -> AdminStoreResult<Vec<AdminStoreResult<ProxyMutation>>> {
         let mut transaction = self
             .pool
             .begin()
@@ -758,55 +735,136 @@ impl ProxyStore for PgProxyRepository {
         let revision = bump_config_revision_in_transaction(&mut transaction)
             .await
             .map_err(store_error)?;
-        let (id, created) =
-            ensure_proxy_for_url(&mut transaction, &command.proxy, Some(&command.name))
-                .await
-                .map_err(store_error)?;
-        if !created {
-            return Err(store_error(conflict(&id)));
+        let committed = admin_revision(revision)?;
+        // 与导入和编辑共用 URL 锁，等待后重新读取占用状态。同批同地址只创建第一项。
+        let urls: Vec<_> = commands
+            .iter()
+            .map(|command| command.proxy.expose_url())
+            .collect();
+        sqlx::query(
+            "select pg_advisory_xact_lock(hashtextextended(url, 739218))
+                     from (select distinct url from unnest($1::text[]) u(url) order by url) input",
+        )
+        .bind(&urls)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|source| store_error(unavailable(source)))?;
+        let mut seen = sqlx::query_scalar::<_, String>(
+            "select proxy_url from outbound_proxies where proxy_url = any($1)",
+        )
+        .bind(&urls)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|source| store_error(unavailable(source)))?
+        .into_iter()
+        .collect::<HashSet<_>>();
+        let mut results = Vec::with_capacity(commands.len());
+        let mut pending = Vec::new();
+        for command in &commands {
+            if !seen.insert(command.proxy.expose_url().to_owned()) {
+                results.push(Err(store_error(conflict("proxy"))));
+                continue;
+            }
+            let id = format!("proxy_{}", uuid::Uuid::now_v7().simple());
+            let test = command.test.as_ref();
+            let detected = test.and_then(|test| test.detected_location(None));
+            for location in command
+                .location
+                .iter()
+                .chain(detected.iter().map(|value| &value.location))
+            {
+                location
+                    .validate()
+                    .map_err(|source| store_error(invalid().with_source(source)))?;
+            }
+            let latency = test
+                .map(|value| i64::try_from(value.latency_ms))
+                .transpose()
+                .map_err(|source| store_error(invalid().with_source(source)))?;
+            results.push(Ok(id.clone()));
+            pending.push((id, command, detected, latency));
         }
-        save_location(&mut transaction, &id, command.location.as_ref())
+        let mut events = Vec::with_capacity(pending.len());
+        let mut records = BTreeMap::new();
+        if !pending.is_empty() {
+            let mut sql = QueryBuilder::<Postgres>::new(
+                "insert into outbound_proxies (
+                    id, name, proxy_url, auto_location, max_websocket_connections,
+                    location_country, location_region, location_city, location_timezone,
+                    last_test_at, last_test_success, last_test_latency_ms, last_test_ip,
+                    last_test_ipv4, last_test_ipv6, last_test_message,
+                    last_location_detection_json, detected_location_json
+                ) ",
+            );
+            sql.push_values(&pending, |mut row, (id, command, detected, latency)| {
+                let location = command.location.as_ref();
+                let test = command.test.as_ref();
+                row.push_bind(id)
+                    .push_bind(&command.name)
+                    .push_bind(command.proxy.expose_url())
+                    .push_bind(command.auto_location)
+                    .push_bind(i64::from(command.proxy.max_websocket_connections()))
+                    .push_bind(location.map(|v| v.country.as_str()))
+                    .push_bind(location.map(|v| v.region.trim()))
+                    .push_bind(location.map(|v| v.city.trim()))
+                    .push_bind(location.map(|v| v.timezone.name()))
+                    .push_bind(test.map(|_| chrono::Utc::now()))
+                    .push_bind(test.map(|v| v.success))
+                    .push_bind(latency)
+                    .push_bind(test.and_then(|v| v.exit_ip).map(|ip| ip.to_string()))
+                    .push_bind(test.and_then(|v| v.exit_ipv4).map(|ip| ip.to_string()))
+                    .push_bind(test.and_then(|v| v.exit_ipv6).map(|ip| ip.to_string()))
+                    .push_bind(test.map(|v| v.message.as_str()))
+                    .push_bind(sqlx::types::Json(
+                        test.map(|v| &v.location)
+                            .unwrap_or(&ProxyLocationDetection::NotRequested),
+                    ))
+                    .push_bind(detected.as_ref().map(sqlx::types::Json));
+            });
+            let rows = sql
+                .push(" returning *, 0::bigint as account_count")
+                .build()
+                .persistent(false)
+                .fetch_all(&mut *transaction)
+                .await
+                .map_err(|source| store_error(unavailable(source)))?;
+            for row in rows {
+                let created = record(row).map_err(store_error)?;
+                events.push(mutation_audit(
+                    context,
+                    MutationAuditOperation::OutboundProxyCreate,
+                    &created.id,
+                    [
+                        "name",
+                        "proxy_url",
+                        "location",
+                        "auto_location",
+                        "max_websocket_connections",
+                    ]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                ));
+                records.insert(created.id.clone(), created);
+            }
+        }
+        let results = results
+            .into_iter()
+            .map(|result| match result {
+                Ok(id) => {
+                    let record = records.remove(&id).ok_or_else(|| store_error(invalid()))?;
+                    Ok(Ok(ProxyMutation {
+                        config_revision: committed,
+                        record,
+                    }))
+                }
+                Err(error) => Ok(Err(error)),
+            })
+            .collect::<AdminStoreResult<Vec<_>>>()?;
+        super::commit_audited_batch(transaction, revision, events)
             .await
             .map_err(store_error)?;
-        sqlx::query("update outbound_proxies set auto_location = $2, max_websocket_connections = $3 where id = $1")
-            .bind(&id)
-            .bind(command.auto_location)
-            .bind(i64::from(command.proxy.max_websocket_connections()))
-            .execute(&mut *transaction)
-            .await
-            .map_err(|source| store_error(unavailable(source)))?;
-        if let Some(test) = command.test {
-            let current = transaction_record(&mut transaction, &id)
-                .await
-                .map_err(store_error)?;
-            save_test(&mut transaction, &current, test)
-                .await
-                .map_err(store_error)?;
-        }
-        audit(
-            &mut transaction,
-            context,
-            MutationAuditOperation::OutboundProxyCreate,
-            &id,
-            &[
-                "name",
-                "proxy_url",
-                "location",
-                "auto_location",
-                "max_websocket_connections",
-            ],
-            revision,
-        )
-        .await
-        .map_err(store_error)?;
-        transaction
-            .commit()
-            .await
-            .map_err(|source| store_error(unavailable(source)))?;
-        Ok(ProxyMutation {
-            config_revision: admin_revision(revision)?,
-            record: self.get(&id).await?,
-        })
+        Ok(results)
     }
 
     async fn update(
@@ -916,93 +974,106 @@ impl ProxyStore for PgProxyRepository {
 
     async fn delete(
         &self,
-        id: &str,
-        revision: AdminRevision,
+        commands: Vec<DeleteProxy>,
         context: &MutationContext,
-    ) -> AdminStoreResult<AdminRevision> {
+    ) -> AdminStoreResult<DeleteResults> {
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(|source| store_error(unavailable(source)))?;
-        exclude_active_imports(&mut transaction, id)
-            .await
-            .map_err(|error| admin_store_error(PROXY_BUSY, error))?;
-        let config_revision = bump_config_revision_in_transaction(&mut transaction)
-            .await
-            .map_err(store_error)?;
-        // 先锁定代理并校验版本，阻止新绑定插入；后续解绑和删除共同提交
-        let locked: Option<String> = sqlx::query_scalar(
-            "select id from outbound_proxies where id = $1 and revision = $2 for update",
+        let ids: Vec<_> = commands.iter().map(|command| command.id.as_str()).collect();
+        // 保持与编辑相同的锁顺序。正在导入的代理单独报冲突，不能阻塞其他代理。
+        let available: Vec<String> = sqlx::query_scalar(
+            "select id from unnest($1::text[]) p(id)
+             where pg_try_advisory_xact_lock(hashtextextended(id, 739219))",
         )
-        .bind(id)
-        .bind(i64::try_from(revision.get()).map_err(|_| store_error(invalid()))?)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|source| store_error(unavailable(source)))?;
-        if locked.is_none() {
-            // 返回版本冲突前释放事务锁，避免误挡紧接着的删除或编辑
-            let error = match transaction.rollback().await {
-                Ok(()) => conflict(id),
-                Err(cleanup) => conflict(id).with_cleanup(cleanup),
-            };
-            return Err(store_error(error));
-        }
-        let account_ids: Vec<String> = sqlx::query_scalar(
-            "update builtin_provider_accounts set outbound_proxy_id = null, outbound_proxy_url = null,
-             (provider_quota_json, quota_observed_at, quota_group_limited_until) = (select provider_quota_json, quota_observed_at, quota_group_limited_until where quota_paused),
-             updated_at = greatest(now(), updated_at) where outbound_proxy_id = $1 returning id",
-        )
-        .bind(id)
+        .bind(ids)
         .fetch_all(&mut *transaction)
         .await
         .map_err(|source| store_error(unavailable(source)))?;
-        for account_id in account_ids {
-            append_admin_audit_event_in_transaction(
-                &mut transaction,
+        let revision = bump_config_revision_in_transaction(&mut transaction)
+            .await
+            .map_err(store_error)?;
+        let committed = admin_revision(revision)?;
+        let locked = sqlx::query_as::<_, (String, i64)>(
+            "select id, revision from outbound_proxies where id = any($1) order by id for update",
+        )
+        .bind(&available)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|source| store_error(unavailable(source)))?
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+        // 锁定后用新快照检查等待期间提交的外键引用，冲突项的账号绑定保持原样。
+        let references = super::plugins::proxy_references(&mut transaction, &available)
+            .await
+            .map_err(store_error)?;
+        let available = available.into_iter().collect::<HashSet<_>>();
+        let mut deleted = Vec::new();
+        let mut results = Vec::with_capacity(commands.len());
+        for command in commands {
+            let id = command.id;
+            let result = if !available.contains(&id) {
+                Err(admin_store_error(PROXY_BUSY, conflict(&id)))
+            } else if locked
+                .get(&id)
+                .is_none_or(|value| value.cast_unsigned() != command.revision.get())
+            {
+                Err(store_error(conflict(&id)))
+            } else if let Some(reference) = references.get(&id) {
+                Err(store_error(StoreError::Conflict {
+                    source: None,
+                    entity: ENTITY,
+                    id,
+                    kind: ConflictKind::ReferencedBy(reference),
+                }))
+            } else {
+                deleted.push(id);
+                Ok(committed)
+            };
+            results.push(BatchResult::Completed(result));
+        }
+        let mut events = Vec::new();
+        if !deleted.is_empty() {
+            let account_ids: Vec<String> = sqlx::query_scalar(
+                "update builtin_provider_accounts set outbound_proxy_id = null, outbound_proxy_url = null,
+                 (provider_quota_json, quota_observed_at, quota_group_limited_until) = (select provider_quota_json, quota_observed_at, quota_group_limited_until where quota_paused),
+                 updated_at = greatest(now(), updated_at) where outbound_proxy_id = any($1) returning id",
+            )
+            .bind(&deleted)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|source| store_error(unavailable(source)))?;
+            let affected = sqlx::query("delete from outbound_proxies where id = any($1)")
+                .bind(&deleted)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|source| store_error(unavailable(source)))?;
+            if affected.rows_affected() != deleted.len() as u64 {
+                return Err(store_error(invalid()));
+            }
+            events.extend(account_ids.iter().map(|id| {
                 mutation_audit(
                     context,
                     MutationAuditOperation::ProviderAccountUpdate,
-                    &account_id,
+                    id,
                     vec!["outbound_proxy".to_owned()],
-                ),
-                config_revision,
-            )
-            .await
-            .map_err(store_error)?;
-        }
-        let result = sqlx::query("delete from outbound_proxies where id = $1 and revision = $2")
-            .bind(id)
-            .bind(i64::try_from(revision.get()).map_err(|_| store_error(invalid()))?)
-            .execute(&mut *transaction)
-            .await;
-        let failure = match result {
-            Ok(deleted) if deleted.rows_affected() == 1 => None,
-            Ok(_) => Some(conflict(id)),
-            Err(error) => Some(delete_error(id, error)),
-        };
-        if let Some(error) = failure {
-            // 先撤销内置账号解绑、版本推进和审计，再允许调用方按提示处理引用
-            return Err(store_error(match transaction.rollback().await {
-                Ok(()) => error,
-                Err(cleanup) => error.with_cleanup(cleanup),
+                )
+            }));
+            events.extend(deleted.iter().map(|id| {
+                mutation_audit(
+                    context,
+                    MutationAuditOperation::OutboundProxyDelete,
+                    id,
+                    Vec::new(),
+                )
             }));
         }
-        audit(
-            &mut transaction,
-            context,
-            MutationAuditOperation::OutboundProxyDelete,
-            id,
-            &[],
-            config_revision,
-        )
-        .await
-        .map_err(store_error)?;
-        transaction
-            .commit()
+        super::commit_audited_batch(transaction, revision, events)
             .await
-            .map_err(|source| store_error(unavailable(source)))?;
-        admin_revision(config_revision)
+            .map_err(store_error)?;
+        Ok(results)
     }
 
     async fn record_test(

@@ -91,7 +91,7 @@ export function usePluginDetail() {
     }
     const id = history.start()
     try {
-      const items = await getPluginArtifacts(plugin.id, { signal: history.signal, silent: true })
+      const items = await getPluginArtifacts({ pluginId: plugin.id }, { signal: history.signal, silent: true })
       const current = selectedPlugin.value
       if (!history.isCurrent(id) || current?.id !== plugin.id || !showDetail.value)
         return

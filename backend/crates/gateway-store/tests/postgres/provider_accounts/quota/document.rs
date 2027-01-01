@@ -337,6 +337,7 @@ async fn snapshot_commit_preserves_newer_quota_failure() {
 
 #[tokio::test]
 async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
+    use crate::postgres::proxies::create_proxy;
     use gateway_admin::{
         model::{
             MutationActor, MutationContext,
@@ -354,21 +355,20 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
         actor: MutationActor::System,
         request_id: "quota-proxy-test".to_owned(),
     };
-    let mut proxy = proxies
-        .create(
-            NewProxy {
-                name: "fixture".to_owned(),
-                proxy: gateway_core::account::OutboundProxy::parse("http://127.0.0.1:18080")
-                    .unwrap(),
-                auto_location: false,
-                location: None,
-                test: None,
-            },
-            &context,
-        )
-        .await
-        .unwrap()
-        .record;
+    let mut proxy = create_proxy(
+        &proxies,
+        NewProxy {
+            name: "fixture".to_owned(),
+            proxy: gateway_core::account::OutboundProxy::parse("http://127.0.0.1:18080").unwrap(),
+            auto_location: false,
+            location: None,
+            test: None,
+        },
+        &context,
+    )
+    .await
+    .unwrap()
+    .record;
     let mut input = account("acct_peer", "fixture");
     input.outbound_proxy = Some(proxy.proxy.clone());
     repository.insert_provider_account(input).await.unwrap();

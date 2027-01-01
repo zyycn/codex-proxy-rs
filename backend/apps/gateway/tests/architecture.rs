@@ -1135,7 +1135,7 @@ impl<'ast> Visit<'ast> for AccountReads<'_> {
             let permitted = match pair {
                 ["from" | "join", "provider_accounts"] => {
                     self.path == Path::new("account_groups.rs")
-                        && self.function == "delete_account_group"
+                        && self.function == "delete_account_groups"
                 }
                 ["from" | "join", "routing_provider_accounts"] => {
                     self.path == Path::new("snapshot.rs")

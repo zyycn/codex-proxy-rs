@@ -34,17 +34,15 @@ export function getRequestProfileOptions<Options>(provider: string, options?: Re
   return request<Options>({
     url: `/api/admin/settings/client-profiles/${encodeURIComponent(provider)}`,
     method: 'GET',
-    silent: true,
     ...options,
   })
 }
 
-export function previewRequestProfile<Preview>(provider: string, configuration: object | null, options?: RequestOptions) {
+export function previewRequestProfile<Preview>(provider: string, data: { configuration: object | null }, options?: RequestOptions) {
   return request<Preview>({
     url: `/api/admin/settings/client-profiles/${encodeURIComponent(provider)}/preview`,
     method: 'POST',
-    data: { configuration },
-    silent: true,
+    data,
     ...options,
   })
 }

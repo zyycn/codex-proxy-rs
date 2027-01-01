@@ -73,11 +73,11 @@ export interface PromptRewritePreviewResult {
   output: string
 }
 
-export function previewPromptRewrite(rule: PromptRewriteRule, text: string, options: RequestOptions = {}) {
+export function previewPromptRewrite(data: { rule: PromptRewriteRule, text: string }, options: RequestOptions = {}) {
   return request<PromptRewritePreviewResult>({
     url: '/api/admin/settings/prompt-rewrite/preview',
     method: 'POST',
-    data: { rule, text },
+    data,
     ...options,
   })
 }

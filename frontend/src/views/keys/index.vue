@@ -5,12 +5,14 @@ import { ZCard, ZConfirmDialog, ZPageHeader, ZPagination, ZTable } from '@codex-
 import { ref, shallowRef, watch } from 'vue'
 
 import { useI18n } from 'vue-i18n'
+import { MAX_API_KEY_BATCH_SIZE } from '@/api'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import ApiKeyConfigModal from '@/components/api-key-config-modal/index.vue'
 import ClientImportModal from '@/components/ClientImportModal.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { useTableSelection } from '@/composables/useTableSelection'
+import { checkBatchSelection } from '@/utils/batchSelection'
 import ApiKeyActions from './components/ApiKeyActions.vue'
 import ApiKeyBatchEditModal from './components/ApiKeyBatchEditModal.vue'
 import ApiKeyBudgetCell from './components/ApiKeyBudgetCell.vue'
@@ -91,15 +93,12 @@ const {
 
 const {
   showDeleteModal,
-  showSingleDeleteModal,
-  pendingDeleteKey,
+  pendingDelete,
+  confirmDelete,
+  requestDelete,
+  deleting,
   deleteCount,
-  deletingKey,
-  batchDeleting,
   updatingStatusKeyIds,
-  requestDeleteKey,
-  handleDelete,
-  handleBatchDelete,
   handleToggleStatus,
 } = useApiKeyMutations({ selectedIds, reload: loadApiKeys })
 
@@ -119,6 +118,8 @@ watch([selectedIds, apiKeys], ([ids, rows]) => {
 }, { flush: 'sync' })
 
 function editSelectedKeys() {
+  if (!checkBatchSelection(selectedIds.value.size, MAX_API_KEY_BATCH_SIZE))
+    return
   const keys = [
     ...selectedKeys.values(),
   ]
@@ -159,11 +160,11 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
       <template #header>
         <ApiKeyFilters
           v-model:search="searchQuery"
-          :batch-deleting="batchDeleting"
+          :batch-deleting="deleting"
           :selected-count="selectedIds.size"
           @create="openCreate"
           @edit-selected="editSelectedKeys"
-          @delete-selected="showDeleteModal = true"
+          @delete-selected="requestDelete()"
         />
       </template>
 
@@ -235,14 +236,14 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
             <template #actions="{ row }">
               <ApiKeyActions
                 :api-key="row"
-                :deleting="deletingKey"
+                :deleting="deleting"
                 :revealing="revealingKeys.has(row.id)"
                 :configuring="revealingKeys.get(row.id) === 'use'"
                 :updating-status="updatingStatusKeyIds.has(row.id)"
                 @edit="openEdit"
                 @statistics="statisticsKey = $event"
                 @reset-budget="openBudgetReset"
-                @delete="requestDeleteKey"
+                @delete="requestDelete"
                 @import-client="openImportKeyModal"
                 @toggle="handleToggleStatus"
                 @use="openUseKeyModal"
@@ -312,29 +313,15 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
 
     <ZConfirmDialog
       v-model="showDeleteModal"
-      :title="t('common.actions.delete')"
-      :description="t('keys.page.batchDeleteWarning')"
+      :title="pendingDelete ? t('keys.page.deleteApiKey') : t('common.actions.delete')"
+      :description="pendingDelete ? t('keys.page.deleteWarning') : t('keys.page.batchDeleteWarning')"
       destructive
       :confirm-text="t('common.actions.delete')"
-      :loading="batchDeleting"
-      @confirm="handleBatchDelete"
+      :loading="deleting"
+      @confirm="confirmDelete"
     >
-      <p class="m-0">
-        {{ t('keys.page.batchDeleteDescription', { count: deleteCount }) }}
-      </p>
-    </ZConfirmDialog>
-
-    <ZConfirmDialog
-      v-model="showSingleDeleteModal"
-      :title="t('keys.page.deleteApiKey')"
-      :description="t('keys.page.deleteWarning')"
-      destructive
-      :confirm-text="t('common.actions.delete')"
-      :loading="deletingKey"
-      @confirm="handleDelete"
-    >
-      <p class="m-0">
-        {{ t('keys.page.delete', { name: pendingDeleteKey?.name || pendingDeleteKey?.prefix || t('keys.page.apiKey') }) }}
+      <p class="m-0 wrap-anywhere">
+        {{ pendingDelete ? t('keys.page.delete', { name: pendingDelete.name || pendingDelete.prefix || t('keys.page.apiKey') }) : t('keys.page.batchDeleteDescription', { count: deleteCount }) }}
       </p>
     </ZConfirmDialog>
   </div>
