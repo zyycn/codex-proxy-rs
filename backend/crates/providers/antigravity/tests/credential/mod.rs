@@ -6,6 +6,8 @@ pub(crate) mod api_key;
 mod api_key_tests;
 #[path = "../../src/credential/authorization.rs"]
 mod authorization;
+#[path = "authorization.rs"]
+mod authorization_tests;
 #[path = "../../src/credential/documents.rs"]
 mod documents;
 #[path = "../../src/credential/failure.rs"]

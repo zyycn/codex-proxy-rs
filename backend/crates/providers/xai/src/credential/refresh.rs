@@ -803,17 +803,7 @@ impl GrokCredentialRefreshService {
         reason: &str,
     ) -> Result<GrokCredentialRefreshOutcome, GrokCredentialRefreshError> {
         let account_id = credential.account_id.clone();
-        match self
-            .repository
-            .load(&account_id, credential.credential_revision)
-            .await
-        {
-            Ok(_) => {}
-            Err(error) if stale_repository_error(&error) => {
-                return Ok(GrokCredentialRefreshOutcome::Stale { account_id });
-            }
-            Err(error) => return Err(error.into()),
-        }
+        // 终态写回由 update_state 校验账号归属和凭据版本，交换期间暂停代理不应丢失结果
         match self
             .repository
             .update_state(&UpdateGrokCredentialState {

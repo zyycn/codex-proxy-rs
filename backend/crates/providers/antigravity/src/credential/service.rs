@@ -7,8 +7,7 @@ use gateway_admin::{
     model::{
         Revision,
         provider_credentials::{
-            AuthorizationMutationTarget, CredentialCommitGuard, PendingAuthorizationMutation,
-            PreparedAuthorizationCredential, PreparedCredentialCreate, PreparedCredentialRotation,
+            CredentialCommitGuard, PreparedCredentialCreate, PreparedCredentialRotation,
             PreparedCredentialRotationFacts, ProviderDocument,
         },
     },
@@ -269,27 +268,6 @@ impl CredentialService {
         })
     }
 
-    pub(super) async fn prepare_grant(
-        &self,
-        pending: &PendingAuthorizationMutation,
-        grant: VerifiedGrant,
-    ) -> Result<PreparedAuthorizationCredential, ProviderAdminError> {
-        match pending.target() {
-            AuthorizationMutationTarget::Create { name } => {
-                let account =
-                    self.prepare_create(name.clone(), grant, pending.outbound_proxy().cloned())?;
-                Ok(PreparedAuthorizationCredential::Create(Box::new(account)))
-            }
-            AuthorizationMutationTarget::Reauthorize { account_id } => {
-                let loaded = self.current(account_id).await?;
-                let guards = self.lock_rotation(&loaded.account).await?;
-                Ok(PreparedAuthorizationCredential::Reauthorize(Box::new(
-                    self.rotation(&loaded.account, grant, guards)?,
-                )))
-            }
-        }
-    }
-
     pub(super) fn prepare_create(
         &self,
         name: String,
@@ -327,7 +305,6 @@ impl CredentialService {
         if current.account.authentication_kind() != "oauth" {
             return Err(error(Kind::Unsupported));
         }
-        let guards = self.lock_rotation(&current.account).await?;
         let previous: Material = serde_json::from_value(Value::Object(
             current.credential.expose_to_provider().clone(),
         ))
@@ -336,6 +313,7 @@ impl CredentialService {
             return Err(error(Kind::Conflict));
         }
         let profile = self.request_profile().await?;
+        let guards = self.lock_rotation(&current.account).await?;
         let grant = match self
             .oauth
             .refresh(&previous, current.account.outbound_proxy(), &profile)

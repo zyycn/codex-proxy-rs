@@ -23,7 +23,10 @@ use gateway_core::{
     lifecycle::CancellationToken,
     operation::{GenerateRequest, Operation, ProtocolPayload},
     policy::ClientApiKeyId,
-    provider_ports::{ProviderLeaseGuard, ProviderStoreError, ProviderStorePorts},
+    provider_ports::{
+        NewOAuthPendingFlow, OAuthPendingBinding, ProviderLeaseGuard, ProviderStoreError,
+        ProviderStorePorts,
+    },
     routing::{
         ClientRoutingScope, ConfigRevision, FrozenAccountScope, ModelCapabilities, ProviderKind,
         ProviderModel, PublicModelId, RoutingContext, RuntimeAccount, RuntimeAccountDirectory,
@@ -55,6 +58,7 @@ pub(crate) struct MemoryPorts {
             ),
         >,
     >,
+    pending_oauth: Mutex<Option<(NewOAuthPendingFlow, Option<OAuthPendingBinding>)>>,
     pub(crate) outbound_blocked: std::sync::atomic::AtomicBool,
     pub(crate) background_refresh: std::sync::atomic::AtomicBool,
     pub(crate) reject_next_claim: std::sync::atomic::AtomicBool,
@@ -250,6 +254,7 @@ impl Fixture {
             .collect();
         let store = Arc::new(MemoryPorts {
             bindings: Mutex::new(BTreeMap::new()),
+            pending_oauth: Mutex::new(None),
             outbound_blocked: Default::default(),
             background_refresh: true.into(),
             reject_next_claim: Default::default(),

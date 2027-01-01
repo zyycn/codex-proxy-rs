@@ -192,8 +192,8 @@ impl CredentialService {
             input.provider_material.into_provider_data().into_inner(),
         ))
         .map_err(|_| error(Kind::Invalid))?;
-        let guards = self.lock_rotation(&current.account).await?;
         let profile = self.request_profile().await?;
+        let guards = self.lock_rotation(&current.account).await?;
         let grant = self
             .oauth
             .verify_import(

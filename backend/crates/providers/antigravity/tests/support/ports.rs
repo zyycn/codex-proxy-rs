@@ -180,28 +180,49 @@ impl ProviderRuntimePolicyPort for MemoryPorts {
 impl OAuthPendingFlowPort for MemoryPorts {
     fn put_if_absent(
         &self,
-        _flow: NewOAuthPendingFlow,
+        flow: NewOAuthPendingFlow,
     ) -> BoxFuture<'_, Result<OAuthPendingPutOutcome, ProviderStoreError>> {
-        unreachable!("unused fixture port: OAuthPendingFlowPort::put_if_absent")
+        Box::pin(async move {
+            let mut pending = self.pending_oauth.lock().unwrap();
+            assert!(pending.is_none());
+            *pending = Some((flow, None));
+            Ok(OAuthPendingPutOutcome::Stored)
+        })
     }
     fn claim_if_owner<'a>(
         &'a self,
-        _provider_kind: &'a ProviderKind,
-        _flow: &'a OAuthPendingBinding,
-        _owner: &'a OAuthPendingBinding,
-        _claim: &'a OAuthPendingBinding,
+        provider_kind: &'a ProviderKind,
+        flow: &'a OAuthPendingBinding,
+        owner: &'a OAuthPendingBinding,
+        claim: &'a OAuthPendingBinding,
         _claim_ttl: Duration,
     ) -> BoxFuture<'a, Result<OAuthPendingClaimOutcome, ProviderStoreError>> {
-        unreachable!("unused fixture port: OAuthPendingFlowPort::claim_if_owner")
+        Box::pin(async move {
+            let mut pending = self.pending_oauth.lock().unwrap();
+            let (record, active) = pending.as_mut().unwrap();
+            assert_eq!(record.provider_kind(), provider_kind);
+            assert_eq!(record.flow(), flow);
+            assert_eq!(record.owner(), owner);
+            assert!(active.replace(claim.clone()).is_none());
+            Ok(OAuthPendingClaimOutcome::Claimed(record.payload().clone()))
+        })
     }
     fn release_claim<'a>(
         &'a self,
-        _provider_kind: &'a ProviderKind,
-        _flow: &'a OAuthPendingBinding,
-        _owner: &'a OAuthPendingBinding,
-        _claim: &'a OAuthPendingBinding,
+        provider_kind: &'a ProviderKind,
+        flow: &'a OAuthPendingBinding,
+        owner: &'a OAuthPendingBinding,
+        claim: &'a OAuthPendingBinding,
     ) -> BoxFuture<'a, Result<OAuthPendingReleaseOutcome, ProviderStoreError>> {
-        unreachable!("unused fixture port: OAuthPendingFlowPort::release_claim")
+        Box::pin(async move {
+            let mut pending = self.pending_oauth.lock().unwrap();
+            let (record, active) = pending.as_mut().unwrap();
+            assert_eq!(record.provider_kind(), provider_kind);
+            assert_eq!(record.flow(), flow);
+            assert_eq!(record.owner(), owner);
+            assert_eq!(active.take().as_ref(), Some(claim));
+            Ok(OAuthPendingReleaseOutcome::Released)
+        })
     }
     fn consume_claim<'a>(
         &'a self,
@@ -544,9 +565,7 @@ impl ProviderAccountStore for MemoryPorts {
         expected_revision: CredentialRevision,
     ) -> Result<LoadedCredential, StoreError> {
         let loaded = self.load_current_credential(account).await?;
-        if self.outbound_blocked.load(Ordering::SeqCst)
-            || loaded.account.revision() != expected_revision
-        {
+        if loaded.account.revision() != expected_revision {
             return Err(StoreError::new(StoreErrorKind::Conflict));
         }
         Ok(loaded)
@@ -555,6 +574,9 @@ impl ProviderAccountStore for MemoryPorts {
         &self,
         account: &ProviderAccountId,
     ) -> Result<LoadedCredential, StoreError> {
+        if self.outbound_blocked.load(Ordering::SeqCst) {
+            return Err(StoreError::new(StoreErrorKind::Conflict));
+        }
         let account = self
             .accounts
             .get(account)

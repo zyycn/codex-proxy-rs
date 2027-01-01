@@ -725,18 +725,20 @@ impl ProviderAdmin for XaiAdminProvider {
         validate_account_record(&command.account, &self.provider_kind)?;
         let account_id = ProviderAccountId::new(command.account.id.clone())
             .map_err(|_| provider_error(ProviderAdminErrorKind::Invalid))?;
-        let current = self
-            .accounts
-            .load_current_credential(&account_id)
-            .await
-            .map_err(map_store_error)?;
+        // API Key 只编辑本地连接配置，OAuth 轮换还要向上游验证令牌
+        let api_key = command.account.authentication_kind
+            == crate::credential::XAI_AUTHENTICATION_KIND_API_KEY;
+        let current = if api_key {
+            self.accounts.load_local_credential(&account_id, None).await
+        } else {
+            self.accounts.load_current_credential(&account_id).await
+        }
+        .map_err(map_store_error)?;
         if !account_matches_record(&current.account, &command.account) {
             return Err(provider_error(ProviderAdminErrorKind::Conflict)
                 .with_public_message("凭据已更新，请刷新账号列表"));
         }
-        if current.account.authentication_kind()
-            == crate::credential::XAI_AUTHENTICATION_KIND_API_KEY
-        {
+        if api_key {
             if current.account.revision().get() != command.account.credential_revision.get() {
                 return Err(provider_error(ProviderAdminErrorKind::Conflict));
             }

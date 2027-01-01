@@ -137,6 +137,7 @@ async fn api_key_import_configuration_rotation_and_export() {
         .await
         .unwrap_err();
     assert_eq!(quota.kind(), ProviderAdminErrorKind::Unsupported);
+    store.pause_proxy(account.id());
     for replacement in [None, Some("replacement-key")] {
         let mut update = json!({"base_url":"https://relay.example/native/v1"});
         if let Some(key) = replacement {
@@ -169,8 +170,19 @@ async fn api_key_import_configuration_rotation_and_export() {
         .await
         .unwrap();
     assert!(unchanged.facts().preserve_credential_state);
+    let mut stale = record.clone();
+    stale.credential_revision = Revision::new(2).unwrap();
+    let error = bundle
+        .admin
+        .prepare_rotation(PrepareCredentialRotation {
+            account: stale,
+            provider_material: document(json!({"base_url":"https://relay.example/native/v1"})),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ProviderAdminErrorKind::Conflict);
     let loaded = store
-        .load_credential(account.id(), account.revision())
+        .load_local_credential(account.id(), Some(account.revision()))
         .await
         .unwrap();
     let exported = bundle

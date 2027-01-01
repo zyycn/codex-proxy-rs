@@ -61,8 +61,7 @@ impl CodexCredentialRepository {
             .store
             .load_local_credential(account.id(), Some(account.revision()))
             .await?;
-        // load_credential 已校验凭据版本；套餐与额度可在 RT exchange 期间更新，
-        // 这些运行时事实变化不能使已成功轮换的 token 丢失
+        // 本地读取已校验凭据版本，交换期间的套餐与额度变化不能使已轮换的令牌丢失
         let mut data = CodexCredentialCodec::decode_complete(&current.credential)?;
         let oauth = data
             .oauth_mut()

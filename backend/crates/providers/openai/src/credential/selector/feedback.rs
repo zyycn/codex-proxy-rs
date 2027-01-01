@@ -399,10 +399,11 @@ impl CodexCredentialSelector {
         let Some(sent) = authentication.oauth() else {
             return Ok(None);
         };
+        // 迟到的反馈只核对当前令牌，不发起请求，代理暂停时仍按账号启停状态处理
         let loaded = self
             .repository
             .store()
-            .load_current_credential(account_id)
+            .load_local_credential(account_id, None)
             .await
             .map_err(|error| CredentialSelectionError::Store(ErrorSource::new(error)))?;
         let runtime = self.repository.decode_runtime_credential(&loaded)?;

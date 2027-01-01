@@ -199,6 +199,7 @@ impl GrokModelCatalogTransport for StaticCatalogTransport {
 
 struct QueueRefresher {
     prepare_calls: AtomicUsize,
+    pause_during_exchange: Mutex<Option<(Arc<MemoryProviderAccountStore>, ProviderAccountId)>>,
     responses: Mutex<VecDeque<Result<GrokRefreshTokens, GrokRefreshFailure>>>,
 }
 
@@ -208,6 +209,7 @@ impl QueueRefresher {
     ) -> Arc<Self> {
         Arc::new(Self {
             prepare_calls: AtomicUsize::new(0),
+            pause_during_exchange: Mutex::new(None),
             responses: Mutex::new(responses.into_iter().collect()),
         })
     }
@@ -221,6 +223,9 @@ impl GrokCredentialRefresher for QueueRefresher {
     }
 
     async fn refresh(&self, _: &SecretValue) -> Result<GrokRefreshTokens, GrokRefreshFailure> {
+        if let Some((store, id)) = self.pause_during_exchange.lock().unwrap().take() {
+            store.pause_proxy(&id);
+        }
         self.responses
             .lock()
             .expect("refresh queue")
@@ -580,7 +585,7 @@ async fn paused_proxy_blocks_queued_refresh_before_exchange() {
     let input = due_input("blocked-refresh");
     let id = input.account_id.clone();
     let (store, _, _, service) = fixture(input, [], true).await;
-    *store.stale_credential.lock().unwrap() = Some(id.clone());
+    store.pause_proxy(&id);
     let outcomes = service.refresh_due().await.unwrap();
     assert!(matches!(
         outcomes.as_slice(),
@@ -935,12 +940,17 @@ async fn lease_unavailable_never_calls_refresh_exchange() {
 }
 
 #[tokio::test]
-async fn invalid_grant_marks_account_expired() {
+async fn invalid_grant_marks_account_expired_even_if_proxy_pauses_during_exchange() {
     let input = due_input("invalid-grant");
     let id = input.account_id.clone();
-    let (store, _, _, service) =
+    let (store, _, refresher, service) =
         fixture(input, [Err(GrokRefreshFailure::InvalidGrant)], true).await;
-    service.refresh_due().await.expect("refresh");
+    *refresher.pause_during_exchange.lock().unwrap() = Some((store.clone(), id.clone()));
+    let outcomes = service.refresh_due().await.expect("refresh");
+    assert!(matches!(
+        outcomes.as_slice(),
+        [GrokCredentialRefreshOutcome::Invalidated { account_id }] if account_id == &id
+    ));
     assert_eq!(
         store.account(&id).expect("account").credential_state(),
         CredentialState::Expired

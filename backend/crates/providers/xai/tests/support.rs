@@ -258,6 +258,7 @@ pub struct MemoryProviderAccountStore {
     quota_reads: AtomicUsize,
     fail_provider_listing: AtomicBool,
     pub stale_credential: Mutex<Option<ProviderAccountId>>,
+    paused_proxy: Mutex<Option<ProviderAccountId>>,
 }
 
 impl MemoryProviderAccountStore {
@@ -283,6 +284,10 @@ impl MemoryProviderAccountStore {
             .account
             .clone()
             .with_scheduling(concurrency_limit, weight);
+    }
+
+    pub fn pause_proxy(&self, id: &ProviderAccountId) {
+        *lock(&self.paused_proxy) = Some(id.clone());
     }
 
     pub fn set_outbound_proxy(
@@ -441,8 +446,22 @@ impl ProviderAccountStore for MemoryProviderAccountStore {
         &self,
         account: &ProviderAccountId,
     ) -> Result<LoadedCredential, StoreError> {
+        if lock(&self.paused_proxy).as_ref() == Some(account) {
+            return Err(conflict());
+        }
+        self.load_local_credential(account, None).await
+    }
+
+    async fn load_local_credential(
+        &self,
+        account: &ProviderAccountId,
+        expected_revision: Option<CredentialRevision>,
+    ) -> Result<LoadedCredential, StoreError> {
         let accounts = lock(&self.accounts);
         let stored = accounts.get(account).ok_or_else(invalid)?;
+        if expected_revision.is_some_and(|revision| stored.account.revision() != revision) {
+            return Err(conflict());
+        }
         Ok(LoadedCredential {
             account: stored.account.clone(),
             credential: stored.credential.clone(),

@@ -2426,6 +2426,46 @@ fn cookie_revision_success_breaks_consecutive_path_blocks_only_for_the_current_t
 }
 
 #[test]
+fn paused_proxy_skips_late_unauthorized_feedback_after_cookie_write_without_store_failure() {
+    use std::sync::atomic::Ordering;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_primary", "original");
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let sent = store.account("acct_primary").unwrap();
+    store.outbound_blocked.store(true, Ordering::SeqCst);
+    assert!(block_on(store.load_current_credential(sent.id())).is_err());
+
+    let cookie = block_on(selector.capture_response_cookies(
+        &sent,
+        None,
+        &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+        &["oai-did=updated; Path=/; Secure".to_owned()],
+    ))
+    .unwrap();
+    let updated = store.account("acct_primary").unwrap();
+    assert!(updated.revision() > sent.revision());
+    assert_eq!(cookie.credential_revision, Some(updated.revision().get()));
+
+    // 另一条在途请求收到 401，旧版本不能覆盖已暂停账号的凭据状态
+    block_on(selector.record_failure(
+        &sent,
+        &oauth_auth("original"),
+        None,
+        CodexAccountFailure::CredentialExpired,
+        None,
+    ))
+    .unwrap();
+    let current = store.account("acct_primary").unwrap();
+    assert_eq!(current.revision(), updated.revision());
+    assert_eq!(
+        current.access_token_expires_at(),
+        sent.access_token_expires_at()
+    );
+    assert_eq!(current.credential_state(), sent.credential_state());
+}
+
+#[test]
 fn cookie_lease_does_not_swallow_a_rejected_access_token() {
     for cookie_commits_first in [false, true] {
         let store = Arc::new(MemoryAccountStore::default());

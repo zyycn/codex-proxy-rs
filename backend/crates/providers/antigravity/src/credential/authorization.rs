@@ -9,12 +9,13 @@ use gateway_admin::{
             AuthorizationCommitGuard, AuthorizationMutationTarget, AuthorizationOwner,
             AuthorizationOwnerBinding, AuthorizationStarted, CompleteAuthorization,
             PendingAuthorizationMutation, PreparedAuthorizationCommit,
+            PreparedAuthorizationCredential,
         },
     },
     ports::provider::{ProviderAdminError, ProviderAdminErrorKind as Kind},
 };
 use gateway_core::{
-    account::OpaqueProviderData,
+    account::{OpaqueProviderData, ProviderAccount, ProviderAccountId},
     provider_ports::{
         NewOAuthPendingFlow, OAuthPendingBinding, OAuthPendingClaimOutcome,
         OAuthPendingConsumeOutcome, OAuthPendingFlowPort, OAuthPendingPutOutcome,
@@ -98,6 +99,17 @@ pub(crate) struct AuthorizationService {
 }
 
 impl AuthorizationService {
+    async fn reauthorization_account(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<ProviderAccount, ProviderAdminError> {
+        let account = self.credentials.current(account_id).await?.account;
+        if account.authentication_kind() != "oauth" {
+            return Err(error(Kind::Unsupported));
+        }
+        Ok(account)
+    }
+
     pub(crate) async fn start(
         &self,
         mutation: PendingAuthorizationMutation,
@@ -106,16 +118,8 @@ impl AuthorizationService {
         if mutation.provider_kind() != &self.kind {
             return Err(error(Kind::Invalid));
         }
-        if let AuthorizationMutationTarget::Reauthorize { account_id } = mutation.target()
-            && self
-                .credentials
-                .current(account_id)
-                .await?
-                .account
-                .authentication_kind()
-                != "oauth"
-        {
-            return Err(error(Kind::Unsupported));
+        if let AuthorizationMutationTarget::Reauthorize { account_id } = mutation.target() {
+            self.reauthorization_account(account_id).await?;
         }
         let flow_id = random_value()?;
         let state = random_value()?;
@@ -194,16 +198,7 @@ impl AuthorizationService {
                 return Err(error(Kind::Conflict));
             }
             let code = oauth.callback_code(&command.callback_url, &pending.state)?;
-            let profile = self.credentials.request_profile().await?;
-            let grant = oauth
-                .exchange(
-                    &code,
-                    &pending.verifier,
-                    mutation.outbound_proxy(),
-                    &profile,
-                )
-                .await?;
-            let credential = self.credentials.prepare_grant(&mutation, grant).await?;
+            let credential = self.exchange(&mutation, &code, &pending.verifier).await?;
             Ok(PreparedAuthorizationCommit::new(mutation, credential))
         }
         .await;
@@ -212,6 +207,39 @@ impl AuthorizationService {
             Err(e) => {
                 guard.abort().await.map_err(|_| error(Kind::Unavailable))?;
                 Err(e)
+            }
+        }
+    }
+
+    async fn exchange(
+        &self,
+        pending: &PendingAuthorizationMutation,
+        code: &str,
+        verifier: &str,
+    ) -> Result<PreparedAuthorizationCredential, ProviderAdminError> {
+        let profile = self.credentials.request_profile().await?;
+        match pending.target() {
+            AuthorizationMutationTarget::Create { name } => {
+                let proxy = pending.outbound_proxy();
+                let grant = self.oauth.exchange(code, verifier, proxy, &profile).await?;
+                let account =
+                    self.credentials
+                        .prepare_create(name.clone(), grant, proxy.cloned())?;
+                Ok(PreparedAuthorizationCredential::Create(Box::new(account)))
+            }
+            AuthorizationMutationTarget::Reauthorize { account_id } => {
+                // 回调前代理可能已停用或切换。交换前复核出口并持有轮换租约，
+                // 在途授权结果按原凭据版本提交，不再按新的出站资格丢弃
+                let account = self.reauthorization_account(account_id).await?;
+                let guards = self.credentials.lock_rotation(&account).await?;
+                let grant = self
+                    .oauth
+                    .exchange(code, verifier, account.outbound_proxy(), &profile)
+                    .await?;
+                let rotation = self.credentials.rotation(&account, grant, guards)?;
+                Ok(PreparedAuthorizationCredential::Reauthorize(Box::new(
+                    rotation,
+                )))
             }
         }
     }

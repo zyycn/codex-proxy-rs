@@ -347,7 +347,12 @@ impl GrokCredentialRepository {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<GrokCredentialLifecycle, GrokCredentialRepositoryError> {
-        let loaded = self.load_current(account_id).await?;
+        let current = self
+            .store
+            .load_local_credential(account_id, None)
+            .await
+            .map_err(map_store_error)?;
+        let loaded = loaded_from_core(current)?;
         Ok(GrokCredentialLifecycle {
             account_id: loaded.account.id().clone(),
             credential_revision: loaded.account.revision(),

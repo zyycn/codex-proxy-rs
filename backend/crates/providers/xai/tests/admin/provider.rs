@@ -550,6 +550,7 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
         })
         .await
         .expect("store subscription snapshot");
+    store.pause_proxy(account.id());
     let quota = admin
         .quota(ProviderQuotaRequest {
             account_id: account.id().clone(),
@@ -557,7 +558,11 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
             rolling_usage: None,
         })
         .await
-        .expect("cached subscription");
+        .expect("cached subscription remains available when the proxy is paused");
+    assert_eq!(
+        quota.refresh_token_expires_at,
+        input.account.refresh_token_expires_at
+    );
     assert_eq!(quota.plan_type.as_deref(), Some("Free"));
     assert_eq!(quota.windows.len(), 1);
     assert_eq!(quota.windows[0].used_percent, Some(25.0));
@@ -570,15 +575,24 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
     assert_eq!(window_data["onDemandCapCents"], 500);
     assert_eq!(window_data["onDemandUsedCents"], 100);
     assert_eq!(window_data["prepaidBalanceCents"], -500);
+    let error = admin
+        .quota(ProviderQuotaRequest {
+            account_id: account.id().clone(),
+            refresh: true,
+            rolling_usage: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ProviderAdminErrorKind::Conflict);
     let models = admin
         .models(account.id(), false)
         .await
         .expect("cached models");
     assert_eq!(models.models[0].id.as_str(), "grok-4.5");
     let loaded = store
-        .load_credential(account.id(), account.revision())
+        .load_local_credential(account.id(), Some(account.revision()))
         .await
-        .expect("loaded credential");
+        .expect("load local credential for export");
     let exported = admin
         .export_credentials(vec![ProviderExportCredentialInput {
             account: record,
@@ -609,7 +623,7 @@ async fn xai_admin_provider_rejects_unprepared_mutations_before_store_commit() {
     let account = store.account(&input.account_id).expect("stored account");
     let record = account_record(&account);
     let bundle = provider_xai::initialize(
-        provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+        provider_ports_with(Arc::clone(&store), Arc::new(TestOAuthPending::default())),
         Default::default(),
     )
     .await
@@ -632,6 +646,15 @@ async fn xai_admin_provider_rejects_unprepared_mutations_before_store_commit() {
         .await
         .expect_err("invalid rotation");
     assert_eq!(rotation_error.kind(), ProviderAdminErrorKind::Invalid);
+    store.pause_proxy(account.id());
+    let blocked = admin
+        .prepare_rotation(PrepareCredentialRotation {
+            account: record.clone(),
+            provider_material: ProviderDocument::new(OpaqueProviderData::new(Map::new())),
+        })
+        .await
+        .expect_err("paused proxy blocks OAuth rotation before token validation");
+    assert_eq!(blocked.kind(), ProviderAdminErrorKind::Conflict);
     let mut missing = record;
     missing.id = "acct_admin_missing".to_owned();
     let refresh_error = admin

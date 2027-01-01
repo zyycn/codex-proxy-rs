@@ -374,6 +374,34 @@ impl MemoryAccountStore {
         release
     }
 
+    fn runtime_account(&self, account: &ProviderAccount) -> ProviderAccount {
+        if !self.outbound_blocked.load(Ordering::SeqCst) {
+            return account.clone();
+        }
+        // 与存储层一致，暂停只改变运行时投影，不改写账号的启停设置
+        let mut projection = AccountRebuild::preserving(account);
+        projection.enabled = false;
+        rebuild_account(account, projection).with_outbound_proxy(None)
+    }
+
+    async fn stored_credential(
+        &self,
+        account: &ProviderAccountId,
+    ) -> Result<LoadedCredential, StoreError> {
+        let held = self.next_current_credential_read.lock().unwrap().take();
+        if let Some(held) = held {
+            held.await.expect("release current credential read");
+        }
+        let accounts = self.accounts.lock().expect("account store lock");
+        let stored = accounts
+            .get(account)
+            .ok_or_else(|| store_error(StoreErrorKind::InvalidData))?;
+        Ok(LoadedCredential {
+            account: self.runtime_account(&stored.account),
+            credential: stored.credential.clone(),
+        })
+    }
+
     pub(crate) fn credential_loads(&self) -> usize {
         self.credential_loads.load(Ordering::SeqCst)
     }
@@ -526,7 +554,7 @@ impl ProviderAccountStore for MemoryAccountStore {
             .lock()
             .expect("account store lock")
             .get(account)
-            .map(|stored| stored.account.clone()))
+            .map(|stored| self.runtime_account(&stored.account)))
     }
 
     async fn list_accounts(&self) -> Result<Vec<ProviderAccount>, StoreError> {
@@ -650,7 +678,7 @@ impl ProviderAccountStore for MemoryAccountStore {
         if let Some(hook) = hook {
             hook(self, account, count).await?;
         }
-        let loaded = self.load_current_credential(account).await?;
+        let loaded = self.stored_credential(account).await?;
         if expected_revision.is_some_and(|expected| loaded.account.revision() != expected) {
             return Err(store_error(StoreErrorKind::Conflict));
         }
@@ -661,18 +689,10 @@ impl ProviderAccountStore for MemoryAccountStore {
         &self,
         account: &ProviderAccountId,
     ) -> Result<LoadedCredential, StoreError> {
-        let held = self.next_current_credential_read.lock().unwrap().take();
-        if let Some(held) = held {
-            held.await.expect("release current credential read");
+        if self.outbound_blocked.load(Ordering::SeqCst) {
+            return Err(store_error(StoreErrorKind::Conflict));
         }
-        let accounts = self.accounts.lock().expect("account store lock");
-        let stored = accounts
-            .get(account)
-            .ok_or_else(|| store_error(StoreErrorKind::InvalidData))?;
-        Ok(LoadedCredential {
-            account: stored.account.clone(),
-            credential: stored.credential.clone(),
-        })
+        self.stored_credential(account).await
     }
 
     async fn compare_and_swap_credential(
