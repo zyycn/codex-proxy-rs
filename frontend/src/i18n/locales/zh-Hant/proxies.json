@@ -125,6 +125,15 @@
       "addProxy": "添加代理",
       "stopHelp": "停止等待不會撤銷已送出的操作，請重新整理清單核對結果"
     },
+    "policy": {
+      "label": "禁用策略",
+      "bindings": "保留“{name}”與 {count} 個賬號的綁定",
+      "useDefault": "使用默認出口",
+      "defaultHelp": "關聯賬號改用部署默認出口發送請求",
+      "pauseAccounts": "暫停賬號活動",
+      "pauseHelp": "停止關聯賬號向上游發送所有請求",
+      "migrationHelp": "開啓自動遷移時，原會話可換號"
+    },
     "region": {
       "connectionFailed": "連接失敗",
       "regionalConflict": "地區衝突",
@@ -150,8 +159,6 @@
       "underTest": "測試中",
       "notTested": "未測試",
       "viewAccountsAssociatedWith": "查看 {name} 的 {count} 個關聯賬號",
-      "disable": "確定禁用“{name}”嗎？",
-      "disableDescription": "關聯賬號的新請求將使用部署預設出口，代理配置和綁定會保留，重新啓用後恢復使用",
       "delete": "確定刪除“{name}”嗎？",
       "deleteSelected": "確定刪除選取的 {count} 個代理嗎？",
       "deleteDescription": "將解除 {count} 個帳號的綁定，新請求將使用部署預設出口"

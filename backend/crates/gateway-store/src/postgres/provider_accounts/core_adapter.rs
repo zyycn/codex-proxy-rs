@@ -41,7 +41,11 @@ impl PgProviderAccountRepository {
                 .collect::<Vec<_>>()
         });
         self.list_provider_account_rows(
-            CORE_ACCOUNT_LIST,
+            if provider.is_some() {
+                CORE_OUTBOUND_CANDIDATES
+            } else {
+                CORE_ACCOUNT_LIST
+            },
             provider.map(ProviderKind::as_str),
             include_disabled,
             ids.as_deref(),
@@ -69,6 +73,10 @@ impl PgProviderAccountRepository {
 
 #[async_trait]
 impl ProviderAccountStore for PgProviderAccountRepository {
+    fn outbound_policy(&self) -> gateway_core::account::AccountOutboundPolicy {
+        self.outbound.clone()
+    }
+
     async fn planned_weekly_resets(
         &self,
         accounts: &[CoreProviderAccountId],
@@ -99,6 +107,13 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         provider: &ProviderKind,
     ) -> Result<Vec<gateway_core::account::StoredAccountCatalog>, CoreStoreError> {
         self.load_model_catalogs(provider).await
+    }
+
+    async fn load_local_catalog(
+        &self,
+        account: &CoreProviderAccount,
+    ) -> Result<Option<gateway_core::account::LocalAccountCatalog>, CoreStoreError> {
+        self.load_model_catalog(account).await
     }
 
     async fn save_account_catalog(

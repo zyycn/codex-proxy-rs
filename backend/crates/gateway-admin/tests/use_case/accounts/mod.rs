@@ -12,10 +12,7 @@ use async_trait::async_trait;
 use chrono::{TimeDelta, Utc};
 use futures::{StreamExt as _, future::BoxFuture};
 use gateway_core::{
-    account::{
-        AccountStatusFacts, CredentialState, OpaqueProviderData, ProviderAccountId, QuotaEvidence,
-        QuotaState, resolve_account_status,
-    },
+    account::{CredentialState, OpaqueProviderData, ProviderAccountId, QuotaEvidence, QuotaState},
     engine::probe::{
         AccountProbe, AccountProbeError, AccountProbeErrorSource, AccountProbeRequest,
         AccountProbeResult,
@@ -804,17 +801,13 @@ impl FakeAccountStore {
     }
 
     fn page_item(account: AccountRecord) -> AccountPageItem {
-        let facts = AccountStatusFacts {
-            quota_paused: false,
-            enabled: account.enabled,
-            credential_state: account.credential_state,
-            access_token_expires_at: account.access_token_expires_at.map(Into::into),
-            quota: account.quota,
-            cooldown: None,
-            last_error_reason: account.last_error_reason,
-            last_error_message: account.last_error_message.clone(),
-        };
         AccountPageItem {
+            projection: account
+                .display_status(
+                    &AccountRuntimeSnapshot::default(),
+                    std::time::SystemTime::now(),
+                )
+                .projection,
             model_cooldowns: Vec::new(),
             outbound_proxy_summary: None,
             platform_icon: None,
@@ -826,7 +819,6 @@ impl FakeAccountStore {
                     .map(|limit| u64::from(limit.get())),
             },
             account,
-            projection: resolve_account_status(&facts, std::time::SystemTime::now()),
         }
     }
 }
@@ -1607,6 +1599,70 @@ async fn connection_test_should_preserve_disabled_account_status() {
 }
 
 #[tokio::test]
+async fn paused_proxy_rejects_outbound_operations_without_losing_cached_data() {
+    use gateway_admin::model::{
+        AdminErrorKind, accounts::AccountStatus, provider_credentials::StartAuthorization,
+    };
+
+    let calls = events();
+    let provider = FakeProviderAdmin::new("openai", calls.clone());
+    let account = paused_account("openai");
+    let id = ProviderAccountId::new(account.id.clone()).unwrap();
+    let store = FakeAccountStore::with_account(account, calls.clone());
+    let services = accounts_service(provider.clone(), store).await;
+    let accounts = services.accounts();
+    let ctx = context("paused");
+    let cached = accounts.quota(&id, false).await.unwrap();
+    assert!(cached.account.enabled);
+    assert_eq!(cached.projection.status, AccountStatus::Disabled);
+    accounts.models(&id, false).await.unwrap();
+
+    let credentials = services
+        .credentials()
+        .for_provider(provider.provider_kind())
+        .unwrap();
+    for error in [
+        accounts.quota(&id, true).await.err(),
+        accounts.models(&id, true).await.err(),
+        accounts.refresh(&ctx, id.clone()).await.err(),
+        accounts.personal_info(&id).await.err(),
+        accounts.reset_credits(&ctx, id.clone()).await.err(),
+        credentials
+            .start_authorization(StartAuthorization {
+                context: ctx.clone(),
+                name: String::new(),
+                reauthorization: Some(id.clone()),
+                outbound_proxy: None,
+            })
+            .await
+            .err(),
+        accounts
+            .test_connection(
+                AccountProbeTarget::ConnectionTest(id),
+                gateway_core::routing::UpstreamModelId::new("model").unwrap(),
+            )
+            .await
+            .err(),
+    ] {
+        assert_eq!(
+            error.map(|error| error.kind()),
+            Some(AdminErrorKind::Conflict)
+        );
+    }
+    assert!(
+        provider
+            .quota_requests()
+            .iter()
+            .all(|request| !request.refresh)
+    );
+    assert!(
+        !recorded(&calls)
+            .iter()
+            .any(|event| event.starts_with("provider."))
+    );
+}
+
+#[tokio::test]
 async fn unsupported_account_export_stops_before_loading_credentials() {
     let calls = events();
     let supported = FakeProviderAdmin::new("openai", calls.clone());
@@ -2067,7 +2123,7 @@ async fn accounts_recover_disabled_should_not_publish_when_enabling_fails() {
 async fn accounts_update_should_commit_then_release_disabled_account_and_publish_facts() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());
-    let store = FakeAccountStore::new("openai", events.clone());
+    let store = FakeAccountStore::with_account(paused_account("openai"), events.clone());
     let services = accounts_service(provider, store.clone()).await;
 
     let result = services
@@ -3793,6 +3849,15 @@ fn quota_local_usage(account_id: &str, total_tokens: u64) -> AccountUsage {
     }
 }
 
+pub(super) fn paused_account(kind: &str) -> AccountRecord {
+    AccountRecord {
+        outbound_proxy_id: Some("proxy_test".to_owned()),
+        outbound_proxy_enabled: false,
+        outbound_proxy_blocked: true,
+        ..account_record(kind)
+    }
+}
+
 pub(super) fn account_record(kind: &str) -> AccountRecord {
     let now = Utc::now();
     AccountRecord {
@@ -3801,6 +3866,7 @@ pub(super) fn account_record(kind: &str) -> AccountRecord {
         auto_use_quota_credits: false,
         outbound_proxy_id: None,
         outbound_proxy_enabled: true,
+        outbound_proxy_blocked: false,
         notes: None,
         model_access: Default::default(),
         outbound_proxy: None,
@@ -4303,12 +4369,18 @@ async fn plugin_quota_refresh_uses_native_provider_without_changing_configuratio
     let store = FakeAccountStore::new("openai", events.clone());
     let access = gateway_admin::initialize_plugin_accounts(
         ProviderAdminRegistry::new([provider.clone() as Arc<dyn ProviderAdmin>]).unwrap(),
-        store,
+        store.clone(),
         Arc::new(RecordingAccountPublication(events.clone())),
         None,
     );
     let id = ProviderAccountId::new("acct_test").unwrap();
+    store.set_accounts(vec![paused_account("openai")]);
     access.get_quota(&id).await.unwrap();
+    assert_eq!(
+        access.refresh_quota(&id).await.unwrap_err().kind(),
+        gateway_admin::model::AdminErrorKind::Conflict
+    );
+    store.set_accounts(vec![account_record("openai")]);
     access.refresh_quota(&id).await.unwrap();
     assert_eq!(
         provider.quota_requests(),

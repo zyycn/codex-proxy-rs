@@ -155,6 +155,7 @@ export type DaybreakTier = 'blue' | 'red'
 export interface AccountProxySummary {
   name: string
   enabled: boolean
+  requestsBlocked: boolean
   detectedLocation: DetectedProxyLocation | null
   lastTestSuccess: boolean | null
   exitIpv4: string | null

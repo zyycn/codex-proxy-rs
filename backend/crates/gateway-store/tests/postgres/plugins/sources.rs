@@ -300,6 +300,7 @@ async fn source_proxy_is_revision_fenced_and_referenced_until_the_artifact_is_de
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 auto_location: None,
                 test: None,
                 location: None,

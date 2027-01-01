@@ -66,6 +66,7 @@ function connectionLogClass(tone: string) {
           v-if="currentAccount"
           :quota="account.quota"
           :status="account.status"
+          :proxy-paused="account.enabled && account.outboundProxySummary?.requestsBlocked"
           :error-reason="account.errorReason"
           :error-message="account.errorMessage"
           :rate-limit-recovery-display="account.quota.rateLimitRecoveryDisplay"
@@ -89,7 +90,7 @@ function connectionLogClass(tone: string) {
               size="small"
               :aria-label="t('accounts.connectionTest.refreshModels')"
               :loading="refreshingModels"
-              :disabled="status === 'running' || loadingModels"
+              :disabled="status === 'running' || loadingModels || account.outboundProxySummary?.requestsBlocked"
               @click="handleRefreshConnectionTestModels()"
             >
               <template #loading>
@@ -221,7 +222,7 @@ function connectionLogClass(tone: string) {
       <ZButton
         type="primary"
         :loading="status === 'running'"
-        :disabled="!account || loadingModels || refreshingModels || !selectedModel"
+        :disabled="!account || account.outboundProxySummary?.requestsBlocked || loadingModels || refreshingModels || !selectedModel"
         @click="handleTestConnection()"
       >
         {{ logs.length > 0 || error ? t('accounts.connectionTest.retry') : t('accounts.connectionTest.start') }}

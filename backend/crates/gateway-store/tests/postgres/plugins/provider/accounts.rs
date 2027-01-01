@@ -166,6 +166,7 @@ async fn proxy_management_counts_builtin_accounts_and_preserves_plugin_bindings(
                 name: proxy.name,
                 proxy: Some(OutboundProxy::parse("http://127.0.0.1:18081").unwrap()),
                 enabled: None,
+                disabled_policy: None,
                 auto_location: None,
                 location: None,
                 max_websocket_connections: None,

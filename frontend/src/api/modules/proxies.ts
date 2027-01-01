@@ -22,9 +22,12 @@ export interface OutboundProxyTest {
   message: string
 }
 
+export type ProxyDisabledPolicy = 'deployment_default' | 'pause_accounts'
+
 export interface OutboundProxyRecord {
   maxWebsocketConnections: number
   enabled: boolean
+  disabledPolicy: ProxyDisabledPolicy
   autoLocation: boolean
   detectedLocation: DetectedProxyLocation | null
   location: RequestLocation | null
@@ -98,6 +101,7 @@ interface ProxyIdParam {
 interface ProxyUpdateParam extends ProxyIdParam {
   name: string
   enabled?: boolean
+  disabledPolicy?: ProxyDisabledPolicy
   maxWebsocketConnections?: number
   proxyUrl?: string
   autoLocation?: boolean

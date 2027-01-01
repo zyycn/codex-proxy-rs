@@ -59,6 +59,16 @@ export function useAccountMutations(options: {
   const schedulingSelected = computed(() =>
     [...togglingSchedulingAccountIds].some(id => options.selectedIds.value.has(id)),
   )
+  const schedulingDisabledReason = computed(() => {
+    for (const id of options.selectedIds.value) {
+      const account = options.selectedAccountsById.get(id)
+      if (!account)
+        return t('accounts.actions.staleSelection')
+      if (account.outboundProxySummary?.requestsBlocked)
+        return t('accounts.actions.batchProxySchedulingBlocked')
+    }
+    return undefined
+  })
   const exportingAccounts = exportingAccountsAction.loading
   const exportDisabledReason = computed(() => {
     if (options.selectedIds.value.size === 0)
@@ -175,8 +185,13 @@ export function useAccountMutations(options: {
   }
 
   async function handleSetScheduling(target: Account | 'selected', enabled: boolean) {
-    if (target === 'selected' && options.selectedIds.value.size > MAX_ACCOUNT_BATCH_UPDATE)
+    if (target === 'selected') {
+      if (options.selectedIds.value.size > MAX_ACCOUNT_BATCH_UPDATE || schedulingDisabledReason.value)
+        return
+    }
+    else if (target.outboundProxySummary?.requestsBlocked) {
       return
+    }
     const accountIds = target === 'selected'
       ? [...options.selectedIds.value]
       : [target.id]
@@ -236,7 +251,8 @@ export function useAccountMutations(options: {
   }
 
   async function handleQuotaReset(accountId: string) {
-    if (!options.accounts.value.find(account => account.id === accountId)?.capabilities.quotaRefresh)
+    const account = options.accounts.value.find(account => account.id === accountId)
+    if (!account?.capabilities.quotaRefresh || account.outboundProxySummary?.requestsBlocked)
       return
     try {
       const result = await refreshAccountQuota({ accountId }, { silent: true })
@@ -252,7 +268,11 @@ export function useAccountMutations(options: {
     }
   }
 
-  async function handleRecover(accountId: string) {
+  async function handleRecover(account: Account) {
+    // 手动停用时，重置状态会重新启用调度
+    if (!account.enabled && account.outboundProxySummary?.requestsBlocked)
+      return
+    const accountId = account.id
     await recoveringAccounts.run(accountId, async () => {
       try {
         const result = await withMinimumDuration(() => recoverAccount({ accountId }))
@@ -275,6 +295,7 @@ export function useAccountMutations(options: {
     downloadingCatalogAccountIds,
     togglingSchedulingAccountIds,
     schedulingSelected,
+    schedulingDisabledReason,
     exportingAccounts,
     exportDisabledReason,
     handleExportAccounts,

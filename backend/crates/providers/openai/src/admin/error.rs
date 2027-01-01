@@ -356,6 +356,10 @@ pub(super) fn map_catalog_error(error: CodexCredentialCatalogError) -> ProviderA
         Error::InvalidEtag => (Kind::Invalid, "模型目录版本无效，请重新查询"),
         Error::NoEligibleCredential => (Kind::NotFound, "没有可查询模型的账号"),
         Error::ConcurrentUpdate => (Kind::Conflict, "模型目录正在更新，请稍后重试"),
+        Error::NoLocalCatalog => (
+            Kind::Conflict,
+            "该账号暂无本地模型目录，请恢复出站后刷新模型",
+        ),
         Error::Upstream { .. } => (Kind::Unavailable, "模型查询失败"),
         Error::Cache => (Kind::Unavailable, "模型目录缓存暂不可用"),
         Error::Profile(source) => {

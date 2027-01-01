@@ -187,26 +187,39 @@ async fn proxy_enabled_updates_preserve_connection_and_omitted_state() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(created["data"][0]["data"]["record"]["enabled"], true);
-    for (revision, enabled, expected) in [
-        (1, Some(false), false),
-        (2, None, false),
-        (3, Some(true), true),
+    let created = &created["data"][0]["data"]["record"];
+    assert_eq!(created["enabled"], true);
+    assert_eq!(created["disabledPolicy"], "deployment_default");
+    for (revision, mut body, enabled, policy) in [
+        (1, json!({"enabled": false}), false, "deployment_default"),
+        (
+            2,
+            json!({"disabledPolicy": "pause_accounts"}),
+            false,
+            "pause_accounts",
+        ),
+        (3, json!({}), false, "pause_accounts"),
+        (4, json!({"enabled": true}), true, "pause_accounts"),
+        (
+            5,
+            json!({"enabled": false, "disabledPolicy": "deployment_default"}),
+            false,
+            "deployment_default",
+        ),
     ] {
-        let mut body = json!({"id":"proxy_test", "revision":revision, "name":"Office"});
-        if let Some(enabled) = enabled {
-            body["enabled"] = json!(enabled);
-        }
+        body["id"] = created["id"].clone();
+        body["revision"] = json!(revision);
+        body["name"] = created["name"].clone();
         let (status, changed) =
             request(&fixture, "/api/admin/proxies/update", Some(body), true).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(changed["data"]["record"]["enabled"], expected);
-        assert_eq!(
-            changed["data"]["record"]["endpoint"],
-            created["data"][0]["data"]["record"]["endpoint"]
-        );
+        let record = &changed["data"]["record"];
+        assert_eq!(record["enabled"], enabled);
+        assert_eq!(record["disabledPolicy"], policy);
+        assert_eq!(record["endpoint"], created["endpoint"]);
         let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-        assert_eq!(listed["data"]["items"][0]["enabled"], expected);
+        assert_eq!(listed["data"]["items"][0]["enabled"], enabled);
+        assert_eq!(listed["data"]["items"][0]["disabledPolicy"], policy);
     }
 }
 
@@ -347,6 +360,9 @@ impl ProxyStore for MemoryProxies {
         if let Some(enabled) = command.enabled {
             record.enabled = enabled;
         }
+        if let Some(policy) = command.disabled_policy {
+            record.disabled_policy = policy;
+        }
         if let Some(auto_location) = command.auto_location {
             if auto_location != record.auto_location {
                 record.detected_location = None;
@@ -471,6 +487,7 @@ impl MemoryProxies {
         }
         let mut record = ProxyRecord {
             enabled: true,
+            disabled_policy: Default::default(),
             auto_location: command.auto_location,
             detected_location: None,
             location: command.location,
@@ -914,6 +931,17 @@ async fn proxy_routes_require_auth_and_reject_invalid_input() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result["data"][0]["httpStatus"], 400);
+    let (status, _) = request(
+        &fixture,
+        "/api/admin/proxies/update",
+        Some(json!({
+            "id":"proxy_test", "revision":1, "name":"Office",
+            "enabled":false, "disabledPolicy":"unknown"
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     for proxy_url in ["", "ftp://test-user:private-password@proxy.example"] {
         let (status, result) = request(
             &fixture,

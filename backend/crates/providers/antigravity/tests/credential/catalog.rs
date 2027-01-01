@@ -127,6 +127,31 @@ async fn parsed_catalog_follows_body_changes_and_live_account_eligibility() {
 }
 
 #[tokio::test]
+async fn paused_account_reads_only_its_registered_local_catalog() {
+    use crate::credential::catalog::CatalogQuery;
+    use gateway_admin::ports::provider::ProviderAdminErrorKind;
+
+    let upstream = MockServer::start().await;
+    let fixture = Fixture::new(&upstream.uri());
+    let account = fixture.store.primary();
+    let id = {
+        let mut loaded = account.loaded.lock().unwrap();
+        loaded.account = loaded.account.clone().with_proxy_paused(true);
+        loaded.account.id().clone()
+    };
+    let generation = fixture.provider.catalog_generation();
+    let read = || fixture.catalog.account_models(&id, CatalogQuery::Read);
+    let saved = read().await.unwrap();
+    assert_eq!(saved.models[0].id.as_str(), "fixture-model");
+    assert_eq!(fixture.provider.catalog_generation(), generation);
+
+    account.catalog.lock().unwrap().as_mut().unwrap().0.etag = Some("genai_api_key_v1".into());
+    let failure = read().await.unwrap_err();
+    assert_eq!(failure.kind(), ProviderAdminErrorKind::Conflict);
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn simultaneous_catalog_queries_share_one_upstream_request() {
     let server = MockServer::start().await;
     crate::support::projectless(&server).await;

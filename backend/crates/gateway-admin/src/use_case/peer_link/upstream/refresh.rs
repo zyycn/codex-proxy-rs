@@ -91,7 +91,7 @@ impl PeerInfoService {
             .await
             .map_err(store_error)?;
         let connection = UpstreamConnection::for_account(&loaded.account);
-        if !loaded.account.enabled() {
+        if !loaded.account.effectively_enabled() {
             return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
         }
         let authentication = self

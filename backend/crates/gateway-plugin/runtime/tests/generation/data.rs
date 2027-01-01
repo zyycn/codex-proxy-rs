@@ -37,6 +37,7 @@ fn account() -> AccountRecord {
         auto_use_quota_credits: false,
         outbound_proxy_id: None,
         outbound_proxy_enabled: true,
+        outbound_proxy_blocked: false,
         id: "acct_facts".into(),
         provider_kind: ProviderKind::new("openai").unwrap(),
         groups: vec![gateway_admin::model::account_groups::AccountGroupRef {
@@ -125,7 +126,7 @@ impl PluginAccountAccess for Facts {
         assert_eq!(query.limit.get(), 1);
         assert_eq!(query.provider_kind.unwrap().as_str(), "openai");
         assert_eq!(query.cursor.unwrap().as_str(), "acct_before");
-        let mut account = account();
+        let mut account = self.runtime_account.clone().unwrap_or_else(account);
         account.email.clone_from(&self.email);
         Ok(PluginAccountPage {
             accounts: vec![account],
@@ -260,6 +261,31 @@ async fn management_queries_validate_account_and_quota_facts() {
             assert_eq!(invalid["error"], "invalid_input");
         }
     }
+}
+
+#[tokio::test]
+async fn paused_proxy_disables_runtime_and_account_facts_for_plugins() {
+    let mut paused = account();
+    paused.outbound_proxy_enabled = false;
+    paused.outbound_proxy_blocked = true;
+    let facts = Arc::new(Facts {
+        runtime_account: Some(paused),
+        ..Default::default()
+    });
+    let page = json!({"provider_id":"openai","cursor":"acct_before","limit":1});
+    let result = management_queries(
+        Some(facts),
+        None,
+        json!({"data_queries":[
+            {"method":"host.data.accounts.list","query":page},
+            {"method":"host.auth.list","query":page},
+            {"method":"host.auth.get_runtime","query":{"account_id":"acct_facts"}}
+        ]}),
+    )
+    .await;
+    assert_eq!(result[0]["accounts"][0]["enabled"], false);
+    assert_eq!(result[1]["accounts"][0]["enabled"], false);
+    assert_eq!(result[2]["enabled"], false);
 }
 
 #[tokio::test]
@@ -412,6 +438,7 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                 "explicit-auth",
                 "rotated",
                 "disabled",
+                "paused",
                 "proxy-failed",
                 "missing",
             ][..],
@@ -470,6 +497,8 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                 let mut selected = account();
                 selected.outbound_proxy = Some(proxy);
                 selected.enabled = scenario != "disabled";
+                selected.outbound_proxy_enabled = scenario != "paused";
+                selected.outbound_proxy_blocked = scenario == "paused";
                 if scenario == "rotated" {
                     selected.credential_revision = Revision::new(2).unwrap();
                 }
@@ -534,7 +563,7 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                     match scenario {
                         "missing" => "rejected",
                         "rotated" => "conflict",
-                        "disabled" if selector == "account" => "permission_denied",
+                        "disabled" | "paused" if selector == "account" => "permission_denied",
                         "disabled" => "invalid_input",
                         _ => "upstream",
                     },
@@ -590,6 +619,7 @@ async fn proxy_http_resolves_each_send_and_directory_only_exposes_selection_fact
                 id: "proxy_login".into(),
                 name: "Login".into(),
                 enabled: false,
+                disabled_policy: Default::default(),
                 proxy: OutboundProxy::parse("http://user:secret@private.example:8080").unwrap(),
                 revision: Revision::new(2).unwrap(),
                 auto_location: false,

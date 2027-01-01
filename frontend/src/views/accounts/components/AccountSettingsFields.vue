@@ -19,7 +19,7 @@ withDefaults(defineProps<{
   endpoint?: string | null
   accountId?: string
   provider?: string
-  modelAccount?: Pick<Account, 'id' | 'provider'>
+  modelAccount?: Pick<Account, 'id' | 'provider' | 'outboundProxySummary'>
   preserveProxy?: boolean
   preserveModelAccess?: boolean
   mixedLimits?: ReadonlySet<AccountLimitField>
@@ -136,7 +136,13 @@ const schedulingMode = computed({
       </ZFormItem>
     </div>
 
-    <AccountModelAccessField v-model="modelAccess" class="sm:col-span-2" form-prop="modelAccess" :account-id="modelAccount?.id ?? accountId" :provider="modelAccount?.provider ?? provider" :image-model-presets="providerAccounts(provider)?.imageModelPresets" :disabled="disabled" :allow-preserve="preserveModelAccess" @refreshed="emit('catalogRefreshed')" />
+    <AccountModelAccessField
+      v-model="modelAccess" class="sm:col-span-2" form-prop="modelAccess"
+      :account-id="modelAccount?.id ?? accountId" :provider="modelAccount?.provider ?? provider"
+      :image-model-presets="providerAccounts(provider)?.imageModelPresets"
+      :disabled="disabled" :refresh-disabled="modelAccount?.outboundProxySummary?.requestsBlocked"
+      :allow-preserve="preserveModelAccess" @refreshed="emit('catalogRefreshed')"
+    />
 
     <ZFormItem class="sm:col-span-2" :label="t('accounts.scheduling.groupLabel')">
       <AccountGroupCheckboxGrid

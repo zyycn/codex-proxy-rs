@@ -441,6 +441,226 @@ async fn manual_proxy_location_keeps_the_last_detection_in_account_details() {
 }
 
 #[tokio::test]
+async fn proxy_pause_blocks_candidates_and_preserves_manual_account_switches() {
+    use super::super::{observability_query_budget, proxies::context};
+    use gateway_admin::{
+        model::proxies::{ProxyDisabledPolicy, UpdateProxy},
+        ports::{proxy::ProxyStore, store::AccountGroupStore},
+    };
+    use gateway_core::account::OutboundProxy;
+    use gateway_store::postgres::{PgAccountGroupRepository, PgProxyRepository};
+
+    let Some((database, bundle)) = TestDatabase::with_bundle("account_proxy_pause").await else {
+        return;
+    };
+    let accounts = PgProviderAccountRepository::new(database.pool.clone());
+    let admin = admin_account_store(&database.pool);
+    let proxies = PgProxyRepository::new(database.pool.clone());
+    let groups = PgAccountGroupRepository::new(database.pool.clone(), observability_query_budget());
+    let provider = ProviderKind::new("openai").unwrap();
+    let ids = ["acct_active", "acct_manual_off"].map(|id| ProviderAccountId::new(id).unwrap());
+    let active = &ids[0];
+    for id in &ids {
+        let mut seed = account(id.as_str(), id.as_str());
+        seed.enabled = id == active;
+        seed.has_refresh_token = true;
+        seed.outbound_proxy = Some(OutboundProxy::parse("http://127.0.0.1:18080").unwrap());
+        accounts.insert_provider_account(seed).await.unwrap();
+    }
+    let group = AccountGroupId::new(format!("grp_{}", "1".repeat(32))).unwrap();
+    sqlx::query(
+        "with created as (
+             insert into account_groups (id, name, color, enabled, created_at, updated_at)
+             values ($1, 'Office', '#2563EBFF', true, now(), now()) returning id
+         )
+         insert into account_group_accounts (account_group_id, provider_account_id, created_at)
+         select g.id, a.id, now() from created g cross join provider_accounts a",
+    )
+    .bind(group.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let initial = admin
+        .load_account(active.as_str(), Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut proxy = proxies
+        .get(initial.account.outbound_proxy_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let now = SystemTime::now();
+    let refresh = ProviderRefreshQuery::new(
+        provider.clone(),
+        now + Duration::from_secs(7200),
+        now,
+        now,
+        NonZeroU32::new(2).unwrap(),
+    );
+    let original = accounts.get_account(active).await.unwrap().unwrap();
+    let observation = gateway_core::account::AccountCatalogObservation {
+        account_id: active.clone(),
+        revision: original.revision(),
+        plan: original.plan_type().map(str::to_owned),
+        etag: None,
+        observed_at: now,
+    };
+    assert!(
+        accounts
+            .save_account_catalog(&observation, b"local")
+            .await
+            .unwrap()
+    );
+    // 选中一次后长期持有同一权限句柄。首次加载、策略更新与故障恢复共用发布流程。
+    let policy = bundle.provider_ports().accounts().outbound_policy();
+    assert!(!policy.allows(active));
+    let control =
+        gateway_core::prepare_control_plane(bundle.core_ports(), Default::default(), None)
+            .activate()
+            .await
+            .unwrap();
+    let scope = || control.snapshots().acquire().unwrap().all_account_scope();
+    assert!(policy.allows(active));
+    assert!(scope().allows(active));
+
+    for (enabled, disabled) in [(false, 2), (true, 1)] {
+        let updated = proxies
+            .update(
+                UpdateProxy {
+                    id: proxy.id,
+                    revision: proxy.revision,
+                    name: proxy.name,
+                    enabled: Some(enabled),
+                    disabled_policy: (!enabled).then_some(ProxyDisabledPolicy::PauseAccounts),
+                    proxy: None,
+                    location: None,
+                    auto_location: None,
+                    max_websocket_connections: None,
+                    test: None,
+                },
+                &context(),
+            )
+            .await
+            .unwrap();
+        proxy = updated.record;
+        control
+            .snapshot_control()
+            .publish_committed(
+                gateway_core::routing::ConfigRevision::new(updated.config_revision.get()).unwrap(),
+            )
+            .await;
+        assert_eq!(scope().allows(active), enabled);
+        for id in &ids {
+            assert_eq!(policy.allows(id), enabled);
+        }
+
+        let page = admin
+            .list_accounts(
+                AccountListQuery {
+                    page: 1,
+                    page_size: PageSize::new(2).unwrap(),
+                    provider_kind: None,
+                    group_filter: None,
+                    search: None,
+                    status: Some(AccountStatus::Disabled),
+                    sort: Vec::new(),
+                },
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.summary.total, 2);
+        assert_eq!(page.summary.normal, 2 - disabled);
+        assert_eq!(page.summary.disabled, disabled);
+        assert_eq!(page.total, disabled);
+        assert_eq!(page.items.len() as u64, disabled);
+        for item in page.items {
+            assert_eq!(item.projection.status, AccountStatus::Disabled);
+            assert_eq!(item.account.enabled, item.account.id == active.as_str());
+            assert!(!item.account.effectively_enabled());
+            assert_eq!(
+                item.outbound_proxy_summary.unwrap().requests_blocked,
+                !enabled
+            );
+        }
+        let members = groups
+            .load_account_group_members(std::slice::from_ref(&group))
+            .await
+            .unwrap();
+        assert_eq!(members.len(), 2);
+        for member in members {
+            assert_eq!(
+                member.status.enabled,
+                enabled && member.account_id == active.as_str()
+            );
+        }
+
+        for id in &ids {
+            let current = accounts.get_account(id).await.unwrap().unwrap();
+            assert_eq!(current.enabled(), id == active);
+            assert_eq!(current.outbound_allowed(), enabled);
+            assert_eq!(current.effectively_enabled(), enabled && current.enabled());
+            assert_eq!(
+                accounts.load_current_credential(id).await.unwrap().account,
+                current
+            );
+        }
+        let candidates = accounts
+            .list_for_provider_accounts(&provider, &ids)
+            .await
+            .unwrap();
+        let account = accounts.get_account(active).await.unwrap().unwrap();
+        let (_, body) = accounts
+            .load_local_catalog(&account)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&body[..], b"local");
+        assert_eq!(
+            accounts
+                .load_account_catalogs(&provider)
+                .await
+                .unwrap()
+                .len(),
+            usize::from(enabled)
+        );
+        // 手动停用仅影响调度，只有代理暂停才阻止续期
+        let background = accounts.list_for_provider(&provider, true).await.unwrap();
+        let due = accounts
+            .list_refresh_candidates(refresh.clone())
+            .await
+            .unwrap();
+        if enabled {
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].id(), active);
+            assert_eq!(background.len(), 2);
+            assert_eq!(due.len(), 2);
+        } else {
+            assert!(candidates.is_empty());
+            assert!(background.is_empty());
+            assert!(due.is_empty());
+        }
+    }
+    let revision = control.snapshots().acquire().unwrap().revision();
+    sqlx::query("alter view egress_blocked_provider_accounts rename to missing_projection")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    control.snapshot_control().publish_committed(revision).await;
+    assert!(control.snapshots().acquire().is_err());
+    assert!(!policy.allows(active));
+    sqlx::query("alter view missing_projection rename to egress_blocked_provider_accounts")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    control.snapshot_control().publish_committed(revision).await;
+    assert!(policy.allows(active));
+    drop(control);
+    drop(bundle);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn scoped_account_reads_follow_current_enabled_groups_without_losing_admin_details() {
     let Some(database) = TestDatabase::create("account_group_scope").await else {
         return;

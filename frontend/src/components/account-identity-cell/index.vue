@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import DaybreakFlags from '@/components/daybreak-flags/index.vue'
+import DisabledProxyPopover from '@/components/DisabledProxyPopover.vue'
 import { accountIdentityLabel } from '@/utils/accountIdentity'
 import { stablePresetVisualToneClass } from '@/utils/color'
 import AccountSecondaryText from './AccountSecondaryText.vue'
@@ -20,6 +21,7 @@ const props = withDefaults(
     account: AccountIdentity
     size?: 'md' | 'lg'
     scheduleDuty?: Account['scheduleDuty']
+    proxy?: Account['outboundProxySummary']
     daybreak?: Account['daybreak']
     showAvatar?: boolean
     showPlan?: boolean
@@ -34,6 +36,9 @@ const props = withDefaults(
 )
 
 const { t } = useI18n({ useScope: 'global' })
+const disabledProxy = computed(() => props.proxy?.enabled === false
+  ? props.proxy
+  : null)
 const dutyLabel = computed(() => {
   switch (props.scheduleDuty) {
     case 'onDuty': return t('accounts.schedule.duty.onDuty')
@@ -88,8 +93,12 @@ const avatarToneClass = computed(() => {
       :class="[avatarSizeClass, avatarToneClass]"
     >
       {{ initial }}
+      <DisabledProxyPopover
+        v-if="disabledProxy" variant="badge" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-z-bg-container"
+        :name="disabledProxy.name" :requests-blocked="disabledProxy.requestsBlocked"
+      />
       <ZTooltip
-        v-if="scheduleDuty" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-z-bg-container"
+        v-else-if="scheduleDuty" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-z-bg-container"
         :trigger="['hover', 'click']" placement="top" effect="light" :offset="6" :show-after="180" :content="dutyLabel" popper-class="px-3! py-2!"
       >
         <ZIconButton link size="small" class="size-4! rounded-full!" :aria-label="dutyLabel">

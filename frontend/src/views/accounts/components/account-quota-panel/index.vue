@@ -55,6 +55,7 @@ const creditsOpen = shallowRef(false)
 const profileOpen = shallowRef(false)
 const devicesOpen = shallowRef(false)
 const forecastOpen = shallowRef(false)
+const requestsBlocked = computed(() => props.account.outboundProxySummary?.requestsBlocked)
 const hasPlanBadge = computed(() => Boolean(props.account.planType) || props.account.authenticationKind === 'api_key')
 const hasPersonalInfo = computed(() => props.account.capabilities.profile || props.account.capabilities.subscription)
 const needsPeerDiscovery = computed(() => props.account.upstream?.discovered === false)
@@ -103,6 +104,7 @@ watch(() => props.account.capabilities.quotaForecast, (available) => {
         <QuotaActionButton
           v-if="hasPersonalInfo"
           :label="t('accounts.quota.viewPersonalInformation')"
+          :disabled="requestsBlocked"
           :pressed="profileOpen"
           @click="profileOpen = true"
         >
@@ -111,6 +113,7 @@ watch(() => props.account.capabilities.quotaForecast, (available) => {
         <QuotaActionButton
           v-if="account.capabilities.devices"
           :label="t('accounts.devices.title')"
+          :disabled="requestsBlocked"
           :pressed="devicesOpen"
           aria-haspopup="dialog"
           @click="devicesOpen = true"
@@ -155,7 +158,7 @@ watch(() => props.account.capabilities.quotaForecast, (available) => {
           v-if="account.capabilities.quotaRefresh"
           :label="needsPeerDiscovery ? t('accounts.actions.discoverPeer') : t('accounts.quotaForecast.refreshQuota')"
           :loading="spinning"
-          :disabled="spinning"
+          :disabled="spinning || requestsBlocked"
           @click="emit('refreshQuota', account.id)"
         >
           <template #loading>

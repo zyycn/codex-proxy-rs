@@ -23,7 +23,9 @@ use gateway_core::task::{
 };
 
 use super::AdminHarness;
-use super::accounts::{FakeAccountStore, FakeProviderAdmin, account_record, events, revision};
+use super::accounts::{
+    FakeAccountStore, FakeProviderAdmin, account_record, events, paused_account, revision,
+};
 
 fn runtime_settings(enabled: bool, probe_enabled: bool) -> RuntimeSettings {
     RuntimeSettings {
@@ -431,7 +433,7 @@ async fn probe_skips_freezes_far_from_expiry() {
     assert!(runtime.extended().is_empty());
 }
 
-/// 停用账号不参与探测恢复
+/// 手动停用和代理暂停均保留冻结，不发起探测或顺延
 #[tokio::test]
 async fn disabled_accounts_are_skipped() {
     let runtime = FreezeRuntimeStore::new(freeze_due());
@@ -450,6 +452,8 @@ async fn disabled_accounts_are_skipped() {
         .await;
     let task = freeze_worker(bundle);
 
+    run_cycle(task.as_ref()).await;
+    store.set_accounts(vec![paused_account("openai")]);
     run_cycle(task.as_ref()).await;
 
     assert!(runtime.cleared().is_empty());

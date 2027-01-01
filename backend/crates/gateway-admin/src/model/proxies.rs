@@ -18,6 +18,7 @@ pub enum AccountProxySelection {
 pub struct AccountProxySummary {
     pub name: String,
     pub enabled: bool,
+    pub requests_blocked: bool,
     pub detected_location: Option<DetectedProxyLocation>,
     pub last_test_success: Option<bool>,
     pub exit_ipv4: Option<String>,
@@ -116,9 +117,38 @@ pub struct ProxyTestResult {
     pub message: String,
 }
 
+/// 代理禁用时，绑定的内置账号使用部署默认出口或暂停出站
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyDisabledPolicy {
+    #[default]
+    DeploymentDefault,
+    PauseAccounts,
+}
+
+impl ProxyDisabledPolicy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DeploymentDefault => "deployment_default",
+            Self::PauseAccounts => "pause_accounts",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "deployment_default" => Some(Self::DeploymentDefault),
+            "pause_accounts" => Some(Self::PauseAccounts),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProxyRecord {
     pub enabled: bool,
+    pub disabled_policy: ProxyDisabledPolicy,
     pub auto_location: bool,
     pub detected_location: Option<DetectedProxyLocation>,
     pub location: Option<gateway_core::account::RequestLocation>,
@@ -156,6 +186,7 @@ pub struct UpdateProxy {
     /// 省略保留配置，零值取消限制
     pub max_websocket_connections: Option<u32>,
     pub enabled: Option<bool>,
+    pub disabled_policy: Option<ProxyDisabledPolicy>,
     pub auto_location: Option<bool>,
     pub test: Option<ProxyTestResult>,
     /// 外层为空保留配置，内层为空恢复全局继承

@@ -147,8 +147,7 @@ impl FreezeRecoveryTask {
                 .await;
             return;
         }
-        if !item.account.enabled {
-            // 停用账号没有自动恢复意义；解冻交给管理员手动恢复
+        if !item.account.effectively_enabled() {
             return;
         }
         let Ok(account) = ProviderAccountId::new(account_id.to_owned()) else {

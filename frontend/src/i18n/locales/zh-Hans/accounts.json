@@ -430,6 +430,8 @@
       "discoverPeer": "检测 CPR 互联",
       "disableScheduling": "停用",
       "enableScheduling": "启用",
+      "proxySchedulingBlocked": "绑定的代理已禁用，请先启用或解绑代理",
+      "batchProxySchedulingBlocked": "请先取消勾选因代理禁用而暂停的账号",
       "refreshToken": "刷新令牌",
       "reauthorize": "重新授权",
       "downloadModelCatalog": "下载模型目录",
@@ -729,6 +731,8 @@
       "upstreamDeclined": "上游未执行额度重置：{code}"
     },
     "status": {
+      "proxyPauseHelp": "代理已禁用，此账号已暂停向上游发送请求",
+      "proxyRecovery": "重新启用代理，或在账号设置中更换或解绑代理",
       "accountStatus": "账号状态",
       "refreshRetry": "刷新重试",
       "recommendedAction": "建议操作",

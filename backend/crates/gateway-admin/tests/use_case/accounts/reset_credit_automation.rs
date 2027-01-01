@@ -372,6 +372,15 @@ async fn automation_only_queries_due_accounts_and_rechecks_credit_before_consume
         .lock()
         .unwrap()
         .insert("acct_test".into(), record);
+    store.set_accounts(vec![paused_account("openai")]);
+    services
+        .accounts()
+        .reconcile_reset_credit_automation(account_id.clone())
+        .await
+        .unwrap();
+    assert!(!recorded(&events).contains(&"provider.reset_credits"));
+
+    store.set_accounts(vec![account_record("openai")]);
     services
         .accounts()
         .reconcile_reset_credit_automation(account_id)

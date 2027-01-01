@@ -12,7 +12,7 @@ export function useAccountQuotaForecast(
   onAccountUpdated: (account: Account) => void,
 ) {
   const accountId = computed(() => account.value.id)
-  const canRefresh = computed(() => account.value.capabilities.quotaRefresh)
+  const canRefresh = computed(() => account.value.capabilities.quotaRefresh && !account.value.outboundProxySummary?.requestsBlocked)
   const report = shallowRef<AccountQuotaForecastResponse | null>(null)
   const request = useRequestState()
   const { loading } = request

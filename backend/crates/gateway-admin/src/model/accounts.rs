@@ -231,6 +231,7 @@ pub struct AccountRecord {
     pub outbound_proxy_id: Option<String>,
     pub outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pub outbound_proxy_enabled: bool,
+    pub outbound_proxy_blocked: bool,
     pub credential_state: CredentialState,
     pub credential_observed_at: DateTime<Utc>,
     pub quota: QuotaState,
@@ -242,6 +243,20 @@ pub struct AccountRecord {
 
 impl AccountRecord {
     #[must_use]
+    pub const fn effectively_enabled(&self) -> bool {
+        self.enabled && !self.outbound_proxy_blocked
+    }
+
+    pub(crate) fn ensure_outbound_allowed(&self) -> Result<(), super::AdminError> {
+        if self.outbound_proxy_blocked {
+            return Err(super::AdminError::conflict(
+                "绑定的代理已暂停账号请求，请启用代理或解除绑定",
+            ));
+        }
+        Ok(())
+    }
+
+    #[must_use]
     pub fn display_status(
         &self,
         runtime: &AccountRuntimeSnapshot,
@@ -252,7 +267,7 @@ impl AccountRecord {
             self.credential_revision,
             AccountStatusFacts {
                 quota_paused: self.quota_paused,
-                enabled: self.enabled,
+                enabled: self.effectively_enabled(),
                 credential_state: self.credential_state,
                 access_token_expires_at: self.access_token_expires_at.map(Into::into),
                 quota: self.quota,
@@ -264,7 +279,7 @@ impl AccountRecord {
         )
     }
 
-    /// 配置保留绑定，执行请求时禁用代理使用部署默认出口
+    /// 仅解析出口，账号能否发起请求由出站权限决定
     #[must_use]
     pub fn effective_outbound_proxy(&self) -> Option<&gateway_core::account::OutboundProxy> {
         self.outbound_proxy

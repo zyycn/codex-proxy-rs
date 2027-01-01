@@ -90,6 +90,7 @@ impl PluginData {
                         .accounts
                         .into_iter()
                         .map(|account| data::AccountFacts {
+                            enabled: account.effectively_enabled(),
                             account_id: account.id,
                             provider_id: account.provider_kind.as_str().to_owned(),
                             name: account.name,
@@ -99,7 +100,6 @@ impl PluginData {
                                 .into_iter()
                                 .map(|group| group.id.as_str().to_owned())
                                 .collect(),
-                            enabled: account.enabled,
                             updated_at_ms: account.updated_at.timestamp_millis(),
                         })
                         .collect(),

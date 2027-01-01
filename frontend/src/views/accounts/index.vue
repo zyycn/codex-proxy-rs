@@ -150,6 +150,7 @@ const {
   downloadingCatalogAccountIds,
   togglingSchedulingAccountIds,
   schedulingSelected,
+  schedulingDisabledReason,
   exportingAccounts,
   exportDisabledReason,
   handleExportAccounts,
@@ -189,6 +190,7 @@ const {
           :groups-loading="groupsLoading"
           :selected-count="selectedIds.size"
           :scheduling-selected="schedulingSelected"
+          :scheduling-disabled-reason="schedulingDisabledReason"
           :batch-deleting="deleting"
           :exporting-accounts="exportingAccounts"
           :export-disabled-reason="exportDisabledReason"
@@ -236,7 +238,7 @@ const {
             </template>
 
             <template #identity="{ row }">
-              <AccountIdentityCell :account="row" :schedule-duty="row.scheduleDuty" :daybreak="row.daybreak" show-notes />
+              <AccountIdentityCell :account="row" :schedule-duty="row.scheduleDuty" :proxy="row.outboundProxySummary" :daybreak="row.daybreak" show-notes />
             </template>
 
             <template #provider="{ row }">
@@ -255,6 +257,7 @@ const {
               <AccountStatusBadge
                 :quota="row.quota"
                 :status="row.status"
+                :proxy-paused="row.enabled && row.outboundProxySummary?.requestsBlocked"
                 :error-reason="row.errorReason"
                 :error-message="row.errorMessage"
                 :rate-limit-recovery-display="row.quota.rateLimitRecoveryDisplay"

@@ -17,6 +17,7 @@ const props = withDefaults(defineProps<{
   provider?: string
   groupId?: string | null
   disabled?: boolean
+  refreshDisabled?: boolean
   allowPreserve?: boolean
   imageModelPresets?: readonly string[]
   formProp: string
@@ -302,7 +303,7 @@ watch(search, () => {
         <ZSegmented v-model="mode" :class="{ 'w-80': !groupCatalog }" :aria-label="t('accounts.modelAccess.modelRestrictionMode')" :options="modes" :disabled="disabled" />
         <div v-if="restricted && catalogOwner" class="flex shrink-0 items-center gap-1">
           <AccountModelCleanupPopover v-if="mode === 'allowlist'" :models="missingModels" :model-count="model?.models.length ?? 0" :disabled="disabled || !missingModels.length" @remove="removeMissingModels" @closed="restoreCleanupFocus" />
-          <ZIconButton ref="refreshButton" :aria-label="t('accounts.modelAccess.refreshModel')" plain :loading="loading" :disabled="disabled" @click="load(true)">
+          <ZIconButton ref="refreshButton" :aria-label="t('accounts.modelAccess.refreshModel')" plain :loading="loading" :disabled="disabled || refreshDisabled" @click="load(true)">
             <template #loading>
               <RefreshCw class="size-3.5 animate-spin motion-reduce:animate-none" />
             </template>

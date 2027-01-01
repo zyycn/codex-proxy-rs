@@ -430,6 +430,8 @@
       "discoverPeer": "CPR 連携を確認",
       "disableScheduling": "停止",
       "enableScheduling": "有効にする",
+      "proxySchedulingBlocked": "紐付けられたプロキシが無効です。先にプロキシを有効にするか、紐付けを解除してください",
+      "batchProxySchedulingBlocked": "無効なプロキシによって停止中のアカウントの選択を解除してください",
       "refreshToken": "トークンを更新",
       "reauthorize": "再認可",
       "downloadModelCatalog": "モデルカタログをダウンロード",
@@ -729,6 +731,8 @@
       "upstreamDeclined": "上流が利用枠をリセットしませんでした（{code}）"
     },
     "status": {
+      "proxyPauseHelp": "プロキシが無効なため、このアカウントから上流へのリクエストを停止しています",
+      "proxyRecovery": "プロキシを再度有効にするか、アカウント設定でプロキシを変更または解除してください",
       "accountStatus": "アカウントの状態",
       "refreshRetry": "更新して再試行",
       "recommendedAction": "推奨操作",

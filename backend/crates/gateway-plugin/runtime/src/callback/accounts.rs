@@ -87,7 +87,7 @@ impl PluginAccounts {
             .get_runtime(&id)
             .await
             .map_err(map_admin_error)?;
-        if !account.enabled {
+        if !account.effectively_enabled() {
             return Err(denied());
         }
         if account.credential_revision != expected {
@@ -292,7 +292,7 @@ fn runtime_account(account: &gateway_admin::model::accounts::AccountRecord) -> A
         upstream_account_id: account.upstream_account_id.clone(),
         plan_type: account.plan_type.clone(),
         authentication_kind: account.authentication_kind.clone(),
-        enabled: account.enabled,
+        enabled: account.effectively_enabled(),
         credential_state: account.credential_state.as_str().to_owned(),
         has_refresh_token: account.has_refresh_token,
         access_token_expires_at_ms: account

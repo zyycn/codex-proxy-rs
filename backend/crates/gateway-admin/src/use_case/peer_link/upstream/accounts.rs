@@ -40,7 +40,7 @@ pub(crate) fn account_capabilities(
 ) -> ProviderAccountCapabilities {
     let mut capabilities = provider.account_capabilities(account_id, &account.authentication_kind);
     if peer.is_some() && provider.supports_peer_connection(&account.authentication_kind) {
-        capabilities.quota_refresh = account.enabled;
+        capabilities.quota_refresh = account.effectively_enabled();
     }
     capabilities
 }

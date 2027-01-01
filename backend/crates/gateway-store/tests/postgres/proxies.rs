@@ -135,6 +135,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 auto_location: None,
                 test: None,
                 id: saved.id.clone(),
@@ -156,6 +157,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 auto_location: None,
                 test: None,
                 id: saved.id.clone(),
@@ -186,6 +188,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
                 UpdateProxy {
                     max_websocket_connections: None,
                     enabled: None,
+                    disabled_policy: None,
                     auto_location: None,
                     test: None,
                     id: saved.id.clone(),
@@ -205,6 +208,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 auto_location: None,
                 test: None,
                 id: saved.id.clone(),
@@ -239,6 +243,113 @@ pub(super) fn context() -> MutationContext {
         actor: MutationActor::System,
         request_id: "managed-proxy-test".to_owned(),
     }
+}
+
+#[tokio::test]
+async fn paused_proxy_releases_only_detached_accounts_and_preserves_manual_state() {
+    use gateway_core::{account::ProviderAccountStore as _, routing::ConfigRevision};
+
+    let Some((database, bundle)) = TestDatabase::with_bundle("proxy_unpause").await else {
+        return;
+    };
+    let proxies = PgProxyRepository::new(database.pool.clone());
+    let accounts = PgProviderAccountRepository::new(database.pool.clone());
+    let admin = admin_account_store(&database.pool);
+    let ids =
+        ["acct_unbound", "acct_kept", "acct_off"].map(|id| ProviderAccountId::new(id).unwrap());
+    for id in &ids {
+        let mut seed = account(id.as_str(), id.as_str());
+        seed.enabled = id != &ids[2];
+        seed.outbound_proxy = Some(OutboundProxy::parse("http://127.0.0.1:18082").unwrap());
+        accounts.insert_provider_account(seed).await.unwrap();
+    }
+    let first = admin
+        .load_account(ids[0].as_str(), Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let original = proxies
+        .get(first.account.outbound_proxy_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let proxy = proxies
+        .update(
+            UpdateProxy {
+                id: original.id,
+                name: original.name,
+                revision: original.revision,
+                enabled: Some(false),
+                disabled_policy: Some(ProxyDisabledPolicy::PauseAccounts),
+                proxy: None,
+                location: None,
+                test: None,
+                auto_location: None,
+                max_websocket_connections: None,
+            },
+            &context(),
+        )
+        .await
+        .unwrap()
+        .record;
+    let policy = bundle.provider_ports().accounts().outbound_policy();
+    let control =
+        gateway_core::prepare_control_plane(bundle.core_ports(), Default::default(), None)
+            .activate()
+            .await
+            .unwrap();
+    assert!(ids.iter().all(|id| !policy.allows(id)));
+
+    // 旧版本删除失败时，任何账号都不能先解禁
+    assert!(
+        delete_proxy(&proxies, &proxy.id, original.revision, &context())
+            .await
+            .is_err()
+    );
+    for id in &ids {
+        assert!(
+            !accounts
+                .get_account(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .outbound_allowed()
+        );
+    }
+    let removed = proxies
+        .remove_account(&proxy.id, &ids[0], &context())
+        .await
+        .unwrap();
+    control
+        .snapshot_control()
+        .publish_committed(ConfigRevision::new(removed.get()).unwrap())
+        .await;
+    for id in &ids {
+        let current = accounts.get_account(id).await.unwrap().unwrap();
+        assert_eq!(current.outbound_allowed(), id == &ids[0]);
+        assert_eq!(policy.allows(id), id == &ids[0]);
+    }
+    let deleted = delete_proxy(&proxies, &proxy.id, proxy.revision, &context())
+        .await
+        .unwrap();
+    control
+        .snapshot_control()
+        .publish_committed(ConfigRevision::new(deleted.get()).unwrap())
+        .await;
+    for id in &ids {
+        let current = accounts.get_account(id).await.unwrap().unwrap();
+        assert!(policy.allows(id) && current.outbound_allowed());
+        assert_eq!(current.effectively_enabled(), id != &ids[2]);
+        assert!(current.outbound_proxy().is_none());
+        let stored = admin
+            .load_account(id.as_str(), Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.account.outbound_proxy_id.is_none());
+    }
+    drop(control);
+    drop(bundle);
+    database.close().await;
 }
 
 #[tokio::test]
@@ -305,6 +416,7 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
                 UpdateProxy {
                     max_websocket_connections: None,
                     enabled: Some(enabled),
+                    disabled_policy: None,
                     auto_location: None,
                     test: None,
                     location: None,
@@ -380,6 +492,7 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
                     UpdateProxy {
                         max_websocket_connections: None,
                         enabled: Some(!enabled),
+                        disabled_policy: None,
                         auto_location: None,
                         test: None,
                         location: None,
@@ -874,6 +987,7 @@ async fn stale_proxy_mutations_release_locks_before_next_update() {
         let command = |revision| UpdateProxy {
             max_websocket_connections: None,
             enabled: None,
+            disabled_policy: None,
             id: saved.id.clone(),
             revision,
             name: saved.name.clone(),
@@ -952,6 +1066,7 @@ async fn import_reservation_blocks_proxy_mutations_until_rotated_credentials_are
     let replacement = UpdateProxy {
         max_websocket_connections: None,
         enabled: None,
+        disabled_policy: None,
         auto_location: None,
         test: None,
         location: None,
@@ -1150,6 +1265,7 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 auto_location: None,
                 test: None,
                 id: created.id.clone(),
@@ -1172,6 +1288,7 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 auto_location: None,
                 test: None,
                 id: created.id.clone(),
@@ -1469,6 +1586,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 id: saved.id.clone(),
                 revision: saved.revision,
                 name: saved.name.clone(),
@@ -1489,6 +1607,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 id: saved.id.clone(),
                 revision: saved.revision,
                 name: saved.name.clone(),
@@ -1517,6 +1636,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 id: saved.id.clone(),
                 revision: saved.revision,
                 name: saved.name.clone(),
@@ -1582,6 +1702,7 @@ async fn proxy_websocket_capacity_is_shared_by_bound_accounts_and_updates_withou
                 UpdateProxy {
                     max_websocket_connections: change,
                     enabled: None,
+                    disabled_policy: None,
                     auto_location: None,
                     test: None,
                     location: None,

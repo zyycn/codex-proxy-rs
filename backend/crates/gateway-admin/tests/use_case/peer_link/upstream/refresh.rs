@@ -5,13 +5,31 @@ use gateway_admin::PeerUpstreamBundle;
 use gateway_core::task::WorkerRegistration;
 
 #[tokio::test]
-async fn disabled_peer_hides_saved_quota_and_rejects_refresh_without_fetching() {
+async fn paused_peer_keeps_saved_quota_while_manually_disabled_peer_hides_it() {
     let (bundle, accounts, transport, id) = fixture(None);
     let service = bundle.service();
     let observed = service.refresh_quota(&id).await.unwrap();
     assert!(!observed.windows.is_empty());
 
     let enabled = accounts.accounts.lock().unwrap()[0].clone();
+    let paused = enabled.clone().with_proxy_paused(true);
+    accounts.accounts.lock().unwrap()[0] = paused.clone();
+    service.account_changed(&id).await.unwrap();
+    assert_eq!(
+        service.read_quota(&id).await.unwrap().unwrap().windows,
+        observed.windows
+    );
+    assert!(
+        bundle
+            .scheduling_source()
+            .signal(&paused, None, SystemTime::now())
+            .is_none()
+    );
+    assert_eq!(
+        service.refresh_quota(&id).await.unwrap_err().kind(),
+        gateway_admin::ports::provider::ProviderAdminErrorKind::Conflict
+    );
+
     accounts.accounts.lock().unwrap()[0] = enabled.clone().with_account_facts(
         false,
         CredentialState::Ready,

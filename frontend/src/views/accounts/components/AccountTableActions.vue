@@ -5,10 +5,12 @@ import { ZIconButton, ZMenuItem } from '@codex-proxy/ui'
 
 import { Download, KeyRound, Pencil, Power, RefreshCw, RotateCcw, Trash2, Wifi } from '@lucide/vue'
 
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import RowActionMenu from '@/components/RowActionMenu.vue'
+import AccountActionMenuItem from './AccountActionMenuItem.vue'
 
-defineProps<{
+const props = defineProps<{
   account: Account
   deleting: boolean
   downloadingCatalog: boolean
@@ -21,7 +23,7 @@ defineProps<{
 const emit = defineEmits<{
   edit: [account: Account]
   delete: [account: Account]
-  recover: [accountId: string]
+  recover: [account: Account]
   test: [account: Account]
   refresh: [accountId: string]
   reauthorize: [account: Account]
@@ -30,6 +32,10 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
+const requestsBlocked = computed(() => props.account.outboundProxySummary?.requestsBlocked)
+const schedulingDisabledReason = computed(() => requestsBlocked.value
+  ? t('accounts.actions.proxySchedulingBlocked')
+  : undefined)
 </script>
 
 <template>
@@ -57,7 +63,7 @@ const { t } = useI18n({ useScope: 'global' })
     <RowActionMenu :label="t('accounts.actions.moreActions')" menu-class="w-40 p-1.5">
       <ZMenuItem
         :loading="testing"
-        :disabled="testing"
+        :disabled="testing || requestsBlocked"
         @click.stop="emit('test', account)"
       >
         <template #icon>
@@ -65,16 +71,16 @@ const { t } = useI18n({ useScope: 'global' })
         </template>
         {{ t('accounts.connectionTest.title') }}
       </ZMenuItem>
-      <ZMenuItem :disabled="togglingScheduling" @click.stop="emit('toggleScheduling', account)">
+      <AccountActionMenuItem :disabled="togglingScheduling" :disabled-reason="schedulingDisabledReason" @click="emit('toggleScheduling', account)">
         <template #icon>
-          <Power class="size-3.5" :class="!togglingScheduling && 'text-z-text-quaternary'" />
+          <Power class="size-3.5" :class="!togglingScheduling && !requestsBlocked && 'text-z-text-quaternary'" />
         </template>
         {{ account.enabled ? t('accounts.actions.disableScheduling') : t('accounts.actions.enableScheduling') }}
-      </ZMenuItem>
+      </AccountActionMenuItem>
       <ZMenuItem
         v-if="account.capabilities.credentialRefresh"
         :loading="refreshing"
-        :disabled="refreshing"
+        :disabled="refreshing || requestsBlocked"
         @click.stop="emit('refresh', account.id)"
       >
         <template #loading>
@@ -85,7 +91,7 @@ const { t } = useI18n({ useScope: 'global' })
         </template>
         {{ t('accounts.actions.refreshToken') }}
       </ZMenuItem>
-      <ZMenuItem v-if="account.capabilities.reauthorize" @click.stop="emit('reauthorize', account)">
+      <ZMenuItem v-if="account.capabilities.reauthorize" :disabled="requestsBlocked" @click.stop="emit('reauthorize', account)">
         <template #icon>
           <KeyRound class="size-3.5 text-z-text-quaternary" />
         </template>
@@ -105,16 +111,16 @@ const { t } = useI18n({ useScope: 'global' })
         </template>
         {{ t('accounts.actions.downloadModelCatalog') }}
       </ZMenuItem>
-      <ZMenuItem
+      <AccountActionMenuItem
         :loading="recovering"
-        :disabled="recovering"
-        @click.stop="emit('recover', account.id)"
+        :disabled-reason="account.enabled ? undefined : schedulingDisabledReason"
+        @click="emit('recover', account)"
       >
         <template #icon>
           <RotateCcw class="size-3.5 text-z-text-quaternary" />
         </template>
         {{ t('accounts.actions.restoreState') }}
-      </ZMenuItem>
+      </AccountActionMenuItem>
     </RowActionMenu>
   </div>
 </template>
