@@ -1,0 +1,53 @@
+//! 仅由历史版本 SDK 编译，验证管理接口的二进制正文与旧调度声明
+
+use gateway_plugin_sdk::{
+    Capability, Manifest,
+    call::{
+        management::{ManagementRegistration, ManagementResponse, ManagementRoute},
+        policy::AccountScheduleDecision,
+    },
+    client::{PluginBuilder, PluginSession, SessionConfig, TypedReply, methods},
+};
+
+const MIME: &str = "application/octet-stream";
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let manifest = Manifest::from_author_slice(include_bytes!("plugin.json"))?;
+    let schedule = manifest.contributes.contains_key(&Capability::Scheduler);
+    let registration = ManagementRegistration {
+        routes: vec![ManagementRoute {
+            method: "POST".into(),
+            path: "echo".into(),
+            request_content_types: vec![MIME.into()],
+            response_content_types: vec![MIME.into()],
+        }],
+        resources: Vec::new(),
+        pages: Vec::new(),
+        callbacks: Vec::new(),
+    };
+    let mut builder =
+        PluginBuilder::from_manifest(manifest)?.management(registration, |call| async move {
+            Ok(TypedReply::new(ManagementResponse {
+                status: 200,
+                headers: Vec::new(),
+                content_type: MIME.into(),
+            })
+            .with_payload(call.payload))
+        })?;
+    if schedule {
+        builder = builder.on(methods::SCHEDULE_ACCOUNT, |_| async {
+            Ok(TypedReply::new(AccountScheduleDecision::Delegate))
+        })?;
+    }
+    let plugin = builder.build()?;
+    PluginSession::accept(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        SessionConfig::default(),
+    )
+    .await?
+    .run(plugin)
+    .await?;
+    Ok(())
+}

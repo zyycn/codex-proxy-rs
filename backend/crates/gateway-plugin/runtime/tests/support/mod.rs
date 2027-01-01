@@ -13,6 +13,7 @@ use gateway_plugin_sdk::{
 };
 use sha2::{Digest as _, Sha256};
 pub mod environment;
+pub mod history;
 pub mod native;
 pub mod provider;
 pub mod request_context;

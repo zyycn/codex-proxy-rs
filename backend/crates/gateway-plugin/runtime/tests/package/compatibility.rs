@@ -7,6 +7,103 @@ use gateway_plugin_runtime::{PackageInspector, PackageLimits};
 use gateway_plugin_sdk::{Capability, Contributions, Stage};
 use sha2::{Digest as _, Sha256};
 
+#[tokio::test]
+#[ignore = "需要本地正式版标签和历史 Cargo 缓存，显式编译并执行历史插件"]
+async fn historical_plugin_packages() {
+    use crate::support::history::Release;
+    use gateway_plugin_runtime::{PackageError, ValidatedPackage};
+    use gateway_plugin_sdk::ManifestError;
+
+    let work = tempfile::tempdir().unwrap();
+    let target = work.path().join("target");
+    let inspector = PackageInspector::new(PackageLimits::default(), semver::Version::new(1, 0, 0));
+    let old_rpc = Release {
+        version: "3.69.0",
+        commit: "3f2c02fc5a213060ff8fb18527b1d1242b3cde1c",
+    };
+    let source = work.path().join(old_rpc.version);
+    old_rpc.extract(&source);
+    let (archive, digest) = old_rpc.package(&source, &target, false);
+    // v3.69.0 使用同一清单格式和管理能力，仅 RPC 7 已不兼容
+    assert!(matches!(
+        ValidatedPackage::read(archive, Some(&digest), PackageLimits::default()),
+        Err(PackageError::Manifest(ManifestError::Incompatible))
+    ));
+
+    for release in [
+        Release {
+            version: "3.70.0",
+            commit: "e110812fe1b6726459ce709ec11e7cb4f59c9643",
+        },
+        Release {
+            version: "3.71.0",
+            commit: "8f13e01dc723aa819475e921c8bc2655e00089af",
+        },
+    ] {
+        let source = work.path().join(release.version);
+        release.extract(&source);
+        let (archive, digest) = release.package(&source, &target, false);
+        let artifact = inspector
+            .inspect(archive.clone(), Some(digest.clone()))
+            .await
+            .unwrap();
+        assert_eq!(artifact.metadata.version, release.version);
+        assert!(
+            inspector
+                .compatibility_warning(archive, digest)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        exercise_management(artifact).await;
+
+        // 同版 RPC 9 下加入真实旧能力，仍可检查制品，但不能静默承诺兼容
+        let (archive, digest) = release.package(&source, &target, true);
+        let warning = inspector
+            .compatibility_warning(archive, digest)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(warning.contains("scheduler v4"), "{warning}");
+    }
+}
+
+async fn exercise_management(artifact: gateway_admin::model::plugins::InspectedPluginArtifact) {
+    use gateway_admin::{
+        model::plugins::management::PluginManagementRequest,
+        ports::{plugin_management::PluginManagement, plugins::PluginPreparation},
+    };
+
+    let (_cache, store, runtime) =
+        crate::generation::setup_with_artifact(artifact, Default::default(), Default::default());
+    let snapshot = store.snapshot.lock().unwrap().clone();
+    let generation = runtime.prepare(snapshot).await.unwrap();
+    let view = runtime.views(&generation).await.unwrap().remove(0);
+    let payload = b"history\0\xff";
+    let response = runtime
+        .handle(
+            &generation,
+            &view.target,
+            PluginManagementRequest {
+                request_context: None,
+                headers: Vec::new(),
+                method: "POST".into(),
+                path: "echo".into(),
+                query: String::new(),
+                content_type: Some("application/octet-stream".into()),
+                body: payload.to_vec(),
+                request_id: "history-echo".into(),
+            },
+        )
+        .await
+        .unwrap();
+    drop(generation);
+    runtime.shutdown().await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.content_type, "application/octet-stream");
+    assert_eq!(response.body.as_ref(), payload);
+}
+
 #[test]
 fn host_compatibility_only_advertises_known_contracts() {
     let compatibility: PluginHostCompatibility =

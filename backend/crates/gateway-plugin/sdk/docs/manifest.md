@@ -44,9 +44,12 @@
 
 ## 接口弃用
 
-[弃用清单](../../runtime/plugin-api-deprecations.json)记录状态、剩余兼容窗口与作者说明。管理端和加载日志提示一致
+[弃用清单](../../runtime/plugin-api-deprecations.json)记录能力版本的替代合同、剩余兼容窗口与迁移方法。管理端和加载日志提示一致
 
-自替代合同首次正式发布起，至少适配后续 7 个正式版。主、次、补丁版本各计一次，预发行及同标签重试不计。以清单计数为准，与版本号差值及字段使用情况无关，期满不保证兼容
+- **兼容迁移**　登记时同时支持待弃用版本和替代版本，`introduced_in` 和 `last_counted_in` 填 `null`，`remaining_releases` 至少为 `7`。自替代合同首次正式发布起，继续适配至少 7 个后续正式版。主、次、补丁版本各计一次，预发行及同标签重试不计。窗口内不得删除记录、缩短期限或更换替代版。期满移除待弃用版本时须保留替代版本
+- **破坏性升级**　移除清单格式、RPC 版本或未登记弃用的能力版本，须在[破坏性变更声明](../../runtime/plugin-api-breaks.json)中逐项写明来源正式版 `baseline`、合同 `contract`（`manifest`、`rpc` 或 `capability.<标识>`）、被移除的 `version`、仍支持的 `replacement_version`、原因和迁移方法。整个能力下线时替代版填 `null`。声明只对该基线生效，不能提前结束已承诺的兼容窗口
+
+[发行入口](../../../../../release/publish)根据上游 `release/version.yaml` 的 `published` 正式通道确定基线，核对远端标签和对应提交。基线包含 `plugin-api-breaks.json` 时，预检和正式发布都会检查接口移除。无破坏性变更时清单填 `[]`。无法核实基线或缺少必要声明时停止发布。仅正式发布写回弃用清单
 
 ## 扩展项简写
 
@@ -89,7 +92,7 @@ ID 默认 `<publisher>.<name>.<capability-kebab>`。除 `middleware` 外，工�
 | `management` / `command_line` | `management` / `command_line` |
 | `maintenance` | `maintenance` |
 
-`scheduler` 只支持 v6。调度插件须同时更新清单和[调度处理器](capabilities.md#账号调度)，重新构建并打包。确认兼容性风险不会转换旧版决定
+`scheduler` 只支持 v6。插件清单与[调度处理器](capabilities.md#账号调度)都须符合 v6 合同
 
 `provider` 按实例注册，无需请求绑定。实例配置须提供 `provider_id`。宿主在 `upstream` 阶段调用标准模型或[自定义端点](providers.md#自定义端点)处理器，插件可自行执行或在[注册平台](providers.md#注册平台)时声明托管出站
 

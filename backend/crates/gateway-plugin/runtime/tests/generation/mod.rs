@@ -148,7 +148,6 @@ async fn setup_with_limits(
     restart_circuit: PluginRestartCircuitConfig,
     rpc_limits: RpcLimits,
 ) -> (tempfile::TempDir, Arc<Store>, PluginRuntime) {
-    let cache = tempfile::tempdir().unwrap();
     let artifact = PackageInspector::new(PackageLimits::default(), "1.0.0".parse().unwrap())
         .inspect(
             crate::support::package_with_contributions(crate::support::worker(), contributes),
@@ -156,6 +155,15 @@ async fn setup_with_limits(
         )
         .await
         .unwrap();
+    setup_with_artifact(artifact, restart_circuit, rpc_limits)
+}
+
+pub(crate) fn setup_with_artifact(
+    artifact: gateway_admin::model::plugins::InspectedPluginArtifact,
+    restart_circuit: PluginRestartCircuitConfig,
+    rpc_limits: RpcLimits,
+) -> (tempfile::TempDir, Arc<Store>, PluginRuntime) {
+    let cache = tempfile::tempdir().unwrap();
     let instance = PluginInstance {
         id: "instance-one".into(),
         name: "Example".into(),
