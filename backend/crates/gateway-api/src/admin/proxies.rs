@@ -56,10 +56,16 @@ struct AccountsQuery {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RemoveAccountRequest {
-    proxy_id: String,
-    account_id: String,
+#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
+enum RemoveAccountRequest {
+    Single {
+        proxy_id: String,
+        account_id: String,
+    },
+    Batch {
+        proxy_id: String,
+        account_ids: Vec<String>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -474,14 +480,20 @@ async fn remove_account<S>(
 where
     S: SessionState + Send + Sync,
 {
+    let (proxy_id, account_ids) = match request {
+        RemoveAccountRequest::Single {
+            proxy_id,
+            account_id,
+        } => (proxy_id, vec![account_id]),
+        RemoveAccountRequest::Batch {
+            proxy_id,
+            account_ids,
+        } => (proxy_id, account_ids),
+    };
     let revision = state
         .admin_services()
         .proxies()
-        .remove_account(
-            &request.proxy_id,
-            &request.account_id,
-            &auth.context().mutation_context(),
-        )
+        .remove_accounts(&proxy_id, account_ids, &auth.context().mutation_context())
         .await
         .map_err(map_error)?;
     Ok(AdminResponse::new(

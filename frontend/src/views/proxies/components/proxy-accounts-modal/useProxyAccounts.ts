@@ -1,7 +1,8 @@
 import { computed, shallowRef, watch } from 'vue'
-import { getProxyAccounts, removeProxyAccount } from '@/api'
-import { useAsyncAction } from '@/composables/useAsyncAction'
+import { getProxyAccounts, MAX_ACCOUNT_BATCH_UPDATE, removeProxyAccounts } from '@/api'
 import { usePagedQuery } from '@/composables/usePagedQuery'
+import { useRequestState } from '@/composables/useRequestState'
+import { useTableSelection } from '@/composables/useTableSelection'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { useProxySearch } from '../../composables/useProxySearch'
@@ -12,7 +13,9 @@ export function useProxyAccounts(options: {
   onRemoved: () => void
 }) {
   const search = shallowRef('')
-  const removeAction = useAsyncAction()
+  const removal = useRequestState()
+  const selection = useTableSelection()
+  const tooManySelected = computed(() => selection.selectedIds.value.size > MAX_ACCOUNT_BATCH_UPDATE)
   const query = usePagedQuery({
     initialPageSize: 20,
     load: (pagination, requestOptions) => getProxyAccounts({
@@ -47,28 +50,53 @@ export function useProxyAccounts(options: {
       return query.execute()
   }
 
-  async function removeAccount(accountId: string) {
+  async function removeAccounts(accountIds: string[]) {
     const proxyId = options.proxyId()
-    if (!proxyId)
+    if (!proxyId || !options.isOpen() || !accountIds.length || removal.loading.value)
       return false
-    return await removeAction.run(async () => {
-      await removeProxyAccount({ proxyId, accountId })
+    const requestId = removal.start()
+    try {
+      // 一次提交整批，服务端原子校验绑定；冲突或请求中断后先回读再确认。
+      try {
+        await removeProxyAccounts({ proxyId, accountIds }, { signal: removal.signal, retry: false })
+      }
+      catch {
+        if (!removal.isCurrent(requestId))
+          return false
+        selection.selectedIds.value = new Set()
+        options.onRemoved()
+        await query.execute()
+        return removal.isCurrent(requestId)
+      }
+      if (!removal.isCurrent(requestId))
+        return false
+
+      const removed = new Set(accountIds)
+      selection.selectedIds.value = new Set([...selection.selectedIds.value].filter(id => !removed.has(id)))
+      query.invalidate()
+      query.items.value = query.items.value.filter(account => !removed.has(account.id))
+      query.total.value = Math.max(0, query.total.value - removed.size)
       options.onRemoved()
       ZNotification.success({
-        message: t('proxies.accounts.removed'),
+        message: accountIds.length > 1
+          ? t('proxies.accounts.unlinkSummary', { count: accountIds.length })
+          : t('proxies.accounts.removed'),
       })
-      if (options.isOpen() && options.proxyId() === proxyId) {
-        query.invalidate()
-        query.items.value = query.items.value.filter(account => account.id !== accountId)
-        query.total.value = Math.max(0, query.total.value - 1)
-        // 复用分页查询，删除末页最后一项时自动回到有效页。
-        await query.execute()
-      }
-      return true
-    }) ?? false
+      await query.execute()
+      return removal.isCurrent(requestId)
+    }
+    finally {
+      removal.finish(requestId)
+    }
   }
 
+  watch(search, () => {
+    selection.selectedIds.value = new Set()
+  })
+
   watch([options.isOpen, options.proxyId], () => {
+    removal.invalidate()
+    selection.selectedIds.value = new Set()
     // 关闭或切换代理后丢弃旧请求，避免上一条代理的账号覆盖新列表。
     query.invalidate({
       resetLoading: options.isOpen(),
@@ -93,8 +121,11 @@ export function useProxyAccounts(options: {
     search,
     setPage,
     setPageSize,
-    removing: removeAction.loading,
-    removeAccount,
+    ...selection,
+    tooManySelected,
+    maximumAccounts: MAX_ACCOUNT_BATCH_UPDATE,
+    removing: removal.loading,
+    removeAccounts,
     reloadAccounts,
   }
 }

@@ -4,10 +4,13 @@ import { defineTableColumns, ZButton, ZDialog, ZInput, ZPagination, ZTable } fro
 import { Search } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
+import AccountProxyCell from '@/components/AccountProxyCell.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import SelectionBadge from '@/components/SelectionBadge.vue'
+import { accountIdentityLabel } from '@/utils/accountIdentity'
 import { dialogBusyProps } from '@/utils/dialog'
 import { useProxyAccountAssignment } from './useProxyAccountAssignment'
 
@@ -41,7 +44,9 @@ const columns = computed(() => defineTableColumns<Account>([
     reserveSelection: true,
     selectable: row => !assigning.value && row.outboundProxyId !== props.proxy?.id,
     label: t('proxies.assignment.selectPage'),
-    formatter: (_, row) => t('proxies.assignment.selectAccount', { name: row.name }),
+    formatter: (_, row) => t('proxies.assignment.selectAccount', {
+      name: accountIdentityLabel(row),
+    }),
     size: 'xs',
     align: 'center',
   },
@@ -102,7 +107,7 @@ async function confirmAssignment() {
           <ZButton type="danger" plain :disabled="assigning" @click="selectedIds = new Set()">
             {{ t('common.actions.reset') }}
           </ZButton>
-          <SelectionBadge v-slot="{ descriptionId }" class="me-4" :count="selectedIds.size">
+          <SelectionBadge v-slot="{ descriptionId }" :count="selectedIds.size" inset>
             <ZButton type="primary" :loading="assigning" :disabled="!proxy?.enabled || tooManySelected" :aria-describedby="descriptionId" @click="confirmAssignment">
               {{ t('proxies.assignment.assignAction') }}
             </ZButton>
@@ -111,14 +116,7 @@ async function confirmAssignment() {
       </div>
       <ZTable v-model:selected-row-keys="selectedRowKeys" class="min-h-0 shrink-0 [--z-table-row-height:56px]" :style="{ height: 'min(50dvh, 28rem)' }" :columns="columns" :data="accounts" :loading="loading" :empty-text="emptyText">
         <template #identity="{ row }">
-          <div class="min-w-0">
-            <div class="truncate text-z font-heavy text-z-text">
-              {{ row.name }}
-            </div>
-            <div v-if="row.email && row.email !== row.name" class="mt-0.5 truncate font-mono text-z-xs text-z-text-secondary">
-              {{ row.email }}
-            </div>
-          </div>
+          <AccountIdentityCell :account="row" :show-notes="!row.email" />
         </template>
         <template #provider="{ row }">
           <ProviderIconGroup :platform-icon="row.platformIcon" :provider="row.provider" :authentication-kind="row.authenticationKind" />
@@ -132,17 +130,22 @@ async function confirmAssignment() {
           </div>
         </template>
         <template #outboundProxy="{ row }">
-          <span v-if="row.outboundProxyId === proxy?.id" class="text-z-success-text">{{ t('proxies.assignment.alreadyAssigned') }}</span>
-          <span v-else class="block truncate text-z-xs text-z-text-secondary">
-            {{ row.outboundProxyEndpoint || t('accounts.proxy.deploymentDefault') }}
-          </span>
+          <AccountProxyCell :proxy="row.outboundProxySummary" :endpoint="row.outboundProxyEndpoint">
+            <template #reference="{ open: visible, id, nameText, label }">
+              <button
+                type="button" class="max-w-full cursor-help truncate rounded-z-sm border-0 bg-transparent p-0 text-left text-z-sm focus-visible:outline-2 focus-visible:outline-z-control-outline"
+                :class="row.outboundProxyId === proxy?.id ? 'text-z-success-text' : 'text-z-text-secondary'"
+                :aria-expanded="visible" :aria-describedby="visible ? id : undefined"
+              >
+                <span aria-hidden="true">{{ nameText }}</span>
+                <span class="sr-only">{{ label }} <template v-if="row.outboundProxyId === proxy?.id">{{ t('proxies.assignment.alreadyAssigned') }}</template></span>
+              </button>
+            </template>
+          </AccountProxyCell>
         </template>
       </ZTable>
       <p v-if="tooManySelected" class="m-0 text-z-sm text-z-error-text" role="alert">
         {{ t('proxies.assignment.selectionLimit', { count: maximumAccounts }) }}
-      </p>
-      <p v-if="proxy && !proxy.enabled" class="m-0 text-z-sm text-z-warning-text" role="alert">
-        {{ t('proxies.assignment.enableFirst') }}
       </p>
     </div>
     <template #footer>

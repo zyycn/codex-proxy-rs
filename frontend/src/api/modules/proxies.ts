@@ -79,7 +79,7 @@ interface ProxyAccountListParams extends ProxyListParams {
 
 interface ProxyAccountRemoveParam {
   proxyId: string
-  accountId: string
+  accountIds: string[]
 }
 
 interface ProxyCreateParam {
@@ -128,11 +128,12 @@ export function getProxyAccounts(data: ProxyAccountListParams, options: RequestO
   })
 }
 
-export function removeProxyAccount(data: ProxyAccountRemoveParam) {
+export function removeProxyAccounts(data: ProxyAccountRemoveParam, options: RequestOptions = {}) {
   return request<ProxyMutationResponse>({
     url: '/api/admin/proxies/accounts/remove',
     method: 'POST',
     data,
+    ...options,
   })
 }
 

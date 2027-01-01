@@ -117,10 +117,10 @@ impl gateway_admin::ports::proxy::ProxyStore for TestPluginPorts {
         Err(unavailable())
     }
 
-    async fn remove_account(
+    async fn remove_accounts(
         &self,
         _: &str,
-        _: &gateway_core::account::ProviderAccountId,
+        _: &[gateway_core::account::ProviderAccountId],
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
         Err(unavailable())

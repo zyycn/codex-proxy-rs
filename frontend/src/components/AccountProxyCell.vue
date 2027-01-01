@@ -29,15 +29,17 @@ const locationLabel = computed(() => {
 <template>
   <ZPopover :trigger="['hover', 'click']" placement="top" role="tooltip" :show-after="240">
     <template #reference="{ open, id }">
-      <ZIconButton
-        link size="small" class="size-7! cursor-help!"
-        :aria-label="label" :aria-expanded="open" :aria-describedby="open ? id : undefined"
-      >
-        <Ban v-if="disabled" class="size-4 text-z-text-tertiary" aria-hidden="true" />
-        <img v-else-if="flag" :src="flag" alt="" class="size-5" loading="lazy" decoding="async">
-        <Globe v-else-if="proxy || endpoint" class="size-4.5 text-z-text-secondary" aria-hidden="true" />
-        <span v-else class="text-z-xs text-z-text-quaternary" aria-hidden="true">—</span>
-      </ZIconButton>
+      <slot :id="id" name="reference" :open="open" :name-text="name" :label="label">
+        <ZIconButton
+          link size="small" class="size-7! cursor-help!"
+          :aria-label="label" :aria-expanded="open" :aria-describedby="open ? id : undefined"
+        >
+          <Ban v-if="disabled" class="size-4 text-z-text-tertiary" aria-hidden="true" />
+          <img v-else-if="flag" :src="flag" alt="" class="size-5" loading="lazy" decoding="async">
+          <Globe v-else-if="proxy || endpoint" class="size-4.5 text-z-text-secondary" aria-hidden="true" />
+          <span v-else class="text-z-xs text-z-text-quaternary" aria-hidden="true">—</span>
+        </ZIconButton>
+      </slot>
     </template>
     <div class="grid max-w-[min(20rem,calc(100vw-2rem))] gap-1 px-3 py-2 text-z-xs wrap-anywhere text-z-text-secondary">
       <strong class="text-z-sm text-z-text">{{ label }}</strong>

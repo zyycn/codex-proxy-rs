@@ -30,10 +30,10 @@ impl Drop for ImportGuard {
 
 #[async_trait]
 impl ProxyStore for TestProxies {
-    async fn remove_account(
+    async fn remove_accounts(
         &self,
         _: &str,
-        _: &ProviderAccountId,
+        _: &[ProviderAccountId],
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
         Err(super::unavailable("proxy"))

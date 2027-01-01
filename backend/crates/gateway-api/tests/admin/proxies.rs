@@ -216,13 +216,18 @@ fn missing() -> AdminStoreError {
 
 #[async_trait]
 impl ProxyStore for MemoryProxies {
-    async fn remove_account(
+    async fn remove_accounts(
         &self,
         proxy_id: &str,
-        account_id: &ProviderAccountId,
+        account_ids: &[ProviderAccountId],
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
-        if proxy_id != "proxy_test" || account_id.as_str() != "acct_linked" {
+        if proxy_id != "proxy_test"
+            || account_ids.is_empty()
+            || account_ids
+                .iter()
+                .any(|id| !matches!(id.as_str(), "acct_linked" | "acct_second"))
+        {
             return Err(AdminStoreError::new(
                 AdminStoreErrorKind::Conflict,
                 "proxy account",
@@ -908,6 +913,34 @@ async fn proxy_account_removal_validates_binding_and_input() {
     fixture.auth.insert_session("valid-session");
     for (body, expected) in [
         (
+            json!({"proxyId":"proxy_test","accountIds":[]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"proxyId":"proxy_test","accountIds":["acct_linked","acct_linked"]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"proxyId":"proxy_test","accountIds":["acct_linked","invalid"]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"proxyId":"proxy_test","accountIds":vec!["acct_linked"; 1001]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"proxyId":"proxy_test","accountIds":["acct_linked","acct_gone"]}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            json!({"proxyId":"proxy_test","accountId":"acct_linked","accountIds":["acct_second"]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"proxyId":"proxy_test","accountId":null,"accountIds":["acct_second"]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
             json!({"proxyId":"", "accountId":"acct_linked"}),
             StatusCode::BAD_REQUEST,
         ),
@@ -936,6 +969,15 @@ async fn proxy_account_removal_validates_binding_and_input() {
             expected
         );
     }
+    let (status, result) = request(
+        &fixture,
+        "/api/admin/proxies/accounts/remove",
+        Some(json!({"proxyId":"proxy_test", "accountIds":["acct_linked", "acct_second"]})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["data"], json!({"configRevision":4}));
     let (status, result) = request(
         &fixture,
         "/api/admin/proxies/accounts/remove",

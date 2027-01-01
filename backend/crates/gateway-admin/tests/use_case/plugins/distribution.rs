@@ -138,10 +138,10 @@ impl ProxyStore for Fixture {
             })
     }
 
-    async fn remove_account(
+    async fn remove_accounts(
         &self,
         _: &str,
-        _: &ProviderAccountId,
+        _: &[ProviderAccountId],
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
         unreachable!()

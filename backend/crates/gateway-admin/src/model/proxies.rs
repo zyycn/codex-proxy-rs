@@ -177,6 +177,9 @@ pub struct ProxyMutation {
 
 pub const MAX_PROXY_BATCH_SIZE: usize = 100;
 
+/// 解绑与账号批量分配使用相同的数量上限。
+pub const MAX_PROXY_ACCOUNT_REMOVALS: usize = 1000;
+
 #[derive(Debug)]
 pub struct DeleteProxy {
     pub id: String,

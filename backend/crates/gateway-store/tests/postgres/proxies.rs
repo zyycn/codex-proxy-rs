@@ -188,7 +188,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
         .unwrap();
     let id = ProviderAccountId::new("acct_location_a").unwrap();
     proxies
-        .remove_account(&saved.id, &id, &context())
+        .remove_accounts(&saved.id, std::slice::from_ref(&id), &context())
         .await
         .unwrap();
     let removed = accounts.get_account(&id).await.unwrap().unwrap();
@@ -725,7 +725,11 @@ async fn proxy_account_removal_preserves_settings_and_rejects_changed_bindings()
 
     assert_eq!(
         store
-            .remove_account("proxy_previous", &account_id, &context)
+            .remove_accounts(
+                "proxy_previous",
+                std::slice::from_ref(&account_id),
+                &context
+            )
             .await
             .unwrap_err()
             .kind(),
@@ -750,7 +754,7 @@ async fn proxy_account_removal_preserves_settings_and_rejects_changed_bindings()
     assert_eq!(current_revision, revision);
 
     let committed = store
-        .remove_account(&saved.id, &account_id, &context)
+        .remove_accounts(&saved.id, std::slice::from_ref(&account_id), &context)
         .await
         .unwrap();
     assert_eq!(committed.get(), u64::try_from(revision + 1).unwrap());
@@ -787,7 +791,7 @@ async fn proxy_account_removal_preserves_settings_and_rejects_changed_bindings()
 
     assert_eq!(
         store
-            .remove_account(&saved.id, &account_id, &context)
+            .remove_accounts(&saved.id, std::slice::from_ref(&account_id), &context)
             .await
             .unwrap_err()
             .kind(),
@@ -958,6 +962,38 @@ async fn proxy_accounts_paginate_thousands_of_accounts_and_search_without_loadin
         .await
         .unwrap();
     assert_eq!(catalog.items[0].account_count, 1005);
+    // 混入一条已变化的绑定，前面的账号、配置版本和审计必须一起回滚。
+    let ids: Vec<_> = (1..=1000)
+        .map(|n| ProviderAccountId::new(format!("acct_page_{n:04}")).unwrap())
+        .collect();
+    let stale = [
+        ids[0].clone(),
+        ProviderAccountId::new("acct_missing").unwrap(),
+    ];
+    let snapshot = "select config_revision, (select count(*) from admin_audit_events) from runtime_settings where id = 1";
+    let before: (i64, i64) = sqlx::query_as(snapshot)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .remove_accounts(&saved.id, &stale, &context)
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::Conflict
+    );
+    assert_eq!(store.get(&saved.id).await.unwrap().account_count, 1005);
+    store
+        .remove_accounts(&saved.id, &ids, &context)
+        .await
+        .unwrap();
+    assert_eq!(store.get(&saved.id).await.unwrap().account_count, 5);
+    let after: (i64, i64) = sqlx::query_as(snapshot)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(after, (before.0 + 1, before.1 + 1));
     database.close().await;
 }
 

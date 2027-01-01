@@ -488,12 +488,16 @@ impl ProxyStore for PgProxyRepository {
         admin_revision(revision)
     }
 
-    async fn remove_account(
+    async fn remove_accounts(
         &self,
         proxy_id: &str,
-        account_id: &ProviderAccountId,
+        account_ids: &[ProviderAccountId],
         context: &MutationContext,
     ) -> AdminStoreResult<AdminRevision> {
+        if !(1..=MAX_PROXY_ACCOUNT_REMOVALS).contains(&account_ids.len()) {
+            return Err(store_error(invalid()));
+        }
+        let ids: Vec<&str> = account_ids.iter().map(ProviderAccountId::as_str).collect();
         let mut transaction = self
             .pool
             .begin()
@@ -508,24 +512,29 @@ impl ProxyStore for PgProxyRepository {
              set outbound_proxy_id = null, outbound_proxy_url = null,
                  (provider_quota_json, quota_observed_at, quota_group_limited_until) = (select provider_quota_json, quota_observed_at, quota_group_limited_until where quota_paused),
                  updated_at = greatest(now(), updated_at)
-             where id = $1 and outbound_proxy_id = $2",
+             where id = any($1::text[]) and outbound_proxy_id = $2",
         )
-        .bind(account_id.as_str())
+        .bind(&ids)
         .bind(proxy_id)
         .execute(&mut *transaction)
         .await
         .map_err(|source| store_error(unavailable(source)))?;
-        if updated.rows_affected() != 1 {
+        if updated.rows_affected() != ids.len() as u64 {
             return Err(store_error(conflict(proxy_id)));
         }
-        append_admin_audit_event_in_transaction(
-            &mut transaction,
-            mutation_audit(
-                context,
-                MutationAuditOperation::ProviderAccountUpdate,
-                account_id.as_str(),
-                vec!["outbound_proxy".to_owned()],
+        let (action, target) = match ids.as_slice() {
+            [id] => (MutationAuditOperation::ProviderAccountUpdate, *id),
+            _ => (
+                MutationAuditOperation::ProviderAccountBatchUpdate,
+                "provider_accounts",
             ),
+        };
+        audit(
+            &mut transaction,
+            context,
+            action,
+            target,
+            &["outbound_proxy"],
             revision,
         )
         .await

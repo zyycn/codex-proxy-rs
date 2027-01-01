@@ -42,11 +42,11 @@ pub trait ProxyStore: Send + Sync {
         query: ProxyAccountListQuery,
     ) -> AdminStoreResult<ProxyAccountPage>;
     async fn get(&self, id: &str) -> AdminStoreResult<ProxyRecord>;
-    /// 仅在账号仍绑定指定代理时解除关联，并清除账号保存的连接地址
-    async fn remove_account(
+    /// 仅在所有账号仍绑定指定代理时原子解除关联，并清除账号保存的连接地址
+    async fn remove_accounts(
         &self,
         proxy_id: &str,
-        account_id: &ProviderAccountId,
+        account_ids: &[ProviderAccountId],
         context: &MutationContext,
     ) -> AdminStoreResult<Revision>;
     async fn create(

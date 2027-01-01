@@ -5,10 +5,12 @@ import { defineTableColumns, ZButton, ZConfirmDialog, ZDialog, ZIconButton, ZInp
 import { Plus, Search, Unlink } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
-import { stablePresetVisualToneClass } from '@/utils/color'
+import SelectionBadge from '@/components/SelectionBadge.vue'
+import { accountIdentityLabel } from '@/utils/accountIdentity'
 import { dialogBusyProps } from '@/utils/dialog'
 import { actionColumn } from '@/utils/table'
 import ProxyAssignAccountsModal from './ProxyAssignAccountsModal.vue'
@@ -23,21 +25,49 @@ const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n({ useScope: 'global' })
 
 const open = defineModel<boolean>({ required: true })
-const pendingRemove = shallowRef<OutboundProxyAccount | null>(null)
+const pendingIds = shallowRef<string[]>([])
+const pendingName = shallowRef('')
 const showRemove = shallowRef(false)
 const showAssign = shallowRef(false)
 const removeProxyName = shallowRef('')
-const { accounts, loading, error, pagination, search, setPage, setPageSize, removing, removeAccount, reloadAccounts } = useProxyAccounts({
+const {
+  accounts,
+  loading,
+  error,
+  pagination,
+  search,
+  setPage,
+  setPageSize,
+  selectedIds,
+  selectedRowKeys,
+  tooManySelected,
+  maximumAccounts,
+  removing,
+  removeAccounts,
+  reloadAccounts,
+} = useProxyAccounts({
   isOpen: () => open.value,
   proxyId: () => props.proxy?.id,
   onRemoved: () => emit('changed'),
 })
 const columns = computed(() => (defineTableColumns<OutboundProxyAccount>([
   {
+    key: 'selection',
+    type: 'selection',
+    reserveSelection: true,
+    selectable: () => !removing.value,
+    label: t('proxies.accounts.selectPage'),
+    formatter: (_, row) => t('proxies.assignment.selectAccount', {
+      name: accountIdentityLabel(row),
+    }),
+    size: 'xs',
+    align: 'center',
+  },
+  {
     key: 'identity',
     label: t('accounts.account'),
     kind: 'identity',
-    size: '3xl',
+    size: '2xl',
   },
   {
     key: 'provider',
@@ -64,11 +94,7 @@ const columns = computed(() => (defineTableColumns<OutboundProxyAccount>([
 ])))
 const rows = computed(() => accounts.value.map(account => ({
   ...account,
-  displayName: account.email && account.name === account.email
-    ? account.email.split('@')[0]
-    : account.name,
-  initial: Array.from(account.name.trim())[0]?.toUpperCase() || '—',
-  avatarTone: stablePresetVisualToneClass(account.id),
+  planTypeDisplay: account.planTypeDisplay || '—',
 })))
 const description = computed(() => props.proxy
   ? props.proxy.name
@@ -86,13 +112,17 @@ const tableHeight = computed(() => {
 })
 
 async function confirmRemove() {
-  const account = pendingRemove.value
-  if (showRemove.value && account && await removeAccount(account.id))
+  if (showRemove.value && await removeAccounts(pendingIds.value))
     showRemove.value = false
 }
 
-function requestRemove(account: OutboundProxyAccount) {
-  pendingRemove.value = account
+function requestRemove(account?: OutboundProxyAccount) {
+  pendingIds.value = account
+    ? [account.id]
+    : [...selectedIds.value]
+  pendingName.value = account
+    ? accountIdentityLabel(account)
+    : ''
   removeProxyName.value = props.proxy?.name ?? ''
   showRemove.value = true
 }
@@ -112,45 +142,40 @@ watch([
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="t('proxies.accounts.linkAccount')" :description="description" width="48rem" v-bind="dialogBusyProps(removing)">
+  <ZDialog v-model="open" :title="t('proxies.accounts.linkAccount')" :description="description" width="52rem" v-bind="dialogBusyProps(removing)">
     <div class="flex min-h-0 flex-col">
-      <div class="mb-4 flex shrink-0 flex-wrap items-center gap-3">
+      <div class="mb-4 flex shrink-0 flex-wrap items-center gap-3 pt-2">
         <ZInput v-model="search" class="min-w-0 flex-1 sm:max-w-80" :disabled="removing" :aria-label="t('proxies.accounts.searchAssociatedAccounts')" :placeholder="t('proxies.accounts.searchAccountNameOrEmail')">
           <template #prefix>
             <Search class="size-4.5 text-z-text-tertiary" />
           </template>
         </ZInput>
-        <ZButton type="primary" class="ml-auto shrink-0" :disabled="removing || !proxy?.enabled" @click="showAssign = true">
+        <div v-if="selectedIds.size" class="ml-auto flex shrink-0 gap-2">
+          <ZButton :disabled="removing" @click="selectedIds = new Set()">
+            {{ t('common.actions.reset') }}
+          </ZButton>
+          <SelectionBadge v-slot="{ descriptionId }" :count="selectedIds.size" inset>
+            <ZButton type="danger" plain :disabled="loading || removing || tooManySelected" :aria-describedby="descriptionId" @click="requestRemove()">
+              {{ t('proxies.accounts.unlinkSelected') }}
+            </ZButton>
+          </SelectionBadge>
+        </div>
+        <ZButton v-else type="primary" class="ml-auto shrink-0" :disabled="removing || !proxy?.enabled" @click="showAssign = true">
           <template #icon>
             <Plus class="size-4" />
           </template>
           {{ t('proxies.assignment.title') }}
         </ZButton>
       </div>
-      <p v-if="proxy && !proxy.enabled" class="mt-0 mb-3 text-z-xs text-z-text-secondary">
-        {{ t('proxies.assignment.enableFirst') }}
-      </p>
-      <ZTable :key="proxy?.id" class="min-h-0 shrink-0 [--z-table-row-height:64px]" :style="{ height: tableHeight }" :columns="columns" :data="rows" :loading="loading" :empty-text="emptyText">
+      <ZTable :key="proxy?.id" v-model:selected-row-keys="selectedRowKeys" class="min-h-0 shrink-0 [--z-table-row-height:64px]" :style="{ height: tableHeight }" :columns="columns" :data="rows" :loading="loading" :empty-text="emptyText">
         <template #identity="{ row }">
-          <div class="flex min-w-0 items-center gap-3">
-            <span class="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-z font-extrabold" :class="row.avatarTone" aria-hidden="true">
-              {{ row.initial }}
-            </span>
-            <div class="min-w-0 flex-1">
-              <div class="truncate text-z font-heavy text-z-text">
-                {{ row.displayName }}
-              </div>
-              <div v-if="row.email" class="mt-0.5 truncate font-mono text-z-xs font-emphasis text-z-text-quaternary">
-                {{ row.email }}
-              </div>
-            </div>
-          </div>
+          <AccountIdentityCell :account="row" />
         </template>
         <template #provider="{ row }">
           <ProviderIconGroup :platform-icon="row.platformIcon" :provider="row.provider" :authentication-kind="row.authenticationKind" />
         </template>
         <template #plan="{ row }">
-          <AccountPlanBadge :upstream="row.upstream" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay || '—'" />
+          <AccountPlanBadge :upstream="row.upstream" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" />
         </template>
         <template #groups="{ row }">
           <div class="flex justify-center">
@@ -169,12 +194,17 @@ watch([
           </ZIconButton>
         </template>
       </ZTable>
+      <p v-if="tooManySelected" class="m-0 text-z-sm text-z-error-text" role="alert">
+        {{ t('proxies.accounts.unlinkLimit', { count: maximumAccounts }) }}
+      </p>
       <ZPagination v-bind="pagination" :disabled="loading || removing" @current-change="setPage" @size-change="setPageSize" />
     </div>
   </ZDialog>
-  <ZConfirmDialog v-model="showRemove" :title="t('proxies.accounts.removeAssociatedAccount')" :confirm-text="t('proxies.accounts.remove')" :loading="removing" @confirm="confirmRemove">
+  <ZConfirmDialog v-model="showRemove" :title="t('proxies.accounts.removeAssociatedAccount')" :confirm-text="t('proxies.accounts.remove')" destructive :loading="removing" @confirm="confirmRemove">
     <p class="m-0 wrap-break-word">
-      {{ t('proxies.accounts.removeDescription', { name: pendingRemove?.name, removeProxyName }) }}
+      {{ pendingName
+        ? t('proxies.accounts.removeDescription', { name: pendingName, removeProxyName })
+        : t('proxies.accounts.unlinkDescription', { count: pendingIds.length, removeProxyName }) }}
     </p>
   </ZConfirmDialog>
   <ProxyAssignAccountsModal v-model="showAssign" :proxy="proxy" @assigned="onAssigned" />

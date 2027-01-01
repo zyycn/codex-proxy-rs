@@ -97,10 +97,10 @@ pub trait ProxiesService: Send + Sync {
         &self,
         query: ProxyAccountListQuery,
     ) -> Result<ProxyAccountPage, AdminError>;
-    async fn remove_account(
+    async fn remove_accounts(
         &self,
         proxy_id: &str,
-        account_id: &str,
+        account_ids: Vec<String>,
         context: &MutationContext,
     ) -> Result<Revision, AdminError>;
     async fn create(
@@ -294,18 +294,27 @@ impl ProxiesService for DefaultProxiesService {
             .await)
     }
 
-    async fn remove_account(
+    async fn remove_accounts(
         &self,
         proxy_id: &str,
-        account_id: &str,
+        account_ids: Vec<String>,
         context: &MutationContext,
     ) -> Result<Revision, AdminError> {
         validate_proxy_id(proxy_id)?;
-        let account_id = ProviderAccountId::new(account_id.to_owned())
-            .map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
+        if !(1..=MAX_PROXY_ACCOUNT_REMOVALS).contains(&account_ids.len()) {
+            return Err(AdminError::invalid("一次需要提交 1 至 1000 个账号"));
+        }
+        let mut unique = std::collections::HashSet::with_capacity(account_ids.len());
+        let ids = account_ids
+            .into_iter()
+            .map(|id| ProviderAccountId::new(id).map_err(|_| AdminError::invalid("账号 ID 不合法")))
+            .collect::<Result<Vec<_>, _>>()?;
+        if ids.iter().any(|id| !unique.insert(id)) {
+            return Err(AdminError::invalid("批量解绑不能包含重复账号"));
+        }
         let revision = self
             .store
-            .remove_account(proxy_id, &account_id, context)
+            .remove_accounts(proxy_id, &ids, context)
             .await
             .map_err(|error| {
                 if error.kind() == AdminStoreErrorKind::Conflict {
