@@ -153,6 +153,7 @@ export interface AccountQuotaBucketSettings {
 export type DaybreakTier = 'blue' | 'red'
 
 export interface AccountProxySummary {
+  requestsBlocked: boolean
   name: string
   enabled: boolean
   detectedLocation: DetectedProxyLocation | null

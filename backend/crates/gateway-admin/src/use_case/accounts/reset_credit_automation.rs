@@ -127,7 +127,7 @@ impl DefaultAccountsService {
         context: &MutationContext,
         account_id: ProviderAccountId,
     ) -> Result<ProviderResetCredits, AdminError> {
-        let (_, provider) = self.provider_for_account(&account_id).await?;
+        let (_, provider) = self.outbound_provider_for_account(&account_id).await?;
         match provider.reset_credits(&account_id).await {
             Ok(credits) => Ok(credits),
             Err(error)
@@ -135,7 +135,7 @@ impl DefaultAccountsService {
                     == crate::ports::provider::ProviderAdminErrorKind::CredentialRefreshRequired =>
             {
                 self.refresh(context, account_id.clone()).await?;
-                let (_, provider) = self.provider_for_account(&account_id).await?;
+                let (_, provider) = self.outbound_provider_for_account(&account_id).await?;
                 provider
                     .reset_credits(&account_id)
                     .await
@@ -152,7 +152,7 @@ impl DefaultAccountsService {
         guard: &mut dyn ResetCreditGuard,
     ) -> Result<ProviderResetCreditResult, AdminError> {
         let account_id = command.account_id.clone();
-        let (_, provider) = self.provider_for_account(&account_id).await?;
+        let (_, provider) = self.outbound_provider_for_account(&account_id).await?;
         guard.check().await.map_err(map_automation_store_error)?;
         match provider.consume_reset_credit(command.clone()).await {
             Ok(result) => Ok(result),
@@ -161,7 +161,7 @@ impl DefaultAccountsService {
                     == crate::ports::provider::ProviderAdminErrorKind::CredentialRefreshRequired =>
             {
                 self.refresh(context, account_id.clone()).await?;
-                let (_, provider) = self.provider_for_account(&account_id).await?;
+                let (_, provider) = self.outbound_provider_for_account(&account_id).await?;
                 guard.check().await.map_err(map_automation_store_error)?;
                 provider
                     .consume_reset_credit(command)
@@ -495,7 +495,10 @@ impl DefaultAccountsService {
         account_id: &ProviderAccountId,
         refresh: bool,
     ) -> Result<ProviderQuota, AdminError> {
-        let (_, provider) = self.provider_for_account(account_id).await?;
+        let (item, provider) = self.provider_for_account(account_id).await?;
+        if refresh {
+            item.account.require_outbound_access()?;
+        }
         provider
             .quota(ProviderQuotaRequest {
                 account_id: account_id.clone(),

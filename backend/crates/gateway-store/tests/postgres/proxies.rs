@@ -3,7 +3,7 @@
 use gateway_admin::{
     model::{
         MutationActor, MutationContext, PageSize,
-        accounts::{BatchUpdateAccounts, UpdateAccount},
+        accounts::{AccountListQuery, AccountStatus, BatchUpdateAccounts, UpdateAccount},
         proxies::*,
     },
     ports::{
@@ -98,6 +98,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
     saved = proxies
         .update(
             UpdateProxy {
+                block_fallback_when_disabled: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -119,6 +120,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
     saved = proxies
         .update(
             UpdateProxy {
+                block_fallback_when_disabled: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -149,6 +151,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
         proxies
             .update(
                 UpdateProxy {
+                    block_fallback_when_disabled: None,
                     max_websocket_connections: None,
                     enabled: None,
                     auto_location: None,
@@ -168,6 +171,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
     proxies
         .update(
             UpdateProxy {
+                block_fallback_when_disabled: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -268,6 +272,7 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
         saved = proxies
             .update(
                 UpdateProxy {
+                    block_fallback_when_disabled: None,
                     max_websocket_connections: None,
                     enabled: Some(enabled),
                     auto_location: None,
@@ -343,6 +348,7 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
             proxies
                 .update(
                     UpdateProxy {
+                        block_fallback_when_disabled: None,
                         max_websocket_connections: None,
                         enabled: Some(!enabled),
                         auto_location: None,
@@ -412,6 +418,200 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
             assert_eq!(unchanged, original);
         }
     }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn blocking_disabled_proxy_excludes_bound_accounts_without_mutating_them() {
+    use gateway_core::{
+        account::{ProviderAccountStore as _, ProviderRefreshQuery},
+        error::StoreErrorKind,
+        routing::ProviderKind,
+    };
+    use std::{
+        num::NonZeroU32,
+        time::{Duration, SystemTime},
+    };
+
+    let Some(database) = TestDatabase::create("proxy_blocked").await else {
+        return;
+    };
+    let proxies = PgProxyRepository::new(database.pool.clone());
+    let accounts = PgProviderAccountRepository::new(database.pool.clone());
+    let admin = admin_account_store(&database.pool);
+    let mut saved = proxies
+        .create(
+            NewProxy {
+                name: "维护出口".into(),
+                proxy: OutboundProxy::parse("http://127.0.0.1:18088").unwrap(),
+                auto_location: false,
+                location: None,
+                test: None,
+            },
+            &context(),
+        )
+        .await
+        .unwrap()
+        .record;
+    assert!(!saved.block_fallback_when_disabled);
+    for id in ["acct_active", "acct_disabled", "acct_unbound"] {
+        let mut seed = account(id, id);
+        seed.enabled = id != "acct_disabled";
+        seed.outbound_proxy = (id != "acct_unbound").then(|| saved.proxy.clone());
+        seed.has_refresh_token = true;
+        seed.access_token_expires_at = Some(chrono::Utc::now() + chrono::TimeDelta::minutes(2));
+        accounts.insert_provider_account(seed).await.unwrap();
+    }
+    let kind = ProviderKind::new("openai").unwrap();
+    let active = ProviderAccountId::new("acct_active").unwrap();
+    let disabled = ProviderAccountId::new("acct_disabled").unwrap();
+    let revision = accounts
+        .get_account(&active)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision();
+    let original: Vec<serde_json::Value> =
+        sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
+    // 修改已禁用代理的策略也应立即生效，重新启用时保留选择
+    for (enabled, policy) in [
+        (false, Some(true)),
+        (false, Some(false)),
+        (false, Some(true)),
+        (true, None),
+    ] {
+        saved = proxies
+            .update(
+                UpdateProxy {
+                    id: saved.id.clone(),
+                    name: saved.name.clone(),
+                    revision: saved.revision,
+                    enabled: Some(enabled),
+                    block_fallback_when_disabled: policy,
+                    max_websocket_connections: None,
+                    auto_location: None,
+                    test: None,
+                    location: None,
+                    proxy: None,
+                },
+                &context(),
+            )
+            .await
+            .unwrap()
+            .record;
+        assert_eq!(saved.account_count, 2);
+        assert_eq!(saved.block_fallback_when_disabled, policy.unwrap_or(true));
+        let blocked = !enabled && saved.block_fallback_when_disabled;
+        let configured = admin
+            .credential_details(&kind, &active)
+            .await
+            .unwrap()
+            .unwrap()
+            .credential;
+        assert!(configured.enabled);
+        assert_eq!(
+            configured.outbound_proxy_id.as_deref(),
+            Some(saved.id.as_str())
+        );
+        assert_eq!(configured.outbound_proxy_blocked, blocked);
+        let page = admin
+            .list_accounts(
+                AccountListQuery {
+                    page: 1,
+                    page_size: PageSize::new(10).unwrap(),
+                    provider_kind: None,
+                    group_filter: None,
+                    search: None,
+                    status: Some(AccountStatus::Disabled),
+                    sort: vec![],
+                },
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.summary.disabled, if blocked { 2 } else { 1 });
+        assert_eq!(page.total, page.summary.disabled);
+        assert_eq!(page.summary.normal, if blocked { 1 } else { 2 });
+        assert!(
+            page.items
+                .iter()
+                .all(|item| item.projection.status == AccountStatus::Disabled)
+        );
+        assert_eq!(page.items.iter().any(|item| item.account.enabled), blocked);
+        assert_eq!(
+            accounts
+                .get_account(&active)
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled(),
+            !blocked
+        );
+        assert!(
+            !accounts
+                .get_account(&disabled)
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled()
+        );
+        let scoped = accounts
+            .list_for_provider_accounts(&kind, std::slice::from_ref(&active))
+            .await
+            .unwrap();
+        assert_eq!(scoped.is_empty(), blocked);
+        let all = accounts.list_for_provider(&kind, true).await.unwrap();
+        assert_eq!(all.len(), if blocked { 1 } else { 3 });
+        let now = SystemTime::now();
+        let due = accounts
+            .list_refresh_candidates(ProviderRefreshQuery::new(
+                kind.clone(),
+                now + Duration::from_secs(300),
+                now - Duration::from_secs(7200),
+                now,
+                NonZeroU32::new(1).unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            due[0].account.id().as_str(),
+            if blocked {
+                "acct_unbound"
+            } else {
+                "acct_active"
+            }
+        );
+        let local = accounts
+            .load_local_credential(&active, Some(revision))
+            .await
+            .unwrap();
+        assert_eq!(local.account.revision(), revision);
+        let batch = accounts
+            .load_credentials(&kind, &[(&active, revision)])
+            .await
+            .unwrap();
+        let single = accounts.load_credential(&active, revision).await;
+        if blocked {
+            assert_eq!(single.err().unwrap().kind(), StoreErrorKind::Conflict);
+            assert!(batch.loaded.is_empty());
+            assert_eq!(batch.first_error.unwrap().kind(), StoreErrorKind::Conflict);
+        } else {
+            assert_eq!(batch.loaded.len(), 1);
+            assert_eq!(
+                single.unwrap().account.outbound_proxy(),
+                enabled.then_some(&saved.proxy)
+            );
+        }
+    }
+    let current: Vec<serde_json::Value> =
+        sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(current, original);
     database.close().await;
 }
 
@@ -837,6 +1037,7 @@ async fn stale_proxy_mutations_release_locks_before_next_update() {
             .unwrap();
         let stale_writer = PgProxyRepository::new(rejected_pool.clone());
         let command = |revision| UpdateProxy {
+            block_fallback_when_disabled: None,
             max_websocket_connections: None,
             enabled: None,
             id: saved.id.clone(),
@@ -916,6 +1117,7 @@ async fn import_reservation_blocks_proxy_mutations_until_rotated_credentials_are
         .unwrap();
     let reservation = store.reserve_import(&saved.id).await.unwrap();
     let replacement = UpdateProxy {
+        block_fallback_when_disabled: None,
         max_websocket_connections: None,
         enabled: None,
         auto_location: None,
@@ -1115,6 +1317,7 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
     let renamed = store
         .update(
             UpdateProxy {
+                block_fallback_when_disabled: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -1137,6 +1340,7 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
     let edited = store
         .update(
             UpdateProxy {
+                block_fallback_when_disabled: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -1436,6 +1640,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
     saved = proxies
         .update(
             UpdateProxy {
+                block_fallback_when_disabled: None,
                 max_websocket_connections: None,
                 enabled: None,
                 id: saved.id.clone(),
@@ -1456,6 +1661,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
     saved = proxies
         .update(
             UpdateProxy {
+                block_fallback_when_disabled: None,
                 max_websocket_connections: None,
                 enabled: None,
                 id: saved.id.clone(),
@@ -1484,6 +1690,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
     saved = proxies
         .update(
             UpdateProxy {
+                block_fallback_when_disabled: None,
                 max_websocket_connections: None,
                 enabled: None,
                 id: saved.id.clone(),
@@ -1549,6 +1756,7 @@ async fn proxy_websocket_capacity_is_shared_by_bound_accounts_and_updates_withou
         saved = proxies
             .update(
                 UpdateProxy {
+                    block_fallback_when_disabled: None,
                     max_websocket_connections: change,
                     enabled: None,
                     auto_location: None,

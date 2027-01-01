@@ -112,7 +112,7 @@ pub(super) async fn read_peer_quotas(
     let queries = connections
         .iter()
         .zip(requests)
-        .filter(|(_, request)| request.account.enabled)
+        .filter(|(_, request)| request.account.effectively_enabled())
         .filter_map(|(connection, _)| connection.as_ref().ok().cloned())
         .collect::<Vec<_>>();
     if queries.is_empty() {

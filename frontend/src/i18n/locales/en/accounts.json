@@ -405,6 +405,9 @@
       "outboundTunnel": "Outbound tunnel",
       "boundAccounts": "{count} linked account | {count} linked accounts",
       "testExit": "Test egress",
+      "proxyDisabled": "Proxy off",
+      "resumeRequests": "Enable the original proxy or select another available proxy for this account",
+      "requestsBlocked": "Requests are paused because this proxy is disabled and fallback is blocked",
       "disabledUsesDefault": "The test uses the deployment default because the proxy is disabled",
       "connected": "Egress connected · {latencyMs} ms",
       "testIncomplete": "No test result received, run the test again"

@@ -147,7 +147,7 @@ impl OpenAiAdminProvider {
         }
         let current = self
             .accounts
-            .load_current_credential(existing.id())
+            .load_local_credential(existing.id(), None)
             .await
             .map_err(map_store_error)?;
         incoming.credential = CodexCredentialCodec::preserve_installation_id(
@@ -684,7 +684,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Invalid))?;
         let current = self
             .accounts
-            .load_current_credential(&account_id)
+            .load_local_credential(&account_id, None)
             .await
             .map_err(map_store_error)?;
         if !account_matches_record(&current.account, &command.account) {
@@ -779,7 +779,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
         self.account(account_id).await?;
         let current = self
             .accounts
-            .load_current_credential(account_id)
+            .load_local_credential(account_id, None)
             .await
             .map_err(map_store_error)?;
         let data = CodexCredentialCodec::decode_complete(&current.credential)

@@ -37,6 +37,7 @@ fn account() -> AccountRecord {
         auto_use_quota_credits: false,
         outbound_proxy_id: None,
         outbound_proxy_enabled: true,
+        outbound_proxy_blocked: false,
         id: "acct_facts".into(),
         provider_kind: ProviderKind::new("openai").unwrap(),
         groups: vec![gateway_admin::model::account_groups::AccountGroupRef {
@@ -412,6 +413,7 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                 "explicit-auth",
                 "rotated",
                 "disabled",
+                "proxy-blocked",
                 "proxy-failed",
                 "missing",
             ][..],
@@ -470,6 +472,8 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                 let mut selected = account();
                 selected.outbound_proxy = Some(proxy);
                 selected.enabled = scenario != "disabled";
+                selected.outbound_proxy_enabled = scenario != "proxy-blocked";
+                selected.outbound_proxy_blocked = scenario == "proxy-blocked";
                 if scenario == "rotated" {
                     selected.credential_revision = Revision::new(2).unwrap();
                 }
@@ -534,7 +538,8 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                     match scenario {
                         "missing" => "rejected",
                         "rotated" => "conflict",
-                        "disabled" if selector == "account" => "permission_denied",
+                        "disabled" | "proxy-blocked" if selector == "account" =>
+                            "permission_denied",
                         "disabled" => "invalid_input",
                         _ => "upstream",
                     },
@@ -587,6 +592,7 @@ async fn proxy_http_resolves_each_send_and_directory_only_exposes_selection_fact
             page: 2,
             page_size: 1,
             items: vec![ProxyRecord {
+                block_fallback_when_disabled: false,
                 id: "proxy_login".into(),
                 name: "Login".into(),
                 enabled: false,

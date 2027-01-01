@@ -362,7 +362,7 @@ impl GrokCredentialRepository {
     ) -> Result<GrokCredentialRecord, GrokCredentialRepositoryError> {
         let current = self
             .store
-            .load_credential(&input.account_id, input.expected_revision)
+            .load_local_credential(&input.account_id, Some(input.expected_revision))
             .await
             .map_err(map_rotation_load_error)?;
         ensure_xai(&current.account)?;
@@ -397,7 +397,7 @@ impl GrokCredentialRepository {
     ) -> Result<(), GrokCredentialRepositoryError> {
         let current = self
             .store
-            .load_credential(account_id, expected_revision)
+            .load_local_credential(account_id, Some(expected_revision))
             .await
             .map_err(map_rotation_load_error)?;
         ensure_xai(&current.account)?;

@@ -87,7 +87,7 @@ impl PluginAccounts {
             .get_runtime(&id)
             .await
             .map_err(map_admin_error)?;
-        if !account.enabled {
+        if !account.effectively_enabled() {
             return Err(denied());
         }
         if account.credential_revision != expected {

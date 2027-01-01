@@ -45,6 +45,7 @@ export function useProxies() {
   const updating = useIdSet<string>()
   const updatingIds = updating.ids
   const showDisable = shallowRef(false)
+  const blockFallbackWhenDisabled = shallowRef(false)
   const pendingDisable = shallowRef<OutboundProxyRecord | null>(null)
   const disabling = computed(() => pendingDisable.value !== null && updating.has(pendingDisable.value.id))
   const formTestAction = useAsyncAction()
@@ -265,6 +266,7 @@ export function useProxies() {
         revision: proxy.revision,
         name: proxy.name,
         enabled,
+        blockFallbackWhenDisabled: enabled ? undefined : blockFallbackWhenDisabled.value,
       })
       showDisable.value = false
       ZNotification.success({
@@ -273,7 +275,11 @@ export function useProxies() {
           : t('proxies.actions.disabled'),
       })
     }
-    catch {}
+    catch (error) {
+      // 版本冲突后需用最新绑定数量和策略重新确认
+      if (error instanceof ApiError && error.status === 409)
+        showDisable.value = false
+    }
     finally {
       updating.remove(proxy.id)
       await query.execute({ silent: true })
@@ -282,6 +288,7 @@ export function useProxies() {
 
   function toggleEnabled(proxy: OutboundProxyRecord) {
     if (proxy.enabled) {
+      blockFallbackWhenDisabled.value = proxy.blockFallbackWhenDisabled
       pendingDisable.value = proxy
       showDisable.value = true
     }
@@ -329,6 +336,7 @@ export function useProxies() {
     updatingIds,
     showDisable,
     pendingDisable,
+    blockFallbackWhenDisabled,
     disabling,
     toggleEnabled,
     confirmDisable,

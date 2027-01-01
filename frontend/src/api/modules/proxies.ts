@@ -24,6 +24,7 @@ export interface OutboundProxyTest {
 export interface OutboundProxyRecord {
   maxWebsocketConnections: number
   enabled: boolean
+  blockFallbackWhenDisabled: boolean
   autoLocation: boolean
   detectedLocation: DetectedProxyLocation | null
   location: RequestLocation | null
@@ -97,6 +98,7 @@ interface ProxyIdParam {
 interface ProxyUpdateParam extends ProxyIdParam {
   name: string
   enabled?: boolean
+  blockFallbackWhenDisabled?: boolean
   maxWebsocketConnections?: number
   proxyUrl?: string
   autoLocation?: boolean

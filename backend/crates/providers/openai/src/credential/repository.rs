@@ -59,7 +59,7 @@ impl CodexCredentialRepository {
     ) -> Result<CredentialRevision, CredentialRepositoryError> {
         let current = self
             .store
-            .load_credential(account.id(), account.revision())
+            .load_local_credential(account.id(), Some(account.revision()))
             .await?;
         // load_credential 已校验凭据版本；套餐与额度可在 RT exchange 期间更新，
         // 这些运行时事实变化不能使已成功轮换的 token 丢失
@@ -106,7 +106,7 @@ impl CodexCredentialRepository {
     ) -> Result<CredentialRevision, CredentialRepositoryError> {
         let current = self
             .store
-            .load_credential(account.id(), account.revision())
+            .load_local_credential(account.id(), Some(account.revision()))
             .await?;
         let data = CodexCredentialCodec::decode_complete(&current.credential)?;
         let has_refresh_token = data.has_refresh_token();

@@ -192,19 +192,29 @@ impl CredentialService {
         &self,
         id: &ProviderAccountId,
     ) -> Result<LoadedCredential, ProviderAdminError> {
-        let loaded = self
-            .accounts
-            .load_current_credential(id)
-            .await
-            .map_err(|e| {
-                error(match e.kind() {
-                    StoreErrorKind::InvalidData | StoreErrorKind::InvalidState => Kind::NotFound,
-                    StoreErrorKind::Unavailable => Kind::Unavailable,
-                    StoreErrorKind::Conflict => Kind::Conflict,
-                    _ => Kind::Internal,
-                })
-                .with_source(e)
-            })?;
+        self.validate_current(self.accounts.load_current_credential(id).await)
+    }
+
+    pub(crate) async fn configuration_credential(
+        &self,
+        id: &ProviderAccountId,
+    ) -> Result<LoadedCredential, ProviderAdminError> {
+        self.validate_current(self.accounts.load_local_credential(id, None).await)
+    }
+
+    fn validate_current(
+        &self,
+        loaded: Result<LoadedCredential, gateway_core::error::StoreError>,
+    ) -> Result<LoadedCredential, ProviderAdminError> {
+        let loaded = loaded.map_err(|e| {
+            error(match e.kind() {
+                StoreErrorKind::InvalidData | StoreErrorKind::InvalidState => Kind::NotFound,
+                StoreErrorKind::Unavailable => Kind::Unavailable,
+                StoreErrorKind::Conflict => Kind::Conflict,
+                _ => Kind::Internal,
+            })
+            .with_source(e)
+        })?;
         if loaded.account.provider() != &self.kind
             || !matches!(loaded.account.authentication_kind(), "oauth" | "api_key")
         {

@@ -373,12 +373,17 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
     input.outbound_proxy = Some(proxy.proxy.clone());
     repository.insert_provider_account(input).await.unwrap();
     let id = ProviderAccountId::new("acct_peer").unwrap();
-    for change in ["url", "disabled"] {
+    for change in ["url", "blocked", "disabled"] {
         let current = repository.get_account(&id).await.unwrap().unwrap();
         let observation = QuotaObservation {
             merge_base: None,
             quota_pause: None,
-            expected_connection: Some(UpstreamConnection::for_account(&current)),
+            // 禁止回退期间不会生成默认出口观测，切换为允许回退后仍须拒绝原代理的迟到结果
+            expected_connection: Some(UpstreamConnection::new(
+                id.clone(),
+                current.revision(),
+                Some(&proxy.proxy),
+            )),
             account_id: id.clone(),
             expected_revision: current.revision(),
             quota: OpaqueProviderData::new(
@@ -388,16 +393,19 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
             plan_type: None,
             state: QuotaState::unknown(),
         };
-        assert_eq!(
-            repository
-                .compare_and_swap_quota(observation.clone())
-                .await
-                .unwrap(),
-            QuotaWriteOutcome::Updated
-        );
+        if change != "disabled" {
+            assert_eq!(
+                repository
+                    .compare_and_swap_quota(observation.clone())
+                    .await
+                    .unwrap(),
+                QuotaWriteOutcome::Updated
+            );
+        }
         proxy = proxies
             .update(
                 UpdateProxy {
+                    block_fallback_when_disabled: Some(change == "blocked"),
                     id: proxy.id.clone(),
                     revision: proxy.revision,
                     name: proxy.name.clone(),
@@ -405,7 +413,7 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
                         gateway_core::account::OutboundProxy::parse("http://127.0.0.1:18081")
                             .unwrap()
                     }),
-                    enabled: (change == "disabled").then_some(false),
+                    enabled: (change != "url").then_some(false),
                     location: None,
                     auto_location: None,
                     max_websocket_connections: None,
@@ -416,14 +424,11 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
             .await
             .unwrap()
             .record;
-        assert!(
-            repository
-                .get_quotas(std::slice::from_ref(&id))
-                .await
-                .unwrap()
-                .is_empty(),
-            "{change}"
-        );
+        let snapshots = repository
+            .get_quotas(std::slice::from_ref(&id))
+            .await
+            .unwrap();
+        assert_eq!(!snapshots.is_empty(), change == "blocked", "{change}");
         assert_eq!(
             repository
                 .compare_and_swap_quota(observation)

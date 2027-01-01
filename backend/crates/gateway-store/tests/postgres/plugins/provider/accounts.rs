@@ -158,6 +158,7 @@ async fn proxy_management_counts_builtin_accounts_and_preserves_plugin_bindings(
     let edited = proxies
         .update(
             UpdateProxy {
+                block_fallback_when_disabled: None,
                 id: proxy.id.clone(),
                 revision: proxy.revision,
                 name: proxy.name,

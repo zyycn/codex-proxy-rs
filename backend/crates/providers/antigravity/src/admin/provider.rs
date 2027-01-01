@@ -249,7 +249,7 @@ impl ProviderAdmin for AntigravityAdmin {
         Option<gateway_admin::model::provider_credentials::ProviderDocument>,
         ProviderAdminError,
     > {
-        let current = self.credentials.current(id).await?;
+        let current = self.credentials.configuration_credential(id).await?;
         if current.account.authentication_kind() != crate::credential::api_key::API_KEY {
             return Ok(None);
         }

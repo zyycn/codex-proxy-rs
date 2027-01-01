@@ -154,7 +154,10 @@
       "notTested": "未测试",
       "viewAccountsAssociatedWith": "查看 {name} 的 {count} 个关联账号",
       "disable": "确定禁用“{name}”吗？",
-      "disableDescription": "关联账号的新请求将使用部署默认出口，代理配置和绑定会保留，重新启用后恢复使用",
+      "boundAccounts": "将保留 {count} 个账号的代理绑定",
+      "blockFallback": "禁用时禁止回退",
+      "blockDescription": "关联账号将暂停调度、凭据刷新和额度查询。重新启用代理后，账号仍受原有状态限制",
+      "disableDescription": "关联账号的新请求将使用部署默认出口，重新启用后恢复使用此代理",
       "delete": "确定删除“{name}”吗？",
       "deleteSelected": "确定删除选中的 {count} 个代理吗？",
       "deleteDescription": "将解绑 {count} 个账号，新请求将使用部署默认出口"

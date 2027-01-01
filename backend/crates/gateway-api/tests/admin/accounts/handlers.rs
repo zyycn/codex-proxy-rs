@@ -276,6 +276,7 @@ async fn account_proxy_binding_is_distinct_from_the_redacted_endpoint() {
         let mut item = account_page_item(facts, now, "oauth");
         item.outbound_proxy_summary =
             proxy_id.map(|_| gateway_admin::model::proxies::AccountProxySummary {
+                requests_blocked: false,
                 name: "Tokyo".to_owned(),
                 enabled,
                 detected_location: None,
@@ -561,6 +562,7 @@ fn account_page_item(
             auto_use_quota_credits: false,
             outbound_proxy_id: None,
             outbound_proxy_enabled: true,
+            outbound_proxy_blocked: false,
             id: "acct_cooldown".to_owned(),
             provider_kind: gateway_core::routing::ProviderKind::new("openai").unwrap(),
             groups: Vec::new(),

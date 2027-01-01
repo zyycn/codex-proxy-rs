@@ -75,11 +75,12 @@ const selection = computed({
 })
 const selectedOption = computed(() => options.value.find(option => option.value === selection.value))
 const selectedProxy = computed(() => selectedOption.value?.proxy)
+const requestsBlocked = computed(() => selectedProxy.value?.enabled === false && selectedProxy.value.blockFallbackWhenDisabled)
 // 目录刷新只禁用测试入口，不改变目标，避免清除版本冲突提示
 const testTarget = computed(() => {
-  if (props.disabled)
+  if (props.disabled || requestsBlocked.value)
     return null
-  // 禁用代理的账号使用部署默认出口，不把该代理自身的测试结果当成账号出口
+  // 仅允许回退时才测试部署默认出口
   if (selection.value === 'deployment' || selectedProxy.value?.enabled === false)
     return 'deployment' as const
   return selectedProxy.value ?? null
@@ -131,7 +132,7 @@ const selectedTest = computed(() => result.value ?? (testTarget.value === 'deplo
         </ZIconButton>
       </div>
       <p v-if="selectedProxy?.enabled === false" class="m-0 text-z-xs text-z-text-secondary">
-        {{ t('accounts.proxy.disabledUsesDefault') }}
+        {{ requestsBlocked ? t('accounts.proxy.requestsBlocked') : t('accounts.proxy.disabledUsesDefault') }}
       </p>
     </div>
   </ZFormItem>

@@ -3801,6 +3801,7 @@ pub(super) fn account_record(kind: &str) -> AccountRecord {
         auto_use_quota_credits: false,
         outbound_proxy_id: None,
         outbound_proxy_enabled: true,
+        outbound_proxy_blocked: false,
         notes: None,
         model_access: Default::default(),
         outbound_proxy: None,

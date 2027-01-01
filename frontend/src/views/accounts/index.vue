@@ -259,6 +259,7 @@ const {
               <AccountStatusBadge
                 :quota="row.quota"
                 :status="row.status"
+                :proxy-blocked="row.enabled && row.outboundProxySummary?.requestsBlocked"
                 :error-reason="row.errorReason"
                 :error-message="row.errorMessage"
                 :rate-limit-recovery-display="row.quota.rateLimitRecoveryDisplay"

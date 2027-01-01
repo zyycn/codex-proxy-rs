@@ -152,6 +152,7 @@ async fn plugin_proxy_resolution_requires_enabled_configuration_without_account_
     let records: Vec<_> = [true, false]
         .into_iter()
         .map(|enabled| ProxyRecord {
+            block_fallback_when_disabled: false,
             id: format!("proxy_{enabled}"),
             name: "Login".into(),
             proxy: OutboundProxy::parse("http://user:secret@127.0.0.1:8080").unwrap(),
@@ -246,6 +247,7 @@ async fn authorization_uses_selected_proxy_regardless_of_probe_status() {
                 .accounts(FakeAccountStore::new(kind, events.clone()))
                 .proxies(Arc::new(TestProxies {
                     record: Some(ProxyRecord {
+                        block_fallback_when_disabled: false,
                         enabled: true,
                         auto_location: false,
                         detected_location: None,
@@ -552,6 +554,7 @@ fn proxy_records() -> Vec<ProxyRecord> {
     let now = chrono::Utc::now();
     (0..4)
         .map(|i| ProxyRecord {
+            block_fallback_when_disabled: false,
             id: format!("proxy_{i}"),
             name: format!("Proxy {i}"),
             proxy: OutboundProxy::parse("http://proxy.example:8080").unwrap(),

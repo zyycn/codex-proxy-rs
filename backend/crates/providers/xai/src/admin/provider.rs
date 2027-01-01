@@ -819,7 +819,7 @@ impl ProviderAdmin for XaiAdminProvider {
         }
         let current = self
             .accounts
-            .load_credential(account_id, account.revision())
+            .load_local_credential(account_id, Some(account.revision()))
             .await
             .map_err(map_store_error)?;
         let material = crate::credential::ApiKeyCredential::decode(&current.credential)

@@ -345,7 +345,7 @@ fn status(
     resolve_account_status(
         &AccountStatusFacts {
             quota_paused: account.quota_paused,
-            enabled: account.enabled,
+            enabled: account.effectively_enabled(),
             credential_state: account.credential_state,
             access_token_expires_at: account.access_token_expires_at.map(Into::into),
             quota: account.quota,

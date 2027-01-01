@@ -377,7 +377,7 @@ HTTP 和 request 中间件使用有效请求设置。attempt、outbound、路由
 账号上游使用同一正文对象，使用方式见[受管上游](upstream-adapters.md)
 
 `host.http().account(AccountHttpRequest { account_id, credential_revision, request }, body)` 经 `host.http.account` 使用账号代理并返回 `HostHttpBody`。每次发送要求账号存在、已启用且凭据版本匹配。版本变化时须重新读取凭据。
-插件提供请求头与正文，宿主不注入账号认证或申请推理租约。无显式代理时使用部署默认出口，代理不可用时直接失败
+插件提供请求头与正文，宿主不注入账号认证或申请推理租约。未绑定代理或绑定代理已禁用且允许回退时使用部署默认出口。绑定代理已禁用且禁止回退时，宿主拒绝发送。代理建连失败不会自动直连
 
 `host.http().proxy(ProxyHttpRequest { proxy_id, request }, body)` 经 `host.http.proxy` 使用指定代理，无需绑定账号，返回响应头与 `HostHttpBody`。
 宿主每次发送读取代理配置，已发出的请求沿该出口完成。代理不存在、禁用或连接失败时直接报错，历史测试结果不限制发送。插件提供目标请求头与正文，宿主仅处理代理认证

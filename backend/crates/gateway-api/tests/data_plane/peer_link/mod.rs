@@ -126,6 +126,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
             outbound_proxy_id: None,
             outbound_proxy: None,
             outbound_proxy_enabled: true,
+            outbound_proxy_blocked: false,
             credential_state: facts.credential_state,
             credential_observed_at: now,
             quota: facts.quota,

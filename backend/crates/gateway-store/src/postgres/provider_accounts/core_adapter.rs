@@ -8,7 +8,25 @@ use gateway_core::account::{CredentialBatch, SessionDataRevision};
 
 const CREDENTIAL_READ_BATCH_SIZE: usize = 128;
 
+// 固定账号、已入队请求和辅助操作可能跳过候选查询，取凭据时须复核当前出口
+fn outbound_credential(row: sqlx::postgres::PgRow) -> Result<LoadedCredential, CoreStoreError> {
+    if get::<bool>(&row, "outbound_proxy_blocked").map_err(core_store_error)? {
+        return Err(CoreStoreError::new(CoreStoreErrorKind::Conflict));
+    }
+    loaded_credential_from_row(row).map_err(core_store_error)
+}
+
 impl PgProviderAccountRepository {
+    async fn credential_row(
+        &self,
+        account: &CoreProviderAccountId,
+    ) -> Result<sqlx::postgres::PgRow, CoreStoreError> {
+        repository::load_account_row(&self.pool, CORE_CREDENTIAL_BY_ID, account.as_str())
+            .await
+            .map_err(core_store_error)?
+            .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))
+    }
+
     // 冻结范围内选号时，不能先耗尽连接池等待时间，再为 SQL 行锁等待完整一轮
     async fn scheduling_accounts(
         &self,
@@ -214,9 +232,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             .fetch_all(&self.pool)
             .await
             .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source))?;
-        rows.into_iter()
-            .map(|row| loaded_credential_from_row(row).map_err(core_store_error))
-            .collect()
+        rows.into_iter().map(outbound_credential).collect()
     }
 
     async fn load_credential(
@@ -256,7 +272,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                 let row = rows
                     .next()
                     .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
-                let credential = loaded_credential_from_row(row).map_err(core_store_error)?;
+                let credential = outbound_credential(row)?;
                 if credential.account.id() != id {
                     return Err(CoreStoreError::new(CoreStoreErrorKind::InvalidData));
                 }
@@ -278,11 +294,20 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         account: &CoreProviderAccountId,
     ) -> Result<LoadedCredential, CoreStoreError> {
-        let row = repository::load_account_row(&self.pool, CORE_CREDENTIAL_BY_ID, account.as_str())
-            .await
-            .map_err(core_store_error)?
-            .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
-        loaded_credential_from_row(row).map_err(core_store_error)
+        outbound_credential(self.credential_row(account).await?)
+    }
+
+    async fn load_local_credential(
+        &self,
+        account: &CoreProviderAccountId,
+        expected_revision: Option<CoreCredentialRevision>,
+    ) -> Result<LoadedCredential, CoreStoreError> {
+        let loaded = loaded_credential_from_row(self.credential_row(account).await?)
+            .map_err(core_store_error)?;
+        if expected_revision.is_some_and(|revision| loaded.account.revision() != revision) {
+            return Err(CoreStoreError::new(CoreStoreErrorKind::Conflict));
+        }
+        Ok(loaded)
     }
 
     async fn compare_and_swap_credential(

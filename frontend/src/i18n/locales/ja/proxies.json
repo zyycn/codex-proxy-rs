@@ -154,7 +154,10 @@
       "notTested": "未テスト",
       "viewAccountsAssociatedWith": "{name} の関連アカウント {count} 件を表示",
       "disable": "「{name}」を無効にしますか？",
-      "disableDescription": "関連アカウントの新規リクエストはデプロイ環境の標準の出口を使用します。プロキシの設定と関連付けは保持され、再度有効にすると元に戻ります",
+      "boundAccounts": "{count} 件のアカウントとの紐付けは保持されます",
+      "blockFallback": "無効時のフォールバックを禁止",
+      "blockDescription": "対象アカウントの割り当て、認証情報の更新、利用枠の照会を停止します。再有効化後も各アカウントの制限は維持されます",
+      "disableDescription": "再び有効にするまで、新しいリクエストはデプロイ環境の標準の出口を使用します",
       "delete": "「{name}」を削除しますか？",
       "deleteSelected": "選択した {count} 件のプロキシを削除しますか？",
       "deleteDescription": "{count} 件のアカウントの関連付けが解除され、新規リクエストはデプロイ環境の標準の出口を使用します"

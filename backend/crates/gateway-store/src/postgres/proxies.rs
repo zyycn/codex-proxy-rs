@@ -140,6 +140,9 @@ fn record(row: PgRow) -> StoreResult<ProxyRecord> {
         .try_get("last_test_latency_ms")
         .map_err(|source| invalid().with_source(source))?;
     Ok(ProxyRecord {
+        block_fallback_when_disabled: row
+            .try_get("block_fallback_when_disabled")
+            .map_err(|source| invalid().with_source(source))?,
         enabled: row
             .try_get("enabled")
             .map_err(|source| invalid().with_source(source))?,
@@ -841,11 +844,23 @@ impl ProxyStore for PgProxyRepository {
                 return Err(store_error(conflict(&command.id)));
             }
         }
-        let enabled_changed: bool = sqlx::query_scalar("select coalesce($2::boolean is not null and enabled is distinct from $2, false) from outbound_proxies where id = $1")
-            .bind(&command.id).bind(command.enabled).fetch_optional(&mut *transaction).await.map_err(|source| store_error(unavailable(source)))?.unwrap_or(false);
+        // 严格停用与恢复使用同一出口，只有切入或离开默认出口才使旧额度观测失效
+        let fallback_changed: bool = sqlx::query_scalar(
+            "select (not enabled and not block_fallback_when_disabled) <>
+                    (not coalesce($2, enabled) and not coalesce($3, block_fallback_when_disabled))
+               from outbound_proxies where id = $1",
+        )
+        .bind(&command.id)
+        .bind(command.enabled)
+        .bind(command.block_fallback_when_disabled)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|source| store_error(unavailable(source)))?
+        .ok_or_else(|| store_error(conflict(&command.id)))?;
         let changed = sqlx::query(
             "update outbound_proxies set name = $3, proxy_url = coalesce($4, proxy_url), revision = revision + 1, updated_at = now(),
              auto_location = coalesce($5, auto_location), enabled = coalesce($6, enabled), max_websocket_connections = coalesce($7, max_websocket_connections),
+             block_fallback_when_disabled = coalesce($8, block_fallback_when_disabled),
              detected_location_json = case when ($4 is not null and $4 <> proxy_url) or ($5 is not null and $5 <> auto_location) then null else detected_location_json end,
              last_location_detection_json = case when ($4 is not null and $4 <> proxy_url) or ($5 is not null and $5 <> auto_location) then '{\"status\":\"notRequested\"}'::jsonb else last_location_detection_json end,
              last_test_at = case when $4 is not null and $4 <> proxy_url then null else last_test_at end,
@@ -859,6 +874,7 @@ impl ProxyStore for PgProxyRepository {
             .bind(&command.id).bind(i64::try_from(command.revision.get()).map_err(|_| store_error(invalid()))?)
             .bind(&command.name).bind(command.proxy.as_ref().map(OutboundProxy::expose_url)).bind(command.auto_location)
             .bind(command.enabled).bind(command.max_websocket_connections.map(i64::from))
+            .bind(command.block_fallback_when_disabled)
             .execute(&mut *transaction).await.map_err(|source| store_error(unavailable(source)))?;
         if changed.rows_affected() != 1 {
             // 返回版本冲突前释放事务锁，避免误挡紧接着的导入预留
@@ -886,7 +902,7 @@ impl ProxyStore for PgProxyRepository {
             updated_at = case when a.outbound_proxy_url is distinct from p.proxy_url or a.provider_quota_json is not null
                 then greatest(now(), a.updated_at) else a.updated_at end
             from outbound_proxies p where p.id = $1 and a.outbound_proxy_id = p.id and (a.outbound_proxy_url is distinct from p.proxy_url or $2)")
-            .bind(&command.id).bind(enabled_changed).execute(&mut *transaction).await.map_err(|source| store_error(unavailable(source)))?;
+            .bind(&command.id).bind(fallback_changed).execute(&mut *transaction).await.map_err(|source| store_error(unavailable(source)))?;
         audit(
             &mut transaction,
             context,
@@ -898,6 +914,7 @@ impl ProxyStore for PgProxyRepository {
                 "location",
                 "auto_location",
                 "enabled",
+                "block_fallback_when_disabled",
                 "max_websocket_connections",
             ],
             revision,

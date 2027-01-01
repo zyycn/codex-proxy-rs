@@ -41,7 +41,8 @@ const locationLabel = computed(() => {
     </template>
     <div class="grid max-w-[min(20rem,calc(100vw-2rem))] gap-1 px-3 py-2 text-z-xs wrap-anywhere text-z-text-secondary">
       <strong class="text-z-sm text-z-text">{{ label }}</strong>
-      <span v-if="disabled">{{ t('accounts.proxy.deploymentDefault') }}</span>
+      <span v-if="proxy?.requestsBlocked">{{ t('accounts.proxy.requestsBlocked') }}</span>
+      <span v-else-if="disabled">{{ t('accounts.proxy.deploymentDefault') }}</span>
       <span v-else-if="location">{{ locationLabel }}</span>
       <span v-else-if="proxy?.lastTestSuccess === null">{{ t('proxies.page.notTested') }}</span>
       <span v-else-if="proxy">{{ proxyExitUnavailableLabel(proxy) }}</span>

@@ -154,7 +154,10 @@
       "notTested": "Not tested",
       "viewAccountsAssociatedWith": "View the {count} accounts associated with {name}",
       "disable": "Disable “{name}”?",
-      "disableDescription": "New requests from linked accounts will use the deployment default, proxy settings and bindings are kept and resume when reenabled",
+      "boundAccounts": "Linked accounts will stay bound to this proxy ({count} total)",
+      "blockFallback": "Block fallback while disabled",
+      "blockDescription": "Pause scheduling, credential refreshes and quota checks for linked accounts. Re-enabling this proxy keeps each account’s existing restrictions",
+      "disableDescription": "New requests will use the deployment default until this proxy is enabled again",
       "delete": "Delete “{name}”?",
       "deleteSelected": "Delete the selected proxies ({count})?",
       "deleteDescription": "Linked accounts ({count}) will lose this binding and use the deployment default for new requests"

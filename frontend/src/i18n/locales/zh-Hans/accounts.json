@@ -405,6 +405,9 @@
       "outboundTunnel": "出站隧道",
       "boundAccounts": "已绑 {count} 个账号",
       "testExit": "测试出口",
+      "proxyDisabled": "代理停用",
+      "resumeRequests": "启用原代理或为账号选择其他可用代理",
+      "requestsBlocked": "代理已禁用且禁止回退，账号已暂停发送请求",
       "disabledUsesDefault": "代理已禁用，将测试部署默认出口",
       "connected": "出口连通 · {latencyMs} ms",
       "testIncomplete": "未取得测试结果，请重新测试"

@@ -77,6 +77,7 @@ struct CreateRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateRequest {
+    block_fallback_when_disabled: Option<bool>,
     max_websocket_connections: Option<u32>,
     enabled: Option<bool>,
     auto_location: Option<bool>,
@@ -168,6 +169,7 @@ struct ProxyAccountView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyView {
+    block_fallback_when_disabled: bool,
     max_websocket_connections: u32,
     enabled: bool,
     auto_location: bool,
@@ -195,6 +197,7 @@ impl From<(ProxyRecord, crate::time::TimePresenter)> for ProxyView {
             auto_location: record.auto_location,
             max_websocket_connections: record.proxy.max_websocket_connections(),
             enabled: record.enabled,
+            block_fallback_when_disabled: record.block_fallback_when_disabled,
             detected_location: record.detected_location,
             location: record.location,
             id: record.id,
@@ -511,6 +514,7 @@ where
             UpdateProxy {
                 max_websocket_connections: request.max_websocket_connections,
                 enabled: request.enabled,
+                block_fallback_when_disabled: request.block_fallback_when_disabled,
                 auto_location: request.auto_location,
                 test: None,
                 location: request.location,

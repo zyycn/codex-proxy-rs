@@ -160,11 +160,10 @@ pub(super) async fn pending_authorization(
     let mut proxy_id = None;
     let target = match &command.reauthorization {
         Some(account_id) => {
-            proxy = required_credential(accounts, provider_kind, account_id, resource)
-                .await?
-                .credential
-                .effective_outbound_proxy()
-                .cloned();
+            let current =
+                required_credential(accounts, provider_kind, account_id, resource).await?;
+            current.credential.require_outbound_access()?;
+            proxy = current.credential.effective_outbound_proxy().cloned();
             AuthorizationMutationTarget::Reauthorize {
                 account_id: account_id.clone(),
             }

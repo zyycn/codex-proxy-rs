@@ -177,6 +177,19 @@ pub trait ProviderAccountStore: Send + Sync {
         query: ProviderRefreshQuery,
     ) -> Result<Vec<LoadedCredential>, StoreError>;
 
+    /// 只供本地配置读取和在途交换结果写回，不能用于发起上游请求
+    async fn load_local_credential(
+        &self,
+        account: &ProviderAccountId,
+        expected_revision: Option<CredentialRevision>,
+    ) -> Result<LoadedCredential, StoreError> {
+        match expected_revision {
+            Some(revision) => self.load_credential(account, revision).await,
+            None => self.load_current_credential(account).await,
+        }
+    }
+
+    /// 读取出站凭据，代理禁止回退时与版本冲突一样拒绝继续发送
     async fn load_credential(
         &self,
         account: &ProviderAccountId,

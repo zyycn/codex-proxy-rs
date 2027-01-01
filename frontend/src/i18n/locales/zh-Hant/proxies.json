@@ -154,7 +154,10 @@
       "notTested": "未測試",
       "viewAccountsAssociatedWith": "查看 {name} 的 {count} 個關聯賬號",
       "disable": "確定禁用“{name}”嗎？",
-      "disableDescription": "關聯賬號的新請求將使用部署預設出口，代理配置和綁定會保留，重新啓用後恢復使用",
+      "boundAccounts": "將保留 {count} 個帳號的代理綁定",
+      "blockFallback": "停用時禁止回退",
+      "blockDescription": "關聯帳號將暫停排程、憑證更新和額度查詢。重新啟用代理後，帳號仍受原有狀態限制",
+      "disableDescription": "關聯帳號的新請求將使用部署預設出口，重新啟用後恢復使用此代理",
       "delete": "確定刪除“{name}”嗎？",
       "deleteSelected": "確定刪除選取的 {count} 個代理嗎？",
       "deleteDescription": "將解除 {count} 個帳號的綁定，新請求將使用部署預設出口"

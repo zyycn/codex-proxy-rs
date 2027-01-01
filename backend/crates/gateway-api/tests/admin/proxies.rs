@@ -172,12 +172,20 @@ async fn proxy_enabled_updates_preserve_connection_and_omitted_state() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["data"][0]["data"]["record"]["enabled"], true);
+    assert_eq!(
+        created["data"][0]["data"]["record"]["blockFallbackWhenDisabled"],
+        false
+    );
     for (revision, enabled, expected) in [
         (1, Some(false), false),
         (2, None, false),
         (3, Some(true), true),
+        (4, Some(false), false),
     ] {
         let mut body = json!({"id":"proxy_test", "revision":revision, "name":"Office"});
+        if revision == 1 || revision == 4 {
+            body["blockFallbackWhenDisabled"] = json!(revision == 1);
+        }
         if let Some(enabled) = enabled {
             body["enabled"] = json!(enabled);
         }
@@ -191,6 +199,14 @@ async fn proxy_enabled_updates_preserve_connection_and_omitted_state() {
         );
         let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
         assert_eq!(listed["data"]["items"][0]["enabled"], expected);
+        assert_eq!(
+            listed["data"]["items"][0]["blockFallbackWhenDisabled"],
+            revision != 4
+        );
+        assert_eq!(
+            changed["data"]["record"]["blockFallbackWhenDisabled"],
+            revision != 4
+        );
     }
 }
 
@@ -321,6 +337,7 @@ impl ProxyStore for MemoryProxies {
             ));
         }
         let mut record = ProxyRecord {
+            block_fallback_when_disabled: false,
             enabled: true,
             auto_location: command.auto_location,
             detected_location: None,
@@ -361,6 +378,9 @@ impl ProxyStore for MemoryProxies {
             .find(|record| record.id == command.id)
             .ok_or_else(missing)?;
         record.name = command.name;
+        if let Some(block) = command.block_fallback_when_disabled {
+            record.block_fallback_when_disabled = block;
+        }
         if let Some(enabled) = command.enabled {
             record.enabled = enabled;
         }

@@ -16,6 +16,7 @@ pub enum AccountProxySelection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProxySummary {
+    pub requests_blocked: bool,
     pub name: String,
     pub enabled: bool,
     pub detected_location: Option<DetectedProxyLocation>,
@@ -118,6 +119,7 @@ pub struct ProxyTestResult {
 
 #[derive(Debug, Clone)]
 pub struct ProxyRecord {
+    pub block_fallback_when_disabled: bool,
     pub enabled: bool,
     pub auto_location: bool,
     pub detected_location: Option<DetectedProxyLocation>,
@@ -153,6 +155,7 @@ pub struct NewProxy {
 
 #[derive(Debug, Clone)]
 pub struct UpdateProxy {
+    pub block_fallback_when_disabled: Option<bool>,
     /// 省略保留配置，零值取消限制
     pub max_websocket_connections: Option<u32>,
     pub enabled: Option<bool>,

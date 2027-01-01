@@ -3,7 +3,7 @@ import type { TableInstance } from '@codex-proxy/ui'
 import type { TargetTestProxy } from './composables/useProxyTargetTest'
 import type { OutboundProxyRecord } from '@/api'
 
-import { ZButton, ZCard, ZConfirmDialog, ZInput, ZMenuItem, ZPageHeader, ZPagination, ZTable, ZTag } from '@codex-proxy/ui'
+import { ZButton, ZCard, ZCheckbox, ZConfirmDialog, ZInput, ZMenuItem, ZPageHeader, ZPagination, ZTable, ZTag } from '@codex-proxy/ui'
 import { LockKeyhole, Plus, Search, Trash2, Users, Wifi } from '@lucide/vue'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -37,6 +37,7 @@ const {
   updatingIds,
   showDisable,
   pendingDisable,
+  blockFallbackWhenDisabled,
   disabling,
   toggleEnabled,
   confirmDisable,
@@ -128,6 +129,9 @@ watch(search, () => {
           <ZTable ref="table" v-model:selected-row-keys="selectedRowKeys" class="min-h-0 flex-1" :columns="proxyColumns" :data="proxies" :loading="loading" :empty-text="search.trim() ? t('proxies.page.noMatches') : t('proxies.page.empty')">
             <template #name="{ row }">
               <strong class="block truncate text-z text-z-text">{{ row.name }}</strong>
+              <span v-if="!row.enabled && row.blockFallbackWhenDisabled" class="text-z-xs text-z-warning-text">
+                {{ t('proxies.page.blockFallback') }}
+              </span>
             </template>
             <template #address="{ row }">
               <span class="flex min-w-0 items-center gap-1 text-z-xs font-emphasis text-z-text-quaternary">
@@ -221,8 +225,12 @@ watch(search, () => {
       <p class="m-0 wrap-anywhere">
         {{ t('proxies.page.disable', { name: pendingDisable?.name }) }}
       </p>
-      <p class="mt-3 mb-0 text-z-text-secondary">
-        {{ t('proxies.page.disableDescription') }}
+      <p class="mt-1 mb-0 text-z-text-secondary">
+        {{ t('proxies.page.boundAccounts', { count: pendingDisable?.accountCount }) }}
+      </p>
+      <ZCheckbox v-model="blockFallbackWhenDisabled" class="mt-4" :disabled="disabling" :label="t('proxies.page.blockFallback')" />
+      <p class="mt-1 mb-0 text-z-sm text-z-text-secondary" aria-live="polite">
+        {{ blockFallbackWhenDisabled ? t('proxies.page.blockDescription') : t('proxies.page.disableDescription') }}
       </p>
     </ZConfirmDialog>
     <ZConfirmDialog v-model="showDelete" :title="t('proxies.actions.deleteProxy')" :confirm-text="t('proxies.actions.deleteProxy')" destructive :loading="deleting" @confirm="confirmDelete">

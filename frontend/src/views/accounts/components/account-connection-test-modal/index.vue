@@ -66,6 +66,7 @@ function connectionLogClass(tone: string) {
           v-if="currentAccount"
           :quota="account.quota"
           :status="account.status"
+          :proxy-blocked="account.enabled && account.outboundProxySummary?.requestsBlocked"
           :error-reason="account.errorReason"
           :error-message="account.errorMessage"
           :rate-limit-recovery-display="account.quota.rateLimitRecoveryDisplay"
