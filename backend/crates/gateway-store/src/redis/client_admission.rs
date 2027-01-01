@@ -142,6 +142,10 @@ pub struct ClientAdmissionRequest {
 
 impl ClientAdmissionRequest {
     pub fn validate(&self) -> StoreResult<()> {
+        self.validated_ttl_millis().map(|_| ())
+    }
+
+    fn validated_ttl_millis(&self) -> StoreResult<u64> {
         require_nonempty(
             "client admission",
             "model_request_id",
@@ -152,11 +156,7 @@ impl ClientAdmissionRequest {
             "client_api_key_ref",
             &self.client_api_key_ref,
         )?;
-        if self.lease_ttl.is_zero() {
-            return Err(invalid("lease TTL must be positive"));
-        }
-        redis_duration_millis(self.lease_ttl)?;
-        Ok(())
+        redis_duration_millis(self.lease_ttl)
     }
 }
 
@@ -318,13 +318,11 @@ impl ClientAdmissionRepository for RedisClientAdmissionRepository {
         &self,
         request: &ClientAdmissionRequest,
     ) -> StoreResult<ClientAdmissionDecision> {
-        request.validate()?;
+        let lease_ttl_ms = request.validated_ttl_millis()?;
         if !self.leases.owns(&request.queue_claim) {
             return Err(invalid("queue claim belongs to a different instance"));
         }
         let keys = self.keys(&request.client_api_key_ref)?;
-        let lease_ttl_ms = u64::try_from(request.lease_ttl.as_millis())
-            .map_err(|source| invalid("lease TTL is too large").with_source(source))?;
         let mut connection = self.connection.clone();
         let command = self.leases.acquire(
             &self.namespace,
@@ -606,6 +604,10 @@ fn validate_recovery_request_id(model_request_id: &str) -> StoreResult<()> {
 fn redis_duration_millis(duration: Duration) -> StoreResult<u64> {
     let milliseconds = u64::try_from(duration.as_millis())
         .map_err(|source| invalid("lease TTL is too large").with_source(source))?;
+    // 截止前不足一毫秒时，按零毫秒写入会立即失去并发名额，却仍计入 RPM
+    if milliseconds == 0 {
+        return Err(invalid("lease TTL must be at least one millisecond"));
+    }
     redis_integer(milliseconds, "lease TTL")
 }
 
