@@ -511,6 +511,26 @@ async fn reconcile_once(writer: &ClientBudgetWriter) {
     task.await.unwrap().unwrap();
 }
 
+async fn waiting_settlement(database: &TestDatabase, blocker: i32) -> i32 {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if let Some(pid) = sqlx::query_scalar(
+                "select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+            )
+            .bind(blocker)
+            .fetch_optional(&database.admin)
+            .await
+            .unwrap()
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("settlement must be waiting for the key lock")
+}
+
 #[tokio::test]
 async fn only_the_gateway_that_cancelled_registration_can_reclaim_its_late_insert() {
     let Some(database) = TestDatabase::create("late_registration").await else {
@@ -683,31 +703,23 @@ async fn lost_gateway_recovers_completed_charges_and_preserves_unknown_attempts(
         .await
         .unwrap();
     let mut blocker = database.pool.begin().await.unwrap();
-    sqlx::query("select 1 from client_api_keys where id = 'key' for update")
-        .fetch_one(&mut *blocker)
-        .await
-        .unwrap();
-    let settling = tokio::spawn(async move { first.settle(fee).await });
-    // 保证停在终结事实已提交、账本事务尚未取得 Key 锁的窗口
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            if sqlx::query_scalar::<_, bool>(
-                "select completed_at is not null from client_api_key_pending_charges
-                 where request_id = 'req_known'",
-            )
-            .fetch_one(&mut *blocker)
-            .await
-            .unwrap()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
+    let owner = sqlx::query_scalar(
+        "select pg_backend_pid() from client_api_keys where id = 'key' for update",
+    )
+    .fetch_one(&mut *blocker)
     .await
     .unwrap();
+    let settling = tokio::spawn(async move { first.settle(fee).await });
+    let waiting = waiting_settlement(&database, owner).await;
     settling.abort();
     assert!(settling.await.unwrap_err().is_cancelled());
+    // 放弃等待后 SQL 仍可能提交，解锁前只取消本用例中被阻塞的账本写入
+    sqlx::query("select pg_cancel_backend($1) where $2 = any(pg_blocking_pids($1))")
+        .bind(waiting)
+        .bind(owner)
+        .execute(&database.admin)
+        .await
+        .unwrap();
     drop((first_writer, interrupted, known));
     blocker.rollback().await.unwrap();
     // 原网关已经退出，下一次准入不能等到账本恢复任务完成才看到终结金额
@@ -739,23 +751,17 @@ async fn lost_gateway_recovers_completed_charges_and_preserves_unknown_attempts(
     .unwrap();
     // 同一笔待结算费用仍在周窗口，人工重置日窗口后不能在日窗口重复收取
     second.admit(key_id("key"), old).await.unwrap();
-    let stop = CancellationToken::new();
-    let context = WorkerDaemonContext::new(stop.clone());
-    let recovery = writer.recovery_worker().unwrap();
-    let worker = tokio::spawn(async move { recovery.run(context).await });
-    tokio::time::timeout(Duration::from_secs(4), async {
-        while status(&database, "key").await.weekly_used_usd.canonical() == "0" {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    assert_eq!(
+        status(&database, "key").await.weekly_used_usd.canonical(),
+        "0"
+    );
+    // 两个存活节点同时接管，只有一个能把已知终结金额记入周窗口
+    let (_third, peer) = gateway(&database, "third");
+    tokio::join!(reconcile_once(&writer), reconcile_once(&peer));
     let amounts = status(&database, "key").await;
     assert_eq!(amounts.daily_used_usd.canonical(), "0");
     assert_eq!(amounts.weekly_used_usd.canonical(), "2.5");
     second.admit(key_id("key"), old).await.unwrap();
-    stop.cancel();
-    worker.await.unwrap().unwrap();
     drop(writer);
     assert!(second.admit(key_id("key"), old).await.is_err());
     let pending: Vec<(String, bool, Option<String>)> = sqlx::query_as(
@@ -799,23 +805,7 @@ async fn settlement_waiting_for_key_lock_uses_the_new_reset_boundary_and_totals(
     .await
     .unwrap();
     let writing = tokio::spawn(async move { gateway.settle(fee).await });
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "select exists(select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))",
-            )
-            .bind(blocker)
-            .fetch_one(&database.admin)
-            .await
-            .unwrap();
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    waiting_settlement(&database, blocker).await;
     // 结算语句已经开始，现在才改变日窗口边界和周累计
     sqlx::query(
         "update client_api_key_budget_windows

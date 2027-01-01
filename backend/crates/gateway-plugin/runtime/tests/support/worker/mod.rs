@@ -1888,6 +1888,9 @@ async fn main() {
             Message::Credit { id, bytes, frames } => {
                 if let Some(credits) = peer.streams.lock().await.get(&id) {
                     credits.grant(bytes, frames).await;
+                    if peer.configuration.get("stream_credit_marker").is_some() {
+                        peer.append_observation_marker("stream_credit_marker", &json!(id));
+                    }
                 }
             }
             Message::Result { id, result } => {

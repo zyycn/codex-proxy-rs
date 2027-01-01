@@ -369,6 +369,7 @@ impl ActiveCall {
             if bound_response.is_some() && (self.started || self.websocket) {
                 return Err(invalid(sent));
             }
+            self.context.retain_terminal_metering(&facts);
             if self.read().await?.is_some() {
                 return Err(invalid(send_state(self.managed.as_deref())));
             }

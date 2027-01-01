@@ -149,6 +149,9 @@ impl Peer {
                 .unwrap();
         }
         self.endpoint_event(id, &mut sequence, complete).await;
+        if response["hold_end"] == true {
+            std::future::pending::<()>().await;
+        }
         if response["exit_after_complete"] == true {
             std::process::exit(9);
         }

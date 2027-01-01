@@ -6585,6 +6585,93 @@ fn interrupted_stream_failure_preserves_the_original_attempt_and_retry_decision(
 }
 
 #[test]
+fn rejected_canonical_event_does_not_contribute_metering() {
+    block_on(async {
+        let operation = generate_operation();
+        let meta = ResponseMeta::new("duplicate", "gpt-5");
+        let event = ProviderEvent::canonical(GatewayEvent::Started(meta.clone()))
+            .with_fact(GatewayEvent::CalculatedCost(
+                CalculatedCost::from_usd_ticks(25).unwrap(),
+            ))
+            .with_fact(GatewayEvent::Started(meta));
+        let (coordinator, store, _) = coordinator(vec![Script::ObservedStream {
+            account_id: "acct_first",
+            items: vec![Ok(event)],
+        }]);
+        let route = plan(&operation);
+        let mut session = coordinator
+            .start(
+                model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+                operation,
+                route,
+                None,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            session.next_event().await,
+            Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::Protocol
+        ));
+        assert_eq!(session.budget_charge().amount_usd.scaled(), 0);
+        assert_eq!(
+            store.state.lock().unwrap().finalizations[0].cost_ticks,
+            None
+        );
+    });
+}
+
+#[test]
+fn cancelling_the_first_send_write_keeps_the_entire_validated_event() {
+    block_on(async {
+        let (release, gate) = oneshot::channel();
+        let operation = generate_operation();
+        let meta = ResponseMeta::new("charged", "gpt-5");
+        let event = ProviderEvent::canonical(GatewayEvent::Started(meta.clone()))
+            .with_fact(GatewayEvent::Usage(Usage {
+                total_tokens: Some(7),
+                ..Usage::new()
+            }))
+            .with_fact(GatewayEvent::CalculatedCost(
+                CalculatedCost::from_usd_ticks(25).unwrap(),
+            ))
+            .with_fact(GatewayEvent::Completed(meta));
+        let (coordinator, store, provider) = coordinator(vec![Script::ObservedStream {
+            account_id: "acct_first",
+            items: vec![Ok(event)],
+        }]);
+        let mut session = coordinator
+            .start(
+                model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+                operation.clone(),
+                plan(&operation),
+                None,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        *store.send_gate.lock().unwrap() = Some(gate);
+        let mut next = Box::pin(session.next_event());
+        assert!(futures::poll!(next.as_mut()).is_pending());
+        drop(next);
+        session.cancel_and_finalize().await.unwrap();
+        assert!(release.is_canceled());
+        assert_eq!(session.budget_charge().amount_usd.scaled(), 25);
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.finalizations.len(), 1);
+        let result = &state.finalizations[0];
+        assert_eq!(result.outcome, ExecutionOutcome::Cancelled);
+        assert_eq!(result.send_state, UpstreamSendState::Sent);
+        assert_eq!(result.total_tokens, Some(7));
+        assert_eq!(result.cost_ticks, Some(25));
+        assert!(!result.committed);
+        assert_eq!(provider.contexts.lock().unwrap().len(), 1);
+    });
+}
+
+#[test]
 fn cancelling_a_pending_failure_write_keeps_atomic_usage_and_cost() {
     block_on(async {
         for intermediate in [false, true] {

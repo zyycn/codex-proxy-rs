@@ -47,7 +47,7 @@ use crate::engine::continuation::{ContinuationBinding, NativeContinuationPin};
 use crate::error::{
     self, GatewayError, ProviderConnectionObservation, ProviderError, ProviderErrorKind, StoreError,
 };
-use crate::event::ProviderEvent;
+use crate::event::{GatewayEvent, ProviderEvent};
 use crate::identity::ProviderKind;
 use crate::lifecycle::CancellationToken;
 use crate::metering::{CostEstimate, Usage};
@@ -610,11 +610,15 @@ impl RequestAttemptContext {
     }
 }
 
+// 当前尝试与冷流共享一次写入的计量事实，取消时无需再轮询流。
+type TerminalMetering = Arc<std::sync::OnceLock<Vec<GatewayEvent>>>;
+
 /// Provider 每次执行可见的 request-local context
 #[derive(Debug, Clone)]
 pub struct AttemptContext {
     request: RequestAttemptContext,
     budget: budget::ClientBudgetRegistration,
+    terminal_metering: Option<TerminalMetering>,
     attempt_index: NonZeroU32,
     deadline: Deadline,
     account_selection_policy: AccountSelectionPolicy,
@@ -629,6 +633,27 @@ pub struct AttemptContext {
 }
 
 impl AttemptContext {
+    /// 终态已经通过校验但仍须等待上游确认时，保留本次尝试已取得的计量。
+    /// 正常返回仍走原事件或错误，只有等待被中断时才读取这份事实。
+    pub fn retain_terminal_metering(&self, facts: &[GatewayEvent]) {
+        if let Some(metering) = &self.terminal_metering {
+            metering.get_or_init(|| {
+                facts
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            GatewayEvent::Usage(_)
+                                | GatewayEvent::CalculatedCost(_)
+                                | GatewayEvent::ProviderCost(_)
+                        )
+                    })
+                    .cloned()
+                    .collect()
+            });
+        }
+    }
+
     /// 预算受限的 Key 须在发送前确认模型可计价
     #[must_use]
     pub const fn requires_pricing(&self) -> bool {
@@ -816,6 +841,7 @@ impl AttemptContext {
         Self {
             request,
             budget: budget::ClientBudgetRegistration::default(),
+            terminal_metering: None,
             attempt_index,
             deadline: deadline.into(),
             account_selection_policy,

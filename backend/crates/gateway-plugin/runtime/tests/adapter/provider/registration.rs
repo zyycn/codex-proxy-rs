@@ -101,6 +101,157 @@ fn assert_plugin_record(
     );
 }
 
+async fn bind_resources(
+    environment: &Environment,
+    runtime: &gateway_plugin_runtime::PluginRuntime,
+    core: &gateway_core::CoreBundle,
+) -> (
+    std::sync::Arc<dyn gateway_admin::ports::plugin_resources::PluginResourceAccess>,
+    PluginResourceOwner,
+) {
+    let admin = environment.store.admin_ports();
+    let access = gateway_admin::initialize_plugin_resources(
+        admin.plugin_resources(),
+        core.snapshot_control(),
+    );
+    runtime.bind_resource_ports(&access).unwrap();
+    let instance = admin
+        .plugins()
+        .load_instances()
+        .await
+        .unwrap()
+        .instances
+        .pop()
+        .unwrap();
+    let owner = PluginResourceOwner {
+        instance_id: instance.id,
+        artifact_sha256: instance.artifact_sha256,
+        revision: instance.revision,
+    };
+    (access, owner)
+}
+
+fn test_account() -> SaveProviderAccount {
+    SaveProviderAccount {
+        resource_key: "first".into(),
+        name: "Team A".into(),
+        enabled: true,
+        authentication_kind: "bearer".into(),
+        max_concurrency: 1,
+        requests_per_minute: 0,
+        proxy_id: None,
+        expires_at_ms: None,
+        unavailable_until_ms: None,
+        expected_revision: None,
+        credential: Some(
+            json!({"schema_version":1,"material":{"token":"local-provider-token"}})
+                .to_string()
+                .into(),
+        ),
+    }
+}
+
+#[tokio::test]
+async fn cancellation_while_waiting_for_rpc_end_or_binding_charges_each_task_once() {
+    let Some(mut environment) = Environment::create_command().await else {
+        eprintln!("SKIP: plugin integration environment absent");
+        return;
+    };
+    let native = environment.account(None).await;
+    let group = environment.account_group_with_account(&native).await;
+    let key = "sk-interrupted-fixture";
+    let key_id = "key_interrupted";
+    environment
+        .client_key_with_limits_and_groups(
+            key_id,
+            key,
+            RateLimits::unlimited(),
+            vec![group.clone()],
+        )
+        .await;
+    environment.seed_client_key_budget(key_id).await;
+    let response = |id: &str, hold: bool| {
+        json!({
+            "status":201,"defer":true,"body":id,"cost_usd":"0.125","hold_end":hold,
+            "usage":{"input_tokens":7,"output_tokens":2},
+            "binding":{"kind":"bind","task_id":id,"ttl_seconds":60}
+        })
+    };
+    let mut config = super::endpoints::config(
+        json!([
+            {"method":"POST","path":"/tail","operation":"task.tail","account":"schedule",
+             "price":{"kind":"plugin","configuration":{}}},
+            {"method":"POST","path":"/bind","operation":"task.bind","account":"schedule",
+             "price":{"kind":"plugin","configuration":{}}}
+        ]),
+        json!({"task.tail":response("tail", true), "task.bind":response("bind", false)}),
+    );
+    let credit = environment.directory.path().join("credit");
+    config["stream_credit_marker"] = json!(credit);
+    let (runtime, core) = environment.plugin(config).await;
+    environment.store.start_command_line_writes().unwrap();
+    let (access, owner) = bind_resources(&environment, &runtime, &core).await;
+    let account = access
+        .save_provider_account(&owner, test_account(), &mutation())
+        .await
+        .unwrap();
+    access
+        .change_provider_groups(
+            &owner,
+            ChangeProviderGroups {
+                account_id: account.account_id,
+                expected_revision: account.revision,
+                group_ids: vec![group.as_str().to_owned()],
+            },
+            &mutation(),
+        )
+        .await
+        .unwrap();
+    let execution = core.execution_service();
+    let mut started = start_endpoint(execution.as_ref(), key, "/tail").await;
+    // 只有一个分片。首笔 Credit 打开窗口，第二笔证明宿主已经取走 Complete。
+    let consumed = async {
+        while std::fs::read_to_string(&credit)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            < 2
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        result = started.session.next_event() => panic!("response before RPC end: {result:?}"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), consumed) => result.unwrap(),
+    }
+    started.session.cancel();
+    assert!(matches!(
+        started.session.next_event().await,
+        Err(EngineError::Cancelled)
+    ));
+    assert!(started.session.is_finalized());
+    started.session.detach_finalize().await;
+    // 同一账号只有一个槽位。第二次请求需要复用已经释放的容量。
+    let mut waiting = start_endpoint(execution.as_ref(), key, "/bind").await;
+    let lock = environment
+        .hold_endpoint_binding(waiting.session.next_event())
+        .await;
+    waiting.session.cancel();
+    waiting.session.detach_finalize().await;
+    lock.rollback().await.unwrap();
+    environment
+        .store
+        .shutdown_command_line_writes()
+        .await
+        .unwrap();
+    environment.assert_cancelled_endpoint_charges(key_id).await;
+    environment.release_plugin_accounts(&runtime);
+    drop(execution);
+    drop(core);
+    runtime.shutdown().await;
+    environment.close().await;
+}
+
 #[tokio::test]
 async fn published_platform_requires_group_access_and_uses_the_frozen_catalog() {
     let Some(mut environment) = Environment::create_command().await else {
@@ -156,27 +307,10 @@ async fn published_platform_requires_group_access_and_uses_the_frozen_catalog() 
     ]);
     let (runtime, core) = environment.plugin(config).await;
     environment.store.start_command_line_writes().unwrap();
+    let (access, owner) = bind_resources(&environment, &runtime, &core).await;
     let admin = environment.store.admin_ports();
-    let access = gateway_admin::initialize_plugin_resources(
-        admin.plugin_resources(),
-        core.snapshot_control(),
-    );
-    runtime.bind_resource_ports(&access).unwrap();
     let proxies = gateway_admin::initialize_plugin_proxies(admin.proxies());
     runtime.bind_proxy_ports(&proxies).unwrap();
-    let instance = admin
-        .plugins()
-        .load_instances()
-        .await
-        .unwrap()
-        .instances
-        .pop()
-        .unwrap();
-    let owner = PluginResourceOwner {
-        instance_id: instance.id,
-        artifact_sha256: instance.artifact_sha256,
-        revision: instance.revision,
-    };
     let execution = core.execution_service();
     let model = PublicModelId::new("p-team-a/chat").unwrap();
     let visible = |key: &str| {
@@ -185,27 +319,7 @@ async fn published_platform_requires_group_access_and_uses_the_frozen_catalog() 
     };
     assert!(!visible(allowed));
     let account = access
-        .save_provider_account(
-            &owner,
-            SaveProviderAccount {
-                resource_key: "first".into(),
-                name: "Team A".into(),
-                enabled: true,
-                authentication_kind: "bearer".into(),
-                max_concurrency: 1,
-                requests_per_minute: 0,
-                proxy_id: None,
-                expires_at_ms: None,
-                unavailable_until_ms: None,
-                expected_revision: None,
-                credential: Some(
-                    json!({"schema_version":1,"material":{"token":"local-provider-token"}})
-                        .to_string()
-                        .into(),
-                ),
-            },
-            &mutation(),
-        )
+        .save_provider_account(&owner, test_account(), &mutation())
         .await
         .unwrap();
     assert!(!visible(allowed));

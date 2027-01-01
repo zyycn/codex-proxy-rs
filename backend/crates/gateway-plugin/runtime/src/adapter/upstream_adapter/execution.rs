@@ -134,6 +134,9 @@ impl Execution {
             self.invocation.context.timing_started_at(),
         )?;
         if self.decoder.completed {
+            self.invocation
+                .context
+                .retain_terminal_metering(decoded.event.canonical_facts());
             // 先确认 RPC 正常终结，再发布唯一 Completed；否则 Core 不会继续 poll 尾部错误
             let terminal = async {
                 let tail = tokio::select! {

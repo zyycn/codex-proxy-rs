@@ -49,6 +49,63 @@ pub struct Environment {
 }
 
 impl Environment {
+    /// 只阻塞本夹具的任务绑定写入；确认另一连接已等锁后才允许测试取消请求
+    pub async fn hold_endpoint_binding<T: std::fmt::Debug>(
+        &self,
+        event: impl Future<Output = T>,
+    ) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let table = format!("{}.plugin_endpoint_accounts", self.schema);
+        let mut lock = self.admin.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "lock table {table} in share mode"
+        )))
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        let blocked = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "select exists(select from pg_locks where not granted
+                     and relation = to_regclass($1) and mode = 'RowExclusiveLock')",
+                )
+                .bind(&table)
+                .fetch_one(&mut *lock)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            result = event => panic!("binding returned prematurely: {result:?}"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(5), blocked) => result.unwrap(),
+        }
+        lock
+    }
+
+    pub async fn assert_cancelled_endpoint_charges(&self, key: &str) {
+        let query = format!(
+            "select outcome, attempt_count, downstream_committed_at is null,
+                    input_tokens = 7 and output_tokens = 2, cost_amount = 0.125,
+                    daily_used_usd = 3.25 and weekly_used_usd = 4.25
+             from {0}.model_requests mr join {0}.client_api_key_budget_windows bw
+             on mr.client_api_key_ref=bw.client_api_key_id where mr.client_api_key_ref=$1",
+            self.schema
+        );
+        let rows: Vec<(String, i32, bool, bool, bool, bool)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(query))
+                .bind(key)
+                .fetch_all(&self.admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows,
+            vec![("cancelled".into(), 1, true, true, true, true); 2]
+        );
+    }
+
     pub async fn active_usage_transactions(&self) -> i64 {
         sqlx::query_scalar(
             "select count(distinct a.pid) from pg_stat_activity a

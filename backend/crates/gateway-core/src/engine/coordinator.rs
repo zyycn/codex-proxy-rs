@@ -477,6 +477,7 @@ struct RecordedExecution {
 
 struct CurrentAttempt {
     stream: ProviderStream,
+    terminal_metering: Option<super::TerminalMetering>,
     metadata: ProviderCallMetadata,
     trigger: AttemptTrigger,
     transport: AttemptTransport,
@@ -1106,26 +1107,16 @@ where
                     if let Some(observation) = event.take_observation() {
                         self.observe_response(observation);
                     }
-                    for fact in event.canonical_facts() {
-                        self.observation.observe_identity(fact);
+                    if !event.has_client_event() {
+                        continue;
                     }
-                    for fact in event.canonical_facts() {
-                        self.observe_event(fact).await;
-                    }
-                    if (event.wire_event().is_some() || event.endpoint_head().is_some())
-                        && !event.has_canonical_facts()
-                    {
-                        self.observe_wire_event().await;
-                    }
+                    self.observe_client_event(&event).await;
                     if self.request_observation.is_some() && event.wire_event().is_some() {
                         let websocket_attempt = self
                             .current
                             .as_ref()
                             .and_then(websocket_observation_attempt);
                         self.observe_websocket_response(&event, websocket_attempt);
-                    }
-                    if !event.has_client_event() {
-                        continue;
                     }
                     let terminal = event
                         .canonical_facts()
@@ -1449,6 +1440,12 @@ where
         .with_transport(attempt_transport);
         context.history_unavailable = self.history_unavailable;
         context.budget = self.engine.budget.clone();
+        // 仅在可能延迟交付终态的执行路径上启用，重试不复用上次的计量
+        let terminal_metering = (identity.origin.instance_id().is_some()
+            || self.upstream_adapters.is_some()
+            || self.matched_endpoint().is_some())
+        .then(Arc::default);
+        context.terminal_metering.clone_from(&terminal_metering);
         let trigger = if self.attempts == 0 {
             AttemptTrigger::Initial
         } else {
@@ -1658,6 +1655,7 @@ where
         }
         self.current = Some(CurrentAttempt {
             stream,
+            terminal_metering,
             metadata,
             trigger,
             transport: attempt_transport,
@@ -1859,13 +1857,20 @@ where
         })
     }
 
-    async fn observe_event(&mut self, event: &GatewayEvent) {
-        self.observation.observe_event(event);
+    async fn observe_client_event(&mut self, event: &ProviderEvent) {
+        // 同一事件的用量和费用已一起到达，取消首次写入时也要保留整批事实
+        let mut has_cost = false;
+        for fact in event.canonical_facts() {
+            self.observation.observe_identity(fact);
+            self.observation.observe_event(fact);
+            has_cost |= matches!(
+                fact,
+                GatewayEvent::CalculatedCost(_) | GatewayEvent::ProviderCost(_)
+            );
+        }
         self.mark_send_observed().await;
-        if matches!(
-            event,
-            GatewayEvent::CalculatedCost(_) | GatewayEvent::ProviderCost(_)
-        ) && let Some(journal) = &self.engine.budget.journal
+        if has_cost
+            && let Some(journal) = &self.engine.budget.journal
             && let Some(index) = self.current.as_ref().map(|current| current.index)
             && let Some(amount) = super::budget::cost_usd(&self.observation.cost)
             && let Err(error) = journal.record_amount(index, amount).await
@@ -1873,10 +1878,6 @@ where
             // 终结仍按同一请求的累计金额提交，不能因检查点写入失败重放已发送请求
             tracing::warn!(request_id = %self.request_id, %error, "尝试费用写入失败");
         }
-    }
-
-    async fn observe_wire_event(&mut self) {
-        self.mark_send_observed().await;
     }
 
     fn observe_session_update(&mut self, state: &ProviderSessionState) {
@@ -1894,6 +1895,8 @@ where
             return;
         };
         if !current.send_observed {
+            current.send_observed = true;
+            self.send_state_watermark = UpstreamSendState::Sent;
             if self.request_persisted {
                 best_effort_store_write(
                     "mark_send_state",
@@ -1904,8 +1907,6 @@ where
                 )
                 .await;
             }
-            current.send_observed = true;
-            self.send_state_watermark = UpstreamSendState::Sent;
         }
     }
 
@@ -2575,6 +2576,13 @@ where
     async fn finish_interruption(&mut self, error: &EngineError) -> Result<(), EngineError> {
         if let Some(current) = self.current.as_mut() {
             current.stream.abort();
+            if let Some(metering) = current.terminal_metering.take()
+                && let Some(facts) = metering.get()
+            {
+                for fact in facts {
+                    self.observation.observe_event(fact);
+                }
+            }
         }
         // 结算 I/O 可能继续等待，先冻结交付事实以保持终态与实际 HTTP 状态一致
         self.delivery.transport.finish();
