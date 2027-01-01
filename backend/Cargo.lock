@@ -953,11 +953,12 @@ dependencies = [
  "flate2",
  "gateway-plugin-sdk",
  "hex",
+ "nix",
  "serde_json",
  "sha2",
  "tar",
  "tempfile",
- "thiserror",
+ "tokio",
 ]
 
 [[package]]

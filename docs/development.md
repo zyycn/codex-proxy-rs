@@ -139,7 +139,7 @@ pnpm --dir modules/plugins/examples/workbench/frontend build:source
 )
 ```
 
-独立插件的构建、打包和安装后功能验证见 [Workbench 示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md)。
+独立插件的静态检查、测试、模拟调用与打包见 [插件开发 CLI](../backend/apps/plugin-cli/README.md)。管理页面与安装后功能验证见 [Workbench 示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md)。
 
 ## 编辑与提交
 

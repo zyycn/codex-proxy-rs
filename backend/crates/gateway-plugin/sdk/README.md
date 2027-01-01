@@ -4,12 +4,12 @@ Rust 插件只需依赖 `gateway-plugin-sdk`。SDK `0.1.0` 处于实验阶段，
 
 | 开发任务 | 入口 |
 | --- | --- |
-| 编写插件 | [Workbench 示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md) · [清单](docs/manifest.md) · [能力与回调](docs/capabilities.md) · [AI 协作](../../../../.agents/skills/cpr-plugin-dev/SKILL.md) |
+| 编写插件 | [检查与测试工程](../../../apps/plugin-cli/README.md#静态检查) · [Workbench 示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md) · [清单](docs/manifest.md) · [能力与回调](docs/capabilities.md) · [AI 协作](../../../../.agents/skills/cpr-plugin-dev/SKILL.md) |
 | 调用宿主 | [按领域查找方法](docs/capabilities.md#宿主资源回调) · [管理接口与队列](docs/capabilities.md#调用宿主管理接口) · [公开服务](docs/capabilities.md#公开服务) |
 | 参与账号调度 | [声明能力](docs/manifest.md#扩展项简写) · [候选与调度规则](docs/capabilities.md#账号调度) |
 | 接入独立平台 | [注册 Provider](docs/providers.md#注册平台) · [自定义端点](docs/providers.md#自定义端点) · [管理账号和目录](docs/providers.md#管理账号和目录) · [执行请求](docs/providers.md#执行请求) |
 | 处理并发与通信 | [并发与期限](#并发与期限) · [声明调用预算](#声明调用预算) · [帧与会话](#帧与会话) |
-| 打包与部署 | [CLI 打包](../../../apps/plugin-cli/README.md) → [安装并启用](../../../../docs/plugins.md#安装) → [确认运行状态](../../../../docs/plugins.md#确认运行状态) |
+| 打包与部署 | [CLI 打包](../../../apps/plugin-cli/README.md#打包) → [安装并启用](../../../../docs/plugins.md#安装) → [确认运行状态](../../../../docs/plugins.md#确认运行状态) |
 | 修改 SDK | [生成服务合同](#生成服务合同) · [验证命令](#验证命令) · [与独立插件联调](../../../../docs/development.md#本地-sdk-验证) |
 
 宿主从[标准扩展点](docs/capabilities.md#能力与方法)调用插件。插件通过当前调用的 `host` 使用[宿主服务](docs/capabilities.md#宿主资源回调)。处理器返回有效决定才能继续相应策略链，插件故障不会触发自动委托

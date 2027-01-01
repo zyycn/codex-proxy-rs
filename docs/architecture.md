@@ -77,7 +77,7 @@ Gateway 与 Worker 分别订阅变更并[核对配置版本](#7-控制面与-rev
 | 路径 | 责任 |
 | --- | --- |
 | `backend/apps/gateway` | 读取顶层配置、连接 Bundle、注册 Provider 与 Worker |
-| `backend/apps/plugin-cli`（包名 `codex-proxy-plugin-cli`） | `cpr-plugin package` 校验作者清单并生成平台元数据、资源摘要与归档；内部仅依赖 SDK，不参与网关运行时加载 |
+| `backend/apps/plugin-cli`（包名 `codex-proxy-plugin-cli`） | `cpr-plugin` 校验输入、运行工程测试、打包与发布。仓内只依赖 SDK，不参与网关运行时加载 |
 | `gateway-protocol` | 跨层共享的 Responses、Messages 与 CPR 互联线协议、纯协议转换、SSE 编解码与无业务 owner 的解析事实，不依赖其他 workspace crate |
 | `gateway-core` | Provider 注册视图、operation、canonical event、请求快照、路由、准入、attempt 协调、交付边界和计量 |
 | `gateway-admin` | 管理领域、用量查询范围、互联共享查询与上游同步、Provider/Store 端口、审计语义、备份与历史保留策略 |
@@ -144,7 +144,7 @@ flowchart LR
 | Core | 发布不可变扩展快照；准入、路由、租约、请求交付与计费 | 不解释插件私有协议与存储格式 |
 | Admin / Store | 制品接受与配置用例 / 事务、版本校验、持久化与审计 | 缓存目录和进程内状态不能替代数据库事实 |
 | Host | 下载、受管 HTTP、子进程容量与生命周期、维护任务监督 | 不解释插件业务协议 |
-| [Plugin CLI](../backend/apps/plugin-cli/README.md) | 校验作者清单，生成平台包与摘要 | workspace 内仅依赖 SDK，不构建源码、不安装或启用插件 |
+| [Plugin CLI](../backend/apps/plugin-cli/README.md) | 通过 SDK 校验清单，编排受信工程的 Cargo 测试，生成平台包与摘要 | 仅显式确认后通过 GitHub CLI 发布，安装、授权和实际注册归宿主 |
 
 #### 发布与执行边界
 
