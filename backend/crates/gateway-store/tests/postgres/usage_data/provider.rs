@@ -18,16 +18,16 @@ use uuid::Uuid;
 const PROVIDER: &str = "p-video";
 const EXTERNAL: &str = "legacy-import";
 const CREATE: &str = "video.create";
-const POLL: &str = "video.poll";
+const WATCH: &str = "video.watch";
 
 async fn write_requests(db: &TestDatabase, store: &PgUsageDataStore) -> ProviderScope {
     let first = Uuid::new_v4().to_string();
     let other = Uuid::new_v4().to_string();
     let execution = execution_store(&db.pool);
-    for (id, instance, operation) in [
-        ("req_a_other", &other, CREATE),
-        ("req_b_first", &first, CREATE),
-        ("req_c_first", &first, POLL),
+    for (id, instance, operation, transport, status) in [
+        ("req_a_other", &other, CREATE, "http_json", 202),
+        ("req_b_first", &first, CREATE, "http_json", 202),
+        ("req_c_first", &first, WATCH, "websocket", 101),
     ] {
         let mut request = accepted_request(id);
         request.started_at = (start() + TimeDelta::seconds(1)).into();
@@ -35,7 +35,7 @@ async fn write_requests(db: &TestDatabase, store: &PgUsageDataStore) -> Provider
         request.protocol = "provider-http".into();
         request.operation = OperationKind::ProviderHttp;
         request.endpoint = "/videos".into();
-        request.client_transport = "http_json".into();
+        request.client_transport = transport.into();
         request.requested_model = None;
         let mut attempt = endpoint_attempt(&request, PROVIDER);
         attempt.provider_origin = ProviderOrigin::Plugin {
@@ -51,7 +51,12 @@ async fn write_requests(db: &TestDatabase, store: &PgUsageDataStore) -> Provider
         });
         result.completed_at = request.started_at + Duration::from_secs(1);
         result.downstream_committed_at = Some(result.completed_at);
-        result.client_status_code = Some(202);
+        result.client_status_code = Some(status);
+        if operation == WATCH {
+            result.usage.input_tokens = Some(7);
+            result.usage.output_tokens = Some(2);
+            result.usage.total_tokens = Some(9);
+        }
         result.upstream_status_code = Some(201);
         result.upstream_transport = Some("http_json".into());
         result.provider_metadata_json = Some(json!({"task_id":id}).to_string());
@@ -151,6 +156,7 @@ async fn scope_precedes_pagination_and_matches_detail_and_scan() {
     query.cursor = Some(first.next_cursor.unwrap());
     let second = store.list_records(query).await.unwrap();
     assert_eq!(second.items[0].id, "req_c_first");
+    assert_eq!(second.items[0].client_status_code, Some(101));
     assert!(second.next_cursor.is_none());
     for (id, scope) in [
         ("req_a_other", scope.clone()),
@@ -195,7 +201,7 @@ async fn scope_precedes_pagination_and_matches_detail_and_scan() {
         .unwrap();
     assert_eq!(external, all.items[0]);
     let mut selected = scoped(scope);
-    selected.provider_operation = Some(POLL.into());
+    selected.provider_operation = Some(WATCH.into());
     let items = store
         .list_records(page(selected.clone(), 10))
         .await
@@ -231,6 +237,9 @@ async fn scope_precedes_pagination_and_matches_detail_and_scan() {
             assert_eq!(fact.provider_origin, row.provider_origin);
             assert_eq!(fact.provider_instance_id, row.provider_instance_id);
             assert_eq!(fact.provider_operation, row.provider_operation);
+            if fact.provider_operation.as_deref() == Some(WATCH) {
+                assert!(fact.request_counted && fact.usage_counted);
+            }
         }
         scan.close().await;
     }
@@ -405,12 +414,18 @@ async fn full_buckets_and_facts_agree_on_scope_and_unassigned_contributions() {
         grouped,
         BTreeMap::from([
             ((Some(CREATE), false), 2),
-            ((Some(POLL), false), 1),
+            ((Some(WATCH), false), 1),
             ((None, false), 1),
             ((None, true), 7),
         ])
     );
     let mut selected = scoped(instance);
+    selected.provider_operation = Some(WATCH.into());
+    let rows = by_operation(&store, selected.clone()).await;
+    let metrics = &rows[0].metrics;
+    assert_eq!(metrics.values[&UsageMetric::CompletedRequestCount].get(), 1);
+    assert_eq!(metrics.values[&UsageMetric::TotalTokens].get(), 9);
+    assert_eq!(metrics.costs[0].amount, "0.5");
     selected.provider_operation = Some(CREATE.into());
     let rows = by_operation(&store, selected.clone()).await;
     assert_eq!(rows.len(), 2);

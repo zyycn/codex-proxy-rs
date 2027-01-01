@@ -1095,6 +1095,7 @@ Core 负责路由、权限、取消、期限与其他准入拒绝。是否进入
 **用量口径**
 
 - 仅完整交付的成功推理计入 Token、延迟与成本。Responses 按 `generate: false` 判为 `prewarm`，不采信单独的 metadata 声明
+- Responses WebSocket 每轮请求没有独立的 HTTP 状态码。插件自定义 WebSocket 端点按整条连接计量，明细保留握手状态码 `101`，仅在成功交付、正常完成且有用量证据时计入完成用量
 - Store 统一从账号用量及额度预测排除 OpenAI 原生预热和零上游尝试的本地预热。保留审计、额度观测和费用事实，未知费用不记零，Key 结算不变
 - OpenAI Responses 统计与本地估价取最终出站 `service_tier`。未发则留空，按标准档显示及估算。上游回显另存 `upstreamServiceTier`，不改客户端响应，不据此判定加速
 

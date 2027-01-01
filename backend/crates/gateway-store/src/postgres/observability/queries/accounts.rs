@@ -36,7 +36,7 @@ pub(crate) async fn provider_account_usage(
             .push(" and mr.started_at < ")
             .push_bind(query.range.end);
         push_provider_scope(&mut statement, Some(&ProviderScope::Builtin))?;
-        push_completed_usage_fact_filter(&mut statement, "mr");
+        push_completed_usage_fact_filter(&mut statement, &ProviderScope::Builtin);
         statement
             .push(
                 " order by mr.provider_account_ref desc,mr.started_at desc,mr.id desc limit 1)

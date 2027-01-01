@@ -18,11 +18,24 @@ use sqlx::{Postgres, QueryBuilder};
 /// Provider 原生端点也会写入执行审计；standalone search 没有模型、Token 或费用事实，
 /// 因此不属于用量记录
 /// 图片端点由请求意图证明其用量语义，不依赖文本模型字段
-/// 客户端 WebSocket 的每个 `response.create` 没有独立 HTTP 状态码；成功终态与下游
-/// 提交边界已足以证明交付，连接握手的 101 不能冒充单次请求状态
+/// WebSocket 的每个 `response.create` 没有独立 HTTP 状态码，不能沿用连接握手的 101
+/// 插件自定义端点按整条连接执行，101 是该次执行的交付状态，仍须成功终结并有用量证据
 /// OpenAI Provider 将 `generate=false` 归类为 `prewarm`：它只准备连接与上下文，
 /// 本地预热没有上游 attempt，两种预热都只保留原始审计和实际费用事实
 pub(crate) fn completed_usage_fact_predicate(alias: &str) -> String {
+    completed_usage_in_scope(alias, &ProviderScope::All)
+}
+
+pub(super) fn completed_usage_in_scope(alias: &str, scope: &ProviderScope) -> String {
+    // 内置平台保持 delivered 部分索引的条件，避免分页和账号查询扫描未交付的请求
+    let plugin_handshake = if *scope == ProviderScope::Builtin {
+        String::new()
+    } else {
+        format!(
+            " or ({alias}.client_transport = 'websocket' and {alias}.client_status_code = 101
+                   and {alias}.provider_origin = 'plugin' and {alias}.operation = 'provider_http')"
+        )
+    };
     let evidence = usage_evidence_predicate(alias);
     format!(
         "{alias}.outcome = 'succeeded'
@@ -31,7 +44,7 @@ pub(crate) fn completed_usage_fact_predicate(alias: &str) -> String {
               or {alias}.request_kind is distinct from 'prewarm')
          and ({alias}.attempt_count > 0 or {alias}.request_kind is distinct from 'prewarm')
          and (({alias}.client_transport = 'websocket' and {alias}.client_status_code is null)
-              or {alias}.client_status_code between 200 and 399)
+              or {alias}.client_status_code between 200 and 399{plugin_handshake})
          and ({evidence})"
     )
 }
@@ -53,8 +66,13 @@ fn usage_evidence_predicate(alias: &str) -> String {
     )
 }
 
-pub(crate) fn push_completed_usage_fact_filter(query: &mut QueryBuilder<Postgres>, alias: &str) {
-    query.push(format!(" and {}", completed_usage_fact_predicate(alias)));
+pub(crate) fn push_completed_usage_fact_filter(
+    query: &mut QueryBuilder<Postgres>,
+    scope: &ProviderScope,
+) {
+    query
+        .push(" and ")
+        .push(completed_usage_in_scope("mr", scope));
 }
 
 /// 排除已由后续成功请求恢复的会话续接中间失败

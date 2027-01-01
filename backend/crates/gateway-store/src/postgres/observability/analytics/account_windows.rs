@@ -229,7 +229,7 @@ impl AnalyticsSnapshot<'_> {
         // 极值和实际零费用币种不能靠减法恢复，只回查发生撤销的窗口和模型
         let (slots, models): (Vec<_>, Vec<_>) = repairs.into_iter().unzip();
         let mut q = ranges.query();
-        let completed = completed_usage_fact_predicate("mr");
+        let completed = completed_usage_in_scope("mr", &ProviderScope::Builtin);
         q.push(
             "select r.slot,r.model,max(mr.started_at) as last_used_at,
                 array_agg(distinct mr.cost_currency) filter(

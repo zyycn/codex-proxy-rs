@@ -211,7 +211,7 @@ impl AnalyticsSnapshot<'_> {
         }
         merge_account_states(&mut states, current)?;
         // 撤销最大值不能用减法；只对发生源版本替换的账号模型做索引定位
-        let completed = completed_usage_fact_predicate("mr");
+        let completed = completed_usage_in_scope("mr", &ProviderScope::Builtin);
         let builtin = builtin_provider_predicate("mr.provider_kind", Some("mr.provider_origin"));
         for (account, model) in repair {
             let state = states
@@ -403,7 +403,7 @@ impl AnalyticsSnapshot<'_> {
             .push(" and mr.started_at < ")
             .push_bind(range.end);
         push_provider_scope(&mut query, Some(&ProviderScope::Builtin))?;
-        push_completed_usage_fact_filter(&mut query, "mr");
+        push_completed_usage_fact_filter(&mut query, &ProviderScope::Builtin);
         query.push(" group by mr.provider_account_ref,bucket_index");
         query
             .build()
@@ -441,7 +441,7 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(range.end);
         push_provider_scope(&mut query, Some(&ProviderScope::Builtin))?;
         if !by_model {
-            push_completed_usage_fact_filter(&mut query, "mr");
+            push_completed_usage_fact_filter(&mut query, &ProviderScope::Builtin);
         }
         push_unrecovered_request_filter(&mut query, "mr");
         query.push(" group by mr.provider_account_ref,mr.cost_currency");
@@ -601,7 +601,7 @@ pub(super) fn usage_fact_aggregate_sql(table: &str, by_model: bool, group: &str)
     }
     // 排序与分组费用已在 WHERE 限定完整交付，只在模型健康查询中按指标分别筛选
     let completed = if by_model {
-        completed_usage_fact_predicate("mr")
+        completed_usage_in_scope("mr", &ProviderScope::Builtin)
     } else {
         "true".to_owned()
     };

@@ -18,7 +18,9 @@ use crate::{
     require_nonempty,
 };
 
-use super::usage_facts::{builtin_provider_predicate, push_provider_scope};
+use super::usage_facts::{
+    builtin_provider_predicate, completed_usage_in_scope, push_provider_scope,
+};
 use super::{
     completed_usage_fact_predicate, literal_contains_pattern, push_completed_usage_fact_filter,
     push_unrecovered_request_filter,

@@ -408,7 +408,7 @@ async fn list_usage_record_items_at<'e, E: sqlx::Executor<'e, Database = Postgre
     statement.push_bind(page.range.start);
     statement.push(" and mr.started_at < ");
     statement.push_bind(page.range.end);
-    push_usage_record_status(&mut statement, query.status);
+    push_usage_record_status(&mut statement, query.status, &query.filter.scope);
     push_usage_filter(&mut statement, &query.filter, "mr");
     if !model_hints.is_empty() {
         statement
@@ -593,6 +593,7 @@ fn usage_counts_query(
                 } else {
                     status
                 },
+                &filter.scope,
             );
         }
         if branch > 0 || matches!(status, UsageRecordStatus::Error(_)) {
@@ -855,10 +856,11 @@ pub(crate) fn push_diagnostic_dimension_filter(
 pub(crate) fn push_usage_record_status(
     statement: &mut QueryBuilder<Postgres>,
     status: admin_observability::UsageRecordStatus,
+    scope: &ProviderScope,
 ) {
     use admin_observability::UsageRecordStatus;
     match status {
-        UsageRecordStatus::Success => push_completed_usage_fact_filter(statement, "mr"),
+        UsageRecordStatus::Success => push_completed_usage_fact_filter(statement, scope),
         UsageRecordStatus::Error(origin) => {
             statement.push(" and mr.outcome in ('failed', 'incomplete')");
             if let Some(origin) = origin {
@@ -869,7 +871,7 @@ pub(crate) fn push_usage_record_status(
             // 成功沿用用量边界，未成功记录保留真实生命周期，不把取消与执行中标为错误
             statement
                 .push(" and (")
-                .push(completed_usage_fact_predicate("mr"))
+                .push(completed_usage_in_scope("mr", scope))
                 .push(" or mr.outcome <> 'succeeded')");
         }
     }

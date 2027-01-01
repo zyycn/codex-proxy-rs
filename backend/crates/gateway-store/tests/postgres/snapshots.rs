@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use super::{TestDatabase, observability_repository};
 
 #[tokio::test]
-async fn completed_usage_projections_should_accept_statusless_websocket_but_reject_statusless_http()
+async fn responses_usage_accepts_statusless_websocket_turns_but_not_handshakes_or_statusless_http()
 {
     let Some(database) = TestDatabase::create("snapshot_statusless_websocket_usage").await else {
         return;
@@ -32,37 +32,22 @@ async fn completed_usage_projections_should_accept_statusless_websocket_but_reje
     .await;
     let store = crate::postgres::execution_store(&database.pool);
 
-    let mut websocket_request = new_request("req_statusless_websocket", started_at);
-    websocket_request.client_transport = "websocket".to_owned();
-    store
-        .insert_model_request_with_first_attempt(
-            websocket_request,
-            attempt(
-                &database.pool,
-                "req_statusless_websocket",
-                1,
-                "acct_statusless_transport",
+    for (id, transport, status) in [
+        ("req_statusless_websocket", "websocket", None),
+        ("req_handshake", "websocket", Some(101)),
+        ("req_statusless_http", "http_sse", None),
+    ] {
+        let mut request = new_request(id, started_at);
+        request.client_transport = transport.into();
+        store
+            .insert_model_request_with_first_attempt(
+                request,
+                attempt(&database.pool, id, 1, "acct_statusless_transport").await,
             )
-            .await,
-        )
-        .await
-        .expect("insert statusless WebSocket request");
-    store
-        .insert_model_request_with_first_attempt(
-            new_request("req_statusless_http", started_at),
-            attempt(
-                &database.pool,
-                "req_statusless_http",
-                1,
-                "acct_statusless_transport",
-            )
-            .await,
-        )
-        .await
-        .expect("insert statusless HTTP request");
-    finalize_request_without_client_status(&database.pool, "req_statusless_websocket", started_at)
-        .await;
-    finalize_request_without_client_status(&database.pool, "req_statusless_http", started_at).await;
+            .await
+            .unwrap();
+        finalize_transport_request(&database.pool, id, started_at, status).await;
+    }
 
     let repository = observability_repository(&database.pool);
     let page = repository
@@ -92,7 +77,7 @@ async fn completed_usage_projections_should_accept_statusless_websocket_but_reje
             overview.requests.total_tokens,
             overview.attempts.cost_coverage.provider_reported_count,
         ),
-        (2, 2, 10, 1),
+        (3, 3, 10, 1),
     );
 
     let account_usage = repository
@@ -141,7 +126,7 @@ async fn completed_usage_projections_should_accept_statusless_websocket_but_reje
             diagnostics[0].cost_coverage.provider_reported_count,
             diagnostics[0].costs[0].amount.as_str(),
         ),
-        (2, 2, 10, Some(500), 1, "1.25"),
+        (3, 3, 10, Some(500), 1, "1.25"),
     );
 
     database.close().await;
@@ -1374,16 +1359,17 @@ async fn finalize_request(pool: &PgPool, id: &str, started_at: DateTime<Utc>) {
     .expect("finalize request");
 }
 
-async fn finalize_request_without_client_status(
+async fn finalize_transport_request(
     pool: &PgPool,
     id: &str,
     started_at: DateTime<Utc>,
+    status: Option<i32>,
 ) {
     sqlx::query(
         "update model_requests
          set outcome = 'succeeded',
            upstream_send_state = 'sent',
-           client_status_code = null,
+           client_status_code = $3,
            upstream_status_code = 200,
            input_tokens = 7,
            output_tokens = 3,
@@ -1402,9 +1388,10 @@ async fn finalize_request_without_client_status(
     )
     .bind(id)
     .bind(started_at + chrono::Duration::seconds(5))
+    .bind(status)
     .execute(pool)
     .await
-    .expect("finalize request without client status");
+    .expect("finalize transport request");
 }
 
 async fn seed_api_key(pool: &PgPool, id: &str, name: &str, now: DateTime<Utc>) {
