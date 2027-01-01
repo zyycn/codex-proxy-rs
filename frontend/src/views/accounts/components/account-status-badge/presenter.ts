@@ -1,6 +1,6 @@
 import type { Component } from 'vue'
 import type { AccountErrorReason, AccountProtectionRule, AccountQuota, AccountStatus } from '@/api'
-import { AlertTriangle, CircleCheck, Gauge, Power, Timer } from '@lucide/vue'
+import { AlertTriangle, CircleCheck, Gauge, Globe, Power, Timer } from '@lucide/vue'
 import { computed } from 'vue'
 import { quotaWindowLabel } from '@/components/account-usage-window/presenter'
 import { t } from '@/i18n'
@@ -154,11 +154,9 @@ export function resolveAccountStatusPresentation(
     label: label ?? quotaWindowLabel(windows[0]!),
     untilDisplay: windows[0]!.groupDeniedUntilDisplay ?? '—',
   }))
-  // 代理暂停仍归入停用筛选，手动停用优先显示
+  // 状态标签与筛选同源，代理限制只补充停用原因和恢复操作
+  const label = statusLabels.value[status]
   const proxyPaused = status === 'disabled' && input.proxyPaused
-  const label = proxyPaused
-    ? t('accounts.status.proxyPaused')
-    : statusLabels.value[status]
   const isBackoff = status !== 'disabled'
     && input.nextRefreshAt !== null
     && Date.parse(input.nextRefreshAt) > input.now
@@ -194,8 +192,9 @@ export function resolveAccountStatusPresentation(
     : status === 'normal' && isBackoff
       ? details.value.refresh_backoff
       : details.value[status]
-  let { title = label, description, recoveryHint } = detail
+  let { title = label, description, recoveryHint, icon } = detail
   if (proxyPaused) {
+    icon = Globe
     description = t('accounts.status.proxyPauseHelp')
     recoveryHint = t('accounts.status.proxyRecovery')
   }
@@ -281,7 +280,7 @@ export function resolveAccountStatusPresentation(
     title,
     description,
     recoveryHint,
-    icon: detail.icon,
+    icon,
     hasDetail,
     errorText: input.errorMessage || null,
     times,

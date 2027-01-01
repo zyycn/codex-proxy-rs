@@ -729,7 +729,6 @@
       "upstreamDeclined": "The upstream service did not reset the quota: {code}"
     },
     "status": {
-      "proxyPaused": "Proxy paused",
       "proxyPauseHelp": "The proxy is disabled, so this account cannot send upstream requests",
       "proxyRecovery": "Reenable the proxy, select a different one, or unlink it in account settings",
       "accountStatus": "Account status",

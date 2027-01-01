@@ -729,7 +729,6 @@
       "upstreamDeclined": "上游未執行額度重置：{code}"
     },
     "status": {
-      "proxyPaused": "代理暫停",
       "proxyPauseHelp": "代理已禁用，此賬號已暫停向上游發送請求",
       "proxyRecovery": "重新啓用代理，或在賬號設置中更換或解綁代理",
       "accountStatus": "賬號狀態",

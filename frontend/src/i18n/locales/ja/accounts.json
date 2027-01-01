@@ -729,7 +729,6 @@
       "upstreamDeclined": "上流が利用枠をリセットしませんでした（{code}）"
     },
     "status": {
-      "proxyPaused": "プロキシ停止中",
       "proxyPauseHelp": "プロキシが無効なため、このアカウントから上流へのリクエストを停止しています",
       "proxyRecovery": "プロキシを再度有効にするか、アカウント設定でプロキシを変更または解除してください",
       "accountStatus": "アカウントの状態",
