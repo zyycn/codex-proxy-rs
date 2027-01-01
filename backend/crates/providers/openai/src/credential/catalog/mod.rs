@@ -409,10 +409,11 @@ impl CodexCredentialCatalogService {
             .resolve_global_request_profile(self.runtime_policy.as_ref())
             .await
             .map_err(CodexCredentialCatalogError::Profile)?;
-        let client = CodexBackendClient::new(
+        let client = CodexBackendClient::new_with_policy(
             self.http.clone(),
             self.base_url.clone(),
             self.profile.clone(),
+            self.repository.store().outbound_policy(),
         );
         Ok(client.with_request_profile(profile))
     }

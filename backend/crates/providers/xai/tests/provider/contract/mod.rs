@@ -564,7 +564,7 @@ impl GrokSessionSelector for StubSelector {
                 return Err(GrokSessionSelectorError::NoEligibleSession);
             }
             SelectedGrokSession::new(
-                id,
+                gateway_egress::AccountEgress::bind(Default::default(), &id),
                 CredentialRevision::new(1).expect("revision"),
                 SecretValue::new("oauth-access"),
                 SecretValue::new("verified-user"),

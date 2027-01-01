@@ -160,10 +160,12 @@ impl Providers {
             .into_iter()
             .flat_map(|bundle| bundle.workers)
             .collect();
+        let accounts = environment.store.provider_ports().accounts();
         let peer = gateway_admin::initialize_peer_upstream(
-            environment.store.provider_ports().accounts(),
+            accounts.clone(),
             &admin,
             Arc::new(gateway_host::peer::HttpPeerTransport::with_client_builder(
+                accounts.outbound_policy(),
                 provider_openai::build_reqwest_client_with_custom_ca,
             )),
         )

@@ -22,6 +22,43 @@ const TOKEN_SUCCESS: &[u8] = include_bytes!("fixtures/token_success.json");
 const REFRESH_SUCCESS: &[u8] = include_bytes!("fixtures/refresh_success.json");
 
 #[tokio::test]
+async fn oauth_refresh_rechecks_the_account_when_reusing_discovery() {
+    use gateway_egress::AccountEgress;
+    use provider_xai::{GrokCredentialRefresher, GrokOAuthRefreshClient, GrokRefreshFailure};
+
+    let store = crate::support::MemoryProviderAccountStore::default();
+    let denied = account_id("denied");
+    let allowed = account_id("allowed");
+    store.set_outbound_allowed(&denied, false);
+    let transport = Arc::new(FixtureTransport::new(vec![
+        response(200, DISCOVERY),
+        response(200, REFRESH_SUCCESS),
+    ]));
+    let refresher = GrokOAuthRefreshClient::new(Arc::new(GrokOAuthClient::new(
+        config(),
+        crate::support::xai_wire_profile(),
+        transport.clone(),
+        Arc::new(FixtureVerifier),
+        crate::support::runtime_policy(),
+    )));
+    let denied = AccountEgress::new(&store, &denied);
+    let allowed = AccountEgress::new(&store, &allowed);
+    assert_eq!(
+        refresher.prepare_cycle(denied.clone()).await,
+        Err(GrokRefreshFailure::OutboundDenied)
+    );
+    assert!(transport.requests().is_empty());
+    refresher.prepare_cycle(allowed.clone()).await.unwrap();
+    let token = SecretValue::new("fixture-refresh");
+    assert!(matches!(
+        refresher.refresh(denied, &token, None).await,
+        Err(GrokRefreshFailure::OutboundDenied)
+    ));
+    refresher.refresh(allowed, &token, None).await.unwrap();
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[tokio::test]
 async fn oauth_discovery_exchange_and_refresh_use_current_global_identity() {
     use provider_xai::profile::selection::{GrokClientProfileSelection, VersionMode};
     let selected = |version: &str| {

@@ -20,6 +20,7 @@ use gateway_core::provider_ports::{
     provider_refresh_retry_at,
 };
 use gateway_core::routing::ProviderKind;
+use gateway_egress::AccountEgress;
 
 use super::catalog::GrokCredentialCatalogService;
 use super::repository::{
@@ -151,6 +152,8 @@ impl fmt::Debug for GrokRefreshTokens {
 
 #[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
 pub enum GrokRefreshFailure {
+    #[error("xAI account outbound request denied")]
+    OutboundDenied,
     #[error("xAI refresh token is invalid or expired")]
     InvalidGrant,
     #[error("xAI account is banned")]
@@ -165,22 +168,14 @@ pub enum GrokRefreshFailure {
 
 #[async_trait]
 pub trait GrokCredentialRefresher: Send + Sync {
-    async fn prepare_cycle(&self) -> Result<(), GrokRefreshFailure>;
+    async fn prepare_cycle(&self, egress: AccountEgress) -> Result<(), GrokRefreshFailure>;
 
     async fn refresh(
         &self,
-        refresh_token: &SecretValue,
-    ) -> Result<GrokRefreshTokens, GrokRefreshFailure>;
-    async fn refresh_with_proxy(
-        &self,
+        egress: AccountEgress,
         token: &SecretValue,
         proxy: Option<&gateway_core::account::OutboundProxy>,
-    ) -> Result<GrokRefreshTokens, GrokRefreshFailure> {
-        if proxy.is_some() {
-            return Err(GrokRefreshFailure::Transient);
-        }
-        self.refresh(token).await
-    }
+    ) -> Result<GrokRefreshTokens, GrokRefreshFailure>;
 }
 
 pub struct GrokOAuthRefreshClient {
@@ -209,26 +204,7 @@ impl GrokOAuthRefreshClient {
 
 #[async_trait]
 impl GrokCredentialRefresher for GrokOAuthRefreshClient {
-    async fn refresh_with_proxy(
-        &self,
-        token: &SecretValue,
-        proxy: Option<&gateway_core::account::OutboundProxy>,
-    ) -> Result<GrokRefreshTokens, GrokRefreshFailure> {
-        if proxy.is_none() {
-            return self.refresh(token).await;
-        }
-        let client = self.client.with_outbound_proxy(proxy.cloned());
-        let discovery = client
-            .discover()
-            .await
-            .map_err(classify_oauth_refresh_error)?;
-        let tokens = client
-            .refresh(&discovery, &RefreshTokenGrant::new(token.clone()))
-            .await
-            .map_err(classify_oauth_refresh_error)?;
-        refreshed_tokens(tokens)
-    }
-    async fn prepare_cycle(&self) -> Result<(), GrokRefreshFailure> {
+    async fn prepare_cycle(&self, egress: AccountEgress) -> Result<(), GrokRefreshFailure> {
         let mut cached = self.discovery.lock().await;
         match &*cached {
             CachedDiscovery::Ready(_) => return Ok(()),
@@ -239,11 +215,17 @@ impl GrokCredentialRefresher for GrokOAuthRefreshClient {
             }
             CachedDiscovery::Empty | CachedDiscovery::FailedUntil { .. } => {}
         }
-        match self.client.discover().await {
+        let client = self
+            .client
+            .with_outbound_proxy(None)
+            .with_account_egress(egress);
+        match client.discover().await {
             Ok(discovery) => {
                 *cached = CachedDiscovery::Ready(Arc::new(discovery));
                 Ok(())
             }
+            // 单个账号被拒绝不能污染共享出口的发现缓存
+            Err(OAuthError::OutboundDenied) => Err(GrokRefreshFailure::OutboundDenied),
             Err(error) => {
                 let failure = classify_oauth_refresh_error(error);
                 *cached = CachedDiscovery::FailedUntil {
@@ -257,20 +239,31 @@ impl GrokCredentialRefresher for GrokOAuthRefreshClient {
 
     async fn refresh(
         &self,
-        refresh_token: &SecretValue,
+        egress: AccountEgress,
+        token: &SecretValue,
+        proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<GrokRefreshTokens, GrokRefreshFailure> {
-        let discovery = match &*self.discovery.lock().await {
-            CachedDiscovery::Ready(discovery) => discovery.clone(),
-            CachedDiscovery::Empty | CachedDiscovery::FailedUntil { .. } => {
-                return Err(GrokRefreshFailure::Rejected);
+        let client = self
+            .client
+            .with_outbound_proxy(proxy.cloned())
+            .with_account_egress(egress);
+        let discovery = if proxy.is_some() {
+            Arc::new(
+                client
+                    .discover()
+                    .await
+                    .map_err(classify_oauth_refresh_error)?,
+            )
+        } else {
+            match &*self.discovery.lock().await {
+                CachedDiscovery::Ready(discovery) => Arc::clone(discovery),
+                CachedDiscovery::Empty | CachedDiscovery::FailedUntil { .. } => {
+                    return Err(GrokRefreshFailure::Rejected);
+                }
             }
         };
-        let refreshed = self
-            .client
-            .refresh(
-                discovery.as_ref(),
-                &RefreshTokenGrant::new(refresh_token.clone()),
-            )
+        let refreshed = client
+            .refresh(&discovery, &RefreshTokenGrant::new(token.clone()))
             .await
             .map_err(classify_oauth_refresh_error)?;
         refreshed_tokens(refreshed)
@@ -392,7 +385,7 @@ impl GrokCredentialRefreshService {
         };
         if loaded.account.outbound_proxy().is_none() {
             self.refresher
-                .prepare_cycle()
+                .prepare_cycle(self.repository.egress(account_id))
                 .await
                 .map_err(|_| GrokCredentialRefreshError::Preparation)?;
         }
@@ -438,7 +431,7 @@ impl GrokCredentialRefreshService {
         }
         if loaded.account.outbound_proxy().is_none() {
             self.refresher
-                .prepare_cycle()
+                .prepare_cycle(self.repository.egress(&account_id))
                 .await
                 .map_err(GrokCredentialRefreshError::ManualFailure)?;
         }
@@ -468,7 +461,11 @@ impl GrokCredentialRefreshService {
         };
         let tokens = self
             .refresher
-            .refresh_with_proxy(&loaded.refresh_token, loaded.account.outbound_proxy())
+            .refresh(
+                self.repository.egress(&account_id),
+                &loaded.refresh_token,
+                loaded.account.outbound_proxy(),
+            )
             .await
             .map_err(GrokCredentialRefreshError::ManualFailure)?;
         if tokens.access_token.is_empty() || tokens.access_token.len() > MAX_SECRET_BYTES {
@@ -537,34 +534,44 @@ impl GrokCredentialRefreshService {
         if credentials.is_empty() {
             return Ok(outcomes);
         }
-        if credentials
+        // 默认出口批次只需一次发现，账号拒绝时可由下一账号发起
+        let mut preparation = Ok(());
+        for source in credentials
             .iter()
-            .any(|credential| credential.outbound_proxy.is_none())
+            .filter(|item| item.outbound_proxy.is_none())
         {
             let Some(prepared) = cancellation
-                .run_until_cancelled(self.refresher.prepare_cycle())
+                .run_until_cancelled(
+                    self.refresher
+                        .prepare_cycle(self.repository.egress(source.account_id())),
+                )
                 .await
             else {
                 return Ok(outcomes);
             };
-            if prepared.is_err() {
-                if credentials
+            preparation = prepared;
+            if preparation != Err(GrokRefreshFailure::OutboundDenied) {
+                break;
+            }
+        }
+        if let Err(failure) = preparation {
+            if failure != GrokRefreshFailure::OutboundDenied
+                && credentials
                     .iter()
                     .all(|credential| credential.outbound_proxy.is_none())
-                {
-                    return Err(GrokCredentialRefreshError::Preparation);
-                }
-                // 默认出口发现失败不能阻止其他出口上的账号刷新
-                credentials.retain(|credential| {
-                    if credential.outbound_proxy.is_some() {
-                        return true;
-                    }
-                    outcomes.push(GrokCredentialRefreshOutcome::Failed {
-                        account_id: credential.account_id.clone(),
-                    });
-                    false
-                });
+            {
+                return Err(GrokCredentialRefreshError::Preparation);
             }
+            // 默认出口发现失败不能阻止其他出口上的账号刷新
+            credentials.retain(|credential| {
+                if credential.outbound_proxy.is_some() {
+                    return true;
+                }
+                outcomes.push(GrokCredentialRefreshOutcome::Failed {
+                    account_id: credential.account_id.clone(),
+                });
+                false
+            });
         }
         outcomes.reserve(credentials.len());
         // 停止领取新账号，已发出的令牌交换继续写回
@@ -657,13 +664,17 @@ impl GrokCredentialRefreshService {
 
         match self
             .refresher
-            .refresh_with_proxy(
+            .refresh(
+                self.repository.egress(&account_id),
                 &credential.refresh_token,
                 credential.outbound_proxy.as_ref(),
             )
             .await
         {
             Ok(tokens) => self.persist_success(credential, tokens).await,
+            Err(GrokRefreshFailure::OutboundDenied) => {
+                Ok(GrokCredentialRefreshOutcome::Failed { account_id })
+            }
             Err(GrokRefreshFailure::InvalidGrant) => {
                 self.persist_terminal_failure(
                     credential,
@@ -999,6 +1010,7 @@ fn classify_oauth_refresh_error(error: OAuthError) -> GrokRefreshFailure {
         };
     }
     match error.class() {
+        FailureClass::OutboundDenied => GrokRefreshFailure::OutboundDenied,
         FailureClass::CredentialPermanent => GrokRefreshFailure::InvalidGrant,
         FailureClass::Ambiguous => GrokRefreshFailure::Ambiguous,
         FailureClass::Transient

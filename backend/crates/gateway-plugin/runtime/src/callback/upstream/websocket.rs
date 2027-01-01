@@ -150,6 +150,7 @@ pub(super) async fn open(
         return Err(managed.connection_lost(call));
     }
     let url = request.url.clone();
+    managed.ensure_outbound()?;
     let (attempt, timeout) = call.start_upstream(Some(UpstreamPathPurpose::Inference))?;
     let response = client
         .open_websocket(request, managed.account.outbound_proxy(), network, timeout)
@@ -232,6 +233,7 @@ pub(super) async fn send(
         }
         adapter::WebSocketMessageKind::Binary => WebSocketMessage::Binary(payload.into()),
     };
+    managed.ensure_outbound()?;
     let (attempt, timeout) = http
         .call
         .start_upstream(Some(UpstreamPathPurpose::Inference))?;

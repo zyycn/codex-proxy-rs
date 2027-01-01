@@ -117,7 +117,12 @@ pub(crate) async fn setup_provider_pool(
         .map(|account| Value::String(account.account_id.clone()))
         .collect();
     store.snapshot.lock().unwrap().instances[0].configuration = configuration;
-    let runtime = runtime.with_provider_ports(ports.clone(), ports.clone(), ports.clone());
+    let runtime = runtime.with_provider_ports(
+        ports.clone(),
+        ports.clone(),
+        ports.clone(),
+        Default::default(),
+    );
     let resources: Arc<dyn gateway_admin::ports::plugin_resources::PluginResourceAccess> =
         ports.clone();
     runtime.bind_resource_ports(&resources).unwrap();

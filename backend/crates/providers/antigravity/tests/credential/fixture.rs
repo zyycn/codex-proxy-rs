@@ -64,7 +64,7 @@ pub(crate) async fn refreshed_credential(server: &MockServer) -> (Url, String) {
         .mount(server)
         .await;
     let grant = oauth
-        .exchange(&code, "verifier", None, &profile)
+        .exchange(&code, "verifier", None, &profile, None)
         .await
         .unwrap();
     assert_eq!(grant.email.as_deref(), Some("test@example.org"));
@@ -77,8 +77,10 @@ pub(crate) async fn refreshed_credential(server: &MockServer) -> (Url, String) {
         .expect(1)
         .mount(server)
         .await;
+    let account_id = gateway_core::account::ProviderAccountId::new("acct_fixture").unwrap();
+    let egress = gateway_egress::AccountEgress::bind(Default::default(), &account_id);
     let updated = oauth
-        .refresh(&grant.material, None, &profile)
+        .refresh(&grant.material, None, &profile, &egress)
         .await
         .unwrap();
     assert_eq!(updated.material.refresh_token, "rotated-refresh");

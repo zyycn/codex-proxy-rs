@@ -175,14 +175,16 @@ impl CodexBackendClient {
         let headers_started_at = Instant::now();
         // 成功响应头结束建立期限，不能让 reqwest 的总超时截断持续输出的 SSE
         let deadline = tokio::time::Instant::now() + UPSTREAM_STREAM_IDLE_TIMEOUT;
-        let response =
-            tokio::time::timeout_at(deadline, super::encoding::execute(&client, outbound))
-                .await
-                .map_err(|source| CodexClientError::StreamSetupTimeout {
-                    timeout: UPSTREAM_STREAM_IDLE_TIMEOUT,
-                    source,
-                    headers: None,
-                })??;
+        let response = tokio::time::timeout_at(
+            deadline,
+            self.execute_encoded(&client, outbound, CodexClientError::Http),
+        )
+        .await
+        .map_err(|source| CodexClientError::StreamSetupTimeout {
+            timeout: UPSTREAM_STREAM_IDLE_TIMEOUT,
+            source,
+            headers: None,
+        })??;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
         let http_version = http_version_name(response.version()).to_string();
         let status = response.status();
@@ -411,6 +413,7 @@ impl CodexBackendClient {
             websocket_header_pairs(&headers, self.uses_core_response_header_order(&profile)),
             websocket_request,
         );
+        opening.connection.egress = self.egress.clone();
         opening.connection.outbound_proxy = self.outbound_proxy.clone();
         opening.connection.connection_budget = self.connection_budget.clone();
         let (plugin_payload, outbound_profile) = self

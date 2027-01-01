@@ -13,6 +13,7 @@ use gateway_core::account::{
 };
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::routing::{FrozenAccountScope, UpstreamModelId};
+use gateway_egress::AccountEgress;
 
 use crate::SecretValue;
 
@@ -136,7 +137,7 @@ impl<T> GrokSessionLeaseGuard for T where T: Send + Sync + 'static {}
 /// 一个选中的上游会话及其持有的活跃 lease
 pub struct SelectedGrokSession {
     account_snapshot: Option<gateway_core::account::AccountHistorySnapshot>,
-    account_id: ProviderAccountId,
+    pub(crate) egress: AccountEgress,
     credential_revision: CredentialRevision,
     access_token: SecretValue,
     user_id: Option<SecretValue>,
@@ -155,7 +156,7 @@ impl SelectedGrokSession {
     ///
     /// 快照缺少凭据，或 auth/header 值格式非法时返回错误
     pub fn new(
-        account_id: ProviderAccountId,
+        egress: AccountEgress,
         credential_revision: CredentialRevision,
         access_token: SecretValue,
         user_id: SecretValue,
@@ -173,7 +174,7 @@ impl SelectedGrokSession {
         }
         Ok(Self {
             account_snapshot: None,
-            account_id,
+            egress,
             credential_revision,
             access_token,
             user_id: Some(user_id),
@@ -187,7 +188,7 @@ impl SelectedGrokSession {
     }
 
     pub(crate) fn api_key(
-        account_id: ProviderAccountId,
+        egress: AccountEgress,
         credential_revision: CredentialRevision,
         api_key: SecretValue,
         binding: GrokSessionBinding,
@@ -197,7 +198,7 @@ impl SelectedGrokSession {
         }
         Ok(Self {
             account_snapshot: None,
-            account_id,
+            egress,
             credential_revision,
             access_token: api_key,
             user_id: None,
@@ -253,7 +254,7 @@ impl SelectedGrokSession {
     /// 返回选中的账号 ID
     #[must_use]
     pub const fn account_id(&self) -> &ProviderAccountId {
-        &self.account_id
+        self.egress.account_id()
     }
 
     /// 返回 selector 冻结的凭据 revision
@@ -301,7 +302,7 @@ impl fmt::Debug for SelectedGrokSession {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("SelectedGrokSession")
-            .field("account_id", &self.account_id)
+            .field("account_id", self.account_id())
             .field("credential_revision", &self.credential_revision)
             .field("access_token", &"[REDACTED]")
             .field("user_id", &"[REDACTED]")

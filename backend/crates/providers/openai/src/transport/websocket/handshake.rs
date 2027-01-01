@@ -92,6 +92,7 @@ impl CodexWebSocketConnection {
             endpoint,
             headers,
             permessage_deflate: true,
+            egress: None,
             outbound_proxy: None,
             connection_budget: None,
         }
@@ -230,6 +231,8 @@ async fn connect_websocket(
             crate::transport::connection::acquire().await
         }
         .map_err(tungstenite::Error::Io)?;
+        // 排队和后台预建连接可能跨越权限变更，取得名额后再拨号
+        connection.ensure_outbound()?;
         let stream = dial_account(connection, &mut proxy_hint, progress).await?;
         match stream {
             MaybeTlsStream::Plain(tcp) => {
@@ -261,13 +264,13 @@ async fn connect_websocket(
     })?;
     match result {
         Ok((websocket, response)) => Ok((websocket, response)),
-        Err(tungstenite::Error::Http(response)) => {
+        Err(CodexWebSocketExchangeError::Transport(tungstenite::Error::Http(response))) => {
             Err(websocket_opening_error(response.as_ref(), connection))
         }
-        Err(error) => Err(CodexWebSocketExchangeError::Connect {
-            source: error,
-            proxy_hint,
-        }),
+        Err(CodexWebSocketExchangeError::Transport(source)) => {
+            Err(CodexWebSocketExchangeError::Connect { source, proxy_hint })
+        }
+        Err(error) => Err(error),
     }
 }
 

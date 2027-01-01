@@ -138,10 +138,12 @@ pub(super) fn cold_http_sse_stream(
             };
             let boundary = tokio::select! {
                 biased;
-                _ = cancellation.cancelled() => InferenceBoundary::Cancelled,
-                _ = context.deadline().wait() => InferenceBoundary::Deadline,
-                response = transport.execute(inference_request) => InferenceBoundary::Response(response),
-            };
+                _ = cancellation.cancelled() => Ok(InferenceBoundary::Cancelled),
+                _ = context.deadline().wait() => Ok(InferenceBoundary::Deadline),
+                response = session.egress.execute(async {
+                    transport.execute(inference_request).await
+                }) => response.map(InferenceBoundary::Response),
+            }?;
             match boundary {
                 InferenceBoundary::Cancelled => {
                     Err(provider_error(ProviderErrorKind::Cancelled, UpstreamSendState::Ambiguous))?;

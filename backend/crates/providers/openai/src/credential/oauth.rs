@@ -698,17 +698,23 @@ impl CodexOAuthAdminService {
         code: SecretString,
         proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<AuthorizationTokenSet, CodexOAuthAdminError> {
-        let tokens = self
-            .exchanger
-            .exchange_with_proxy(
-                AuthorizationCodeGrant {
-                    code,
-                    code_verifier: pending.code_verifier.clone(),
-                },
-                proxy,
-            )
-            .await
-            .map_err(CodexOAuthAdminError::Exchange)?;
+        let exchange = self.exchanger.exchange_with_proxy(
+            AuthorizationCodeGrant {
+                code,
+                code_verifier: pending.code_verifier.clone(),
+            },
+            proxy,
+        );
+        let tokens = match pending.reauthorization() {
+            Some(account_id) => gateway_egress::AccountEgress::new(self.store.as_ref(), account_id)
+                .execute(exchange)
+                .await
+                .map_err(|_| {
+                    CodexOAuthAdminError::Exchange(AuthorizationCodeExchangeError::Unavailable)
+                })?,
+            None => exchange.await,
+        }
+        .map_err(CodexOAuthAdminError::Exchange)?;
         let secret = &tokens.secret;
         record_oauth_recovery(
             CodexOAuthRecoveryOperation::AuthorizationCode,

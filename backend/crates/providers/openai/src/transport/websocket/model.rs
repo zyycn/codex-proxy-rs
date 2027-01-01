@@ -11,6 +11,7 @@ use crate::transport::protocol::responses::{
 /// WebSocket opening 描述
 #[derive(Clone)]
 pub struct CodexWebSocketConnection {
+    pub(in crate::transport) egress: Option<gateway_egress::AccountEgress>,
     pub(crate) connection_budget: Option<gateway_core::engine::connection::ConnectionBudget>,
     pub(crate) outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pub(super) endpoint: String,
@@ -162,6 +163,15 @@ impl ResponseCreateOpening {
 }
 
 impl CodexWebSocketConnection {
+    pub(super) fn ensure_outbound(&self) -> Result<(), super::CodexWebSocketExchangeError> {
+        if let Some(egress) = &self.egress {
+            egress
+                .ensure_allowed()
+                .map_err(|error| super::CodexWebSocketExchangeError::Outbound(Box::new(error)))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn replace_outbound(&mut self, endpoint: String, headers: Vec<(String, String)>) {
         self.endpoint = endpoint;
         self.headers = headers;
@@ -184,6 +194,7 @@ impl CodexWebSocketConnection {
             endpoint: endpoint.into(),
             headers,
             permessage_deflate: true,
+            egress: None,
             outbound_proxy: None,
             connection_budget: None,
         }

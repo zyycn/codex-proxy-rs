@@ -261,7 +261,13 @@ impl QuotaService {
         let client = self
             .credentials
             .clients
-            .client(&self.origin, &current.account, profile, &[])
+            .client(
+                self.accounts.outbound_policy(),
+                &self.origin,
+                &current.account,
+                profile,
+                &[],
+            )
             .map_err(upstream)?;
         let observed_at = SystemTime::now();
         let token = &material.access_token;
@@ -561,6 +567,11 @@ impl QuotaService {
     ) -> Result<T, ProviderAdminError> {
         match result {
             Ok(value) => Ok(value),
+            Err(failure)
+                if failure.kind() == gateway_core::error::ProviderErrorKind::NoEligibleAccount =>
+            {
+                Err(error(Kind::Conflict).with_source(failure))
+            }
             Err(failure) => {
                 super::super::record_account_failure(self.accounts.as_ref(), account, &failure)
                     .await;

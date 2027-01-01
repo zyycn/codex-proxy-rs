@@ -39,6 +39,27 @@ async fn jwks_and_userinfo_use_the_frozen_oauth_identity() {
     let algorithms = vec!["ES256".into()];
     let access = SecretValue::new("test-access");
     let token = SecretValue::new(key.sign(&valid_claims(&nonce), Algorithm::ES256));
+    let store = crate::support::MemoryProviderAccountStore::default();
+    let id = crate::support::account_id("oidc");
+    let egress = gateway_egress::AccountEgress::new(&store, &id);
+    store.set_outbound_allowed(&id, false);
+    for (context, candidate) in [
+        (
+            auth_context(&endpoint, &algorithms, &nonce),
+            TokenCandidate::new(&access, Some(&token), None),
+        ),
+        (
+            import_context(&endpoint, &algorithms),
+            TokenCandidate::new(&access, None, Some(Duration::from_secs(60))),
+        ),
+    ] {
+        let error = verifier
+            .verify(context.with_account_egress(Some(&egress)), candidate)
+            .await
+            .unwrap_err();
+        assert_eq!(error, VerificationFailure::OutboundDenied);
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
     let profile = provider_xai::XaiWireProfile {
         client_version: "9.8.7".into(),
         target_os: "windows".into(),

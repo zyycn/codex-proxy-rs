@@ -326,7 +326,12 @@ impl CatalogService {
             let client = self
                 .credentials
                 .clients
-                .genai(material.base_url, &current.account, &[])
+                .genai(
+                    self.accounts.outbound_policy(),
+                    material.base_url,
+                    &current.account,
+                    &[],
+                )
                 .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
             let observed_at = SystemTime::now();
             let result = client.catalog(&material.api_key).await;
@@ -335,6 +340,9 @@ impl CatalogService {
                     .await;
             }
             let catalog = result.map_err(|e| {
+                if e.kind() == Kind::NoEligibleAccount {
+                    return error(AdminKind::Conflict).with_source(e);
+                }
                 error(AdminKind::Unavailable)
                     .with_public_message("GenAI 模型目录查询失败")
                     .with_source(e)
@@ -370,7 +378,13 @@ impl CatalogService {
                     let client = self
                         .credentials
                         .clients
-                        .client(&self.origin, &current.account, profile, &[])
+                        .client(
+                            self.accounts.outbound_policy(),
+                            &self.origin,
+                            &current.account,
+                            profile,
+                            &[],
+                        )
                         .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
                     let observed_at = SystemTime::now();
                     let result = async {
@@ -391,6 +405,7 @@ impl CatalogService {
                     result
                         .map(|catalog| (Arc::new(catalog), observed_at))
                         .map_err(|e| match e.kind() {
+                            Kind::NoEligibleAccount => error(AdminKind::Conflict).with_source(e),
                             Kind::Unauthorized => {
                                 error(AdminKind::CredentialRefreshRequired).with_source(e)
                             }

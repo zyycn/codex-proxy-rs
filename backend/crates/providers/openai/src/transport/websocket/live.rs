@@ -13,6 +13,7 @@ use gateway_core::live::{
     LiveClose, LiveFrame, LiveGatewayError, LiveGatewayErrorKind, LiveRelay, LiveRelaySink,
     LiveRelayStream,
 };
+use gateway_egress::AccountEgress;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
@@ -23,6 +24,7 @@ use super::{
 /// sideband 上游连接；原始流加协商子协议。
 pub(crate) struct CodexLiveSideband {
     pub(crate) stream: RawWsStream,
+    egress: AccountEgress,
     subprotocol: Option<String>,
     permit: Option<Arc<ProxyConnectionPermit>>,
 }
@@ -36,6 +38,7 @@ pub(crate) async fn connect_live_sideband(
     mut business_headers: Vec<(String, String)>,
     outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pool: Option<&CodexWebSocketPool>,
+    egress: AccountEgress,
 ) -> Result<CodexLiveSideband, CodexWebSocketExchangeError> {
     use tungstenite::client::IntoClientRequest;
 
@@ -56,6 +59,7 @@ pub(crate) async fn connect_live_sideband(
         endpoint,
         headers: business_headers,
         permessage_deflate: true,
+        egress: Some(egress.clone()),
         outbound_proxy,
         connection_budget: None,
     };
@@ -78,6 +82,7 @@ pub(crate) async fn connect_live_sideband(
         .map(str::to_owned);
     Ok(CodexLiveSideband {
         stream,
+        egress,
         subprotocol,
         permit,
     })
@@ -87,6 +92,7 @@ pub(crate) async fn connect_live_sideband(
 pub(crate) fn into_live_relay(sideband: CodexLiveSideband) -> LiveRelay {
     let CodexLiveSideband {
         stream,
+        egress,
         subprotocol,
         permit,
     } = sideband;
@@ -99,6 +105,7 @@ pub(crate) fn into_live_relay(sideband: CodexLiveSideband) -> LiveRelay {
         }),
         Box::new(TungsteniteLiveSink {
             inner: sink,
+            egress,
             permit,
         }),
     )
@@ -169,6 +176,7 @@ impl LiveRelayStream for TungsteniteLiveStream {
 }
 
 struct TungsteniteLiveSink {
+    egress: AccountEgress,
     inner: futures::stream::SplitSink<RawWsStream, Message>,
     permit: Option<Arc<ProxyConnectionPermit>>,
 }
@@ -182,7 +190,12 @@ impl LiveRelaySink for TungsteniteLiveSink {
             tokio::select! {
                 biased;
                 () = ProxyConnectionPermit::loss(self.permit.as_deref()) => Err(live_error(LiveGatewayErrorKind::UpstreamUnavailable, "The connection lease expired.")),
-                result = self.inner.send(message_from_frame(frame)) => result.map_err(|error| live_error(LiveGatewayErrorKind::UpstreamUnavailable, error)),
+                result = async {
+                    if matches!(frame, LiveFrame::Text(_) | LiveFrame::Binary(_)) {
+                        self.egress.ensure_allowed().map_err(|_| live_error(LiveGatewayErrorKind::UpstreamUnavailable, "The account is unavailable."))?;
+                    }
+                    self.inner.send(message_from_frame(frame)).await.map_err(|error| live_error(LiveGatewayErrorKind::UpstreamUnavailable, error))
+                } => result,
             }
         })
     }

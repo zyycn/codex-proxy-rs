@@ -1457,6 +1457,7 @@ async fn peer_fixture(
         accounts.clone(),
         &registry,
         Arc::new(gateway_host::peer::HttpPeerTransport::with_client_builder(
+            Default::default(),
             provider_openai::build_reqwest_client_with_custom_ca,
         )),
     )

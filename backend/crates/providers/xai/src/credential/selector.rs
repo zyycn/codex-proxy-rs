@@ -608,7 +608,7 @@ impl<'a> ScheduleAdapter for GrokSchedule<'a> {
         let selection = admission.selection;
         let capacity = admission.capacity;
         let selected = selection.candidate();
-        let selected_id = selected.account.id().clone();
+        let selected_id = selected.account.id();
         let selected_revision = selected.account.revision();
         let allows_account_state_mutation = request
             .eligibility()
@@ -616,7 +616,7 @@ impl<'a> ScheduleAdapter for GrokSchedule<'a> {
         let loaded = self
             .selector
             .repository
-            .load_session(&selected_id, selected_revision)
+            .load_session(selected_id, selected_revision)
             .await
             .map_err(|source| {
                 GrokSessionSelectorError::InvalidSession(Some(ErrorSource::new(source)))
@@ -633,9 +633,10 @@ impl<'a> ScheduleAdapter for GrokSchedule<'a> {
                 GrokSessionSelectorError::InvalidSession(Some(ErrorSource::new(source)))
             })?
             .with_outbound_proxy(loaded.account.outbound_proxy().cloned());
+        let egress = self.selector.repository.egress(selected_id);
         let mut session = if let Some(base_url) = loaded.api_base_url {
             SelectedGrokSession::api_key(
-                selected_id,
+                egress,
                 selected_revision,
                 loaded.access_token,
                 binding.with_api_base_url(base_url, selected_revision),
@@ -646,7 +647,7 @@ impl<'a> ScheduleAdapter for GrokSchedule<'a> {
                 .upstream_user_id()
                 .ok_or(GrokSessionSelectorError::InvalidSession(None))?;
             SelectedGrokSession::new(
-                selected_id,
+                egress,
                 selected_revision,
                 loaded.access_token,
                 SecretValue::new(upstream_user_id),

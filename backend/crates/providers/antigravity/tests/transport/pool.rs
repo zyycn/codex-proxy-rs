@@ -134,7 +134,7 @@ async fn serve_connection(
 }
 
 #[tokio::test]
-async fn quota_and_catalog_services_reuse_account_connections() {
+async fn quota_and_catalog_services_reuse_connections_and_recheck_account_egress() {
     let peer = KeepAlivePeer::start().await;
     let fixture = crate::support::Fixture::new(peer.origin.as_str());
     let id = fixture
@@ -148,6 +148,25 @@ async fn quota_and_catalog_services_reuse_account_connections() {
         .clone();
     fixture.quota.refresh(&id).await.unwrap();
     let connections = peer.connection_count();
+    let requests = peer.requests.lock().unwrap().len();
+    *fixture.store.blocked_account.lock().unwrap() = Some(id.clone());
+    let failure = fixture.quota.refresh(&id).await.unwrap_err();
+    assert_eq!(
+        failure.kind(),
+        gateway_admin::ports::provider::ProviderAdminErrorKind::Conflict
+    );
+    let failure = fixture
+        .catalog
+        .account_models(&id, crate::credential::catalog::CatalogQuery::Refresh)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.kind(),
+        gateway_admin::ports::provider::ProviderAdminErrorKind::Conflict
+    );
+    assert_eq!(peer.requests.lock().unwrap().len(), requests);
+    assert_eq!(fixture.store.active_leases(), 0);
+    *fixture.store.blocked_account.lock().unwrap() = None;
     fixture.quota.refresh(&id).await.unwrap();
     fixture
         .catalog
@@ -178,7 +197,10 @@ async fn generate(
     project: &str,
     token: &str,
 ) {
-    let client = pool.client(origin, account, profile, &[]).unwrap().aicode;
+    let client = pool
+        .client(Default::default(), origin, account, profile, &[])
+        .unwrap()
+        .aicode;
     tokio::time::timeout(Duration::from_secs(3), async {
         client
             .generate(
@@ -321,7 +343,7 @@ async fn rejected_proxy_handshake_never_falls_back_to_the_origin() {
     let account = account("acct_one", 1).with_outbound_proxy(Some(proxy));
     let profile = Selection::default().resolve("2.34.0", None);
     let client = ClientPool::default()
-        .client(&direct.origin, &account, &profile, &[])
+        .client(Default::default(), &direct.origin, &account, &profile, &[])
         .unwrap();
     let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
         tokio::join!(

@@ -84,6 +84,7 @@ impl StorePause {
 
 #[derive(Default)]
 pub(crate) struct MemoryAccountStore {
+    outbound_policy: gateway_core::account::AccountOutboundPolicy,
     pub(crate) peer_discovered: AtomicBool,
     accounts: Mutex<BTreeMap<ProviderAccountId, StoredAccount>>,
     warmup_states: Mutex<BTreeMap<ProviderAccountId, gateway_core::account::QuotaWarmupState>>,
@@ -131,6 +132,15 @@ impl gateway_core::account::UpstreamInfoSource for MemoryAccountStore {
 }
 
 impl MemoryAccountStore {
+    pub(crate) fn with_outbound_policy(
+        allowed: impl Fn(&ProviderAccountId) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            outbound_policy: gateway_core::account::AccountOutboundPolicy::new(allowed),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn with_pending_account_reads() -> Self {
         Self {
             pending_account_reads: true,
@@ -380,6 +390,10 @@ impl MemoryAccountStore {
 
 #[async_trait]
 impl ProviderAccountStore for MemoryAccountStore {
+    fn outbound_policy(&self) -> gateway_core::account::AccountOutboundPolicy {
+        self.outbound_policy.clone()
+    }
+
     async fn load_quota_warmup_state(
         &self,
         account: &ProviderAccount,

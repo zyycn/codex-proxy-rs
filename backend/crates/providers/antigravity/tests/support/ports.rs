@@ -432,6 +432,11 @@ impl ProviderCooldownPort for MemoryPorts {
 
 #[async_trait]
 impl ProviderAccountStore for MemoryPorts {
+    fn outbound_policy(&self) -> AccountOutboundPolicy {
+        let blocked = self.blocked_account.clone();
+        AccountOutboundPolicy::new(move |id| blocked.lock().unwrap().as_ref() != Some(id))
+    }
+
     async fn expire_access_token(
         &self,
         account: &ProviderAccount,

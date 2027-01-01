@@ -21,7 +21,9 @@ async fn peer_transport_preserves_retry_after_and_bounded_forbidden_body() {
         CredentialRevision::new(1).unwrap(),
         None,
     );
-    let transport = HttpPeerTransport::with_client_builder(|builder| builder.no_proxy().build());
+    let transport = HttpPeerTransport::with_client_builder(Default::default(), |builder| {
+        builder.no_proxy().build()
+    });
     let forbidden = br#"{"error":{"code":"peer_sharing_disabled"}}"#;
     for (response, expected_status, seconds, expected_body) in [
         (

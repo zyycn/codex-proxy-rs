@@ -1,5 +1,8 @@
 //! 网关 HTTP 与 WebSocket 出口：业务指定的代理优先，否则按目的地址使用部署环境
 
+mod account;
+pub use account::AccountEgress;
+
 use std::sync::OnceLock;
 
 use gateway_core::account::{InvalidOutboundProxy, OutboundProxy};

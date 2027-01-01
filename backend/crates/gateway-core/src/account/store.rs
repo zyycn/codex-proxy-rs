@@ -94,6 +94,10 @@ impl CredentialBatch {
 /// `provider_accounts` 的数据库中立端口
 #[async_trait]
 pub trait ProviderAccountStore: Send + Sync {
+    fn outbound_policy(&self) -> super::AccountOutboundPolicy {
+        super::AccountOutboundPolicy::default()
+    }
+
     async fn load_quota_warmup_state(
         &self,
         _account: &ProviderAccount,

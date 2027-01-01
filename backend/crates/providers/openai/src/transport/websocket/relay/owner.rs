@@ -127,7 +127,7 @@ impl CodexWebSocketPool {
         let control = ResponseControl::default();
         connection
             .websocket
-            .bind_control(Some((&control, InFlightInterruptPolicy::Forward)));
+            .bind_control(Some((&control, InFlightInterruptPolicy::Forward)), None);
         loop {
             let message = tokio::select! {
                 biased;

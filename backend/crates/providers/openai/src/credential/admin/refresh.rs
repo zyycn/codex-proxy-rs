@@ -67,6 +67,7 @@ impl CodexCredentialAdminService {
         &self,
         current: LoadedCredential,
         guards: ProviderRefreshGuards,
+        store: &dyn gateway_core::account::ProviderAccountStore,
     ) -> Result<PreparedCodexCredentialRotation, CodexCredentialAdminError> {
         let account_id = current.account.id().clone();
         if current.account.provider().as_str() != PROVIDER_NAME {
@@ -82,14 +83,17 @@ impl CodexCredentialAdminService {
             .refresh_token
             .as_ref()
             .ok_or(CodexCredentialAdminError::MissingRefreshToken)?;
+        let egress = gateway_egress::AccountEgress::new(store, &account_id);
         let tokens = self
             .refresher
-            .refresh_with_proxy(
+            .refresh_for_account(
                 refresh_token.expose_secret(),
                 RefreshReason::Forced,
                 current.account.outbound_proxy(),
+                &egress,
             )
-            .await;
+            .await
+            .map_err(|_| CodexCredentialAdminError::RefreshUnavailable)?;
         let tokens = match tokens {
             Ok(tokens) => tokens,
             Err(error) => {

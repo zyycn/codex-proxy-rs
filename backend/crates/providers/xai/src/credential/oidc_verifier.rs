@@ -148,9 +148,7 @@ impl ReqwestOidcTokenVerifier {
             return Err(VerificationFailure::Rejected);
         }
         let kid = header.kid.as_deref().ok_or(VerificationFailure::Rejected)?;
-        let key = self
-            .decoding_key(context.jwks_uri(), kid, egress, context.wire_profile())
-            .await?;
+        let key = self.decoding_key(context, kid, egress).await?;
 
         let mut validation = Validation::new(Algorithm::ES256);
         validation.leeway = 0;
@@ -210,10 +208,7 @@ impl ReqwestOidcTokenVerifier {
             .get(context.userinfo_endpoint().clone())
             .header(ACCEPT, "application/json")
             .bearer_auth(access_token);
-        let response = with_profile(request, context.wire_profile())
-            .send()
-            .await
-            .map_err(|_| VerificationFailure::Unavailable)?;
+        let response = send_verification(request, context).await?;
         classify_verification_status(response.status().as_u16())?;
         if !is_json_content_type(&response, false) {
             return Err(VerificationFailure::Rejected);
@@ -235,11 +230,11 @@ impl ReqwestOidcTokenVerifier {
 
     async fn decoding_key(
         &self,
-        jwks_uri: &Url,
+        context: &TokenVerificationContext<'_>,
         kid: &str,
         egress: &OidcEgress,
-        profile: Option<&crate::XaiWireProfile>,
     ) -> Result<DecodingKey, VerificationFailure> {
+        let jwks_uri = context.jwks_uri();
         if !valid_key_id(kid) {
             return Err(VerificationFailure::Rejected);
         }
@@ -256,7 +251,7 @@ impl ReqwestOidcTokenVerifier {
             }
 
             // fresh cache 未命中 kid 时只强制刷新一次，以支持官方密钥轮换
-            let keys = self.fetch_jwks(jwks_uri, &egress.client, profile).await?;
+            let keys = self.fetch_jwks(context, &egress.client).await?;
             cache.replace(jwks_uri.clone(), keys);
             return cache
                 .keys
@@ -266,7 +261,7 @@ impl ReqwestOidcTokenVerifier {
         }
 
         // 过期缓存不会在网络或协议失败时作为 stale fallback 使用
-        let keys = self.fetch_jwks(jwks_uri, &egress.client, profile).await?;
+        let keys = self.fetch_jwks(context, &egress.client).await?;
         cache.replace(jwks_uri.clone(), keys);
         cache
             .keys
@@ -277,20 +272,17 @@ impl ReqwestOidcTokenVerifier {
 
     async fn fetch_jwks(
         &self,
-        jwks_uri: &Url,
+        context: &TokenVerificationContext<'_>,
         client: &Client,
-        profile: Option<&crate::XaiWireProfile>,
     ) -> Result<HashMap<String, CachedJwk>, VerificationFailure> {
+        let jwks_uri = context.jwks_uri();
         if !self.endpoint_policy.validate_jwks(jwks_uri) {
             return Err(VerificationFailure::Rejected);
         }
         let request = client
             .get(jwks_uri.clone())
             .header(ACCEPT, "application/json");
-        let response = with_profile(request, profile)
-            .send()
-            .await
-            .map_err(|_| VerificationFailure::Unavailable)?;
+        let response = send_verification(request, context).await?;
         classify_verification_status(response.status().as_u16())?;
         if !is_json_content_type(&response, true) {
             return Err(VerificationFailure::Rejected);
@@ -306,16 +298,25 @@ impl ReqwestOidcTokenVerifier {
     }
 }
 
-fn with_profile(
+async fn send_verification(
     request: reqwest::RequestBuilder,
-    profile: Option<&crate::XaiWireProfile>,
-) -> reqwest::RequestBuilder {
-    match profile {
+    context: &TokenVerificationContext<'_>,
+) -> Result<reqwest::Response, VerificationFailure> {
+    let request = match context.wire_profile() {
         Some(profile) => request
             .header("user-agent", profile.user_agent())
             .header("x-grok-client-version", &profile.client_version),
         None => request,
+    };
+    let send = async { request.send().await };
+    match context.account_egress() {
+        Some(egress) => egress
+            .execute(send)
+            .await
+            .map_err(|_| VerificationFailure::OutboundDenied)?,
+        None => send.await,
     }
+    .map_err(|_| VerificationFailure::Unavailable)
 }
 
 impl TokenVerifier for ReqwestOidcTokenVerifier {

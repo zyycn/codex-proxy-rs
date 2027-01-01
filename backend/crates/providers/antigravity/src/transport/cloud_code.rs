@@ -19,7 +19,7 @@ pub(crate) struct CloudCodeClient {
     pub(super) client: reqwest::Client,
     pub(super) origin: url::Url,
     pub(super) client_kind: ClientKind,
-    pub(super) settings: std::sync::Arc<super::client::GenerationSettings>,
+    pub(super) settings: std::sync::Arc<super::client::OAuthSettings>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +74,7 @@ impl CloudCodeClient {
         project: &str,
     ) -> Result<super::routing::Flags, ProviderError> {
         control(
+            &self.settings.egress,
             self.post("listExperiments", token)
                 .timeout(Duration::from_secs(10))
                 .json(&json!({"project":project, "metadata":self.metadata()})),
@@ -84,6 +85,7 @@ impl CloudCodeClient {
 
     pub(crate) async fn account_info(&self, token: &str) -> Result<AccountInfo, ProviderError> {
         let info: AccountInfo = control(
+            &self.settings.egress,
             self.post("loadCodeAssist", token)
                 .timeout(Duration::from_secs(15))
                 .json(&json!({"metadata": self.metadata()})),
@@ -107,6 +109,7 @@ impl CloudCodeClient {
         project: &str,
     ) -> Result<Catalog, ProviderError> {
         let catalog: Catalog = control(
+            &self.settings.egress,
             self.post("fetchAvailableModels", token)
                 .timeout(Duration::from_secs(20))
                 .json(&json!({"project": project})),
@@ -129,6 +132,7 @@ impl CloudCodeClient {
         project: &str,
     ) -> Result<QuotaSummary, ProviderError> {
         control(
+            &self.settings.egress,
             self.post("retrieveUserQuotaSummary", token)
                 .timeout(Duration::from_secs(15))
                 .json(&json!({"project": project})),
@@ -162,6 +166,7 @@ impl CloudCodeClient {
         let prepared = self.settings.prepare(input.body, input.mode, input.model)?;
         let (builder, media) = input.mode.build(|action| self.post(action, input.token));
         super::client::send(
+            &self.settings.egress,
             builder.json(&Envelope {
                 project,
                 request_id: prepared.request_id,
@@ -199,6 +204,7 @@ impl CloudCodeClient {
         let request =
             super::request::request_body(body, Some(&self.settings.system_instruction), None)?;
         super::client::send(
+            &self.settings.egress,
             self.post("countTokens", token)
                 .timeout(super::client::GENERATION_TIMEOUT)
                 .json(&Count {

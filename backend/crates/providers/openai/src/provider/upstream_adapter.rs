@@ -14,6 +14,7 @@ use gateway_core::{
 };
 
 struct SelectedConnection {
+    egress: gateway_egress::AccountEgress,
     provider: Arc<CodexProvider>,
     lease: Arc<CodexCredentialLease>,
     context: AttemptContext,
@@ -71,6 +72,10 @@ impl CodexProvider {
             lease.capacity_snapshot(),
         ));
         let account = Arc::new(SelectedConnection {
+            egress: gateway_egress::AccountEgress::bind(
+                self.selector.outbound_policy(),
+                lease.account_id(),
+            ),
             provider: Arc::clone(&self),
             lease: Arc::clone(&lease),
             context: context.clone(),
@@ -112,6 +117,10 @@ impl CodexProvider {
 }
 
 impl UpstreamAccountConnection for SelectedConnection {
+    fn ensure_outbound(&self) -> Result<(), ProviderError> {
+        self.egress.ensure_allowed()
+    }
+
     fn account_id(&self) -> &ProviderAccountId {
         self.lease.account_id()
     }

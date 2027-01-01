@@ -142,6 +142,7 @@ impl RegisteredProvider {
         queue: Arc<ConcurrencyWaitQueue<ProviderAccountId>>,
         affinity: Arc<dyn ProviderSessionAffinityPort>,
         cooldowns: Arc<dyn ProviderCooldownPort>,
+        outbound: gateway_core::account::AccountOutboundPolicy,
     ) -> Result<(ContributedProvider, PluginProvider), AdminError> {
         let mut registration = self.registration.clone();
         if snapshot.catalog.revision != 0 {
@@ -236,6 +237,7 @@ impl RegisteredProvider {
                 queue,
                 affinity,
                 cooldowns,
+                outbound,
                 models,
                 catalog_revision: snapshot.catalog.revision,
             },

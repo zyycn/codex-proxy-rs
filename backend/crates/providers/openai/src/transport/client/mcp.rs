@@ -139,10 +139,8 @@ impl CodexBackendClient {
             .await?;
         let started = Instant::now();
         let mut response = self
-            .client
-            .execute(outbound)
-            .await
-            .map_err(CodexClientError::HttpJson)?;
+            .execute_http(&self.client, outbound, CodexClientError::HttpJson)
+            .await?;
         let metrics = CodexTransportMetrics {
             upstream_headers_ms: Some(elapsed_duration_millis(started.elapsed())),
             http_version: Some(http_version_name(response.version()).to_owned()),
@@ -271,14 +269,17 @@ impl CodexBackendClient {
             }
         }
         .await;
-        if headers.contains_key(SESSION) {
-            // 上游按需分配会话，清理失败不能触发工具重放
-            let _ = self
+        // 上游按需分配会话，清理失败不能触发工具重放
+        if headers.contains_key(SESSION)
+            && let Ok(request) = self
                 .client
                 .delete(url)
                 .headers(headers)
                 .timeout(Duration::from_secs(5))
-                .send()
+                .build()
+        {
+            let _ = self
+                .execute_http(&self.client, request, CodexClientError::HttpJson)
                 .await;
         }
         result

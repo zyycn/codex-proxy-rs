@@ -526,23 +526,27 @@ impl GrokCredentialQuotaService {
                 .map_err(GrokQuotaError::Profile)?,
         );
         let session = billing_session(&loaded, &profile)?;
-        let billing = self
-            .client
-            .fetch(&session)
+        let egress = self.repository.egress(loaded.account.id());
+        let billing = egress
+            .execute(self.client.fetch(&session))
             .await
+            .map_err(|_| GrokQuotaError::AccountUnavailable)?
             .map_err(|_| GrokQuotaError::Upstream)?;
         let observed_at = Utc::now();
         let mut document = billing.into_document();
         // 订阅查询失败不影响已取得的额度，也不能据此写入免费套餐
-        match self.client.fetch_subscription(&session).await {
-            Ok(Some(plan_type)) => {
+        match egress
+            .execute(self.client.fetch_subscription(&session))
+            .await
+        {
+            Ok(Ok(Some(plan_type))) => {
                 document.insert(
                     "subscriptionTier".to_owned(),
                     serde_json::Value::String(plan_type),
                 );
             }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "xAI subscription query failed"),
+            Ok(Ok(None)) | Err(_) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "xAI subscription query failed"),
         }
         Ok((loaded.account, document, observed_at, lease))
     }

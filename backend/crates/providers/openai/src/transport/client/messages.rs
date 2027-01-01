@@ -80,10 +80,12 @@ impl CodexBackendClient {
         );
         let started = Instant::now();
         let response = self
-            .http_opening_client()?
-            .execute(request)
-            .await
-            .map_err(CodexClientError::Http)?;
+            .execute_http(
+                &self.http_opening_client()?,
+                request,
+                CodexClientError::Http,
+            )
+            .await?;
         let transport_metrics = CodexTransportMetrics {
             upstream_headers_ms: Some(elapsed_duration_millis(started.elapsed())),
             http_version: Some(http_version_name(response.version()).to_owned()),

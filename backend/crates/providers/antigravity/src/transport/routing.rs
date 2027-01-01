@@ -122,11 +122,12 @@ impl OAuthClient {
     pub(super) fn new(
         base: &url::Url,
         client: reqwest::Client,
+        egress: gateway_egress::AccountEgress,
         profile: &crate::profile::ClientProfile,
         credits: bool,
         cooldown: ScopeCooldown,
     ) -> Result<Self, ProviderError> {
-        let settings = Arc::new(super::client::GenerationSettings::new(profile, credits)?);
+        let settings = Arc::new(super::client::OAuthSettings::new(egress, profile, credits)?);
         let mut origin = base.clone();
         // 内置注册固定两处资源地址，回环测试沿用注入的同一资源服务
         if origin.host_str() == Some("aicode.googleapis.com") {
@@ -158,7 +159,7 @@ impl OAuthClient {
                 Ok(flags) if flags.enabled("use-aicode-mendel") != Some(false) => return Ok(flags),
                 Err(error)
                     if super::account_rejection(&error).is_some()
-                        || error.kind() == Kind::Unauthorized =>
+                        || matches!(error.kind(), Kind::Unauthorized | Kind::NoEligibleAccount) =>
                 {
                     return Err(error);
                 }
@@ -172,7 +173,7 @@ impl OAuthClient {
         match self.cloud.experiments(token, project).await {
             Err(error)
                 if super::account_rejection(&error).is_none()
-                    && error.kind() != Kind::Unauthorized =>
+                    && !matches!(error.kind(), Kind::Unauthorized | Kind::NoEligibleAccount) =>
             {
                 Ok(Flags { flags: Vec::new() })
             }

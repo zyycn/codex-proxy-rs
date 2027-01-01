@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use gateway_core::provider_ports::ProviderRuntimePolicyPort;
+use gateway_egress::AccountEgress;
 
 use crate::credential::token::{parse_oauth_error, parse_refresh_success, parse_token_success};
 use crate::{
@@ -21,6 +22,7 @@ pub struct GrokOAuthClient {
     runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
     transport: Arc<dyn OAuthHttpTransport>,
     verifier: Arc<dyn TokenVerifier>,
+    egress: Option<AccountEgress>,
     outbound_proxy: Option<gateway_core::account::OutboundProxy>,
 }
 
@@ -40,6 +42,7 @@ impl GrokOAuthClient {
             transport,
             verifier,
             runtime_policy,
+            egress: None,
             outbound_proxy: None,
         }
     }
@@ -55,6 +58,11 @@ impl GrokOAuthClient {
         let mut client = self.clone();
         client.outbound_proxy = proxy;
         client
+    }
+
+    pub(crate) fn with_account_egress(mut self, egress: AccountEgress) -> Self {
+        self.egress = Some(egress);
+        self
     }
 
     /// 拉取并校验官方同源 OIDC 发现文档
@@ -157,6 +165,7 @@ impl GrokOAuthClient {
             .verifier
             .verify(
                 context
+                    .with_account_egress(self.egress.as_ref())
                     .with_outbound_proxy(self.outbound_proxy.as_ref())
                     .with_wire_profile(&profile),
                 candidate,
@@ -242,6 +251,7 @@ impl GrokOAuthClient {
             .verifier
             .verify(
                 context
+                    .with_account_egress(self.egress.as_ref())
                     .with_outbound_proxy(self.outbound_proxy.as_ref())
                     .with_wire_profile(&profile),
                 verification_candidate,
@@ -316,10 +326,15 @@ impl GrokOAuthClient {
         mut request: OAuthHttpRequest,
     ) -> Result<OAuthHttpResponse, OAuthError> {
         request.outbound_proxy = self.outbound_proxy.clone();
-        self.transport
-            .execute(request)
-            .await
-            .map_err(|failure| OAuthError::transport(operation, failure))
+        let send = async { self.transport.execute(request).await };
+        match &self.egress {
+            Some(egress) => egress
+                .execute(send)
+                .await
+                .map_err(|_| OAuthError::OutboundDenied)?,
+            None => send.await,
+        }
+        .map_err(|failure| OAuthError::transport(operation, failure))
     }
 
     async fn request_profile(

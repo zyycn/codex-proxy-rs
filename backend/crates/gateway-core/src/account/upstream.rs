@@ -9,6 +9,29 @@ use sha2::{Digest, Sha256};
 
 use super::{CredentialRevision, ProviderAccount, ProviderAccountId};
 
+/// 账号出站权限只依赖身份，每次发送读取当前决定，不能将决定缓存为连接属性
+#[derive(Clone)]
+pub struct AccountOutboundPolicy(Arc<dyn Fn(&ProviderAccountId) -> bool + Send + Sync>);
+
+impl AccountOutboundPolicy {
+    #[must_use]
+    pub fn new(allows: impl Fn(&ProviderAccountId) -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(allows))
+    }
+
+    #[must_use]
+    pub fn allows(&self, id: &ProviderAccountId) -> bool {
+        (self.0)(id)
+    }
+}
+
+impl Default for AccountOutboundPolicy {
+    fn default() -> Self {
+        static UNRESTRICTED: OnceLock<AccountOutboundPolicy> = OnceLock::new();
+        UNRESTRICTED.get_or_init(|| Self::new(|_| true)).clone()
+    }
+}
+
 /// 请求发出时的连接身份；出口摘要包含托管代理解析后的认证信息，但不持久化明文
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamConnection {

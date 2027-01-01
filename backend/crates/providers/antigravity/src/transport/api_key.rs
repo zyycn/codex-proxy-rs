@@ -10,6 +10,7 @@ use gateway_core::{
     engine::middleware::MiddlewareHeader,
     error::{ProviderError, ProviderErrorKind as Kind},
 };
+use gateway_egress::AccountEgress;
 use reqwest::{Client, Response};
 use serde::Deserialize;
 use std::{
@@ -20,6 +21,7 @@ use url::Url;
 
 pub(crate) struct GenAiClient {
     client: Client,
+    egress: AccountEgress,
     base_url: Url,
 }
 
@@ -37,8 +39,12 @@ impl GenAiClient {
             })
     }
 
-    pub(super) fn with_client(base_url: Url, client: Client) -> Self {
-        Self { client, base_url }
+    pub(super) fn with_client(base_url: Url, client: Client, egress: AccountEgress) -> Self {
+        Self {
+            client,
+            egress,
+            base_url,
+        }
     }
 
     fn endpoint(&self, suffix: Option<&str>) -> Result<Url, ProviderError> {
@@ -81,7 +87,7 @@ impl GenAiClient {
             if let Some(token) = next {
                 request = request.query(&[("pageToken", token)]);
             }
-            let page: Page = control(request, key).await?;
+            let page: Page = control(&self.egress, request, key).await?;
             for model in page.models {
                 total_bytes = total_bytes.saturating_add(
                     serde_json::to_vec(&model)
@@ -136,6 +142,7 @@ impl GenAiClient {
             "application/json"
         };
         send(
+            &self.egress,
             self.client
                 .post(url)
                 .header(gateway_protocol::genai::API_KEY_HEADER, key)

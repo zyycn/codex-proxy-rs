@@ -738,10 +738,12 @@ impl LiveGateway for CodexLiveGateway {
                 .resources
                 .claim_call(request.call_id, &call, request.session_affinity_ttl)
                 .await?;
+            let egress =
+                gateway_egress::AccountEgress::new(self.repository.store().as_ref(), account.id());
             let opened = tokio::select! {
                 biased;
                 _ = claim.lost.cancelled() => return Err(unavailable()),
-                result = connect_live_sideband(endpoint, headers, account.outbound_proxy().cloned(), client.socket_pool()) => result,
+                result = connect_live_sideband(endpoint, headers, account.outbound_proxy().cloned(), client.socket_pool(), egress) => result,
             };
             match opened {
                 Ok(sideband) => {

@@ -66,6 +66,7 @@ pub struct PluginRuntime {
 pub(super) struct ProviderCapacity {
     pub(super) leases: Arc<dyn ProviderLeasePort>,
     pub(super) affinity: Arc<dyn ProviderSessionAffinityPort>,
+    pub(super) outbound: gateway_core::account::AccountOutboundPolicy,
     pub(super) cooldowns: Arc<dyn ProviderCooldownPort>,
     pub(super) queue: Arc<ConcurrencyWaitQueue<ProviderAccountId>>,
 }
@@ -101,6 +102,7 @@ impl PluginRuntime {
         leases: Arc<dyn ProviderLeasePort>,
         affinity: Arc<dyn ProviderSessionAffinityPort>,
         cooldowns: Arc<dyn ProviderCooldownPort>,
+        outbound: gateway_core::account::AccountOutboundPolicy,
     ) -> Self {
         // 同一账号的旧流和新请求必须竞争同一个本地队位或集群队位
         let queue = Arc::new(leases.wait_queue(ProviderConcurrencyPool::Shared));
@@ -108,6 +110,7 @@ impl PluginRuntime {
             leases,
             affinity,
             cooldowns,
+            outbound,
             queue,
         });
         self

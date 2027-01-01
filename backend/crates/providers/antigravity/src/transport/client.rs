@@ -1,9 +1,10 @@
-//! 共享 OAuth HTTP 传输、生成素材与模型能力读取
+//! 共享账号 HTTP 传输、生成素材与模型能力读取
 
 use gateway_core::{
     account::OutboundProxy,
     error::{ProviderError, ProviderErrorKind as Kind},
 };
+use gateway_egress::AccountEgress;
 use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
@@ -160,7 +161,8 @@ impl From<bool> for GenerateMode {
     }
 }
 
-pub(super) struct GenerationSettings {
+pub(super) struct OAuthSettings {
+    pub(super) egress: AccountEgress,
     pub(super) system_instruction: Box<RawValue>,
     pub(super) use_quota_credits: bool,
 }
@@ -208,12 +210,14 @@ impl GenerateMode {
     }
 }
 
-impl GenerationSettings {
+impl OAuthSettings {
     pub(super) fn new(
+        egress: AccountEgress,
         profile: &ClientProfile,
         use_quota_credits: bool,
     ) -> Result<Self, ProviderError> {
         Ok(Self {
+            egress,
             use_quota_credits,
             system_instruction: RawValue::from_string(
                 json!({"parts":[{"text":profile.system_prompt}]}).to_string(),
@@ -249,7 +253,17 @@ impl GenerationSettings {
     }
 }
 
+async fn execute(
+    egress: &AccountEgress,
+    request: reqwest::RequestBuilder,
+    token: &str,
+) -> Result<Response, ProviderError> {
+    let response = egress.execute(request.send()).await?.map_err(network)?;
+    successful(super::response::decode(response), token).await
+}
+
 pub(super) async fn send(
+    egress: &AccountEgress,
     mut send: reqwest::RequestBuilder,
     token: &str,
     headers: &[MiddlewareHeader],
@@ -262,8 +276,7 @@ pub(super) async fn send(
             .map_err(|e| unsent(Kind::InvalidRequest).with_source(e))?;
         send = send.header(name, value);
     }
-    let response = send.send().await.map_err(network)?;
-    let response = successful(super::response::decode(response), token).await?;
+    let response = execute(egress, send, token).await?;
     if !response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -275,15 +288,13 @@ pub(super) async fn send(
     }
     Ok(response)
 }
+
 pub(super) async fn control<T: DeserializeOwned>(
+    egress: &AccountEgress,
     request: reqwest::RequestBuilder,
     token: &str,
 ) -> Result<T, ProviderError> {
-    let mut response = successful(
-        super::response::decode(request.send().await.map_err(network)?),
-        token,
-    )
-    .await?;
+    let mut response = execute(egress, request, token).await?;
     let mut data = Vec::new();
     while let Some(chunk) = response
         .chunk()

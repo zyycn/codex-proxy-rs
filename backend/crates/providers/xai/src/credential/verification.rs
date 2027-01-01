@@ -90,6 +90,7 @@ pub struct TokenVerificationContext<'a> {
     userinfo_endpoint: &'a Url,
     signing_algorithms: &'a [String],
     expected_nonce: Option<&'a SecretValue>,
+    account_egress: Option<&'a gateway_egress::AccountEgress>,
     outbound_proxy: Option<&'a gateway_core::account::OutboundProxy>,
     wire_profile: Option<&'a crate::XaiWireProfile>,
 }
@@ -112,6 +113,7 @@ impl<'a> TokenVerificationContext<'a> {
             userinfo_endpoint,
             signing_algorithms,
             expected_nonce,
+            account_egress: None,
             outbound_proxy: None,
             wire_profile: None,
         }
@@ -127,6 +129,22 @@ impl<'a> TokenVerificationContext<'a> {
     #[must_use]
     pub fn wire_profile(&self) -> Option<&crate::XaiWireProfile> {
         self.wire_profile
+    }
+
+    /// 已有账号的验证请求沿用当前 OAuth 操作绑定的出站权限
+    #[must_use]
+    pub fn with_account_egress(
+        mut self,
+        egress: Option<&'a gateway_egress::AccountEgress>,
+    ) -> Self {
+        self.account_egress = egress;
+        self
+    }
+
+    /// 校验器在发送 JWKS 或 user-info 请求时使用，首次授权和导入没有账号
+    #[must_use]
+    pub fn account_egress(&self) -> Option<&gateway_egress::AccountEgress> {
+        self.account_egress
     }
 
     /// 绑定 OAuth owner 选择的账号出口，供公开的 [`TokenVerifier`] 实现遵守同一代理合同

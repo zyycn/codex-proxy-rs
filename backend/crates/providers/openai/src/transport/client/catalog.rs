@@ -124,8 +124,14 @@ impl CodexBackendClient {
         };
         let mut response = timeout(CATALOG_READ_IDLE, async {
             match self.protocol {
-                OpenAiUpstreamProtocol::MessagesApi => self.client.execute(request).await,
-                _ => super::encoding::execute(&self.client, request).await,
+                OpenAiUpstreamProtocol::MessagesApi => {
+                    self.execute_http(&self.client, request, CodexClientError::Http)
+                        .await
+                }
+                _ => {
+                    self.execute_encoded(&self.client, request, CodexClientError::Http)
+                        .await
+                }
             }
         })
         .await

@@ -1,6 +1,6 @@
 //! 验证 Grok 请求头绑定所选账号、会话与客户端身份并保持脱敏
 
-use gateway_core::account::{CredentialRevision, ProviderAccountId};
+use gateway_core::account::CredentialRevision;
 use gateway_core::engine::ModelRequestId;
 use gateway_core::routing::UpstreamModelId;
 
@@ -11,7 +11,10 @@ use uuid::Uuid;
 
 fn selected_session() -> SelectedGrokSession {
     SelectedGrokSession::new(
-        ProviderAccountId::new("acct_grok_test").expect("account ID"),
+        gateway_egress::AccountEgress::bind(
+            Default::default(),
+            &crate::support::account_id("grok_test"),
+        ),
         CredentialRevision::new(1).expect("revision"),
         SecretValue::new("fixture-access-token".to_owned()),
         SecretValue::new("fixture-user-id".to_owned()),

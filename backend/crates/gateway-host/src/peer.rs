@@ -4,7 +4,8 @@ use std::{sync::Arc, time::Duration};
 
 use futures::StreamExt as _;
 use gateway_admin::ports::peer::{PeerConnection, PeerFetchFailure, PeerTransport};
-use gateway_core::account::ProviderAccount;
+use gateway_core::account::{AccountOutboundPolicy, ProviderAccount};
+use gateway_egress::AccountEgress;
 use gateway_protocol::peer::MAX_RESPONSE_BYTES as BODY_LIMIT;
 use secrecy::ExposeSecret as _;
 
@@ -15,14 +16,16 @@ type ClientBuilder = dyn Fn(reqwest::ClientBuilder) -> Result<reqwest::Client, (
 /// 组合根注入证书策略；出口、超时、重定向和响应上限由 Host 统一执行
 pub struct HttpPeerTransport {
     build_client: Arc<ClientBuilder>,
+    policy: AccountOutboundPolicy,
 }
 
 impl HttpPeerTransport {
-    pub fn with_client_builder<F, E>(build: F) -> Self
+    pub fn with_client_builder<F, E>(policy: AccountOutboundPolicy, build: F) -> Self
     where
         F: Fn(reqwest::ClientBuilder) -> Result<reqwest::Client, E> + Send + Sync + 'static,
     {
         Self {
+            policy,
             build_client: Arc::new(move |builder| build(builder).map_err(|_| ())),
         }
     }
@@ -41,7 +44,7 @@ impl PeerTransport for HttpPeerTransport {
             .connect_timeout(REQUEST_TIMEOUT)
             .timeout(REQUEST_TIMEOUT);
         let client = (self.build_client)(builder).map_err(|_| PeerFetchFailure::Unavailable)?;
-        let response = client
+        let request = client
             .get(format!(
                 "{}/cpr/link",
                 authentication.base_url.trim_end_matches('/')
@@ -49,8 +52,12 @@ impl PeerTransport for HttpPeerTransport {
             .bearer_auth(authentication.bearer_token.expose_secret())
             .header(reqwest::header::ACCEPT, "application/json")
             .timeout(REQUEST_TIMEOUT)
-            .send()
+            .build()
+            .map_err(|_| PeerFetchFailure::Unavailable)?;
+        let response = AccountEgress::bind(self.policy.clone(), account.id())
+            .execute(client.execute(request))
             .await
+            .map_err(|_| PeerFetchFailure::Unavailable)?
             .map_err(|_| PeerFetchFailure::Unavailable)?;
         if !response.status().is_success() {
             let status = response.status();

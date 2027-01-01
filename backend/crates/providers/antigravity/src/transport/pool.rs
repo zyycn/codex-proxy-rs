@@ -3,10 +3,14 @@
 use std::{collections::VecDeque, sync::Mutex};
 
 use gateway_core::{
-    account::{CredentialRevision, OutboundProxy, ProviderAccount, ProviderAccountId},
+    account::{
+        AccountOutboundPolicy, CredentialRevision, OutboundProxy, ProviderAccount,
+        ProviderAccountId,
+    },
     engine::middleware::MiddlewareHeader,
     error::{ProviderError, ProviderErrorKind},
 };
+use gateway_egress::AccountEgress;
 use reqwest::Client;
 use url::Url;
 
@@ -44,6 +48,7 @@ pub(crate) struct ClientPool {
 impl ClientPool {
     pub(crate) fn client(
         &self,
+        policy: AccountOutboundPolicy,
         origin: &Url,
         account: &ProviderAccount,
         profile: &ClientProfile,
@@ -54,6 +59,7 @@ impl ClientPool {
         OAuthClient::new(
             origin,
             client.http,
+            AccountEgress::bind(policy, account.id()),
             profile,
             account.auto_use_quota_credits(),
             client.cooldown,
@@ -62,6 +68,7 @@ impl ClientPool {
 
     pub(crate) fn genai(
         &self,
+        policy: AccountOutboundPolicy,
         base_url: Url,
         account: &ProviderAccount,
         headers: &[MiddlewareHeader],
@@ -69,6 +76,7 @@ impl ClientPool {
         Ok(GenAiClient::with_client(
             base_url,
             self.http_client(account, None, headers)?.http,
+            AccountEgress::bind(policy, account.id()),
         ))
     }
 

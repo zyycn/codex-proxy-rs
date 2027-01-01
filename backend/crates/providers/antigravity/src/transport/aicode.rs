@@ -3,7 +3,7 @@
 use super::{
     Catalog, GenerateMode, Model,
     account::{License, QuotaStatus},
-    client::{GenerationSettings, control, send},
+    client::{OAuthSettings, control, send},
     sent, unsent,
 };
 use gateway_core::{
@@ -19,7 +19,7 @@ use url::Url;
 pub(crate) struct AiCodeClient {
     pub(super) client: Client,
     pub(super) origin: Url,
-    pub(super) settings: std::sync::Arc<GenerationSettings>,
+    pub(super) settings: std::sync::Arc<OAuthSettings>,
 }
 
 #[derive(Deserialize)]
@@ -59,7 +59,12 @@ impl AiCodeClient {
     }
 
     pub(crate) async fn license(&self, token: &str) -> Result<License, ProviderError> {
-        let result: Licenses = control(self.get("fetchLicenses", token), token).await?;
+        let result: Licenses = control(
+            &self.settings.egress,
+            self.get("fetchLicenses", token),
+            token,
+        )
+        .await?;
         // 官方客户端读取首个许可证；缺失或无效时不伪造免费套餐。
         result
             .licenses
@@ -73,7 +78,12 @@ impl AiCodeClient {
     }
 
     pub(crate) async fn quota(&self, token: &str) -> Result<QuotaStatus, ProviderError> {
-        let mut status: QuotaStatus = control(self.get("fetchQuotaStatus", token), token).await?;
+        let mut status: QuotaStatus = control(
+            &self.settings.egress,
+            self.get("fetchQuotaStatus", token),
+            token,
+        )
+        .await?;
         // 上游比例是无 presence 的 proto3 float，省略或 null 均为零。
         // 只补已返回的桶；内部快照中未返回的模型额度仍保持未知。
         for quota in status
@@ -90,7 +100,8 @@ impl AiCodeClient {
     }
 
     pub(crate) async fn catalog(&self, token: &str) -> Result<Catalog, ProviderError> {
-        let config: Config = control(self.get("fetchConfig", token), token).await?;
+        let config: Config =
+            control(&self.settings.egress, self.get("fetchConfig", token), token).await?;
         let mut models = BTreeMap::new();
         for experience in config.available_experiences {
             if experience
@@ -142,6 +153,7 @@ impl AiCodeClient {
             experiment_config: super::routing::Flags,
         }
         let config: Experiments = control(
+            &self.settings.egress,
             self.get("fetchConfig", token)
                 .timeout(Duration::from_secs(10)),
             token,
@@ -172,6 +184,7 @@ impl AiCodeClient {
         let request = self.settings.prepare(body, mode, model)?.body;
         let (request_builder, media) = mode.build(|action| self.post(action, token));
         send(
+            &self.settings.egress,
             request_builder
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(

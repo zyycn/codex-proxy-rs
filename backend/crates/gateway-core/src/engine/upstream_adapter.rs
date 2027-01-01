@@ -116,6 +116,8 @@ pub trait UpstreamAccountConnection: Send + Sync {
     fn credential_revision(&self) -> CredentialRevision;
     fn authentication_kind(&self) -> &str;
     fn outbound_proxy(&self) -> Option<&OutboundProxy>;
+    /// 受管传输在每次实际发送前调用
+    fn ensure_outbound(&self) -> Result<(), ProviderError>;
     fn authorization(&self) -> Result<Vec<MiddlewareHeader>, ProviderError>;
 
     /// 复用 Provider 的价格来源；未知用量、模型或档位不构造零费用

@@ -34,6 +34,41 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use crate::support::{MemoryAccountStore, profile, secret};
 
 #[tokio::test]
+async fn quota_retry_rechecks_egress_after_upstream_failure() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let allowed = Arc::new(AtomicBool::new(true));
+    let store = Arc::new(MemoryAccountStore::with_outbound_policy({
+        let allowed = allowed.clone();
+        move |id| {
+            assert_eq!(id.as_str(), "acct_quota_egress");
+            allowed.load(Ordering::SeqCst)
+        }
+    }));
+    create_account(&store, "acct_quota_egress").await;
+    let account = store.account("acct_quota_egress").unwrap();
+    let server = MockServer::start().await;
+    Mock::given(path("/api/codex/usage"))
+        .respond_with(move |_: &wiremock::Request| {
+            allowed.store(false, Ordering::SeqCst);
+            ResponseTemplate::new(503)
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let service = quota_service_with_base_url(
+        &store,
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        server.uri(),
+    );
+    assert!(matches!(
+        service.refresh_account(account.id()).await,
+        Err(CodexCredentialQuotaError::Upstream { status: None, .. })
+    ));
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn quota_background_operations_use_current_global_identity_and_recover_from_invalid_profile()
 {
     use gateway_core::account::OpaqueProviderData;

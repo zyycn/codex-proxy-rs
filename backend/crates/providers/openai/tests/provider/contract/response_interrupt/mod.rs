@@ -74,6 +74,77 @@ async fn api_key_interrupt_policy_is_scoped_to_the_official_responses_endpoint()
 }
 
 #[tokio::test]
+async fn revoked_account_cannot_send_controls_or_another_create_on_the_pooled_socket() {
+    let allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let store = Arc::new(MemoryAccountStore::with_outbound_policy({
+        let allowed = allowed.clone();
+        move |_| allowed.load(Ordering::SeqCst)
+    }));
+    create_account(&store, "acct_provider_contract").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider =
+        provider_with_base_url(&store, format!("http://{}", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = accept_codex_test_websocket(socket).await;
+        assert_eq!(next_json(&mut ws).await["type"], "response.create");
+        ws.send(Message::Text(
+            crate::transport::completed_websocket_response("resp_allowed", 2, 1).into(),
+        ))
+        .await
+        .unwrap();
+        while let Some(Ok(frame)) = ws.next().await {
+            assert!(!frame.is_text(), "revoked account sent a business frame");
+            if frame.is_close() {
+                break;
+            }
+        }
+    });
+    let request = || {
+        planned_request(
+            "openai",
+            Operation::Generate(generate_with_persisted_session_context(
+                "acct_provider_contract",
+                "egress-conversation",
+                "egress-session",
+                "egress-thread",
+            )),
+        )
+    };
+    let control = ResponseControl::default();
+    let mut first = provider
+        .clone()
+        .execute(request(), interrupt_context(control.clone(), None))
+        .await
+        .unwrap();
+    while let Some(event) = first.next().await {
+        event.unwrap();
+    }
+    assert!(control.binding().is_some());
+    allowed.store(false, Ordering::SeqCst);
+    assert_eq!(
+        control.send(r#"{"type":"response.interrupt"}"#).await,
+        Err(ResponseControlUnavailable)
+    );
+    let result = provider
+        .execute(
+            request(),
+            interrupt_context(ResponseControl::default(), None),
+        )
+        .await;
+    let error = match result {
+        Err(error) => error,
+        Ok(mut stream) => super::precommit::stream_failure(&mut stream).await.1,
+    };
+    assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_queued_control_is_not_forwarded_to_upstream() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
