@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { KeyUsageBudget } from '@/api'
 
-import { ZTooltip } from '@codex-proxy/ui'
 import { Clock3, Gauge, Network } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -59,12 +58,7 @@ const windows = computed(() => [
         </div>
         <div class="text-z-xs leading-relaxed text-z-text-tertiary">
           <span class="flex items-center gap-1.5"><Clock3 class="size-3" />{{ t('usage.budget.resetTime') }}</span>
-          <div class="mt-1 font-mono">
-            <ZTooltip v-if="window.reset && window.resetDisplay" :content="window.resetDisplay" placement="top" :offset="6" :show-after="500">
-              <time :datetime="window.reset" tabindex="0" class="cursor-help focus-visible:outline-2 focus-visible:outline-z-control-outline">{{ window.resetDisplay.slice(5, 16) }}</time>
-            </ZTooltip>
-            <span v-else>{{ window.reset ? '—' : t('usage.budget.timingStartsAfterFirstUse') }}</span>
-          </div>
+          <span class="mt-1 block font-mono">{{ window.reset ? window.resetDisplay ?? '—' : t('usage.budget.timingStartsAfterFirstUse') }}</span>
         </div>
       </div>
     </div>
