@@ -19,10 +19,10 @@ use axum::{
 };
 use futures::{Stream, StreamExt};
 use gateway_admin::model::system::{
-    SystemOperationAccepted, SystemOperationKind, SystemOperationState, SystemOperationStatus,
-    SystemRestartPlan, SystemUpdateChannel, SystemUpdateCheck, SystemUpdateDetail,
-    SystemUpdateEvent, SystemUpdateEventLevel, SystemUpdatePolicy, SystemUpdateStatus,
-    SystemVersion,
+    RelayProbeFailure, SystemOperationAccepted, SystemOperationKind, SystemOperationState,
+    SystemOperationStatus, SystemRestartPlan, SystemUpdateChannel, SystemUpdateCheck,
+    SystemUpdateDetail, SystemUpdateEvent, SystemUpdateEventLevel, SystemUpdatePolicy,
+    SystemUpdateStatus, SystemVersion,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,22 @@ use super::{
     AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse,
     wire::map_admin_service_error,
 };
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RelayProbeRequest {
+    target_instance_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RelayProbeView {
+    source_instance_id: String,
+    target_instance_id: String,
+    elapsed_ms: u128,
+    success: bool,
+    failure: Option<RelayProbeFailure>,
+}
 
 /// 更新详情查询参数
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -261,6 +277,7 @@ where
     Router::new()
         .route("/api/admin/system/version", get(version::<S>))
         .route("/api/admin/system/logging", get(file_log_metrics::<S>))
+        .route("/api/admin/system/relay/probe", post(probe_relay::<S>))
         .route("/api/admin/system/update/detail", get(update_detail::<S>))
         .route(
             "/api/admin/system/update/events",
@@ -271,6 +288,32 @@ where
         .route("/api/admin/system/rollback", post(rollback::<S>))
         .route("/api/admin/system/restart/check", get(restart_plan::<S>))
         .route("/api/admin/system/restart", post(restart::<S>))
+}
+
+async fn probe_relay<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<RelayProbeRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let result = state
+        .admin_services()
+        .system()
+        .probe_relay(&request.target_instance_id)
+        .await
+        .map_err(map_system_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(RelayProbeView {
+            source_instance_id: result.source_instance_id,
+            target_instance_id: result.target_instance_id,
+            elapsed_ms: result.elapsed_ms,
+            success: result.failure.is_none(),
+            failure: result.failure,
+        }),
+    ))
 }
 
 async fn file_log_metrics<S>(_auth: AdminAuth, State(state): State<S>) -> impl IntoResponse

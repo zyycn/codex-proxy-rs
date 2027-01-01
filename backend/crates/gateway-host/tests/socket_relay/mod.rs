@@ -1,13 +1,14 @@
 //! 验证 Gateway 中继的网格配置、失败关闭与一次性委托
 
+mod probe;
 mod tls;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     net::{SocketAddr, TcpListener as StdTcpListener},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -50,6 +51,83 @@ struct Registration;
 
 impl SocketRegistration for Registration {
     fn superseded(self: Box<Self>) {}
+}
+
+#[derive(Default)]
+struct TestDirectory {
+    addresses: RwLock<HashMap<String, SocketAddr>>,
+    authorizations: AtomicUsize,
+    redemptions: AtomicUsize,
+}
+
+#[async_trait]
+impl ProxySocketBudget for TestDirectory {
+    async fn acquire_proxy(
+        &self,
+        _: &str,
+        _: usize,
+    ) -> std::io::Result<Option<Box<dyn ProxySocketLease>>> {
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl SocketDirectory for TestDirectory {
+    async fn set_gateway_address(
+        &self,
+        instance: &str,
+        address: Option<SocketAddr>,
+    ) -> std::io::Result<()> {
+        let mut addresses = self.addresses.write().expect("directory lock");
+        if let Some(address) = address {
+            addresses.insert(instance.to_owned(), address);
+        } else {
+            addresses.remove(instance);
+        }
+        Ok(())
+    }
+
+    async fn gateway_address(&self, instance: &str) -> Option<SocketAddr> {
+        self.addresses
+            .read()
+            .expect("directory lock")
+            .get(instance)
+            .copied()
+    }
+
+    async fn publish(&self, _: &str, _: &str) -> std::io::Result<Box<dyn SocketRegistration>> {
+        Ok(Box::new(Registration))
+    }
+
+    async fn authorize(&self, _: &str, _: &str) -> std::io::Result<()> {
+        self.authorizations.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    async fn redeem(&self, _: &str, _: &str, _: &str, _: &str) -> std::io::Result<()> {
+        self.redemptions.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+async fn bind(instance: &str, directory: &Arc<TestDirectory>) -> std::io::Result<Arc<SocketRelay>> {
+    let mut config = GatewayRelayConfig::from_env("cluster-1".to_owned())
+        .await
+        .unwrap();
+    config.bind.set_port(unused_port());
+    config.advertise = config.bind;
+    let address = config.bind;
+    let relay = SocketRelay::bind(
+        config,
+        instance,
+        Arc::new(ConnectionTracker::new(CancellationToken::new())),
+        directory.clone(),
+    )
+    .await?;
+    directory
+        .set_gateway_address(instance, Some(address))
+        .await?;
+    Ok(relay)
 }
 
 struct ReplayDirectory {

@@ -1,5 +1,6 @@
 //! Gateway 间的单次委托，由 CPR 或服务网格提供双向 TLS，统一核销一次性授权
 
+mod probe;
 mod tls;
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
@@ -174,6 +175,14 @@ impl SocketRelay {
         } else {
             let mut stream = socket;
             let header = read_frame(&mut stream, MAX_HELLO).await?;
+            if let Some(payload) = header.strip_prefix(probe::MESH_HEALTH_REQUEST.as_bytes()) {
+                self.lifecycle
+                    .draining()
+                    .run_until_cancelled(self.answer_mesh_probe(&mut stream, payload))
+                    .await
+                    .transpose()?;
+                return Ok(None);
+            }
             self.accept_delegation(stream, header).await.map(Some)
         }
     }
@@ -241,32 +250,9 @@ impl SocketRelay {
                 }
             };
             if changed && let Some(peer) = tls.last_peer() {
-                let result = tokio::time::timeout(HEARTBEAT_TIMEOUT, self.probe_peer(tls, &peer))
-                    .await
-                    .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
-                if let Err(error) = result {
-                    tracing::warn!(instance = %self.instance, %peer, probe = "failure", error_kind = ?error.kind(), "中继换证后对端探活失败");
-                }
+                self.probe_after_reload(&peer).await;
             }
         }
-    }
-
-    async fn probe_peer(&self, tls: &NativeTls, target: &str) -> io::Result<()> {
-        let address = self
-            .directory
-            .gateway_address(target)
-            .await
-            .ok_or(io::ErrorKind::NotConnected)?;
-        let tcp = TcpStream::connect(address).await?;
-        tcp.set_nodelay(true)?;
-        let mut stream = tls.connect_probe(tcp).await?;
-        write_frame(&mut stream, TLS_HEALTH_REQUEST).await?;
-        if read_frame(&mut stream, target.len()).await?.as_ref() != target.as_bytes() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        tracing::info!(instance = %self.instance, peer = %target, probe = "success",
-            handshake = ?stream.get_ref().1.handshake_kind(), "中继换证后对端探活成功");
-        Ok(())
     }
 }
 

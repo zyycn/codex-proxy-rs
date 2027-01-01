@@ -739,6 +739,7 @@ impl Environment {
                 proxy_probe: unavailable.clone(),
                 client_distribution: unavailable.clone(),
                 system: unavailable,
+                relay_probe: None,
                 client_key_verifier: core.client_key_verifier(),
             },
             access,

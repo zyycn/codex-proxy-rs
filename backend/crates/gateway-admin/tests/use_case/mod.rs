@@ -328,6 +328,7 @@ impl AdminHarness {
                 proxy_probe: self.proxy_probe,
                 client_distribution: Arc::new(NoopClientDistribution),
                 system: self.system,
+                relay_probe: None,
                 client_key_verifier: self.client_key_verifier,
             },
         )

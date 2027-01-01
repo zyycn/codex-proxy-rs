@@ -133,24 +133,25 @@ impl AdminTestFixture {
     }
 
     pub async fn with_system(system: Arc<dyn SystemOperations>) -> Self {
-        Self::with_dependencies(system, None, Default::default()).await
+        Self::with_dependencies(system, None, Default::default(), None).await
     }
 
     pub async fn with_key_verifier(
         verifier: Arc<dyn ClientKeyVerifier>,
         system: Arc<dyn SystemOperations>,
     ) -> Self {
-        Self::with_dependencies(system, Some(verifier), Default::default()).await
+        Self::with_dependencies(system, Some(verifier), Default::default(), None).await
     }
 
     pub async fn with_timezone(timezone: gateway_core::time::DeploymentTimeZone) -> Self {
-        Self::with_dependencies(Arc::new(UnusedSystem), None, timezone).await
+        Self::with_dependencies(Arc::new(UnusedSystem), None, timezone, None).await
     }
 
     async fn with_dependencies(
         system: Arc<dyn SystemOperations>,
         verifier: Option<Arc<dyn ClientKeyVerifier>>,
         timezone: gateway_core::time::DeploymentTimeZone,
+        relay_probe: Option<Arc<dyn gateway_admin::ports::system::RelayProbe>>,
     ) -> Self {
         let api_key = Arc::new(Mutex::new(None));
         let auth = Arc::new(MemoryAuthStore::new(api_key.clone()));
@@ -258,6 +259,7 @@ impl AdminTestFixture {
                 proxy_probe: Arc::new(proxies::SuccessfulProbe),
                 client_distribution: Arc::new(StaticClientDistribution),
                 system,
+                relay_probe,
                 client_key_verifier: verifier.unwrap_or_else(|| Arc::new(UnusedClientKeyVerifier)),
             },
         )

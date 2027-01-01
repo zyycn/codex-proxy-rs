@@ -51,6 +51,16 @@ Gateway 仅从环境变量 `CPR_GATEWAY_RELAY_MODE` 读取模式，默认 CPR �
 
 切换或回退须先停流并排空全部 Gateway。回退 `native` 前备齐中继证书。统一改环境变量并重启，通过[跨节点续接验收](#验收后接入流量)再恢复流量
 
+### 按需检查中继
+
+在接入流量前或排查续接故障时，管理员可让指定 Gateway 向另一实例发起一次无业务探测。两种模式都使用当前登记的中继地址和端口。进程运行期间可重复检查，无需重启
+
+1. 通过可信管理通道分别访问 A、B，确保请求固定到对应实例。在两端以管理员身份调用 `GET /api/admin/system/version`，记下各自的 `data.instanceId`。进程重启后重新取值
+2. 在 A 调用 `POST /api/admin/system/relay/probe`，以 `application/json` 提交 `{"targetInstanceId":"<B 的实例 ID>"}`。再从 B 向 A 做一次
+3. 分别核对 `data.sourceInstanceId`、`data.targetInstanceId` 与预期方向一致，两个方向的 `data.success` 都须为 `true`。失败时查看[失败阶段](../docs/api.md#中继探测)。滚动升级期间还要确认对端版本支持该探测
+
+原生模式会新建完整的双向 TLS 连接。网格模式核对实例和随机应答，仍须在网格侧确认两个方向的身份、加密和隔离。探测不影响本机就绪，也不能证明上游连接可续接
+
 ## 单机迁入
 
 1. 备份业务库、配置、运行目录中的 `identity_hmac_secret` 和插件资料，验证可恢复。核对时区、未完备份、费用及目标机插件兼容性
@@ -186,6 +196,7 @@ done
 | 流量隔离 | 入口可登录管理端，直接请求 Worker 的 `/v1/models` 返回 `404` |
 | 共享状态 | 同一管理员通过两个 Gateway 都能查询到同一账号和导入任务。确认 Worker 能处理已启用的后台任务 |
 | 流式请求 | 使用测试 Key 分别访问两个 Gateway，核对响应终态、共享限额和费用 |
+| 中继双向可达（可选） | [分别从 A 和 B 探测对端](#按需检查中继)，核对方向和结果 |
 | 跨节点续接 | 使用 OpenAI 上游 WebSocket 时，用同一 Key 和会话在 A 完成首轮，再向 B 提交带 `previous_response_id` 的增量。确认两轮使用同一条上游连接。探针成功不能证明内部地址可达或证书匹配 |
 | 网格模式隔离 | 在网格侧确认两个方向均使用 mTLS，并验证同一网格中的其他服务和绕过网格的直连均无法访问中继端口 |
 
@@ -236,7 +247,7 @@ IPv6 网络分别使用 `[::]:19443` 和 `[$(POD_IP)]:19443`。Service 只承担
 | 就绪、重启、CPU、内存、连接、排队 | 持续未就绪先查配置版本、日志、PostgreSQL 及 Redis 协调标记。任一就绪 Gateway 均可登录和管理 |
 | 排队积压 | 用 Redis `TIME` 取当前毫秒，执行 `ZCOUNT codex-proxy-rs-<id>:wait:<scope>:live (<当前毫秒> +inf`。开区间排除过期队位，`scope` 取 `client`、`account` 或 `account-reserved` |
 | 频繁 `http2_ws_budget_exhausted` | 查[快速建连等待预算](../docs/api.md#openai-websocket-连接池)。延长会推迟 HTTP 回退 |
-| 跨节点续接失败 | 查前轮上游 WebSocket、双方中继模式、地址注册及连通性。原生查证书，网格查身份与策略 |
+| 跨节点续接失败 | 查前轮上游 WebSocket、双方中继模式和地址登记，再[双向探测](#按需检查中继)。原生查证书，网格查身份与策略 |
 
 ## 变更和扩缩容
 

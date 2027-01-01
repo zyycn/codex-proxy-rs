@@ -1,7 +1,29 @@
-//! 版本、自更新、回滚与进程重启的 UTC 语义模型
+//! 实例诊断、版本、自更新、回滚与进程重启的语义模型
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+/// 探测失败只对外报告阶段，不透出内部地址或底层错误
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayProbeFailure {
+    Draining,
+    SourceUnavailable,
+    TargetUnavailable,
+    Connect,
+    Tls,
+    Exchange,
+    Mismatch,
+    Timeout,
+}
+
+#[derive(Debug)]
+pub struct RelayProbeResult {
+    pub source_instance_id: String,
+    pub target_instance_id: String,
+    pub elapsed_ms: u128,
+    pub failure: Option<RelayProbeFailure>,
+}
 
 /// 单个文件通道的进程内快照，分开统计普通额度和高严重度预留
 #[derive(Debug, Clone, Default, Serialize)]

@@ -4328,6 +4328,7 @@ OpenAI Responses 的 `serviceTier` 与本地估价取最终出站 `service_tier`
 | 方法 | 路由 | 主要 query/body | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/system/version` | 无 | 当前构建、部署模式及进程内的运行通道摘要 |
+| `POST` | `/api/admin/system/relay/probe` | `{ targetInstanceId }` | [从本机探测另一台 Gateway](#中继探测) |
 | `GET` | `/api/admin/system/logging` | 无 | 当前实例的文件日志队列与写盘指标 |
 | `GET` | `/api/admin/system/update/detail` | `refresh?`、`summaryOnly?`、`channel?` | 按临时通道读取或刷新 Release 详情 |
 | `GET` | `/api/admin/system/update/events` | 无 | SSE 更新事件流 |
@@ -4340,6 +4341,22 @@ OpenAI Responses 的 `serviceTier` 与本地估价取最终出站 `service_tier`
 - **版本**　只查本机构建和通道缓存。未就绪返回 `updateCached=false`、`latestVersion=null`。`updateChannel` 由运行版本推导，取 `stable`、`alpha`、`beta`、`rc`、`exp` 或 `unknown`
 - **重启**　`restartSupported` 独立于更新。`instanceId` 每次启动随机生成，进程内不变。重启后须确认 ID 已变且版本符合目标
 - **集群**　`deploymentMode="cluster"`、`restartSupported=false`。更新、回滚、重启及预检均返回 `40901`，由部署方[统一操作](../deploy/cluster.md#变更和扩缩容)
+
+### 中继探测
+
+管理员在集群 Gateway 上调用 `POST /api/admin/system/relay/probe`。只接受目标实例的 `instanceId`，从目标的版本接口获取。传入本机 ID 或无效 UUID 返回 `400`，额外字段返回 `422`。单机返回 `409`，同一来源已有手动探测在途时返回 `429`
+
+探测完成返回 `200`。检查 `data.success` 判断是否通过，`sourceInstanceId`、`targetInstanceId` 标明方向，`elapsedMs` 为本机耗时，含目录查询。成功时 `failure=null`，失败时按下表排查
+
+| `data.failure` | 含义 |
+| --- | --- |
+| `draining` | 发起端正在排空 |
+| `source_unavailable`、`target_unavailable` | 无法取得来源或目标登记，或来源登记与本机通告地址不符。检查心跳及 Redis |
+| `connect`、`tls` | 建立 TCP 连接或原生双向 TLS 握手失败 |
+| `exchange`、`mismatch` | 无法完成探测帧收发，或应答内容与预期不符 |
+| `timeout` | 本次探测超过 2 秒 |
+
+一次请求仅验证一个方向。部署验收见[按需检查中继](../deploy/cluster.md#按需检查中继)
 
 ### 文件日志指标
 
