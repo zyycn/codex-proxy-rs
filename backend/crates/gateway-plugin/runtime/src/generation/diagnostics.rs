@@ -16,7 +16,7 @@ use gateway_admin::model::{
 use gateway_core::routing::extensions::ExtensionSetReference;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Weak},
+    sync::Arc,
 };
 
 const MAXIMUM_PREPARATION_DIAGNOSTICS: usize = 8;
@@ -54,14 +54,7 @@ impl gateway_admin::ports::plugins::PluginRuntimeDiagnostics for PluginRuntime {
         published_revision: Option<u64>,
         published: Option<&ExtensionSetReference>,
     ) -> Option<BTreeMap<String, PluginInstanceRuntime>> {
-        let sets = {
-            let mut prepared = self.prepared.lock().await;
-            prepared.retain(|_, set| set.strong_count() > 0);
-            prepared
-                .values()
-                .filter_map(Weak::upgrade)
-                .collect::<Vec<_>>()
-        };
+        let sets = self.generations.live_sets().await;
         let open_restart_circuits = snapshot
             .instances
             .iter()
@@ -69,7 +62,8 @@ impl gateway_admin::ports::plugins::PluginRuntimeDiagnostics for PluginRuntime {
             .filter_map(|instance| {
                 let identity =
                     RestartIdentity::new(instance.id.clone(), instance_fingerprint(instance).ok()?);
-                self.restart_circuit_is_open(&identity)
+                self.restart_circuits
+                    .is_open(&identity)
                     .then(|| instance.id.clone())
             })
             .collect::<BTreeSet<_>>();

@@ -7,8 +7,10 @@ use gateway_admin::model::{
 };
 use gateway_core::{
     engine::{
-        extensions::ExecutionExtensionPlans, observation::RequestObserverPlan,
-        policy::RequestPolicyPlan,
+        authentication::FrontendAuthenticationExtensionIndex,
+        extensions::{ExecutionExtensionIndex, ExecutionExtensionPlans},
+        observation::{RequestObserverExtensionIndex, RequestObserverPlan},
+        policy::{RequestPolicyExtensionIndex, RequestPolicyPlan},
     },
     lifecycle::CancellationToken,
     routing::extensions::{ExtensionSetId, ExtensionSetLease},
@@ -16,6 +18,15 @@ use gateway_core::{
 use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+/// 四类扩展按同一集合身份注册，索引不持有代次的强引用
+#[derive(Default)]
+pub(super) struct ExtensionIndexes {
+    pub(super) observers: RequestObserverExtensionIndex,
+    pub(super) policies: RequestPolicyExtensionIndex,
+    pub(super) execution: ExecutionExtensionIndex,
+    pub(super) authentications: FrontendAuthenticationExtensionIndex,
+}
 
 pub(super) struct PreparedSet {
     pub(super) id: ExtensionSetId,

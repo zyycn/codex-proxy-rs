@@ -153,9 +153,9 @@ impl DaemonTask for MaintenanceTask {
                 if !same_set {
                     active = match reference {
                         Some(reference) => {
-                            Some(self.runtime.prepared_set(reference).await.map_err(|_| {
-                                WorkerTaskError::safe("published plugin set is unavailable")
-                            })?)
+                            Some(self.runtime.generations.resolve(reference).await.map_err(
+                                |_| WorkerTaskError::safe("published plugin set is unavailable"),
+                            )?)
                         }
                         None => None,
                     };

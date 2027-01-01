@@ -39,17 +39,11 @@ impl<'a> ConfigurationChange<'a> {
         archive: Option<Arc<[u8]>>,
         inspect: impl FnOnce(&ValidatedPackage) -> Result<T, AdminError> + Send + 'static,
     ) -> Result<T, AdminError> {
-        let validators = Arc::clone(&self.runtime.validators);
         let slot = if archive.is_some() {
             // 冷检查已持有整个压缩包，与独立检查一样不把包体排队等候校验
-            validators
-                .try_acquire_owned()
-                .map_err(|_| AdminError::unavailable("插件包校验繁忙，请稍后重试"))?
+            self.runtime.validation.try_acquire()?
         } else {
-            validators
-                .acquire_owned()
-                .await
-                .map_err(|_| AdminError::unavailable("插件校验已停止"))?
+            self.runtime.validation.acquire().await?
         };
         let source = if let Some(archive) = archive {
             PackageSource::Archive(archive)
@@ -78,7 +72,7 @@ impl<'a> ConfigurationChange<'a> {
         .map_err(|_| AdminError::internal("插件校验任务失败"))??;
         // 等待状态存储或串行准备锁时不占用校验名额，暂存预算满时仍可独立重新校验
         if self.checked.is_none()
-            && let Ok(permit) = self.runtime.staged_packages.clone().try_acquire_owned()
+            && let Some(permit) = self.runtime.validation.try_stage()
         {
             self.checked = Some((package, permit));
         }
@@ -107,7 +101,7 @@ impl PluginConfigurationChange for ConfigurationChange<'_> {
         if self.digest != instance.artifact_sha256 {
             return Err(AdminError::invalid("插件配置与制品不匹配"));
         }
-        let schemas = Arc::clone(&self.runtime.configuration_schemas);
+        let schemas = Arc::clone(&self.runtime.validation.schemas);
         self.check(None, move |package| {
             Ok(super::configuration::validate(&instance, package.manifest(), &schemas)?.state)
         })

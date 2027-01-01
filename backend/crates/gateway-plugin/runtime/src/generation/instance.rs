@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     RpcSession, ValidatedPackage,
-    callback::{PluginCallbackPorts, PluginCallbacks, private_state::PluginPrivateState},
+    callback::{PluginCallbacks, private_state::PluginPrivateState},
 };
 use gateway_admin::{
     model::{
@@ -97,12 +97,7 @@ impl PluginRuntime {
             allow_incompatible,
             checked,
         } = preparation;
-        let validation_slot = self
-            .validators
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| AdminError::unavailable("插件校验已停止"))?;
+        let validation_slot = self.validation.acquire().await?;
         let source = if let Some(package) = checked {
             PackageSource::Checked(Arc::clone(package))
         } else {
@@ -118,7 +113,7 @@ impl PluginRuntime {
         let limits = self.config.package_limits;
         let directory = self.config.cache_directory.clone();
         let host_version = self.config.host_version.clone();
-        let schemas = Arc::clone(&self.configuration_schemas);
+        let schemas = Arc::clone(&self.validation.schemas);
         let (package, validated, instance) = tokio::task::spawn_blocking(move || {
             let _validation_slot = validation_slot;
             let package = source
@@ -154,10 +149,8 @@ impl PluginRuntime {
             state: state_configuration,
             bindings,
         } = validated;
-        if self.restart_circuit_is_open(&RestartIdentity::new(
-            instance.id.clone(),
-            authorization_binding.clone(),
-        )) {
+        let restart_identity = RestartIdentity::new(instance.id.clone(), authorization_binding);
+        if self.restart_circuits.is_open(&restart_identity) {
             return Err(AdminError::unavailable(
                 "插件实例连续异常退出，已暂停自动重启；请检查配置后重新启用",
             )
@@ -169,8 +162,6 @@ impl PluginRuntime {
             .map_err(|_| AdminError::invalid("插件身份无效"))?;
         let instance_id = instance.id.clone();
         crate::deprecation::report(&manifest, &instance_id)?;
-        let restart_identity =
-            RestartIdentity::new(instance_id.clone(), authorization_binding.clone());
         let owner = self
             .state
             .load_owner(
@@ -214,28 +205,14 @@ impl PluginRuntime {
             configuration,
             contributes: manifest.contributes.clone(),
         };
-        let mut callbacks = PluginCallbacks::new(
+        let callbacks = Arc::new(PluginCallbacks::new(
             &instance,
             self.config.rpc_limits.maximum_buffered_body_bytes,
             &manifest,
-            self.log_slots.clone(),
+            request_body_limit,
             private_state.clone(),
-            PluginCallbackPorts {
-                services: self.service_ports.clone(),
-                usage: self.usage_ports.clone(),
-                http: self.http.clone(),
-                accounts: self.account_ports.clone(),
-                proxies: self.proxy_ports.clone(),
-                keys: self.client_key_ports.clone(),
-                clients: self.client_identity_port.clone(),
-                models: self.model_ports.clone(),
-                affinity: self.affinity_ports.clone(),
-                resources: self.resource_ports.clone(),
-            },
-            self.request_limits.clone(),
-        )?;
-        callbacks.registration_body_limit = request_body_limit;
-        let callbacks = Arc::new(callbacks);
+            self.callbacks.clone(),
+        )?);
         let session = RpcSession::start_supervised(
             package.clone(),
             handshake,

@@ -11,8 +11,49 @@ use gateway_admin::model::{
 };
 use gateway_plugin_sdk::Manifest;
 use secrecy::ExposeSecret as _;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::bindings::BindingPlan;
+
+pub(super) const MAXIMUM_PARALLEL_PREPARATIONS: usize = 2;
+
+/// 校验并发与包体暂存分别限额，避免等待候选准备时占用校验名额
+pub(super) struct ValidationResources {
+    validators: Arc<Semaphore>,
+    staged_packages: Arc<Semaphore>,
+    pub(super) schemas: Arc<ConfigurationSchemas>,
+}
+
+impl Default for ValidationResources {
+    fn default() -> Self {
+        Self {
+            validators: Arc::new(Semaphore::new(MAXIMUM_PARALLEL_PREPARATIONS)),
+            staged_packages: Arc::new(Semaphore::new(MAXIMUM_PARALLEL_PREPARATIONS)),
+            schemas: Arc::default(),
+        }
+    }
+}
+
+impl ValidationResources {
+    pub(super) async fn acquire(&self) -> Result<OwnedSemaphorePermit, AdminError> {
+        self.validators
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| AdminError::unavailable("插件校验已停止"))
+    }
+
+    pub(super) fn try_acquire(&self) -> Result<OwnedSemaphorePermit, AdminError> {
+        self.validators
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| AdminError::unavailable("插件包校验繁忙，请稍后重试"))
+    }
+
+    pub(super) fn try_stage(&self) -> Option<OwnedSemaphorePermit> {
+        self.staged_packages.clone().try_acquire_owned().ok()
+    }
+}
 
 /// 制品摘要绑定不可变 schema；缓存不持有实例配置与敏感值
 #[derive(Default)]

@@ -1,6 +1,6 @@
 //! 插件状态的激活、迁移与实例排空，事务事实由状态端口提交
 
-use super::{PluginRuntime, runtime::shutdown_sessions};
+use super::PluginRuntime;
 use async_trait::async_trait;
 use gateway_admin::{
     model::{
@@ -22,18 +22,13 @@ use gateway_plugin_sdk::{
         StateMigrationChange, StateMigrationRecord, StateMigrationRequest, StateMigrationResult,
     },
 };
-use std::{
-    sync::{Arc, Weak},
-    time::Duration,
-};
-
 impl PluginRuntime {
     async fn run_state_migration(
         &self,
         prepared: &ExtensionSetReference,
         transition: PluginStateTransition,
     ) -> Result<(), AdminError> {
-        let set = self.prepared_set(prepared).await?;
+        let set = self.generations.resolve(prepared).await?;
         let instance = set
             .sessions
             .iter()
@@ -160,7 +155,7 @@ impl gateway_admin::ports::plugins::PluginStateLifecycle for PluginRuntime {
         if !instance.enabled {
             return Ok(());
         }
-        let set = self.prepared_set(prepared).await?;
+        let set = self.generations.resolve(prepared).await?;
         let prepared = set
             .sessions
             .iter()
@@ -180,24 +175,9 @@ impl gateway_admin::ports::plugins::PluginStateLifecycle for PluginRuntime {
     }
 
     async fn quiesce_instance(&self, instance_id: &str, artifact_sha256: &str, revision: Revision) {
-        let sessions = {
-            // 与候选准备串行取样，实例索引也覆盖发布集合释放后仍由维护任务持有的会话
-            let _prepare = self.prepare_lock.lock().await;
-            self.prepared_instances
-                .lock()
-                .await
-                .values()
-                .filter_map(Weak::upgrade)
-                .filter(|prepared| {
-                    prepared.instance_id == instance_id
-                        && (prepared.revision < revision
-                            || (prepared.revision == revision
-                                && prepared.artifact_sha256 == artifact_sha256))
-                })
-                .map(|prepared| Arc::clone(&prepared.session))
-                .collect()
-        };
-        shutdown_sessions(sessions, Duration::from_secs(2)).await;
+        self.generations
+            .quiesce_instance(instance_id, artifact_sha256, revision)
+            .await;
     }
 
     async fn migrate_state(
@@ -207,7 +187,7 @@ impl gateway_admin::ports::plugins::PluginStateLifecycle for PluginRuntime {
     ) -> Result<(), AdminError> {
         tokio::select! {
             biased;
-            () = self.shutting_down.cancelled() => Err(AdminError::unavailable("插件运行时正在关闭")),
+            () = self.generations.shutting_down.cancelled() => Err(AdminError::unavailable("插件运行时正在关闭")),
             result = self.run_state_migration(prepared, transition) => result,
         }
     }

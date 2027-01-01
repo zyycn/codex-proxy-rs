@@ -5,6 +5,7 @@ mod change;
 mod configuration;
 mod diagnostics;
 mod instance;
+mod lifecycle;
 mod maintenance;
 mod management;
 mod restart_circuit;

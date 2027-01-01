@@ -14,7 +14,7 @@ impl PluginRuntime {
             .await
             .map_err(|_| AdminError::unavailable("无法读取已安装插件"))?;
         let reference = self.prepare_snapshot(snapshot, None, None).await?;
-        let set = self.prepared_set(&reference).await?;
+        let set = self.generations.resolve(&reference).await?;
         Ok(crate::PluginCommandSession::new(
             reference,
             set.commands.clone(),
@@ -34,7 +34,7 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
         published: &ExtensionSetReference,
         target: &gateway_admin::model::plugins::management::PluginManagementTarget,
     ) -> Result<(), AdminError> {
-        let set = self.prepared_set(published).await?;
+        let set = self.generations.resolve(published).await?;
         set.management
             .iter()
             .find(|entry| &entry.view.target == target)
@@ -55,7 +55,8 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
             .oauth_pending
             .as_ref()
             .ok_or_else(|| AdminError::unavailable("插件登录状态端口不可用"))?;
-        self.prepared_set(published)
+        self.generations
+            .resolve(published)
             .await?
             .management
             .iter()
@@ -77,7 +78,8 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
             .oauth_pending
             .as_ref()
             .ok_or_else(|| AdminError::unavailable("插件登录状态端口不可用"))?;
-        self.prepared_set(published)
+        self.generations
+            .resolve(published)
             .await?
             .management
             .iter()
@@ -93,7 +95,8 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
     ) -> Result<Vec<gateway_admin::model::plugins::management::PluginManagementView>, AdminError>
     {
         Ok(self
-            .prepared_set(published)
+            .generations
+            .resolve(published)
             .await?
             .management
             .iter()
@@ -109,7 +112,8 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
         public: bool,
     ) -> Result<gateway_admin::model::plugins::management::PluginManagementResponse, AdminError>
     {
-        self.prepared_set(published)
+        self.generations
+            .resolve(published)
             .await?
             .management
             .iter()
@@ -125,7 +129,8 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
         request: gateway_admin::model::plugins::management::PluginManagementRequest,
     ) -> Result<gateway_admin::model::plugins::management::PluginManagementResponse, AdminError>
     {
-        self.prepared_set(published)
+        self.generations
+            .resolve(published)
             .await?
             .management
             .iter()

@@ -7,6 +7,7 @@ use std::{
 
 use gateway_admin::model::AdminError;
 use gateway_host::outbound::{HttpClient, NetworkPolicy};
+use tokio::sync::Semaphore;
 
 use super::{
     CallResources, CallbackScope, MiddlewareCallback, PluginAccountPortSlot,
@@ -18,10 +19,14 @@ use super::{
     services,
 };
 
+/// 运行时共享的宿主端口与预算，实例只派生自己的调用作用域和资源索引
+#[derive(Clone)]
 pub(crate) struct PluginCallbackPorts {
+    log_slots: Arc<Semaphore>,
+    pub(crate) request_limits: Arc<request_limits::RequestLimits>,
     pub(crate) usage: Arc<super::usage::UsagePorts>,
     pub(crate) services: Arc<services::ServicePorts>,
-    pub(crate) http: Arc<HttpClient>,
+    http: Arc<HttpClient>,
     pub(crate) accounts: Arc<PluginAccountPortSlot>,
     pub(crate) proxies: Arc<PluginProxyPortSlot>,
     pub(crate) keys: Arc<PluginClientKeyPortSlot>,
@@ -31,9 +36,30 @@ pub(crate) struct PluginCallbackPorts {
     pub(crate) resources: Arc<PluginResourcePorts>,
 }
 
+impl PluginCallbackPorts {
+    pub(crate) fn new(http: Arc<HttpClient>, maximum_callbacks: usize) -> Self {
+        Self {
+            log_slots: Arc::new(Semaphore::new(
+                maximum_callbacks.min(Semaphore::MAX_PERMITS),
+            )),
+            request_limits: Arc::default(),
+            usage: Arc::default(),
+            services: Arc::default(),
+            http,
+            accounts: Arc::new(PluginAccountPortSlot::new()),
+            proxies: Arc::new(PluginProxyPortSlot::new()),
+            keys: Arc::new(PluginClientKeyPortSlot::new()),
+            clients: Arc::new(PluginClientIdentityPortSlot::new()),
+            models: Arc::new(PluginModelPortSlot::new()),
+            affinity: Arc::new(PluginAffinityPortSlot::new()),
+            resources: Arc::new(PluginResourcePorts::new()),
+        }
+    }
+}
+
 pub(crate) struct PluginCallbacks {
     pub(super) usage: Arc<super::usage::UsagePorts>,
-    pub(crate) registration_body_limit: Option<usize>,
+    pub(super) registration_body_limit: Option<usize>,
     pub(super) services: Arc<services::ServicePorts>,
     pub(super) service_actor: gateway_admin::model::usage_data::UsageActor,
     pub(super) accounts: accounts::PluginAccounts,
@@ -61,15 +87,14 @@ impl PluginCallbacks {
         instance: &gateway_admin::model::plugins::instances::PluginInstance,
         maximum_buffered_body_bytes: usize,
         manifest: &gateway_plugin_sdk::Manifest,
-        log_slots: Arc<tokio::sync::Semaphore>,
+        registration_body_limit: Option<usize>,
         private_state: Arc<private_state::PluginPrivateState>,
         ports: PluginCallbackPorts,
-        request_limits: Arc<request_limits::RequestLimits>,
     ) -> Result<Self, AdminError> {
         let clients = Arc::new(client::PluginClients::new(ports.clients));
         Ok(Self {
             usage: ports.usage,
-            registration_body_limit: None,
+            registration_body_limit,
             services: ports.services,
             service_actor: gateway_admin::model::usage_data::UsageActor::Plugin {
                 publisher: manifest.publisher.clone(),
@@ -98,13 +123,13 @@ impl PluginCallbacks {
             proxies: ports.proxies,
             keys: keys::PluginClientKeys::new(instance, ports.keys),
             affinity: affinity::PluginAffinity::new(ports.affinity),
-            log: log::PluginLog::new(manifest, log_slots)
+            log: log::PluginLog::new(manifest, ports.log_slots)
                 .map_err(|_| AdminError::invalid("插件清单身份不合法"))?,
             clients: clients.clone(),
             models: model::PluginModels::new(
                 ports.models,
                 clients,
-                request_limits.clone(),
+                ports.request_limits.clone(),
                 maximum_buffered_body_bytes,
             ),
             private_state,
@@ -114,7 +139,7 @@ impl PluginCallbacks {
             pending_middleware: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(BTreeMap::new()),
             maximum_buffered_body_bytes,
-            request_limits,
+            request_limits: ports.request_limits,
         })
     }
 }

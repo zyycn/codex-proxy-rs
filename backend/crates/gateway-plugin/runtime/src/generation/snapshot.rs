@@ -90,7 +90,7 @@ impl PluginRuntime {
         self.record_preparation(target_revision, PreparationDiagnostic::Preparing);
         let result = tokio::select! {
             biased;
-            () = self.shutting_down.cancelled() => Err(AdminError::unavailable("插件运行时正在关闭")),
+            () = self.generations.shutting_down.cancelled() => Err(AdminError::unavailable("插件运行时正在关闭")),
             result = self.prepare_inner(snapshot, request_body_limit, candidate) => result,
         };
         match &result {
@@ -114,7 +114,7 @@ impl PluginRuntime {
         request_body_limit: Option<usize>,
         candidate: Option<Candidate<'_>>,
     ) -> Result<ExtensionSetReference, AdminError> {
-        if self.shutting_down.is_cancelled() {
+        if self.generations.shutting_down.is_cancelled() {
             return Err(AdminError::unavailable("插件运行时正在关闭"));
         }
         if snapshot.instances.len() > 64 {
@@ -139,23 +139,10 @@ impl PluginRuntime {
             ));
         }
         let fingerprint = fingerprint(&snapshot)?;
-        // 准备串行化与弱索引分锁；诊断和已发布请求不会等待外部 I/O
-        let _prepare = self.prepare_lock.lock().await;
-        if self.shutting_down.is_cancelled() {
-            return Err(AdminError::unavailable("插件运行时正在关闭"));
-        }
-        let existing = {
-            let mut prepared = self.prepared.lock().await;
-            prepared.retain(|_, set| set.strong_count() > 0);
-            prepared
-                .get(&fingerprint)
-                .and_then(Weak::upgrade)
-                .filter(|set| set.sessions_ready())
-                .filter(|set| {
-                    confirmation
-                        .is_none_or(|confirmed| !set.failures.contains_key(&confirmed.instance_id))
-                })
-        };
+        let mut index = self.generations.begin_preparation().await?;
+        let existing = self.generations.reusable(&fingerprint).await.filter(|set| {
+            confirmation.is_none_or(|confirmed| !set.failures.contains_key(&confirmed.instance_id))
+        });
         if let Some(set) = existing {
             if snapshot.instances.iter().any(|instance| {
                 required_revision == Some(instance.revision)
@@ -165,10 +152,7 @@ impl PluginRuntime {
             }
             return Ok(ExtensionSetReference::new(set.id.clone(), set));
         }
-        self.prepared_instances
-            .lock()
-            .await
-            .retain(|_, instance| instance.strong_count() > 0);
+        index.retain(|_, instance| instance.strong_count() > 0);
         let mut contributions = PreparedContributions::default();
         let mut sessions = Vec::new();
         let mut providers = Vec::new();
@@ -188,17 +172,15 @@ impl PluginRuntime {
             let identity = instance_fingerprint(&instance)?;
             instances.push((instance, identity));
         }
+        let reusable_instances = &*index;
         // 先完成的实例立即让出并发名额，同名别名等能力仍按快照顺序组合
         let prepared = futures::stream::iter(instances.into_iter().enumerate().map(
             |(index, (instance, identity))| async move {
                 let confirmed = confirmation.is_some_and(|item| item.instance_id == instance.id);
-                let reusable = {
-                    let instances = self.prepared_instances.lock().await;
-                    instances
-                        .get(&identity)
-                        .and_then(Weak::upgrade)
-                        .filter(|instance| instance.session.is_ready())
-                };
+                let reusable = reusable_instances
+                    .get(&identity)
+                    .and_then(Weak::upgrade)
+                    .filter(|instance| instance.session.is_ready());
                 // 新进程按已存账号复核认证方式，复用实例刷新目录时沿用已核验的声明
                 let starting = reusable.is_none();
                 let mut middleware = None;
@@ -237,7 +219,7 @@ impl PluginRuntime {
                 Ok((index, (instance, identity, middleware, result)))
             },
         ))
-        .buffer_unordered(super::runtime::MAXIMUM_PARALLEL_PREPARATIONS)
+        .buffer_unordered(super::configuration::MAXIMUM_PARALLEL_PREPARATIONS)
         .try_collect::<BTreeMap<_, _>>()
         .await?;
         for (instance, identity, middleware, result) in prepared.into_values() {
@@ -249,10 +231,7 @@ impl PluginRuntime {
                         providers.push(declaration);
                         executors.push(Arc::new(executor));
                     }
-                    self.prepared_instances
-                        .lock()
-                        .await
-                        .insert(identity, Arc::downgrade(&candidate));
+                    index.insert(identity, Arc::downgrade(&candidate));
                     contributions.append(candidate.contributions.clone());
                     sessions.push(candidate);
                 }
@@ -332,14 +311,16 @@ impl PluginRuntime {
             self.config.rpc_limits.maximum_observer_queue_bytes,
         )
         .map(|plan| {
-            self.observers
+            self.extensions
+                .observers
                 .register(id.clone(), plan)
                 .map_err(|_| AdminError::invalid("插件观察计划注册冲突"))
         })
         .transpose()?;
         let policies = crate::adapter::policy::PluginRequestPolicyPlan::compile(policy_entries)?
             .map(|plan| {
-                self.policies
+                self.extensions
+                    .policies
                     .register(id.clone(), plan)
                     .map_err(|_| AdminError::invalid("插件请求策略计划注册冲突"))
             })
@@ -354,7 +335,8 @@ impl PluginRuntime {
                 let registry = gateway_core::engine::provider::ProviderRegistry::new(executors)
                     .map_err(|_| AdminError::invalid("Provider 平台标识重复"))?;
                 Some(
-                    self.execution
+                    self.extensions
+                        .execution
                         .register(
                             id.clone(),
                             Arc::new(gateway_core::engine::extensions::ExecutionExtensionPlans {
@@ -373,7 +355,8 @@ impl PluginRuntime {
                 authentication_entries,
             )?
             .map(|plan| {
-                self.authentications
+                self.extensions
+                    .authentications
                     .register(id.clone(), plan)
                     .map_err(|_| AdminError::invalid("插件入口认证计划注册冲突"))
             })
@@ -392,25 +375,9 @@ impl PluginRuntime {
             endpoints,
             model_aliases,
             models,
-            shutting_down: self.shutting_down.clone(),
+            shutting_down: self.generations.shutting_down.clone(),
         });
-        self.prepared
-            .lock()
-            .await
-            .insert(fingerprint, Arc::downgrade(&set));
-        Ok(ExtensionSetReference::new(set.id.clone(), set))
-    }
-    pub(super) async fn prepared_set(
-        &self,
-        reference: &ExtensionSetReference,
-    ) -> Result<Arc<PreparedSet>, AdminError> {
-        self.prepared
-            .lock()
-            .await
-            .values()
-            .filter_map(Weak::upgrade)
-            .find(|set| set.id == *reference.id())
-            .ok_or_else(|| AdminError::conflict("插件候选已过期，请重试"))
+        Ok(self.generations.register(fingerprint, set).await)
     }
 }
 #[async_trait]
@@ -424,15 +391,10 @@ impl PluginPreparation for PluginRuntime {
             return Err(AdminError::invalid("插件配置与制品不匹配"));
         }
         // 安装时已验证声明；只读列表不重新解包，CPU 工作仍受统一校验容量约束
-        let slot = self
-            .validators
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| AdminError::unavailable("插件校验已停止"))?;
+        let slot = self.validation.acquire().await?;
         let schema = metadata.configuration_schema.clone();
         let secret_fields = metadata.secret_fields.iter().cloned().collect();
-        let schemas = Arc::clone(&self.configuration_schemas);
+        let schemas = Arc::clone(&self.validation.schemas);
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             super::configuration::configuration_ready(&instance, &schema, &secret_fields, &schemas)
