@@ -9,6 +9,7 @@ use crate::transport::{
 };
 use async_trait::async_trait;
 use gateway_core::provider_ports::ProviderRuntimePolicyPort;
+use gateway_egress::AccountEgress;
 use reqwest::{Client, StatusCode, redirect::Policy};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -301,6 +302,19 @@ pub trait TokenRefresher: Send + Sync + 'static {
             return Err(proxy_refresh_failure());
         }
         self.refresh(refresh_token, reason).await
+    }
+
+    /// 外层拒绝不属于上游刷新失败，不触发凭据失效或退避
+    async fn refresh_for_account(
+        &self,
+        refresh_token: &str,
+        reason: RefreshReason,
+        proxy: Option<&gateway_core::account::OutboundProxy>,
+        egress: &AccountEgress,
+    ) -> Result<Result<TokenPair, RefreshFailure>, gateway_core::error::ProviderError> {
+        egress
+            .execute(self.refresh_with_proxy(refresh_token, reason, proxy))
+            .await
     }
 }
 
@@ -616,20 +630,51 @@ impl TokenRefresher for OpenAiTokenClient {
         reason: RefreshReason,
         proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<TokenPair, RefreshFailure> {
-        self.with_proxy(proxy)
-            .map_err(|source| RefreshFailure::RetryableTransport {
-                redacted: false,
-                message: "account OAuth egress unavailable".to_owned(),
-                source: Some(source.into()),
-            })?
-            .refresh(refresh_token, reason)
-            .await
+        let request = self.refresh_request(refresh_token, reason, proxy).await?;
+        Self::send_refresh(request, refresh_token).await
     }
+
+    async fn refresh_for_account(
+        &self,
+        refresh_token: &str,
+        reason: RefreshReason,
+        proxy: Option<&gateway_core::account::OutboundProxy>,
+        egress: &AccountEgress,
+    ) -> Result<Result<TokenPair, RefreshFailure>, gateway_core::error::ProviderError> {
+        // 解析当前画像期间权限可能变化，完成异步准备后才提交交换
+        match self.refresh_request(refresh_token, reason, proxy).await {
+            Ok(request) => {
+                egress
+                    .execute(Self::send_refresh(request, refresh_token))
+                    .await
+            }
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
     async fn refresh(
         &self,
         refresh_token: &str,
         reason: RefreshReason,
     ) -> Result<TokenPair, RefreshFailure> {
+        self.refresh_with_proxy(refresh_token, reason, None).await
+    }
+}
+
+impl OpenAiTokenClient {
+    async fn refresh_request(
+        &self,
+        refresh_token: &str,
+        reason: RefreshReason,
+        proxy: Option<&gateway_core::account::OutboundProxy>,
+    ) -> Result<reqwest::RequestBuilder, RefreshFailure> {
+        let client =
+            self.with_proxy(proxy)
+                .map_err(|source| RefreshFailure::RetryableTransport {
+                    redacted: false,
+                    message: "account OAuth egress unavailable".to_owned(),
+                    source: Some(source.into()),
+                })?;
         let profile = self
             .profile
             .resolve_global_request_profile(self.runtime_policy.as_ref())
@@ -646,7 +691,7 @@ impl TokenRefresher for OpenAiTokenClient {
                 message: Some("OpenAI OAuth refresh profile is invalid".to_owned()),
                 upstream: None,
             })?;
-        let response = self
+        Ok(client
             .client
             .post(&self.config.token_endpoint)
             .headers(headers)
@@ -655,10 +700,14 @@ impl TokenRefresher for OpenAiTokenClient {
                 grant_type: "refresh_token",
                 refresh_token,
                 refresh_reason: reason,
-            })
-            .send()
-            .await
-            .map_err(refresh_transport_failure)?;
+            }))
+    }
+
+    async fn send_refresh(
+        request: reqwest::RequestBuilder,
+        refresh_token: &str,
+    ) -> Result<TokenPair, RefreshFailure> {
+        let response = request.send().await.map_err(refresh_transport_failure)?;
         let (status, body) = read_bounded_response(response).await?;
         if !status.is_success() {
             let mut failure = classify_refresh_failure(status, &body);

@@ -18,6 +18,7 @@ use gateway_core::provider_ports::{
     ProviderLeasePort, ProviderLeaseRequest, ProviderRefreshPolicy, ProviderRuntimePolicyPort,
     ProviderStoreError,
 };
+use gateway_egress::AccountEgress;
 use provider_xai::{
     GrokCredentialCatalogCache, GrokCredentialRecovery, GrokCredentialRecoveryOutcome,
     GrokCredentialRefreshError, GrokCredentialRefreshOutcome, GrokCredentialRefreshService,
@@ -111,19 +112,17 @@ struct SwitchingProxyRefresher {
 
 #[async_trait]
 impl GrokCredentialRefresher for SwitchingProxyRefresher {
-    async fn prepare_cycle(&self) -> Result<(), GrokRefreshFailure> {
+    async fn prepare_cycle(&self, _: AccountEgress) -> Result<(), GrokRefreshFailure> {
         Ok(())
     }
 
-    async fn refresh(&self, _: &SecretValue) -> Result<GrokRefreshTokens, GrokRefreshFailure> {
-        panic!("refresh service must forward the selected account proxy")
-    }
-
-    async fn refresh_with_proxy(
+    async fn refresh(
         &self,
+        egress: AccountEgress,
         _: &SecretValue,
         proxy: Option<&OutboundProxy>,
     ) -> Result<GrokRefreshTokens, GrokRefreshFailure> {
+        assert_eq!(egress.account_id(), &self.account_id);
         assert_eq!(proxy, Some(&self.initial_proxy));
         // 精确合成网络刷新已开始、credential CAS 尚未提交的出口修改
         self.store
@@ -215,12 +214,23 @@ impl QueueRefresher {
 
 #[async_trait]
 impl GrokCredentialRefresher for QueueRefresher {
-    async fn prepare_cycle(&self) -> Result<(), GrokRefreshFailure> {
+    async fn prepare_cycle(&self, egress: AccountEgress) -> Result<(), GrokRefreshFailure> {
         self.prepare_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        egress
+            .ensure_allowed()
+            .map_err(|_| GrokRefreshFailure::OutboundDenied)
     }
 
-    async fn refresh(&self, _: &SecretValue) -> Result<GrokRefreshTokens, GrokRefreshFailure> {
+    async fn refresh(
+        &self,
+        egress: AccountEgress,
+        _: &SecretValue,
+        proxy: Option<&OutboundProxy>,
+    ) -> Result<GrokRefreshTokens, GrokRefreshFailure> {
+        assert!(proxy.is_none());
+        egress
+            .ensure_allowed()
+            .map_err(|_| GrokRefreshFailure::OutboundDenied)?;
         self.responses
             .lock()
             .expect("refresh queue")
@@ -573,6 +583,34 @@ async fn set_token_deadlines(
             .expect("update token deadlines"),
         CredentialCasOutcome::Updated(_)
     ));
+}
+
+#[tokio::test]
+async fn denied_discovery_does_not_block_other_accounts_or_record_backoff() {
+    let denied = due_input("first-denied");
+    let denied_id = denied.account_id.clone();
+    let allowed = due_input("second-allowed");
+    let allowed_id = allowed.account_id.clone();
+    let state = Arc::new(CountingCredentialState::default());
+    let (store, _, refresher, service) = fixture_many_with_state(
+        [denied, allowed],
+        [Ok(success_tokens(None))],
+        true,
+        state.clone(),
+    )
+    .await;
+    let before = store.account(&denied_id).unwrap();
+    store.set_outbound_allowed(&denied_id, false);
+    let outcomes = service.refresh_due().await.unwrap();
+    assert_eq!(refresher.prepare_calls.load(Ordering::SeqCst), 2);
+    assert!(outcomes.contains(&GrokCredentialRefreshOutcome::Failed {
+        account_id: denied_id.clone()
+    }));
+    assert!(outcomes.iter().any(|result| matches!(result,
+        GrokCredentialRefreshOutcome::Refreshed { account_id, .. } if account_id == &allowed_id
+    )));
+    assert_eq!(store.account(&denied_id).unwrap(), before);
+    assert_eq!(state.count(&denied_id), 0);
 }
 
 #[tokio::test]

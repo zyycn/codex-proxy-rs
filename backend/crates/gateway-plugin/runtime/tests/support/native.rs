@@ -148,6 +148,9 @@ impl gateway_core::engine::upstream_adapter::UpstreamAccountConnection for Fixtu
     fn outbound_proxy(&self) -> Option<&gateway_core::account::OutboundProxy> {
         None
     }
+    fn ensure_outbound(&self) -> Result<(), ProviderError> {
+        Ok(())
+    }
     fn authorization(
         &self,
     ) -> Result<Vec<gateway_core::engine::middleware::MiddlewareHeader>, ProviderError> {

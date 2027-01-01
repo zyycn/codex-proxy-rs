@@ -613,7 +613,10 @@ fn finish_breaker_attempt(
             permit.succeed();
             Ok(connection)
         }
-        Err(error) if crate::transport::connection::is_admission_failure(&error) => {
+        Err(error)
+            if matches!(error, CodexWebSocketExchangeError::Outbound(_))
+                || crate::transport::connection::is_admission_failure(&error) =>
+        {
             permit.cancel();
             Err(error)
         }
@@ -688,6 +691,11 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
     response_control: Option<(&ResponseControl, InFlightInterruptPolicy)>,
     trace: gateway_core::diagnostics::TraceContext,
 ) -> Result<CodexWebSocketStreamingExchange, CodexWebSocketExchangeError> {
+    // 每轮都按本次请求检查，覆盖本地复用和委托原节点发送
+    if let Err(error) = request.connection().ensure_outbound() {
+        prepared.discard().await;
+        return Err(error);
+    }
     let PreparedWebSocket {
         connection,
         binding,
@@ -767,6 +775,7 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
         initial_search_declared: initial_search_declared
             .unwrap_or(request.opening.codex_search_declared.unwrap_or(false)),
     });
+    websocket.bind_control(response_control, request.opening.connection.egress);
     let mut exchange = stream_websocket_response(
         websocket,
         metadata,
@@ -774,7 +783,9 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
         generate,
         stream_idle_timeout,
         trace,
-        response_control,
+        response_control
+            .and_then(|(control, _)| control.connection_cancellation())
+            .cloned(),
     )
     .await?;
     exchange.socket_location = socket_location;

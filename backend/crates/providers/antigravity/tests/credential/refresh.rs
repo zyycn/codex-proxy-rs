@@ -20,6 +20,25 @@ fn attach_registration(
 }
 
 #[tokio::test]
+async fn denied_refresh_releases_leases_without_advancing_credential_revision() {
+    let (server, credentials, store) = fixture().await;
+    let loaded = attach_registration(&store, &credentials.oauth.registration());
+    *store.blocked_account.lock().unwrap() = Some(loaded.account.id().clone());
+
+    let error = credentials.refresh_current(&loaded).await.unwrap_err();
+    assert_eq!(
+        error.kind(),
+        gateway_admin::ports::provider::ProviderAdminErrorKind::Conflict
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert_eq!(store.active_leases(), 0);
+    assert_eq!(
+        store.primary().loaded.lock().unwrap().account.revision(),
+        loaded.account.revision()
+    );
+}
+
+#[tokio::test]
 async fn cancelling_the_request_during_exchange_still_commits_the_rotated_token() {
     let (server, credentials, store) = fixture().await;
     let credentials = Arc::new(credentials);

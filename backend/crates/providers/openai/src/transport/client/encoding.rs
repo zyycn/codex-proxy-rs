@@ -8,19 +8,38 @@ use reqwest::{
 };
 use tokio_util::io::{ReaderStream, StreamReader};
 
-pub(super) async fn execute(client: &Client, mut request: Request) -> reqwest::Result<Response> {
-    let headers = request.headers_mut();
-    if !headers.contains_key(RANGE) {
-        headers
-            .entry(ACCEPT_ENCODING)
-            .or_insert(HeaderValue::from_static("zstd,gzip"));
-    }
-    client.execute(request).await.map(decode)
-}
+use super::{CodexBackendClient, CodexClientError, CodexClientResult};
 
-pub(super) async fn send(request: reqwest::RequestBuilder) -> reqwest::Result<Response> {
-    let (client, request) = request.build_split();
-    execute(&client, request?).await
+impl CodexBackendClient {
+    pub(super) async fn execute_encoded(
+        &self,
+        client: &Client,
+        mut request: Request,
+        transport_error: fn(reqwest::Error) -> CodexClientError,
+    ) -> CodexClientResult<Response> {
+        let headers = request.headers_mut();
+        if !headers.contains_key(RANGE) {
+            headers
+                .entry(ACCEPT_ENCODING)
+                .or_insert(HeaderValue::from_static("zstd,gzip"));
+        }
+        self.execute_http(client, request, transport_error)
+            .await
+            .map(decode)
+    }
+
+    pub(super) async fn send_encoded(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> CodexClientResult<Response> {
+        let (client, request) = request.build_split();
+        self.execute_encoded(
+            &client,
+            request.map_err(CodexClientError::HttpJson)?,
+            CodexClientError::HttpJson,
+        )
+        .await
+    }
 }
 
 fn decode(mut response: Response) -> Response {

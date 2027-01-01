@@ -10,11 +10,12 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use chrono::Utc;
 use gateway_core::account::{
-    AccountConcurrencyLimit, AccountErrorReason, AccountStateChange, AccountWeight,
-    CredentialCasOutcome, CredentialCasUpdate, CredentialCasUpdateParts, CredentialRevision,
-    CredentialState, LoadedCredential, NewProviderAccount, PlaintextCredential, ProviderAccount,
-    ProviderAccountId, ProviderAccountStore, ProviderAccountUpdate, ProviderRefreshQuery,
-    QuotaAccessChange, QuotaObservation, QuotaObservationTouch, QuotaState, QuotaWriteOutcome,
+    AccountConcurrencyLimit, AccountErrorReason, AccountOutboundPolicy, AccountStateChange,
+    AccountWeight, CredentialCasOutcome, CredentialCasUpdate, CredentialCasUpdateParts,
+    CredentialRevision, CredentialState, LoadedCredential, NewProviderAccount, PlaintextCredential,
+    ProviderAccount, ProviderAccountId, ProviderAccountStore, ProviderAccountUpdate,
+    ProviderRefreshQuery, QuotaAccessChange, QuotaObservation, QuotaObservationTouch, QuotaState,
+    QuotaWriteOutcome,
 };
 use gateway_core::error::{StoreError, StoreErrorKind};
 use gateway_core::policy::ClientApiKeyId;
@@ -255,6 +256,7 @@ struct StoredAccount {
 #[derive(Default)]
 pub struct MemoryProviderAccountStore {
     accounts: Mutex<BTreeMap<ProviderAccountId, StoredAccount>>,
+    denied: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
     quota_reads: AtomicUsize,
     fail_provider_listing: AtomicBool,
     pub stale_credential: Mutex<Option<ProviderAccountId>>,
@@ -263,6 +265,15 @@ pub struct MemoryProviderAccountStore {
 impl MemoryProviderAccountStore {
     pub fn shared() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    pub fn set_outbound_allowed(&self, id: &ProviderAccountId, allowed: bool) {
+        let mut denied = lock(&self.denied);
+        if allowed {
+            denied.remove(id);
+        } else {
+            denied.insert(id.clone());
+        }
     }
 
     pub fn account(&self, id: &ProviderAccountId) -> Option<ProviderAccount> {
@@ -318,6 +329,11 @@ impl MemoryProviderAccountStore {
 
 #[async_trait]
 impl ProviderAccountStore for MemoryProviderAccountStore {
+    fn outbound_policy(&self) -> AccountOutboundPolicy {
+        let denied = Arc::clone(&self.denied);
+        AccountOutboundPolicy::new(move |id| !lock(&denied).contains(id))
+    }
+
     async fn load_account_catalogs(
         &self,
         _: &gateway_core::routing::ProviderKind,

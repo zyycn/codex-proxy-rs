@@ -148,12 +148,13 @@ impl AntigravityProvider {
                 let headers = crate::transport::request_headers(
                     &operation, headers, account_switch, profile.passthrough, native_api,
                 );
+                let policy = feedback.accounts.outbound_policy();
                 let resource = match &selected.material {
-                    crate::credential::Authentication::OAuth(_) => {
-                        Resource::OAuth(feedback.clients.client(&feedback.origin, &selected.account, &profile, &headers)?)
-                    }
+                    crate::credential::Authentication::OAuth(_) => Resource::OAuth(
+                        feedback.clients.client(policy, &feedback.origin, &selected.account, &profile, &headers)?,
+                    ),
                     crate::credential::Authentication::ApiKey(material) => Resource::GenAi(
-                        feedback.clients.genai(material.base_url.clone(), &selected.account, &headers)?,
+                        feedback.clients.genai(policy, material.base_url.clone(), &selected.account, &headers)?,
                     ),
                 };
                 if operation.protocol() != GENAI_PROTOCOL {

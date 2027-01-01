@@ -149,9 +149,9 @@ impl CodexBackendClient {
                 .unwrap_or_default(),
         );
         let headers_started_at = Instant::now();
-        let response = super::encoding::execute(&self.client, outbound)
-            .await
-            .map_err(CodexClientError::HttpJson)?;
+        let response = self
+            .execute_encoded(&self.client, outbound, CodexClientError::HttpJson)
+            .await?;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
         let http_version = http_version_name(response.version()).to_owned();
         let status = response.status();

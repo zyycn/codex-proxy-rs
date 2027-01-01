@@ -39,10 +39,11 @@ impl CodexCredentialQuotaService {
             .resolve_global_request_profile(self.runtime_policy.as_ref())
             .await
             .map_err(CodexCredentialQuotaError::Profile)?;
-        Ok(CodexBackendClient::new(
+        Ok(CodexBackendClient::new_with_policy(
             self.http.clone(),
             self.base_url.clone(),
             self.profile.clone(),
+            self.repository.store().outbound_policy(),
         )
         .with_request_profile(profile))
     }

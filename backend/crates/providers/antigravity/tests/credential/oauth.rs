@@ -132,15 +132,17 @@ async fn exchange_and_refresh_preserve_verified_identity_and_offline_grant() {
         .mount(&server)
         .await;
 
+    let account_id = gateway_core::account::ProviderAccountId::new("acct_existing").unwrap();
+    let egress = gateway_egress::AccountEgress::bind(Default::default(), &account_id);
     let grant = oauth
-        .exchange("code", "verifier", None, &profile)
+        .exchange("code", "verifier", None, &profile, Some(&egress))
         .await
         .unwrap();
     assert_eq!(grant.email.as_deref(), Some("account@example.com"));
     assert_eq!(grant.material.subject, "subject");
     assert_eq!(grant.material.registration, oauth.registration());
     let refreshed = oauth
-        .refresh(&grant.material, None, &profile)
+        .refresh(&grant.material, None, &profile, &egress)
         .await
         .unwrap();
     assert_eq!(refreshed.material.subject, grant.material.subject);
@@ -149,6 +151,39 @@ async fn exchange_and_refresh_preserve_verified_identity_and_offline_grant() {
     assert_eq!(refreshed.material.refresh_token, "new-refresh");
     assert!(refreshed.expires_at > chrono::Utc::now());
     server.verify().await;
+}
+
+#[tokio::test]
+async fn reauthorization_rechecks_account_egress_before_exchanging_the_business_token() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+    let server = MockServer::start().await;
+    let fixture = crate::support::Fixture::new(&server.uri());
+    let id = gateway_core::account::ProviderAccountId::new("acct_fixture").unwrap();
+    let egress = fixture.credentials.egress(&id);
+    let blocked = fixture.store.blocked_account.clone();
+    Mock::given(path("/token"))
+        .respond_with(move |_: &wiremock::Request| {
+            *blocked.lock().unwrap() = Some(id.clone());
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token":"login-access","refresh_token":"login-refresh",
+                "token_type":"Bearer","expires_in":3600
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let profile = fixture.credentials.request_profile().await.unwrap();
+    let grant = fixture
+        .credentials
+        .oauth
+        .exchange("code", "verifier", None, &profile, Some(&egress))
+        .await;
+    assert!(
+        matches!(grant, Err(e) if e.kind() == gateway_admin::ports::provider::ProviderAdminErrorKind::Conflict)
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
 #[test]
@@ -248,7 +283,9 @@ async fn unified_exchange_checks_business_grant_and_keeps_login_refresh_token() 
             .mount(&server)
             .await;
         let code = oauth.callback_code("4/0-fixture-code", "state").unwrap();
-        let result = oauth.exchange(&code, "verifier", None, &profile).await;
+        let result = oauth
+            .exchange(&code, "verifier", None, &profile, None)
+            .await;
         if accepted {
             let grant = result.unwrap();
             assert_eq!(grant.material.refresh_token, "login-refresh");

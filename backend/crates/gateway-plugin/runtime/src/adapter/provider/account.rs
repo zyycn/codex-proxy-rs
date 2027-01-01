@@ -84,6 +84,7 @@ impl PluginProvider {
             selected.capacity,
         ));
         let connection = Arc::new(Connection {
+            outbound: self.outbound.clone(),
             account: selected.account,
             pricing,
             cooldowns: Arc::clone(&self.cooldowns),
@@ -101,6 +102,7 @@ impl PluginProvider {
 
 pub(super) struct Connection {
     pub(super) account: ProviderAccount,
+    outbound: gateway_core::account::AccountOutboundPolicy,
     pricing: Option<TokenPricing>,
     cooldowns: Arc<dyn ProviderCooldownPort>,
     _lease: Box<dyn ProviderLeaseGuard>,
@@ -121,6 +123,14 @@ impl UpstreamAccountConnection for Connection {
 
     fn outbound_proxy(&self) -> Option<&OutboundProxy> {
         self.account.outbound_proxy()
+    }
+
+    fn ensure_outbound(&self) -> Result<(), ProviderError> {
+        if self.outbound.allows(self.account_id()) {
+            Ok(())
+        } else {
+            Err(reject(Kind::NoEligibleAccount))
+        }
     }
 
     fn authorization(&self) -> Result<Vec<MiddlewareHeader>, ProviderError> {

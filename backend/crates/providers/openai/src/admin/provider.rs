@@ -766,7 +766,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .map_err(map_store_error)?;
         let prepared = self
             .credentials
-            .manual_refresh(current, guards)
+            .manual_refresh(current, guards, self.accounts.as_ref())
             .await
             .map_err(map_credential_admin_error)?;
         prepared_rotation(prepared, command.account.provider_kind)

@@ -103,6 +103,10 @@ impl ManagedUpstream {
         }))
     }
 
+    fn ensure_outbound(&self) -> Result<(), PluginFault> {
+        self.account.ensure_outbound().map_err(|_| denied())
+    }
+
     fn request(
         &self,
         request: adapter::UpstreamHttpRequest,
@@ -159,6 +163,7 @@ pub(super) async fn dispatch(
             let request = serde_json::from_value(params).map_err(|_| invalid())?;
             let maximum_body_bytes = http.body_limit(&payload)?;
             let (request, purpose) = managed.request(request, payload, maximum_body_bytes)?;
+            managed.ensure_outbound()?;
             http.send(
                 request,
                 method == Method::HttpStream,

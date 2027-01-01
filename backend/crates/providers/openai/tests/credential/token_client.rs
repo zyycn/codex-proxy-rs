@@ -9,6 +9,21 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
+async fn account_refresh_checks_egress_before_sending_the_token() {
+    let server = MockServer::start().await;
+    let store = crate::support::MemoryAccountStore::with_outbound_policy(|_| false);
+    let id = gateway_core::account::ProviderAccountId::new("acct_refresh_denied").unwrap();
+    let egress = gateway_egress::AccountEgress::new(&store, &id);
+    assert!(
+        client(&server)
+            .refresh_for_account("initial-refresh", RefreshReason::Forced, None, &egress)
+            .await
+            .is_err()
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn refresh_and_code_exchange_use_the_selected_account_proxy() {
     let direct = MockServer::start().await;
     let proxy_a = MockServer::start().await;

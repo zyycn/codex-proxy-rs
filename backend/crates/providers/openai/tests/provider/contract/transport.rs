@@ -3,6 +3,33 @@
 use super::*;
 use crate::transport::read_http_request_with_body;
 
+#[tokio::test]
+async fn denied_account_sends_neither_http_nor_websocket_opening() {
+    let store = Arc::new(MemoryAccountStore::with_outbound_policy(|id| {
+        assert_eq!(id.as_str(), "acct_provider_contract");
+        false
+    }));
+    create_account(&store, "acct_provider_contract").await;
+    let server = MockServer::start().await;
+    let provider = provider_with_base_url(&store, server.uri());
+    for operation in [http_generate_operation(), capacity_websocket_operation()] {
+        let result = provider
+            .clone()
+            .execute(
+                planned_request("openai", operation),
+                context("req_egress_denied", CancellationToken::new()),
+            )
+            .await;
+        let error = match result {
+            Err(error) => error,
+            Ok(mut stream) => super::precommit::stream_failure(&mut stream).await.1,
+        };
+        assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 fn etag_provider(
     store: &Arc<MemoryAccountStore>,
     base_url: String,

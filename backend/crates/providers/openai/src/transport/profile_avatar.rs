@@ -122,10 +122,13 @@ impl CodexBackendClient {
         context: CodexRequestContext<'_>,
     ) -> Result<CodexProfileAvatar, CodexProfileAvatarFetchError> {
         let request = self.build_profile_avatar_request(source, context)?;
-        let response = timeout(PROFILE_AVATAR_HEADERS_TIMEOUT, self.client.execute(request))
-            .await
-            .map_err(|_| CodexProfileAvatarFetchError::TransportUnavailable)?
-            .map_err(|_| CodexProfileAvatarFetchError::TransportUnavailable)?;
+        let response = timeout(
+            PROFILE_AVATAR_HEADERS_TIMEOUT,
+            self.execute_http(&self.client, request, super::CodexClientError::Http),
+        )
+        .await
+        .map_err(|_| CodexProfileAvatarFetchError::TransportUnavailable)?
+        .map_err(|_| CodexProfileAvatarFetchError::TransportUnavailable)?;
         let status = response.status();
         if !status.is_success() {
             return Err(CodexProfileAvatarFetchError::Upstream {

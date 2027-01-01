@@ -44,7 +44,7 @@ async fn account_unavailable_clears_real_selector_cooldowns_only_for_deleted_acc
         let input = create_input(suffix, &format!("subject-{suffix}"));
         seed_input(&store, &input).await.unwrap();
         let session = SelectedGrokSession::new(
-            input.account_id,
+            gateway_egress::AccountEgress::new(store.as_ref(), &input.account_id),
             CredentialRevision::new(1).unwrap(),
             input.secret.access_token,
             SecretValue::new(input.account.subject),
@@ -345,6 +345,69 @@ async fn xai_billing_reconstruction_does_not_infer_long_context_flag() {
     assert_eq!(billing.total_amount.amount.as_str(), "0.8");
     assert_eq!(billing.input_price_per_million.amount.as_str(), "4");
     assert!(!billing.long_context_billing_applied);
+}
+
+#[tokio::test]
+async fn denied_account_refresh_quota_and_reauthorization_never_reach_the_proxy() {
+    use gateway_admin::model::provider_credentials::{
+        AuthorizationMutationTarget, AuthorizationOwnerBinding, PendingAuthorizationMutation,
+    };
+
+    let store = MemoryProviderAccountStore::shared();
+    let input = create_input("denied", "denied-subject");
+    seed_input(&store, &input).await.unwrap();
+    let (proxy, capture) = crate::support::rejecting_account_proxy().await;
+    store.set_outbound_proxy(&input.account_id, Some(proxy.clone()));
+    let before = store.account(&input.account_id).unwrap();
+    let mut account = account_record(&before);
+    account.outbound_proxy = Some(proxy.clone());
+    let pending = Arc::new(TestOAuthPending::default());
+    let bundle = provider_xai::initialize(
+        provider_ports_with(store.clone(), pending.clone()),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    store.set_outbound_allowed(&input.account_id, false);
+    let owner = AuthorizationOwnerBinding::from_context(&MutationContext {
+        actor: MutationActor::AdminSession {
+            admin_user_id: "admin-owner".into(),
+        },
+        request_id: "request-start".into(),
+    });
+    let mutation = PendingAuthorizationMutation::new(
+        before.provider().clone(),
+        AuthorizationMutationTarget::Reauthorize {
+            account_id: input.account_id.clone(),
+        },
+        owner,
+    )
+    .with_outbound_proxy(Some(proxy));
+    assert!(matches!(
+        bundle.admin.start_authorization(mutation).await,
+        Err(error) if error.kind() == ProviderAdminErrorKind::Unavailable
+    ));
+    assert_eq!(pending.len(), 0);
+    let error = bundle
+        .admin
+        .prepare_refresh(PrepareCredentialRefresh { account })
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ProviderAdminErrorKind::Unavailable);
+    assert_eq!(error.public_message(), Some("当前账号无法发送上游请求"));
+    let error = bundle
+        .admin
+        .quota(ProviderQuotaRequest {
+            account_id: input.account_id.clone(),
+            refresh: true,
+            rolling_usage: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ProviderAdminErrorKind::NotFound);
+    assert!(!capture.is_finished());
+    capture.abort();
+    assert_eq!(store.account(&input.account_id).unwrap(), before);
 }
 
 #[tokio::test]

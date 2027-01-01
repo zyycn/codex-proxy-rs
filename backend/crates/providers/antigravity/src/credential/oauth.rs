@@ -7,6 +7,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use gateway_admin::ports::provider::{ProviderAdminError, ProviderAdminErrorKind};
 use gateway_core::account::OutboundProxy;
+use gateway_egress::AccountEgress;
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -345,6 +346,7 @@ impl GoogleOAuth {
         verifier: &str,
         proxy: Option<&OutboundProxy>,
         profile: &crate::profile::ClientProfile,
+        egress: Option<&AccountEgress>,
     ) -> Result<VerifiedGrant, ProviderAdminError> {
         self.request(
             &[
@@ -356,6 +358,7 @@ impl GoogleOAuth {
             GrantSource::Authorization,
             proxy,
             profile,
+            egress,
         )
         .await
     }
@@ -365,6 +368,7 @@ impl GoogleOAuth {
         previous: &Material,
         proxy: Option<&OutboundProxy>,
         profile: &crate::profile::ClientProfile,
+        egress: &AccountEgress,
     ) -> Result<VerifiedGrant, ProviderAdminError> {
         if self.registration() != previous.registration || !valid_token(&previous.refresh_token) {
             return Err(error(ProviderAdminErrorKind::CredentialRefreshRequired));
@@ -377,6 +381,7 @@ impl GoogleOAuth {
             GrantSource::Refresh(previous),
             proxy,
             profile,
+            Some(egress),
         )
         .await
     }
@@ -386,6 +391,7 @@ impl GoogleOAuth {
         refresh_token: &str,
         proxy: Option<&OutboundProxy>,
         profile: &crate::profile::ClientProfile,
+        egress: Option<&AccountEgress>,
     ) -> Result<VerifiedGrant, ProviderAdminError> {
         if !valid_token(refresh_token) {
             return Err(invalid());
@@ -398,6 +404,7 @@ impl GoogleOAuth {
             GrantSource::Import(refresh_token),
             proxy,
             profile,
+            egress,
         )
         .await
     }
@@ -408,6 +415,7 @@ impl GoogleOAuth {
         source: GrantSource<'_>,
         proxy: Option<&OutboundProxy>,
         profile: &crate::profile::ClientProfile,
+        egress: Option<&AccountEgress>,
     ) -> Result<VerifiedGrant, ProviderAdminError> {
         let client: Client = gateway_egress::http_client(proxy)
             .map_err(|_| invalid())?
@@ -439,6 +447,7 @@ impl GoogleOAuth {
             form.push(("scope", &resource_scopes));
         }
         let mut token: TokenResponse = read_json(
+            egress,
             client.post(&self.token_endpoint).form(&form),
             !matches!(source, GrantSource::Authorization),
         )
@@ -455,6 +464,7 @@ impl GoogleOAuth {
                 .filter(|s| valid_token(s))
                 .ok_or_else(|| invalid().with_public_message("未取得可续期凭据，请重新授权"))?;
             token = read_json(
+                egress,
                 client.post(&self.token_endpoint).form(&[
                     ("grant_type", "refresh_token"),
                     ("refresh_token", refresh_token.as_str()),
@@ -481,6 +491,7 @@ impl GoogleOAuth {
         // Desktop 通过 tokeninfo 查询实际获授范围；新凭据不能从导入文件继承权限
         if previous.is_none() && token.scope.is_none() {
             let info: TokenInfo = read_json(
+                egress,
                 client
                     .get(&self.token_info_endpoint)
                     .query(&[("access_token", &token.access_token)]),
@@ -497,6 +508,7 @@ impl GoogleOAuth {
             (previous.subject.clone(), None)
         } else {
             let user: UserInfo = read_json(
+                egress,
                 client
                     .get(&self.identity_endpoint)
                     .bearer_auth(&token.access_token),
@@ -532,13 +544,20 @@ impl GoogleOAuth {
 }
 
 async fn read_json<T: DeserializeOwned>(
+    egress: Option<&AccountEgress>,
     request: RequestBuilder,
     refresh: bool,
 ) -> Result<T, ProviderAdminError> {
-    let mut response = request
-        .send()
-        .await
-        .map_err(|e| unavailable().with_source(e.without_url()))?;
+    let send = request.send();
+    let mut response = match egress {
+        Some(egress) => egress
+            .execute(send)
+            .await
+            .map_err(|e| error(ProviderAdminErrorKind::Conflict).with_source(e))?,
+        // 首次授权和新账号导入在验证 Google 身份后才分配账号 ID
+        None => send.await,
+    }
+    .map_err(|e| unavailable().with_source(e.without_url()))?;
     let status = response.status();
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {

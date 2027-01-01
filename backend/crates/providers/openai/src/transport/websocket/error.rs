@@ -21,6 +21,9 @@ use super::pump::WebSocketConnectionObservation;
 /// Responses WebSocket 交互错误
 #[derive(Debug, Error)]
 pub enum CodexWebSocketExchangeError {
+    /// 建连或提交业务帧前账号已不允许出站
+    #[error("account outbound request denied")]
+    Outbound(Box<gateway_core::error::ProviderError>),
     /// opening request 无法构造
     #[error("invalid websocket request: {0}")]
     InvalidRequest(#[from] tungstenite::http::Error),

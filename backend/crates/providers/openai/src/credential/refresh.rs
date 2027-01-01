@@ -346,14 +346,21 @@ impl CodexCredentialRefreshService {
             .as_ref()
             .ok_or(CodexCredentialRefreshError::InvalidRefreshResponse)?;
         let observed_at = SystemTime::now();
-        let refresh_result = self
+        let egress =
+            gateway_egress::AccountEgress::new(self.repository.store().as_ref(), due.account.id());
+        let Ok(refresh_result) = self
             .refresher
-            .refresh_with_proxy(
+            .refresh_for_account(
                 refresh_token.expose_secret(),
                 due.refresh_reason(observed_at),
                 due.account.outbound_proxy(),
+                &egress,
             )
-            .await;
+            .await
+        else {
+            // 本地拒绝不参与上游刷新失败退避，也不能据此判定凭据失效
+            return Ok(CodexCredentialRefreshOutcome::Failed { account_id });
+        };
         if let Err(failure) = &refresh_result {
             super::diagnostics::record_refresh_failure(
                 self.diagnostics.as_ref(),

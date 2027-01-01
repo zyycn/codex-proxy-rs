@@ -425,10 +425,12 @@ impl PumpedWebSocket {
     pub(crate) fn bind_control(
         &mut self,
         control: Option<(&ResponseControl, InFlightInterruptPolicy)>,
+        egress: Option<gateway_egress::AccountEgress>,
     ) {
         self.revoke_control();
         self.control = control.map(|(control, policy)| {
             let transport = Arc::new(PumpControl {
+                egress,
                 tx_command: self.tx_command.clone(),
                 rx_message: Arc::clone(&self.rx_message),
                 cancellation: tokio_util::sync::CancellationToken::new(),

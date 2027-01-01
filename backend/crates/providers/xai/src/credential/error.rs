@@ -37,6 +37,8 @@ pub enum OAuthErrorCode {
 /// 失败后协调方可采取的处置类别
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureClass {
+    /// 本地拒绝出站，不据此改变凭据状态
+    OutboundDenied,
     /// 瞬时失败，允许后续独立协调的重试
     Transient,
     /// 发送状态不确定，不应在同一 exchange 内重放一次性凭据
@@ -119,6 +121,8 @@ pub enum CallbackRejection {
 /// 未验证 token 集合无法通过凭据边界的原因
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum VerificationFailure {
+    #[error("xAI account outbound request denied")]
+    OutboundDenied,
     /// 未注入 JWT/JWKS 或权威 user-info 校验器
     #[error("token verification is unavailable; refusing unverified credentials")]
     Unavailable,
@@ -136,6 +140,9 @@ pub enum VerificationFailure {
 /// 不含密钥的 OAuth 协议错误
 #[derive(Debug, Error)]
 pub enum OAuthError {
+    /// 账号出站被拒绝，未调用授权服务
+    #[error("xAI account outbound request denied")]
+    OutboundDenied,
     /// 本地信任或回调配置非法
     #[error(transparent)]
     Configuration(#[from] ConfigError),
@@ -193,6 +200,9 @@ impl OAuthError {
                 kind: TransportFailureKind::Ambiguous | TransportFailureKind::Timeout,
                 ..
             } => FailureClass::Ambiguous,
+            Self::OutboundDenied | Self::Verification(VerificationFailure::OutboundDenied) => {
+                FailureClass::OutboundDenied
+            }
             Self::Transport { .. } => FailureClass::Transient,
             Self::EntropyUnavailable => FailureClass::Transient,
             Self::HttpStatus { status: 429, .. }

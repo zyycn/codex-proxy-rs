@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU32,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime},
 };
@@ -44,6 +44,7 @@ use wiremock::{
 struct Account {
     id: ProviderAccountId,
     revision: u64,
+    blocked: AtomicBool,
     failures: AtomicUsize,
 }
 impl Account {
@@ -54,6 +55,7 @@ impl Account {
         Arc::new(Self {
             id: ProviderAccountId::new(id).unwrap(),
             revision,
+            blocked: AtomicBool::new(false),
             failures: AtomicUsize::new(0),
         })
     }
@@ -70,6 +72,15 @@ impl UpstreamAccountConnection for Account {
     }
     fn outbound_proxy(&self) -> Option<&OutboundProxy> {
         None
+    }
+    fn ensure_outbound(&self) -> Result<(), ProviderError> {
+        if self.blocked.load(Ordering::Acquire) {
+            return Err(ProviderError::new(
+                ProviderErrorKind::NoEligibleAccount,
+                UpstreamSendState::NotSent,
+            ));
+        }
+        Ok(())
     }
     fn authorization(&self) -> Result<Vec<MiddlewareHeader>, ProviderError> {
         Ok(vec![MiddlewareHeader::new(
@@ -511,6 +522,57 @@ async fn adapter_preserves_group_fast_mode_in_request_metadata() {
         runtime.shutdown().await;
         super::wait_until_empty(cache.path()).await;
     }
+}
+
+#[tokio::test]
+async fn managed_http_checks_the_account_when_the_plugin_sends() {
+    let server = MockServer::start().await;
+    let (cache, _, runtime) = setup(configuration(&server.uri(), false)).await;
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let account = Account::new();
+    let mut stream = execute(&runtime, &generation, Arc::clone(&account), "key-one", None);
+    account.blocked.store(true, Ordering::Release);
+    let error = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert!(server.received_requests().await.unwrap().is_empty());
+    drop(stream);
+    drop(generation);
+    runtime.shutdown().await;
+    super::wait_until_empty(cache.path()).await;
+}
+
+#[tokio::test]
+async fn managed_websocket_rechecks_after_the_handshake() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = websocket_configuration(&format!("http://{}", listener.local_addr().unwrap()));
+    let account = Account::new();
+    let selected = Arc::clone(&account);
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        selected.blocked.store(true, Ordering::Release);
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        assert!(matches!(
+            ws.next().await,
+            None | Some(Err(_) | Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
+        ));
+    });
+    let (cache, _, runtime) = setup(config).await;
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let mut stream = execute(&runtime, &generation, account, "key-one", None);
+    let error = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(error.send_state(), UpstreamSendState::Sent);
+    drop(stream);
+    drop(generation);
+    runtime.shutdown().await;
+    super::wait_until_empty(cache.path()).await;
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

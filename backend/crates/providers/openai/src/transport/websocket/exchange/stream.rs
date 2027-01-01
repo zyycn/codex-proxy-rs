@@ -4,7 +4,6 @@ use std::{sync::Arc, time::Duration};
 
 use crate::transport::response_stream::{ResponseChunk, ResponseStream};
 use gateway_core::diagnostics::{TraceContext, diagnostic_json};
-use gateway_core::engine::response_control::{InFlightInterruptPolicy, ResponseControl};
 use gateway_protocol::openai::MODELS_ETAG_HEADER;
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -61,7 +60,7 @@ impl StreamWebSocketDiscardReason {
 }
 
 pub(in crate::transport::websocket) async fn stream_websocket_response(
-    mut websocket: PumpedWebSocket,
+    websocket: PumpedWebSocket,
     mut metadata: CodexWebSocketConnectionMetadata,
     (pool_return, continuation): (
         Option<WebSocketStreamPoolReturn>,
@@ -70,12 +69,8 @@ pub(in crate::transport::websocket) async fn stream_websocket_response(
     generate: bool,
     stream_idle_timeout: Option<Duration>,
     trace: TraceContext,
-    response_control: Option<(&ResponseControl, InFlightInterruptPolicy)>,
+    downstream_cancellation: Option<gateway_core::lifecycle::CancellationToken>,
 ) -> Result<CodexWebSocketStreamingExchange, CodexWebSocketExchangeError> {
-    websocket.bind_control(response_control);
-    let downstream_cancellation = response_control
-        .and_then(|(control, _)| control.connection_cancellation())
-        .cloned();
     let websocket_connection_id = websocket.connection_id();
     let mut response_metadata = metadata.clone();
     // 握手 ETag 留给首次生成；预热时保留池中快照，生成时只保留本次交付的副本

@@ -1558,6 +1558,7 @@ fn websocket_diagnostic(error: &CodexWebSocketExchangeError) -> ProviderDiagnost
         CodexWebSocketExchangeError::SharedConnectFailed => ("connect", "shared_connect_failed"),
         CodexWebSocketExchangeError::OriginCircuitOpen => ("connect", "origin_circuit_open"),
         CodexWebSocketExchangeError::OriginHalfOpenBusy => ("connect", "origin_half_open_busy"),
+        CodexWebSocketExchangeError::Outbound(_) => ("prepare", "outbound_denied"),
         CodexWebSocketExchangeError::InvalidRequest(_) => ("prepare", "invalid_request"),
         CodexWebSocketExchangeError::SendTimeout { .. } => ("send", "send_timeout"),
         CodexWebSocketExchangeError::SendNotStarted => ("send", "send_not_started"),
@@ -1633,6 +1634,9 @@ fn websocket_diagnostic_message(error: &CodexWebSocketExchangeError) -> Provider
     }
 
     ProviderDiagnostic::new(match error.diagnostic_cause() {
+        CodexWebSocketExchangeError::Outbound(_) => {
+            "OpenAI account outbound request denied".to_owned()
+        }
         CodexWebSocketExchangeError::InvalidRequest(_) => {
             "OpenAI WebSocket request could not be constructed".to_owned()
         }
@@ -2096,7 +2100,8 @@ pub(super) fn websocket_send_state(error: &CodexWebSocketExchangeError) -> Upstr
             source: Some(source),
             ..
         } => websocket_send_state(source),
-        CodexWebSocketExchangeError::InvalidRequest(_)
+        CodexWebSocketExchangeError::Outbound(_)
+        | CodexWebSocketExchangeError::InvalidRequest(_)
         | CodexWebSocketExchangeError::Connect { .. }
         | CodexWebSocketExchangeError::ConnectTimeout { .. }
         | CodexWebSocketExchangeError::OriginCircuitOpen
@@ -2126,6 +2131,7 @@ pub(super) fn websocket_send_state(error: &CodexWebSocketExchangeError) -> Upstr
 
 pub(super) fn websocket_error_kind(error: &CodexWebSocketExchangeError) -> ProviderErrorKind {
     match error.classified() {
+        CodexWebSocketExchangeError::Outbound(error) => error.kind(),
         CodexWebSocketExchangeError::MessageTooLarge => ProviderErrorKind::MessageTooBig,
         CodexWebSocketExchangeError::InvalidRequest(_)
         | CodexWebSocketExchangeError::InvalidSse(_)

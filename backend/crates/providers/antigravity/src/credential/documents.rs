@@ -152,6 +152,7 @@ impl CredentialService {
                             &token,
                             proxy.as_ref(),
                             profile.as_ref().ok_or_else(|| error(Kind::Internal))?,
+                            None,
                         )
                         .await?;
                     if !subjects.insert(grant.material.subject.clone()) {
@@ -200,6 +201,7 @@ impl CredentialService {
                 &entry.refresh_token,
                 current.account.outbound_proxy(),
                 &profile,
+                Some(&self.egress(current.account.id())),
             )
             .await?;
         // 同一 subject 的更新保持本地名称；另一账号只能作为新账号导入

@@ -195,12 +195,19 @@ impl AuthorizationService {
             }
             let code = oauth.callback_code(&command.callback_url, &pending.state)?;
             let profile = self.credentials.request_profile().await?;
+            let egress = match mutation.target() {
+                AuthorizationMutationTarget::Create { .. } => None,
+                AuthorizationMutationTarget::Reauthorize { account_id } => {
+                    Some(self.credentials.egress(account_id))
+                }
+            };
             let grant = oauth
                 .exchange(
                     &code,
                     &pending.verifier,
                     mutation.outbound_proxy(),
                     &profile,
+                    egress.as_ref(),
                 )
                 .await?;
             let credential = self.credentials.prepare_grant(&mutation, grant).await?;

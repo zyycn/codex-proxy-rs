@@ -14,6 +14,7 @@ pub(super) fn provider_error(kind: ProviderAdminErrorKind) -> ProviderAdminError
 pub(super) fn map_failure_class(class: FailureClass) -> ProviderAdminError {
     use ProviderAdminErrorKind as Kind;
     let (kind, message) = match class {
+        FailureClass::OutboundDenied => (Kind::Unavailable, "当前账号无法发送上游请求"),
         FailureClass::Transient => (Kind::Unavailable, "授权服务暂不可用"),
         FailureClass::Ambiguous => (Kind::Ambiguous, "授权结果未知，核对账号状态前请勿重试"),
         FailureClass::CredentialPermanent => (Kind::Invalid, "凭据被拒绝，请检查账号授权"),
@@ -75,6 +76,7 @@ pub(super) fn map_refresh_error(error: GrokCredentialRefreshError) -> ProviderAd
         Error::InvalidRefreshResponse => (Kind::Ambiguous, "新凭据无效，核对账号状态前请勿重试"),
         Error::Preparation => (Kind::Unavailable, "令牌刷新服务尚未就绪"),
         Error::ManualFailure(failure) => match failure {
+            Failure::OutboundDenied => return map_failure_class(FailureClass::OutboundDenied),
             Failure::Transient => (Kind::Unavailable, "无法连接令牌刷新服务，请检查出站连接"),
             Failure::Ambiguous => (Kind::Ambiguous, "刷新结果未知，核对账号状态前请勿重试"),
             Failure::InvalidGrant => (Kind::Invalid, "刷新令牌已失效，请重新授权"),

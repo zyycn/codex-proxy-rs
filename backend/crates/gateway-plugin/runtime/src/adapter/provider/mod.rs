@@ -41,6 +41,7 @@ pub(crate) struct PluginProvider {
     leases: Arc<dyn ProviderLeasePort>,
     queue: Arc<ConcurrencyWaitQueue<ProviderAccountId>>,
     affinity: Arc<dyn ProviderSessionAffinityPort>,
+    outbound: gateway_core::account::AccountOutboundPolicy,
     cooldowns: Arc<dyn ProviderCooldownPort>,
     catalog_revision: u64,
     pub(crate) models: Vec<ContributedModel>,

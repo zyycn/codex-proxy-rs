@@ -4,6 +4,29 @@ use super::*;
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 
 #[tokio::test]
+async fn catalog_refresh_only_sends_requests_for_allowed_accounts() {
+    let store = Arc::new(MemoryAccountStore::with_outbound_policy(|id| {
+        id.as_str() == "acct_allowed"
+    }));
+    let denied = seed_account(&store, "acct_denied").await;
+    let allowed = seed_account(&store, "acct_allowed").await;
+    let server = MockServer::start().await;
+    Mock::given(path("/codex/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(OFFICIAL_FIXTURE, "application/json"))
+        .mount(&server)
+        .await;
+    let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    assert!(service.refresh_account_catalog(denied.id()).await.is_err());
+    service.refresh_account_catalog(allowed.id()).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].headers["chatgpt-account-id"],
+        "chatgpt-acct_allowed"
+    );
+}
+
+#[tokio::test]
 async fn discovery_refresh_and_export_use_the_current_global_profile() {
     use gateway_core::account::OpaqueProviderData;
     use serde_json::json;

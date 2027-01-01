@@ -186,6 +186,34 @@ async fn quota_refresh_persists_dynamic_provider_document_and_projects_known_fie
 }
 
 #[tokio::test]
+async fn revoking_outbound_after_billing_keeps_the_quota_and_skips_subscription() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+    let (store, repository) = repository_with_accounts(&[("billing", "subject-billing")]).await;
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/billing"))
+        .respond_with(move |_: &wiremock::Request| {
+            store.set_outbound_allowed(&account_id("billing"), false);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "config": {"creditUsagePercent": 25}
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let policy = crate::support::loopback_endpoint_policy(&url::Url::parse(&server.uri()).unwrap());
+    let transport = provider_xai::ReqwestGrokModelCatalogTransport::new(policy).unwrap();
+    let service = crate::support::grok_quota_service(repository, Arc::new(transport));
+    let snapshot = service
+        .refresh_account(&account_id("billing"))
+        .await
+        .unwrap();
+    assert_eq!(snapshot.billing().used_percent(), Some(25.0));
+    assert_eq!(snapshot.billing().plan_type(), None);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn quota_refresh_persists_subscription_without_user_profile_and_reads_it_from_cache() {
     let (store, repository) =
         repository_with_accounts(&[("subscription", "subject-subscription")]).await;

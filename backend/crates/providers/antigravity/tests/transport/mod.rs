@@ -29,7 +29,13 @@ impl crate::transport::AiCodeClient {
         profile: &crate::profile::ClientProfile,
     ) -> Result<Self, gateway_core::error::ProviderError> {
         crate::transport::ClientPool::default()
-            .client(origin, &client_account(proxy), profile, &[])
+            .client(
+                Default::default(),
+                origin,
+                &client_account(proxy),
+                profile,
+                &[],
+            )
             .map(|client| client.aicode)
     }
 }
@@ -38,7 +44,12 @@ impl crate::transport::GenAiClient {
         base_url: url::Url,
         proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Self, gateway_core::error::ProviderError> {
-        crate::transport::ClientPool::default().genai(base_url, &client_account(proxy), &[])
+        crate::transport::ClientPool::default().genai(
+            Default::default(),
+            base_url,
+            &client_account(proxy),
+            &[],
+        )
     }
 }
 

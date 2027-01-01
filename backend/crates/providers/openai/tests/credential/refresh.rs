@@ -318,6 +318,31 @@ async fn shutdown_preserves_inflight_token_rotation_and_skips_queued_accounts() 
 }
 
 #[tokio::test]
+async fn denied_refresh_neither_exchanges_tokens_nor_writes_backoff() {
+    let store = Arc::new(MemoryAccountStore::with_outbound_policy(|id| {
+        assert_eq!(id.as_str(), "acct_refresh_egress");
+        false
+    }));
+    let account_id = "acct_refresh_egress";
+    seed_refreshable_account(&store, account_id, SystemTime::now(), None).await;
+    let before = store.account(account_id).unwrap();
+    let refresher = SingleUseRefresher::new();
+    let service = refresh_service(
+        &store,
+        Arc::clone(&refresher),
+        MutableRuntimePolicy::new(Duration::from_secs(300)),
+    );
+    let outcomes = service.refresh_due().await.unwrap();
+    assert!(
+        matches!(outcomes.as_slice(), [CodexCredentialRefreshOutcome::Failed { account_id: id }] if id == account_id)
+    );
+    assert_eq!(refresher.calls(), 0);
+    let after = store.account(account_id).unwrap();
+    assert_eq!(after.revision(), before.revision());
+    assert_eq!(after.next_refresh_at(), before.next_refresh_at());
+}
+
+#[tokio::test]
 async fn scheduled_refresh_rotates_tokens_without_enabling_scheduling() {
     let store = Arc::new(MemoryAccountStore::default());
     let policy = MutableRuntimePolicy::new(Duration::from_secs(5 * 60));

@@ -63,6 +63,10 @@ pub struct CodexCredentialSelector {
 }
 
 impl CodexCredentialSelector {
+    pub(crate) fn outbound_policy(&self) -> gateway_core::account::AccountOutboundPolicy {
+        self.repository.store().outbound_policy()
+    }
+
     pub(crate) fn affinity_store(&self) -> (ProviderKind, Arc<dyn ProviderSessionAffinityPort>) {
         (self.provider_kind.clone(), self.session_affinity.clone())
     }

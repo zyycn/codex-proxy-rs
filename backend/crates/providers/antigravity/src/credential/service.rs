@@ -28,6 +28,7 @@ use gateway_core::{
     },
     routing::ProviderKind,
 };
+use gateway_egress::AccountEgress;
 use serde_json::Value;
 use std::{sync::Arc, time::SystemTime};
 use uuid::Uuid;
@@ -87,6 +88,11 @@ impl CredentialService {
             release,
         }
     }
+
+    pub(super) fn egress(&self, id: &ProviderAccountId) -> AccountEgress {
+        AccountEgress::new(self.accounts.as_ref(), id)
+    }
+
     pub(crate) async fn background_refresh_enabled(&self) -> Result<bool, ProviderAdminError> {
         let settings = self
             .runtime_policy
@@ -329,9 +335,15 @@ impl CredentialService {
         let profile = self.request_profile().await?;
         let grant = match self
             .oauth
-            .refresh(&previous, current.account.outbound_proxy(), &profile)
+            .refresh(
+                &previous,
+                current.account.outbound_proxy(),
+                &profile,
+                &self.egress(current.account.id()),
+            )
             .await
         {
+            Err(failure) if failure.kind() == Kind::Conflict => return Err(failure),
             Err(failure) if failure.kind() == Kind::CredentialRefreshRequired => {
                 self.accounts
                     .apply_state_change(AccountStateChange {

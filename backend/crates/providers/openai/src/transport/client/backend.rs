@@ -11,7 +11,9 @@ use std::{
 use crate::profile::CodexWireProfileState;
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
+use gateway_core::account::AccountOutboundPolicy;
 use gateway_core::engine::middleware::MiddlewareHeader;
+use gateway_egress::AccountEgress;
 use gateway_protocol::openai::{
     WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY, events::retry_after_seconds_from_body,
     sse::SseError,
@@ -767,6 +769,9 @@ pub struct CodexBackendClient {
     pub(in crate::transport) websocket_origin_key: String,
     pub(in crate::transport) outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pub(in crate::transport) egress_key: String,
+    outbound_policy: AccountOutboundPolicy,
+    // 每次操作重新绑定，连接复用不复用上次的出站权限
+    pub(in crate::transport) egress: Option<AccountEgress>,
     pub(in crate::transport) middleware_headers: Vec<MiddlewareHeader>,
     pub(in crate::transport) outbound_middleware:
         Option<gateway_core::engine::middleware::outbound::Pipeline>,
@@ -789,6 +794,15 @@ impl CodexBackendClient {
         base_url: impl Into<String>,
         profile: CodexWireProfileState,
     ) -> Self {
+        Self::new_with_policy(client, base_url, profile, AccountOutboundPolicy::default())
+    }
+
+    pub(crate) fn new_with_policy(
+        client: Client,
+        base_url: impl Into<String>,
+        profile: CodexWireProfileState,
+        outbound_policy: AccountOutboundPolicy,
+    ) -> Self {
         let base_url = base_url.into().trim_end_matches('/').to_string();
         Self {
             peer_route: None,
@@ -801,6 +815,8 @@ impl CodexBackendClient {
             websocket_origin_key: websocket_origin_key(&base_url),
             outbound_proxy: None,
             egress_key: String::new(),
+            outbound_policy,
+            egress: None,
             middleware_headers: Vec::new(),
             outbound_middleware: None,
             base_url,
@@ -913,15 +929,30 @@ impl CodexBackendClient {
         self
     }
 
+    pub(in crate::transport) async fn execute_http(
+        &self,
+        client: &Client,
+        request: reqwest::Request,
+        transport_error: fn(reqwest::Error) -> CodexClientError,
+    ) -> CodexClientResult<ReqwestResponse> {
+        let send = async { client.execute(request).await };
+        match &self.egress {
+            Some(egress) => egress
+                .execute(send)
+                .await
+                .map_err(|error| CodexClientError::Outbound(Box::new(error)))?,
+            None => send.await,
+        }
+        .map_err(transport_error)
+    }
+
     /// 自定义账号路由明确不存在时才回退一次；调用方继续解释最后一次响应
     pub(in crate::transport) async fn send_account_request(
         &self,
         request: reqwest::RequestBuilder,
         fallback: reqwest::RequestBuilder,
     ) -> CodexClientResult<ReqwestResponse> {
-        let response = super::encoding::send(request)
-            .await
-            .map_err(CodexClientError::HttpJson)?;
+        let response = self.send_encoded(request).await?;
         if response.status() != StatusCode::NOT_FOUND
             || self.base_url.trim_end_matches('/') == self.official_base_url.trim_end_matches('/')
         {
@@ -933,9 +964,7 @@ impl CodexBackendClient {
         );
         drop(response);
         // 消费可能已在回退端完成，传输失败不能被先前的 404 覆盖
-        super::encoding::send(fallback)
-            .await
-            .map_err(CodexClientError::HttpJson)
+        self.send_encoded(fallback).await
     }
 
     pub(crate) fn with_fedramp_routing(mut self, enabled: bool) -> Self {
@@ -965,6 +994,10 @@ impl CodexBackendClient {
         account: &gateway_core::account::ProviderAccount,
     ) -> Result<Self, CodexClientError> {
         let mut client = self.clone();
+        client.egress = Some(AccountEgress::bind(
+            self.outbound_policy.clone(),
+            account.id(),
+        ));
         client.fedramp_routing = false;
         client.outbound_proxy = account.outbound_proxy().cloned();
         client.egress_key = egress_key(account.id().as_str(), account.outbound_proxy());
@@ -1260,6 +1293,7 @@ pub(in crate::transport) fn websocket_exchange_error_to_client_error(
     error: CodexWebSocketExchangeError,
 ) -> CodexClientError {
     match error {
+        CodexWebSocketExchangeError::Outbound(error) => CodexClientError::Outbound(error),
         CodexWebSocketExchangeError::Upstream(upstream) => {
             let upstream = *upstream;
             CodexClientError::Upstream {

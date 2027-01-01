@@ -649,6 +649,9 @@ impl ProviderAdmin for XaiAdminProvider {
         if pending.provider_kind() != &self.provider_kind {
             return Err(provider_error(ProviderAdminErrorKind::Invalid));
         }
+        let mut oauth = self
+            .oauth
+            .with_outbound_proxy(pending.outbound_proxy().cloned());
         if let AuthorizationMutationTarget::Reauthorize { account_id } = pending.target() {
             let current = self
                 .accounts
@@ -663,13 +666,9 @@ impl ProviderAdmin for XaiAdminProvider {
             {
                 return Err(provider_error(ProviderAdminErrorKind::Unsupported));
             }
+            oauth = oauth.with_account_egress(self.repository.egress(account_id));
         }
-        let discovery = self
-            .oauth
-            .with_outbound_proxy(pending.outbound_proxy().cloned())
-            .discover()
-            .await
-            .map_err(map_oauth_error)?;
+        let discovery = oauth.discover().await.map_err(map_oauth_error)?;
         let redirect = RedirectUriAllowlist::new([crate::OFFICIAL_REDIRECT_URI])
             .and_then(|allowlist| allowlist.authorize(crate::OFFICIAL_REDIRECT_URI))
             .map_err(|_| provider_error(ProviderAdminErrorKind::Internal))?;
@@ -770,7 +769,8 @@ impl ProviderAdmin for XaiAdminProvider {
         );
         let oauth = self
             .oauth
-            .with_outbound_proxy(current.account.outbound_proxy().cloned());
+            .with_outbound_proxy(current.account.outbound_proxy().cloned())
+            .with_account_egress(self.repository.egress(current.account.id()));
         let discovery = oauth.discover().await.map_err(map_oauth_error)?;
         let tokens = oauth
             .verify_imported_credential(&discovery, candidate)
@@ -985,12 +985,15 @@ impl XaiAdminProvider {
                 Some(current)
             }
         };
-        let proxy = current
-            .as_ref()
-            .map_or(stored.mutation.outbound_proxy(), |current| {
-                current.account.outbound_proxy()
-            });
-        let oauth = self.oauth.with_outbound_proxy(proxy.cloned());
+        let oauth = match &current {
+            Some(current) => self
+                .oauth
+                .with_outbound_proxy(current.account.outbound_proxy().cloned())
+                .with_account_egress(self.repository.egress(current.account.id())),
+            None => self
+                .oauth
+                .with_outbound_proxy(stored.mutation.outbound_proxy().cloned()),
+        };
         let discovery = oauth.discover().await.map_err(map_oauth_error)?;
         let tokens = oauth
             .exchange_authorization_code(&discovery, grant)

@@ -118,10 +118,11 @@ impl CodexCredentialDevicesService {
             .resolve_global_request_profile(self.runtime_policy.as_ref())
             .await
             .map_err(|_| admin_error(ProviderAdminErrorKind::Unavailable, "无法读取请求设置"))?;
-        let client = CodexBackendClient::new(
+        let client = CodexBackendClient::new_with_policy(
             self.http.clone(),
             self.base_url.clone(),
             self.profile.clone(),
+            self.repository.store().outbound_policy(),
         )
         .with_request_profile(profile);
         let client = request

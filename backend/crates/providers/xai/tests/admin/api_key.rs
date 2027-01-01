@@ -277,6 +277,8 @@ async fn api_key_catalog_uses_configured_prefix_and_account_revision_scope() {
     .await;
     let models = bundle.admin.models(account.id(), true).await.unwrap();
     assert_eq!(models.models[0].id.as_str(), "relay/grok");
+    store.set_outbound_allowed(account.id(), false);
+    assert!(bundle.admin.models(account.id(), true).await.is_err());
     assert_eq!(
         bundle
             .admin
@@ -525,6 +527,20 @@ async fn api_key_native_responses_reuses_stream_and_reports_invalid_key_without_
         }
         assert!(completed && received_text);
     }
+    let (blocked, context) = request(&account, json!({"model":MODEL, "input":"blocked"}));
+    let mut stream = bundle.core.clone().execute(blocked, context).await.unwrap();
+    store.set_outbound_allowed(account.id(), false);
+    let failure = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(
+        failure.kind(),
+        gateway_core::error::ProviderErrorKind::NoEligibleAccount
+    );
+    assert_eq!(
+        failure.send_state(),
+        gateway_core::upstream::UpstreamSendState::NotSent
+    );
+    drop(stream);
+    store.set_outbound_allowed(account.id(), true);
     for sent in server.received_requests().await.unwrap() {
         assert!(!sent.headers.contains_key("x-grok-user-id"));
         assert!(!sent.headers.contains_key("x-xai-token-auth"));

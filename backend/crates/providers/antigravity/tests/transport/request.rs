@@ -224,6 +224,7 @@ async fn desktop_agent_steps_share_a_session_and_only_cloud_code_wraps_the_reque
     let profile = profile::Selection::default().resolve("2.43.1", None);
     let client = ClientPool::default()
         .client(
+            Default::default(),
             &server.uri().parse().unwrap(),
             &super::client_account(None),
             &profile,

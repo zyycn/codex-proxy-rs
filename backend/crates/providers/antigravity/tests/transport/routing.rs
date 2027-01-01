@@ -344,6 +344,34 @@ async fn only_a_confirmed_scope_rejection_before_delivery_can_switch_generation(
 }
 
 #[tokio::test]
+async fn scope_fallback_rechecks_account_egress_before_contacting_cloud_code() {
+    let server = MockServer::start().await;
+    project(&server).await;
+    flags(&server, true, false).await;
+    license(&server).await;
+    let fixture = Fixture::new(&server.uri());
+    refresh(&fixture).await;
+    let blocked = fixture.store.blocked_account.clone();
+    Mock::given(path("/v1alpha:generateContent"))
+        .respond_with(move |_: &wiremock::Request| {
+            *blocked.lock().unwrap() = Some(gateway_core::account::ProviderAccountId::new("acct_fixture").unwrap());
+            ResponseTemplate::new(403).set_body_json(json!({"error":{"status":"PERMISSION_DENIED","details":[
+                {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}
+            ]}}))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let before = server.received_requests().await.unwrap().len();
+    let failure = run(&fixture, false).await.unwrap_err();
+    assert_eq!(
+        failure.kind(),
+        gateway_core::error::ProviderErrorKind::NoEligibleAccount
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), before + 1);
+}
+
+#[tokio::test]
 async fn malformed_project_never_publishes_an_unscoped_catalog() {
     let server = MockServer::start().await;
     Mock::given(path("/v1internal:loadCodeAssist"))

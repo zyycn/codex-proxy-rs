@@ -192,11 +192,12 @@ impl CodexBackendClient {
         );
         let headers_started_at = Instant::now();
         let response = if matches!(mode, EndpointMode::MediaFile) {
-            self.client.execute(outbound).await
+            self.execute_http(&self.client, outbound, CodexClientError::HttpJson)
+                .await
         } else {
-            super::encoding::execute(&self.client, outbound).await
-        }
-        .map_err(CodexClientError::HttpJson)?;
+            self.execute_encoded(&self.client, outbound, CodexClientError::HttpJson)
+                .await
+        }?;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
         let http_version = http_version_name(response.version()).to_owned();
         let status = response.status();

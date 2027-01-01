@@ -321,6 +321,10 @@ impl GrokCredentialRepository {
         Self { store }
     }
 
+    pub(crate) fn egress(&self, id: &ProviderAccountId) -> gateway_egress::AccountEgress {
+        gateway_egress::AccountEgress::new(self.store.as_ref(), id)
+    }
+
     /// 按 id 读取账号事实，不做 enabled 过滤；诊断选择用它回补停用账号候选
     pub(crate) async fn account_by_id(
         &self,

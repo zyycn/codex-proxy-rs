@@ -84,7 +84,7 @@ Gateway 与 Worker 分别订阅变更并[核对配置版本](#7-控制面与-rev
 | `gateway-admin` | 管理领域、用量查询范围、互联共享查询与上游同步、Provider/Store 端口、审计语义、备份与历史保留策略 |
 | `gateway-api` | HTTP/WS/SSE 解码与交付、Admin 与 Key 用量 wire、静态 Web UI；不直接访问 Store 或具体 Provider |
 | `gateway-store` | PostgreSQL、Redis、S3/R2、`pg_dump` 适配器；不拥有业务策略 |
-| `gateway-egress` | Host 与 Provider 共用的 HTTP / WebSocket 出口选择，按目标应用环境代理和绕过规则 |
+| `gateway-egress` | Host 与 Provider 共用的账号出站入口和 HTTP / WebSocket 出口选择，按目标应用环境代理和绕过规则 |
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督与历史保留任务、系统更新、互联 HTTP 与外部价格源适配 |
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
@@ -994,6 +994,8 @@ OpenAI 解析或恢复原生目录时按档位缓存 Daybreak 模型集合，随
 3. 结果不明沿用原键确认。确认时同存首次复查时间并回读额度。Admin 按计划请求刷新，据周额度余量及 Provider 的周窗口恢复判断结束复查。改计划或重启不得覆盖未决消费
 
 ### 账号出站代理
+
+`gateway-core` 提供按账号 ID 判断的 `AccountOutboundPolicy`。`gateway-egress` 的 `AccountEgress` 将账号与权限读取入口绑定。Provider 负责构造请求和处理响应，发送 HTTP、重试、WebSocket 握手与业务消息时才检查权限。客户端和连接池不保存检查结果。宿主管理的插件传输通过所选账号的连接执行同一检查，插件协议不传递策略或权限凭证
 
 内置账号绑定受管代理。Provider 在推理、OAuth 服务端交换、额度及目录查询中使用账号的有效出口。显式代理建连失败不会默默直连。未绑定或代理停用时，`gateway-egress` 为 HTTP 和 WebSocket 按目的地解析部署默认代理与绕过规则。停用保留绑定，代理位置覆盖随其停用。独立平台遇到代理停用时按[插件账号规则](#独立-provider-的发布与调用)处理
 

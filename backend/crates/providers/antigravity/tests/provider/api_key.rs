@@ -107,6 +107,35 @@ async fn json_and_sse_keep_native_bodies_signatures_and_usage() {
 }
 
 #[tokio::test]
+async fn account_blocked_after_selection_cannot_start_a_lazy_genai_stream() {
+    let upstream = MockServer::start().await;
+    let fixture = Fixture::new(&upstream.uri());
+    fixture
+        .store
+        .use_api_key(&format!("{}/v1beta", upstream.uri()));
+    let mut stream = fixture
+        .provider
+        .clone()
+        .execute(
+            request(true),
+            context(super::execution::frozen_profile(), CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    *fixture.store.blocked_account.lock().unwrap() = stream.metadata().account_id().cloned();
+    let error = stream.try_next().await.unwrap_err();
+    assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+    assert_eq!(
+        error.send_state(),
+        gateway_core::upstream::UpstreamSendState::NotSent
+    );
+    assert!(stream.try_next().await.unwrap().is_none());
+    drop(stream);
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    assert_eq!(fixture.store.active_leases(), 0);
+}
+
+#[tokio::test]
 async fn native_count_keeps_generate_content_envelope_without_oauth_prompt() {
     let upstream = MockServer::start().await;
     Mock::given(method("POST"))

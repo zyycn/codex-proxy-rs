@@ -103,7 +103,12 @@ pub(super) fn prepare_plugins(
             http,
             Arc::new(gateway_host::process::ProcessSupervisor::default()),
         )
-        .with_provider_ports(ports.leases(), ports.session_affinity(), ports.cooldowns())
+        .with_provider_ports(
+            ports.leases(),
+            ports.session_affinity(),
+            ports.cooldowns(),
+            ports.accounts().outbound_policy(),
+        )
         .with_oauth_pending(ports.oauth_pending()),
     )
 }

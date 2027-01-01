@@ -687,7 +687,12 @@ impl Environment {
                     std::num::NonZeroUsize::new(128).unwrap(),
                 )),
             )
-            .with_provider_ports(ports.leases(), ports.session_affinity(), ports.cooldowns())
+            .with_provider_ports(
+                ports.leases(),
+                ports.session_affinity(),
+                ports.cooldowns(),
+                Default::default(),
+            )
             .with_oauth_pending(ports.oauth_pending()),
         )
     }

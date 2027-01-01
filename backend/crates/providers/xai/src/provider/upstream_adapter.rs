@@ -87,6 +87,10 @@ impl UpstreamAccountConnection for SelectedConnection {
         self.session.binding().outbound_proxy()
     }
 
+    fn ensure_outbound(&self) -> Result<(), ProviderError> {
+        self.session.egress.ensure_allowed()
+    }
+
     fn authorization(&self) -> Result<Vec<MiddlewareHeader>, ProviderError> {
         if self.session.is_api_key() {
             return Ok(vec![MiddlewareHeader::new(

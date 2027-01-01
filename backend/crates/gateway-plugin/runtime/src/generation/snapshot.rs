@@ -76,6 +76,7 @@ impl PluginRuntime {
                 capacity.queue.clone(),
                 capacity.affinity.clone(),
                 capacity.cooldowns.clone(),
+                capacity.outbound.clone(),
             )
             .map(Some)
     }

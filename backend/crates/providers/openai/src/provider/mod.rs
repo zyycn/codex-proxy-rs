@@ -309,8 +309,13 @@ impl CodexProvider {
             .map_err(|_| CodexProviderConfigError::InvalidBaseUrl)?;
         let live_calls_url = Url::parse(&endpoint_url(&base_url, CODEX_REALTIME_CALLS_PATH))
             .map_err(|_| CodexProviderConfigError::InvalidBaseUrl)?;
-        let client =
-            CodexBackendClient::new(http, base_url, profile).with_websocket_pool(websocket_pool);
+        let client = CodexBackendClient::new_with_policy(
+            http,
+            base_url,
+            profile,
+            selector.outbound_policy(),
+        )
+        .with_websocket_pool(websocket_pool);
         Ok(Self {
             resources: ResourceBindings::new(&selector),
             selector,

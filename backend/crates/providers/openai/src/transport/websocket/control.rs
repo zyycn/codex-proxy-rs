@@ -36,6 +36,8 @@ pub(super) type SharedMessages =
     Arc<Mutex<mpsc::Receiver<Result<Message, CodexWebSocketExchangeError>>>>;
 
 pub(super) struct PumpControl {
+    // 仅属于当前控制权，下一轮复用前连同控制权一起撤销
+    pub(super) egress: Option<gateway_egress::AccountEgress>,
     pub(super) tx_command: mpsc::Sender<PumpCommand>,
     pub(super) rx_message: SharedMessages,
     pub(super) cancellation: CancellationToken,
@@ -59,6 +61,11 @@ pub(super) async fn send_message(
 #[async_trait]
 impl ResponseControlTransport for PumpControl {
     async fn send(&self, payload: &str) -> Result<(), ResponseControlUnavailable> {
+        if let Some(egress) = &self.egress {
+            egress
+                .ensure_allowed()
+                .map_err(|_| ResponseControlUnavailable)?;
+        }
         tokio::select! {
             biased;
             () = self.cancellation.cancelled() => Err(ResponseControlUnavailable),

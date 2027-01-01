@@ -620,7 +620,8 @@ impl GrokCredentialCatalogService {
                 break;
             };
             match fetch_candidate_catalog(
-                Arc::clone(&self.client),
+                &self.client,
+                self.repository.egress(candidate.account.id()),
                 scope.clone(),
                 candidate,
                 profile.clone(),
@@ -765,7 +766,8 @@ fn eligible_catalog_account(account: &ProviderAccount) -> bool {
 }
 
 async fn fetch_candidate_catalog(
-    client: Arc<GrokModelCatalogClient>,
+    client: &GrokModelCatalogClient,
+    egress: gateway_egress::AccountEgress,
     scope: GrokCatalogScope,
     candidate: LoadedGrokRuntimeCredential,
     wire_profile: XaiWireProfileState,
@@ -789,9 +791,10 @@ async fn fetch_candidate_catalog(
     }
     .map_err(|_| GrokCredentialCatalogError::InvalidCredentialData)?
     .with_outbound_proxy(candidate.account.outbound_proxy().cloned());
-    let snapshot = client
-        .fetch(&session)
+    let snapshot = egress
+        .execute(client.fetch(&session))
         .await
+        .map_err(|_| GrokCredentialCatalogError::NoEligibleCredential)?
         .map_err(|_| GrokCredentialCatalogError::Upstream)?;
     let seed = GrokCredentialCatalogSeed::from_snapshot(&snapshot)?;
     Ok(FetchedCredentialCatalog {
