@@ -100,7 +100,8 @@ async fn batch_proxy_creation_deduplicates_urls_and_audits_each_new_proxy_at_one
 }
 
 async fn bound_proxy(db: &TestDatabase, name: &str, port: u16) -> DeleteProxy {
-    let id = format!("proxy_{name}");
+    // 代理事务锁按 ID 在整个数据库中生效，不随测试 schema 隔离
+    let id = format!("proxy_{name}_{}", uuid::Uuid::new_v4().simple());
     let proxy = OutboundProxy::parse(&format!("http://127.0.0.1:{port}")).unwrap();
     sqlx::query("insert into outbound_proxies (id, name, proxy_url) values ($1, $2, $3)")
         .bind(&id)
@@ -144,6 +145,8 @@ async fn mixed_proxy_deletion_detaches_and_audits_only_successes_at_one_revision
         .execute(&db.pool)
         .await
         .unwrap();
+    let [first_id, second_id, referenced_id, stale_id] =
+        [&first, &second, &referenced, &stale].map(|proxy| proxy.id.clone());
     let (before, audits) = revision_and_audits(&db).await;
     let results = store
         .delete(vec![second, referenced, stale, first], &context())
@@ -171,7 +174,7 @@ async fn mixed_proxy_deletion_detaches_and_audits_only_successes_at_one_revision
         .fetch_all(&db.pool)
         .await
         .unwrap();
-    assert_eq!(remaining, ["proxy_referenced", "proxy_stale"]);
+    assert_eq!(remaining, [referenced_id.clone(), stale_id.clone()]);
     let bindings: Vec<(String, Option<String>, bool)> = sqlx::query_as(
         "select id, outbound_proxy_id, outbound_proxy_url is not null
          from provider_accounts order by id",
@@ -184,12 +187,8 @@ async fn mixed_proxy_deletion_detaches_and_audits_only_successes_at_one_revision
         [
             ("acct_a".into(), None, false),
             ("acct_b".into(), None, false),
-            (
-                "acct_referenced".into(),
-                Some("proxy_referenced".into()),
-                true
-            ),
-            ("acct_stale".into(), Some("proxy_stale".into()), true),
+            ("acct_referenced".into(), Some(referenced_id), true),
+            ("acct_stale".into(), Some(stale_id), true),
         ]
     );
     let events: Vec<(String, String, String)> = sqlx::query_as(
@@ -205,8 +204,8 @@ async fn mixed_proxy_deletion_detaches_and_audits_only_successes_at_one_revision
         [
             ("provider_account".into(), "update".into(), "acct_a".into()),
             ("provider_account".into(), "update".into(), "acct_b".into()),
-            ("outbound_proxy".into(), "delete".into(), "proxy_a".into()),
-            ("outbound_proxy".into(), "delete".into(), "proxy_b".into()),
+            ("outbound_proxy".into(), "delete".into(), first_id),
+            ("outbound_proxy".into(), "delete".into(), second_id),
         ]
     );
     db.close().await;
@@ -220,9 +219,10 @@ async fn proxy_deletion_audit_failure_rolls_back_the_entire_batch() {
     let store = PgProxyRepository::new(db.pool.clone());
     let first = bound_proxy(&db, "a", 18080).await;
     let second = bound_proxy(&db, "b", 18081).await;
+    let ids = [first.id.clone(), second.id.clone()];
     sqlx::query(
         "alter table admin_audit_events add constraint reject_second_delete
-         check (entity_ref <> 'proxy_b') not valid",
+         check (not starts_with(entity_ref, 'proxy_b_')) not valid",
     )
     .execute(&db.pool)
     .await
@@ -234,8 +234,8 @@ async fn proxy_deletion_audit_failure_rolls_back_the_entire_batch() {
         .unwrap_err();
     assert_eq!(error.kind(), AdminStoreErrorKind::Unavailable);
     assert_eq!(revision_and_audits(&db).await, before);
-    for id in ["proxy_a", "proxy_b"] {
-        assert_eq!(store.get(id).await.unwrap().account_count, 1);
+    for id in ids {
+        assert_eq!(store.get(&id).await.unwrap().account_count, 1);
     }
     db.close().await;
 }
