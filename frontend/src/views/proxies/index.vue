@@ -9,6 +9,7 @@ import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BatchActionMenu from '@/components/BatchActionMenu.vue'
 import DisabledProxyPopover from '@/components/DisabledProxyPopover.vue'
+import HelpPopover from '@/components/HelpPopover.vue'
 import { useTableSelection } from '@/composables/useTableSelection'
 import ProxyAccountsModal from './components/proxy-accounts-modal/index.vue'
 import ProxyFormModal from './components/proxy-form-modal/index.vue'
@@ -233,15 +234,20 @@ watch(search, () => {
       @confirm="confirmDisable"
     >
       <ZRadioGroup v-model="disabledPolicy" class="flex-col items-stretch!" :aria-label="t('proxies.policy.label')" :disabled="disabling">
-        <ZRadio value="deployment_default" class="items-start!">
-          <strong class="block leading-4 text-z-text">{{ t('proxies.policy.useDefault') }}</strong>
-          <span class="mt-1 block text-z-sm font-normal">{{ t('proxies.policy.defaultHelp') }}</span>
-        </ZRadio>
-        <ZRadio value="pause_accounts" class="items-start!">
-          <strong class="block leading-4 text-z-text">{{ t('proxies.policy.pauseAccounts') }}</strong>
-          <span class="mt-1 block text-z-sm font-normal">{{ t('proxies.policy.pauseHelp') }}</span>
-          <span class="block text-z-sm font-normal">{{ t('proxies.policy.migrationHelp') }}</span>
-        </ZRadio>
+        <div class="flex items-center gap-1.5">
+          <ZRadio value="deployment_default" :label="t('proxies.policy.useDefault')" />
+          <HelpPopover
+            compact placement="right" :label="t('common.form.fieldHelp', { label: t('proxies.policy.useDefault') })"
+            :content="t('proxies.policy.defaultHelp')"
+          />
+        </div>
+        <div class="flex items-center gap-1.5">
+          <ZRadio value="pause_accounts" :label="t('proxies.policy.pauseAccounts')" />
+          <HelpPopover compact placement="right-end" :label="t('common.form.fieldHelp', { label: t('proxies.policy.pauseAccounts') })">
+            <div>{{ t('proxies.policy.pauseHelp') }}</div>
+            <div>{{ t('proxies.policy.migrationHelp') }}</div>
+          </HelpPopover>
+        </div>
       </ZRadioGroup>
     </ZConfirmDialog>
     <ZConfirmDialog v-model="showDelete" :title="t('proxies.actions.deleteProxy')" :confirm-text="t('proxies.actions.deleteProxy')" destructive :loading="deleting" @confirm="confirmDelete">

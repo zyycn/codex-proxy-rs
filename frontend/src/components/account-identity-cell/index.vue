@@ -93,19 +93,18 @@ const avatarToneClass = computed(() => {
       :class="[avatarSizeClass, avatarToneClass]"
     >
       {{ initial }}
+      <DisabledProxyPopover
+        v-if="disabledProxy" variant="badge" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-z-bg-container"
+        :name="disabledProxy.name" :requests-blocked="disabledProxy.requestsBlocked"
+      />
       <ZTooltip
-        v-if="scheduleDuty" class="absolute! -bottom-0.5 rounded-full bg-z-bg-container"
-        :class="disabledProxy ? '-left-0.5' : '-right-0.5'"
+        v-else-if="scheduleDuty" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-z-bg-container"
         :trigger="['hover', 'click']" placement="top" effect="light" :offset="6" :show-after="180" :content="dutyLabel" popper-class="px-3! py-2!"
       >
         <ZIconButton link size="small" class="size-4! rounded-full!" :aria-label="dutyLabel">
           <component :is="scheduleDuty === 'onDuty' ? Sun : Moon" class="size-3" :class="scheduleDuty === 'onDuty' ? 'text-z-orange-text' : 'text-z-purple-text'" aria-hidden="true" />
         </ZIconButton>
       </ZTooltip>
-      <DisabledProxyPopover
-        v-if="disabledProxy" variant="badge" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-z-bg-container"
-        :name="disabledProxy.name" :requests-blocked="disabledProxy.requestsBlocked"
-      />
     </div>
     <div class="min-w-0 flex-1">
       <div class="flex min-w-0 items-center gap-x-2 gap-y-1" :class="{ 'max-sm:flex-wrap': showPlan }">

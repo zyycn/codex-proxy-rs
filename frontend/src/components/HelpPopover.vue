@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { PopoverPlacement } from '@codex-proxy/ui'
 import { ZIconButton, ZPopover } from '@codex-proxy/ui'
 import { CircleAlert, CircleHelp } from '@lucide/vue'
 import { useMediaQuery } from '@vueuse/core'
@@ -9,19 +10,22 @@ defineProps<{
   icon?: 'alert' | 'question'
   wide?: boolean
   compact?: boolean
+  placement?: PopoverPlacement
   showAfter?: number
 }>()
 
 const visible = defineModel<boolean>({ default: false })
 const canHover = useMediaQuery('(hover: hover)')
+// 保持触发方式稳定，避免父级重渲染时重置浮层的延迟关闭计时器
+const hoverTriggers = ['hover', 'click'] as const
 </script>
 
 <template>
   <ZPopover
     v-model="visible"
     class="h-4 items-center"
-    :trigger="canHover ? ['hover', 'click'] : 'click'"
-    placement="top-start"
+    :trigger="canHover ? hoverTriggers : 'click'"
+    :placement="placement ?? 'top-start'"
     :show-after="showAfter ?? 240"
   >
     <template #reference="{ open }">
