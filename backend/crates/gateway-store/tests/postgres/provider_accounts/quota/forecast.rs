@@ -71,7 +71,8 @@ async fn quota_forecast_fractional_slots_keep_microsecond_edges_and_as_of_ties()
 }
 
 #[tokio::test]
-async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_usage() {
+async fn quota_forecast_excludes_prewarm_free_counts_and_credit_usage_but_preserves_account_usage()
+{
     let Some(database) = TestDatabase::create("forecast_prewarm").await else {
         return;
     };
@@ -88,6 +89,7 @@ async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_
         ("normal", 1, 100),
         ("review", 2, 200),
         ("prewarm", 3, 400),
+        ("count", 2, 0),
         ("foreign", 5, 800),
     ] {
         // 普通成功推理也可以只有输入 Token，不能用 output_tokens = 0 判定预热
@@ -114,6 +116,15 @@ async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_
         .await
         .unwrap();
     sqlx::query(
+        "update model_requests set operation='count_tokens', cost_source='unavailable',
+        cost_amount=null, cost_currency=null, input_tokens=null, output_tokens=null,
+        cached_input_tokens=null, cache_write_input_tokens=null, reasoning_output_tokens=null,
+        total_tokens=null where id='count'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
         "update model_requests set request_kind = 'prewarm', client_transport = 'websocket',
           client_status_code = null, upstream_transport = 'websocket', service_tier = 'auto',
           cost_source = 'unavailable', cost_amount = null, cost_currency = null,
@@ -138,7 +149,7 @@ async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_
     assert_eq!(history.usage.known_cost_count, 2);
     assert_eq!(history.usage.unavailable_cost_count, 0);
     assert_eq!(history.usage.usd, 2.0);
-    assert_eq!(history.usage.excluded_request_count, 1);
+    assert_eq!(history.usage.excluded_request_count, 2);
     assert_eq!(history.pending_request_count, 0);
     // 预热响应携带的额度观测仍可配对，但它不增加累计推理用量
     assert_eq!(history.points.len(), 1);
@@ -184,10 +195,11 @@ async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_
         )
         .await
         .unwrap();
-    assert_eq!(account_usage[0].request_count, 3);
+    assert_eq!(account_usage[0].request_count, 4);
     assert_eq!(account_usage[0].total_tokens, Some(380));
     assert_eq!(account_usage[0].costs[0].amount.as_str(), "2.5");
     assert_eq!(account_usage[0].cost_coverage.unavailable_count, 0);
+    assert_eq!(account_usage[0].cost_coverage.not_billable_count, 1);
     let records = repository
         .list_usage_records(UsageRecordQuery {
             status: Default::default(),
@@ -198,7 +210,7 @@ async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_
         })
         .await
         .unwrap();
-    assert_eq!(records.total, 3);
+    assert_eq!(records.total, 4);
     assert!(records.items.iter().all(|record| record.id != "prewarm"));
     let detail = repository.usage_record_detail("prewarm").await.unwrap();
     assert_eq!(detail.request.request_kind.as_deref(), Some("prewarm"));
@@ -217,7 +229,7 @@ async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_
         )
         .await
         .unwrap();
-    assert_eq!(dashboard.totals.request_count, 4);
+    assert_eq!(dashboard.totals.request_count, 5);
     assert_eq!(dashboard.totals.total_tokens, 380);
 
     // 真正推理的未知费用仍必须阻止费用外推，不能靠放宽覆盖门槛掩盖缺失
@@ -233,7 +245,7 @@ async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_
     assert_eq!(history.usage.known_cost_count, 1);
     assert_eq!(history.usage.unavailable_cost_count, 1);
     assert_eq!(history.usage.usd, 1.0);
-    assert_eq!(history.usage.excluded_request_count, 2);
+    assert_eq!(history.usage.excluded_request_count, 3);
     database.close().await;
 }
 

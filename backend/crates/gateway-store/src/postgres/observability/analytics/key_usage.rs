@@ -4,7 +4,9 @@ use admin_observability::{KeyModelRow, KeyStatisticsOverview, KeyUsageMetric};
 use gateway_core::time::DeploymentTimeZone;
 use sqlx::types::Json;
 
-const TOTALS: &str = "jsonb_build_object('requests',requests,'tokens',tokens,'costUsd',cost::text,
+// 只在输出时给纯免费统计补零。跨天、跨模型求和时必须保留原始空值，不能掩盖缺价。
+const TOTALS: &str = "jsonb_build_object('requests',requests,'tokens',tokens,
+    'costUsd',coalesce(cost::text,case when free_only then '0' end),
     'hasEstimatedCost',estimated,'hasMissingCost',missing)";
 
 impl AnalyticsSnapshot<'_> {
@@ -109,6 +111,7 @@ impl AnalyticsSnapshot<'_> {
                     "total_tokens_known_count",
                     "calculated_count",
                     "unavailable_count",
+                    "not_billable_count",
                 ]),
                 None,
                 false,
@@ -123,14 +126,18 @@ impl AnalyticsSnapshot<'_> {
                 else (counts->>'total_tokens')::numeric end)
                 filter(where contribution or (counts->>'total_tokens_known_count')::numeric > 0) as tokens,
             sum((costs->>'USD')::numeric) as cost,
+            coalesce(sum((counts->>'not_billable_count')::numeric),0)>0
+                and sum((counts->>'not_billable_count')::numeric)=sum((counts->>'request_count')::numeric) as free_only,
             coalesce(sum((counts->>'calculated_count')::numeric),0)>0 as estimated,
             bool_or(coalesce((counts->>'unavailable_count')::numeric,0)>0
                 or (costs - array['USD','standard_usd','no_cache_usd']) <> '{}'::jsonb
-                or (coalesce((counts->>'request_count')::numeric,0)>0 and not costs ? 'USD')) as missing
+                or (coalesce((counts->>'request_count')::numeric,0)>coalesce((counts->>'not_billable_count')::numeric,0)
+                    and not costs ? 'USD')) as missing
             from parts group by 1,2
         ), models as (
             select model,sum(requests) as requests,sum(tokens) as tokens,sum(cost) as cost,
-                bool_or(estimated) as estimated,bool_or(missing or cost is null) as missing,
+                bool_and(free_only) as free_only, bool_or(estimated) as estimated,
+                bool_or(missing or (cost is null and not free_only)) as missing,
                 max(requests) as peak, count(*) filter(where requests>0) as active,
                 bool_or(requests<0 or coalesce(tokens<0,false) or coalesce(cost<0,false))
                 or coalesce(greatest(max(cost),sum(cost)) > ").push_bind(gateway_core::metering::Decimal::MAX.canonical())
@@ -147,23 +154,26 @@ impl AnalyticsSnapshot<'_> {
         timezone: DeploymentTimeZone,
         metric: KeyUsageMetric,
     ) -> StoreResult<KeyStatisticsOverview> {
-        let field = match metric {
-            KeyUsageMetric::CostUsd => "cost",
-            KeyUsageMetric::Tokens => "tokens",
-            KeyUsageMetric::Requests => "requests",
+        let (field, total) = match metric {
+            KeyUsageMetric::CostUsd => (
+                "coalesce(cost,case when free_only then 0 end)",
+                "coalesce(sum(cost),case when bool_and(free_only) then 0 end)",
+            ),
+            KeyUsageMetric::Tokens => ("tokens", "sum(tokens)"),
+            KeyUsageMetric::Requests => ("requests", "sum(requests)"),
         };
         let mut sql = self.key_usage_query(range, key, timezone).await?;
         // 先按整个周期选出模型，再合并其余模型，防止同一颜色在不同日期代表不同模型
         sql.push(format!(", ranked as (
             select model,row_number() over(order by {field} desc nulls last,model collate \"C\") as pos from models
         ), series_days as (
-            select day,case when pos<=5 then daily.model end as model,least(pos,6) as pos,sum({field})::text as value
+            select day,case when pos<=5 then daily.model end as model,least(pos,6) as pos,{total}::text as value
             from daily join ranked using(model) group by 1,2,3
         ), series as (
             select model,pos,jsonb_agg(jsonb_build_object('date',day,'value',value) order by day) as points
             from series_days group by model,pos
         ), totals as (
-            select coalesce(sum(requests),0) as requests,sum(tokens) as tokens,sum(cost) as cost,
+            select coalesce(sum(requests),0) as requests,sum(tokens) as tokens,sum(cost) as cost,bool_and(free_only) as free_only,
                 coalesce(bool_or(estimated),false) as estimated,coalesce(bool_or(missing),false) as missing,count(*) as model_count,coalesce(bool_or(invalid_amount),false) as invalid_amount from models
         ) select jsonb_build_object('totals',{TOTALS},'modelCount',model_count,'series',
             coalesce((select jsonb_agg(jsonb_build_object('model',model,'points',points) order by pos) from series),'[]'::jsonb)), invalid_amount

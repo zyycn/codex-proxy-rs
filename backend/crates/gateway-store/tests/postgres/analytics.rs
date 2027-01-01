@@ -25,6 +25,117 @@ pub(super) async fn seed(pool: &sqlx::PgPool, id: &str, start: DateTime<Utc>, gr
 }
 
 #[tokio::test]
+async fn token_counts_are_non_billable_across_usage_and_key_read_paths() {
+    use gateway_admin::{
+        model::observability::{KeyUsageMetric, TimeRange, UsageRecordStatus},
+        ports::store::ObservabilityStore as _,
+    };
+    use gateway_core::policy::ClientApiKeyId;
+    use gateway_store::postgres::{
+        ObservabilityPageSize, PgAdminObservabilityStore, UsageRecordQuery,
+    };
+
+    let Some(db) = TestDatabase::create("analytics_count_cost").await else {
+        return;
+    };
+    let start = DateTime::parse_from_rfc3339("2026-09-01T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    for (id, provider) in [("local", "openai"), ("native", "antigravity")] {
+        seed(&db.pool, id, start + TimeDelta::minutes(5), &[]).await;
+        sqlx::query(
+            "update model_requests set operation='count_tokens',provider_kind=$2,
+            input_tokens=null,output_tokens=null,total_tokens=null where id=$1",
+        )
+        .bind(id)
+        .bind(provider)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    drain_analytics(&db.pool).await;
+    let repo = observability_repository(&db.pool);
+    let admin = PgAdminObservabilityStore::new(db.pool.clone(), None, observability_query_budget());
+    let key = ClientApiKeyId::new("key_analytics").unwrap();
+    for minutes in [10, 15, 60] {
+        let end = start + TimeDelta::minutes(minutes);
+        let range = ObservabilityRange::new(start, end).unwrap();
+        let summary = repo.usage_summary(range, Default::default()).await.unwrap();
+        assert_eq!(summary.requests.request_count, 2);
+        assert_eq!(summary.requests.total_tokens, 0);
+        assert!(summary.attempts.costs.is_empty());
+        assert_eq!(summary.attempts.cost_coverage.unavailable_count, 0);
+        assert_eq!(summary.attempts.cost_coverage.not_billable_count, 2);
+        let period = TimeRange::new(start, end).unwrap();
+        let stats = admin
+            .client_key_statistics(period, &key, KeyUsageMetric::CostUsd)
+            .await
+            .unwrap();
+        assert_eq!(stats.totals.cost_usd.as_deref(), Some("0"));
+        assert!(!stats.totals.has_missing_cost);
+        assert!(!stats.totals.has_estimated_cost);
+        let models = admin.client_key_models(period, &key).await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].totals.cost_usd, stats.totals.cost_usd);
+        assert!(!models[0].totals.has_missing_cost);
+    }
+    let range = ObservabilityRange::new(start, start + TimeDelta::hours(1)).unwrap();
+    let page = repo
+        .list_usage_records(UsageRecordQuery {
+            status: UsageRecordStatus::Success,
+            range,
+            filter: Default::default(),
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+    for item in page.items {
+        assert_eq!(item.cost_source, "not_billable");
+        assert!(item.billing.is_none());
+        let detail = repo.usage_record_detail(&item.id).await.unwrap();
+        assert_eq!(detail.request.cost_source, item.cost_source);
+    }
+    // 跨日汇总时，免费计数的展示金额不能让另一天的缺价生成看似有已知金额。
+    seed(&db.pool, "next_day", start + TimeDelta::days(1), &[]).await;
+    drain_analytics(&db.pool).await;
+    let two_days = TimeRange::new(start, start + TimeDelta::days(2)).unwrap();
+    let stats = admin
+        .client_key_statistics(two_days, &key, KeyUsageMetric::CostUsd)
+        .await
+        .unwrap();
+    assert!(stats.totals.has_missing_cost);
+    assert_eq!(stats.totals.cost_usd, None);
+    let models = admin.client_key_models(two_days, &key).await.unwrap();
+    assert!(models[0].totals.has_missing_cost);
+    assert_eq!(models[0].totals.cost_usd, None);
+
+    // 同一桶内补入缺价生成和带真实金额的计数，不能掩盖缺价，也不能丢掉显式金额。
+    seed(&db.pool, "unpriced", start + TimeDelta::minutes(5), &[]).await;
+    sqlx::query(
+        "update model_requests set cost_source='provider_reported', cost_amount=1.25,
+        cost_currency='USD' where id='native'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    drain_analytics(&db.pool).await;
+    let summary = repo.usage_summary(range, Default::default()).await.unwrap();
+    assert_eq!(summary.attempts.cost_coverage.unavailable_count, 1);
+    assert_eq!(summary.attempts.cost_coverage.not_billable_count, 1);
+    assert_eq!(summary.attempts.cost_coverage.provider_reported_count, 1);
+    assert_eq!(summary.attempts.costs[0].amount.as_str(), "1.25");
+    let period = TimeRange::new(range.start, range.end).unwrap();
+    let stats = admin
+        .client_key_statistics(period, &key, KeyUsageMetric::CostUsd)
+        .await
+        .unwrap();
+    assert!(stats.totals.has_missing_cost);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn usage_summary_preserves_counts_latency_samples_and_costs_across_read_paths() {
     let Some(database) = TestDatabase::create("analytics_summary_projection").await else {
         return;

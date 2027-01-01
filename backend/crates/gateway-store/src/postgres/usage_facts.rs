@@ -98,6 +98,16 @@ pub(super) fn builtin_request_predicate(alias: &str) -> String {
     )
 }
 
+/// 只在读取源记录或建立新投影时分类。撤销旧投影必须沿用入桶时的分类。
+pub(super) fn usage_cost_source(alias: &str) -> String {
+    let builtin = builtin_request_predicate(alias);
+    format!(
+        "case when {alias}.operation='count_tokens' and {alias}.cost_source='unavailable'
+              and {alias}.outcome='succeeded' and {builtin} then 'not_billable'
+         else {alias}.cost_source end"
+    )
+}
+
 pub(super) fn push_builtin_request_filter(query: &mut QueryBuilder<Postgres>, alias: &str) {
     query.push(" and ").push(builtin_request_predicate(alias));
 }

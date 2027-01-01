@@ -21,7 +21,7 @@ use crate::{
 use super::usage_facts::{
     builtin_attempt_predicate, builtin_provider_predicate, builtin_request_predicate,
     completed_builtin_usage_predicate, push_builtin_contribution_filter,
-    push_builtin_request_filter,
+    push_builtin_request_filter, usage_cost_source,
 };
 use super::{
     completed_usage_fact_predicate, literal_contains_pattern, push_completed_usage_fact_filter,

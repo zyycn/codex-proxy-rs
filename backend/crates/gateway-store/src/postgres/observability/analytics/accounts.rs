@@ -422,10 +422,16 @@ impl AnalyticsSnapshot<'_> {
         pending_only: bool,
         by_model: bool,
     ) -> StoreResult<AccountStates> {
+        let cost_source = if table == "request_analytics_facts" {
+            "mr.cost_source".to_owned()
+        } else {
+            usage_cost_source("mr")
+        };
         let mut query = QueryBuilder::<Postgres>::new(usage_fact_aggregate_sql(
             table,
             by_model,
             "mr.provider_account_ref",
+            &cost_source,
         ));
         if pending_only {
             query.push(
@@ -537,6 +543,7 @@ fn usage_counter_names(by_model: bool) -> Vec<String> {
         "provider_reported_count",
         "calculated_count",
         "unavailable_count",
+        "not_billable_count",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -560,7 +567,12 @@ fn usage_counter_names(by_model: bool) -> Vec<String> {
     names
 }
 
-pub(super) fn usage_fact_aggregate_sql(table: &str, by_model: bool, group: &str) -> String {
+pub(super) fn usage_fact_aggregate_sql(
+    table: &str,
+    by_model: bool,
+    group: &str,
+    coverage_source: &str,
+) -> String {
     let model = if by_model {
         "coalesce(mr.upstream_model_id,mr.requested_model_id,'')"
     } else {
@@ -594,9 +606,9 @@ pub(super) fn usage_fact_aggregate_sql(table: &str, by_model: bool, group: &str)
             "'{name}',coalesce(sum({name}) filter(where is_completed_usage),0),'{name}_known_count',count({name}) filter(where is_completed_usage)"
         ));
     }
-    for source in ["provider_reported", "calculated", "unavailable"] {
+    for source in aggregate::COST_SOURCES {
         counters.push(format!(
-            "'{source}_count',count(*) filter(where is_completed_usage and cost_source='{source}')"
+            "'{source}_count',count(*) filter(where is_completed_usage and coverage_source='{source}')"
         ));
     }
     // 排序与分组费用已在 WHERE 限定完整交付，只在模型健康查询中按指标分别筛选
@@ -609,7 +621,7 @@ pub(super) fn usage_fact_aggregate_sql(table: &str, by_model: bool, group: &str)
          jsonb_build_object({}) as counts,case when mr.cost_currency is not null and sum(mr.cost_amount) filter(where is_completed_usage) is not null
            then jsonb_build_object(mr.cost_currency,(sum(mr.cost_amount) filter(where is_completed_usage))::text) else '{{}}'::jsonb end as costs,
          '{{}}'::jsonb as distributions,max(mr.started_at) filter(where is_completed_usage) as last_used_at
-         from (select mr.*,coalesce(({completed}),false) as is_completed_usage from {table} mr) mr",counters.join(","))
+         from (select mr.*,{coverage_source} as coverage_source,coalesce(({completed}),false) as is_completed_usage from {table} mr) mr",counters.join(","))
 }
 
 pub(crate) async fn account_usage_windows(
@@ -662,7 +674,7 @@ pub(crate) async fn account_usage_windows(
                         total_tokens: Some(state.count("window_total_tokens")),
                         image_request_count: state.count("image_request_count"),
                         image_request_failed_count: state.count("image_request_failed_count"),
-                        cost_coverage: admin_cost_coverage(state.coverage()),
+                        cost_coverage: state.coverage(),
                         costs: account_costs(state)?,
                         last_used_at: state.last_used_at(),
                     });
@@ -690,7 +702,7 @@ pub(crate) async fn account_usage_windows(
                     total_tokens: Some(total.count("window_total_tokens")),
                     image_request_count: total.count("image_request_count"),
                     image_request_failed_count: total.count("image_request_failed_count"),
-                    cost_coverage: admin_cost_coverage(total.coverage()),
+                    cost_coverage: total.coverage(),
                     costs: account_costs(&total)?,
                     last_used_at: total.last_used_at(),
                     request_buckets: Vec::new(),

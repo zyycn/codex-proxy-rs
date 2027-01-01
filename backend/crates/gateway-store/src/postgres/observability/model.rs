@@ -176,14 +176,7 @@ pub use gateway_admin::model::observability::DiagnosticDimension;
 
 pub use gateway_admin::model::observability::CurrencyCost as CurrencyCostTotal;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CostCoverage {
-    pub provider_reported_count: u64,
-    pub calculated_count: u64,
-    pub unavailable_count: u64,
-}
-
-pub use gateway_admin::model::observability::RequestMetrics;
+pub use gateway_admin::model::observability::{CostCoverage, RequestMetrics};
 
 pub use gateway_admin::model::observability::{LatencyPercentiles, PercentileMilliseconds};
 

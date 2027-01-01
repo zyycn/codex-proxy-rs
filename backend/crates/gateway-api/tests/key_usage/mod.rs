@@ -506,11 +506,11 @@ async fn unknown_scope_fields_and_unbounded_queries_are_rejected() {
 }
 
 #[tokio::test]
-async fn empty_usage_has_zero_cost_but_unknown_pricing_stays_unknown() {
+async fn empty_and_non_billable_usage_have_zero_cost_but_unknown_pricing_stays_unknown() {
     let fixture = fixtures::fixture().await;
     let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
-    for requests in [0, 2] {
+    for (requests, free) in [(0, 0), (2, 2), (2, 1), (2, 0)] {
         {
             let mut data = fixture.observations.lock().unwrap();
             let summary = data.summary.as_mut().unwrap();
@@ -521,19 +521,20 @@ async fn empty_usage_has_zero_cost_but_unknown_pricing_stays_unknown() {
             };
             summary.attempts.costs.clear();
             summary.attempts.cost_coverage = Default::default();
-            summary.attempts.cost_coverage.unavailable_count = requests;
+            summary.attempts.cost_coverage.not_billable_count = free;
+            summary.attempts.cost_coverage.unavailable_count = requests - free;
             data.trend = Some(Vec::new());
         }
         let data = response_json(get(&app, "overview", "", &cookie).await).await["data"].clone();
         assert_eq!(
             data["summary"]["costUsd"],
-            if requests == 0 {
+            if requests == free {
                 json!("0")
             } else {
                 Value::Null
             }
         );
-        assert_eq!(data["summary"]["costIncomplete"], requests > 0);
+        assert_eq!(data["summary"]["costIncomplete"], requests > free);
     }
 }
 

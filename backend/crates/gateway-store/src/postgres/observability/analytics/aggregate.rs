@@ -2,6 +2,13 @@
 
 use super::*;
 
+pub(super) const COST_SOURCES: [&str; 4] = [
+    "provider_reported",
+    "calculated",
+    "unavailable",
+    "not_billable",
+];
+
 const PROVIDER_SET: &str = "coalesce(array_agg(distinct provider_kind) filter(where provider_kind <> ''), '{}'::text[]) as providers,";
 
 // 账号窗口撤销旧贡献时必须与汇总口径一致，取消请求也可能带有 4xx 状态码
@@ -217,7 +224,7 @@ fn counter_expressions() -> Vec<(String, String)> {
             format!("count({column}) filter(where is_completed_usage)"),
         ));
     }
-    for source in ["provider_reported", "calculated", "unavailable"] {
+    for source in COST_SOURCES {
         counters.push((
             format!("{source}_count"),
             format!("count(*) filter(where is_completed_usage and cost_source='{source}')"),

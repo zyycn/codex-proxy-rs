@@ -75,8 +75,13 @@ impl AnalyticsSnapshot<'_> {
         // 本机请求按完成时间归属，汇入用量仍按来源时间归属
         self.window_facts(&all, WindowFacts::Incoming, &mut states, &mut repairs)
             .await?;
-        self.window_facts(&all, WindowFacts::Outgoing, &mut states, &mut repairs)
-            .await?;
+        self.window_facts(
+            &all,
+            WindowFacts::Outgoing(&projected.slots),
+            &mut states,
+            &mut repairs,
+        )
+        .await?;
         self.repair_window_extrema(&all, &mut states, repairs)
             .await?;
         let mut q = all.query();
@@ -176,7 +181,7 @@ impl AnalyticsSnapshot<'_> {
     async fn window_facts(
         &mut self,
         ranges: &Ranges<'_>,
-        kind: WindowFacts,
+        kind: WindowFacts<'_>,
         states: &mut [Models],
         repairs: &mut BTreeSet<(i64, String)>,
     ) -> StoreResult<()> {
@@ -188,7 +193,12 @@ impl AnalyticsSnapshot<'_> {
             &mut query,
             !self.status.building && self.projection_compatible(),
         );
-        query.push(usage_fact_aggregate_sql("matching", true, "mr.slot"));
+        query.push(usage_fact_aggregate_sql(
+            "matching",
+            true,
+            "mr.slot",
+            "mr.window_cost_source",
+        ));
         query.push(" group by mr.slot,mr.cost_currency,coalesce(mr.upstream_model_id,mr.requested_model_id,'')");
         let rows = query
             .build()
@@ -200,7 +210,7 @@ impl AnalyticsSnapshot<'_> {
             let model: String = get(&row, "model")?;
             let models = &mut states[slot as usize];
             let delta = MetricState::decode(&row)?;
-            if matches!(kind, WindowFacts::Previous | WindowFacts::Outgoing) {
+            if matches!(kind, WindowFacts::Previous | WindowFacts::Outgoing(_)) {
                 let state = models
                     .get_mut(&model)
                     .ok_or_else(|| invalid("quota window state is missing"))?;
@@ -270,16 +280,16 @@ impl AnalyticsSnapshot<'_> {
 }
 
 #[derive(Clone, Copy)]
-enum WindowFacts {
+enum WindowFacts<'a> {
     Source,
     Spans,
     Previous,
     Current,
     Incoming,
-    Outgoing,
+    Outgoing(&'a [i64]),
 }
 
-impl WindowFacts {
+impl WindowFacts<'_> {
     fn push_matching(self, query: &mut QueryBuilder<Postgres>, complete_projection: bool) {
         let builtin = builtin_request_predicate("mr");
         let started = match self {
@@ -288,14 +298,14 @@ impl WindowFacts {
         };
         let completed = match self {
             Self::Incoming => Some("mr.completed_at >= w.lo and mr.completed_at < w.hi"),
-            Self::Outgoing => Some("mr.completed_at >= w.hi"),
+            Self::Outgoing(_) => Some("mr.completed_at >= w.hi"),
             _ => None,
         };
         if matches!(self, Self::Spans) {
             // OFFSET 0 保留全部行，让每段零散区间独立走索引
             query.push(format!(
                 ", matching as (
-                    select w.slot, f.* from ranges w cross join lateral (
+                    select w.slot, f.*, f.cost_source as window_cost_source from ranges w cross join lateral (
                         select * from request_analytics_facts mr
                         where mr.provider_account_ref=w.account_id and {started}
                         and {builtin} and mr.recovered_at is null offset 0
@@ -324,9 +334,21 @@ impl WindowFacts {
         } else {
             "model_requests"
         };
-        query.push(format!(
-            ", matching as (select w.slot, mr.* from {table} mr"
-        ));
+        query.push(", matching as (select w.slot, mr.*, ");
+        match self {
+            Self::Previous => query.push("mr.cost_source"),
+            // 撤出跨界请求时沿用窗口已计入的分类。只有未待修正的跨界计数需要按主键核对。
+            Self::Outgoing(slots) if !slots.is_empty() => query
+                .push("coalesce(case when mr.operation='count_tokens' and w.slot=any(")
+                .push_bind(slots.to_vec())
+                .push(") then (select f.cost_source from request_analytics_facts f where f.id=mr.id
+                       and not exists(select 1 from request_analytics_pending_requests p where p.request_id=mr.id))
+                       end, ")
+                .push(usage_cost_source("mr"))
+                .push(")"),
+            _ => query.push(usage_cost_source("mr")),
+        };
+        query.push(format!(" as window_cost_source from {table} mr"));
         if indexed.is_some() {
             query.push(" join boundary_requests b on b.id=mr.id");
         } else if matches!(self, Self::Previous | Self::Current) {

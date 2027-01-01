@@ -359,19 +359,16 @@ pub(crate) fn usage_record_view(
         .clone()
         .unwrap_or_else(|| outcome.clone());
     let latency_display = display_duration(record.latency_ms);
-    let cost_coverage = match record.cost_source.as_str() {
-        "provider_reported" | "calculated" => CostCoverageView {
-            known: 1,
-            partial: 0,
-            unknown: 0,
-            not_billable: 0,
-        },
-        _ => CostCoverageView {
-            known: 0,
-            partial: 0,
-            unknown: 1,
-            not_billable: 0,
-        },
+    let (known, unknown, not_billable) = match record.cost_source.as_str() {
+        "provider_reported" | "calculated" => (1, 0, 0),
+        "not_billable" => (0, 0, 1),
+        _ => (0, 1, 0),
+    };
+    let cost_coverage = CostCoverageView {
+        known,
+        partial: 0,
+        unknown,
+        not_billable,
     };
     let model = record
         .upstream_model_id

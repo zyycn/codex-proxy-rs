@@ -47,7 +47,9 @@ pub(super) fn state(row: &PgRow) -> StoreResult<MetricState> {
     {
         return Ok(state);
     }
-    if !get::<bool>(row, "is_completed_usage")? {
+    let source: String = get(row, "cost_source")?;
+    // 免费计数没有推理用量，不能作为缺少 Token 或价格的推理样本
+    if !get::<bool>(row, "is_completed_usage")? || source == "not_billable" {
         state.increment("excluded_request_count", 1)?;
         return Ok(state);
     }
@@ -74,7 +76,6 @@ pub(super) fn state(row: &PgRow) -> StoreResult<MetricState> {
         "missing_token_count",
         u64::from(total.is_none() && (input.is_none() || output.is_none())),
     )?;
-    let source: String = get(row, "cost_source")?;
     let amount: Option<String> = get(row, "cost_amount_text")?;
     let known = matches!(source.as_str(), "calculated" | "provider_reported")
         && get::<Option<String>>(row, "cost_currency")?.as_deref() == Some("USD")
@@ -250,7 +251,13 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(cutoffs.len() as i32)
             .push(" end as slot,coalesce((")
             .push(completed_builtin_usage_predicate("mr"))
-            .push("),false) and mr.completed_at is not null and mr.outcome <> 'running'");
+            .push("),false) and mr.completed_at is not null and mr.outcome <> 'running' and ")
+            .push(if source {
+                usage_cost_source("mr")
+            } else {
+                "mr.cost_source".to_owned()
+            })
+            .push(" <> 'not_billable'");
         if matches!(selection, FactSelection::Source) {
             query.push(" and not ").push(USES_QUOTA_CREDITS);
         }

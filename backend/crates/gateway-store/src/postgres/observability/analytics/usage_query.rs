@@ -318,6 +318,7 @@ fn counter_names() -> Vec<String> {
                 "provider_reported_count",
                 "calculated_count",
                 "unavailable_count",
+                "not_billable_count",
             ]
             .map(str::to_owned),
         )
@@ -353,7 +354,13 @@ pub(crate) fn decode_usage_statistics(row: PgRow) -> StoreResult<UsageStatistics
     let cost_coverage = UsageStatisticsCostCoverage {
         provider_reported: UsageCount(state.count("provider_reported_count")),
         calculated: UsageCount(state.count("calculated_count")),
-        unavailable: UsageCount(state.count("unavailable_count")),
+        // 通用用量接口按原始费用来源分三类，与其明细的无金额口径保持一致
+        unavailable: UsageCount(
+            state
+                .count("unavailable_count")
+                .checked_add(state.count("not_billable_count"))
+                .ok_or_else(|| invalid("native usage count exceeds result range"))?,
+        ),
     };
     let native_token_samples = TOKEN_FIELDS
         .iter()

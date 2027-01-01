@@ -399,6 +399,7 @@ async fn publish_generation(
 
 fn project_request(columns: &str) -> String {
     let builtin = builtin_request_predicate("source");
+    let cost_source = usage_cost_source("source");
     format!("insert into request_analytics_facts as mr (
     id, started_at, completed_at, client_api_key_ref, provider_account_ref, routing_group_refs,
     operation, provider_kind, requested_model_id, upstream_model_id, outcome, client_status_code,
@@ -421,7 +422,7 @@ fn project_request(columns: &str) -> String {
     source.downstream_committed_at, source.request_kind, source.image_generation_requested,
     source.image_generation_succeeded, source.error_kind, source.input_tokens, source.output_tokens,
     source.cached_input_tokens, source.cache_write_input_tokens, source.reasoning_output_tokens,
-    source.image_input_tokens, source.image_output_tokens, source.total_tokens, source.cost_source,
+    source.image_input_tokens, source.image_output_tokens, source.total_tokens, {cost_source},
     source.cost_currency, source.cost_amount, source.first_token_ms, source.latency_ms,
     source.admission_decision_ms, source.account_selection_wait_ms, source.upstream_response_ms,
     ops.failure_count, ops.rate_limited_count, ops.auth_failure_count, ops.provider_5xx_count,

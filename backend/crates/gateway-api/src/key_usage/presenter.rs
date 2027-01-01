@@ -99,7 +99,9 @@ fn metrics(value: &RequestMetrics, costs: &[CurrencyCost], coverage: &CostCovera
             .iter()
             .find(|cost| cost.currency.eq_ignore_ascii_case("USD"))
             .map(|cost| cost.amount.as_str().to_owned())
-            .or_else(|| (value.request_count == 0).then(|| "0".to_owned())),
+            .or_else(|| {
+                (value.request_count == coverage.not_billable_count).then(|| "0".to_owned())
+            }),
         cost_incomplete: coverage.partial_count > 0 || coverage.unavailable_count > 0,
     }
 }

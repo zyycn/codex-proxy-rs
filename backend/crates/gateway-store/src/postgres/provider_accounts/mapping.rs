@@ -1,8 +1,6 @@
 //! Admin 账号列表、用量与成本的领域映射
 
-use crate::postgres::observability::{
-    admin_account_model_usage, admin_cost_coverage as admin_account_cost_coverage,
-};
+use crate::postgres::observability::admin_account_model_usage;
 
 use super::*;
 
@@ -102,7 +100,7 @@ pub(crate) fn admin_account_usage(usage: ProviderAccountUsageObservation) -> Acc
         image_request_count: usage.image_request_count,
         image_request_failed_count: usage.image_request_failed_count,
         total_tokens: usage.total_tokens,
-        cost_coverage: admin_account_cost_coverage(usage.cost_coverage),
+        cost_coverage: usage.cost_coverage,
         costs: usage.costs,
         last_used_at: usage.last_used_at,
         request_buckets: usage.request_buckets,

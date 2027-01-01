@@ -173,7 +173,7 @@ pub(crate) const USAGE_LIST_RECORD_SELECT: &str =
             mr.upstream_model_id, mr.upstream_transport, mr.service_tier,
             mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens,
             mr.reasoning_output_tokens, mr.image_input_tokens, mr.image_output_tokens,
-            mr.total_tokens, mr.billing_snapshot_json, mr.cost_source, mr.cost_amount::text, mr.cost_currency,
+            mr.total_tokens, mr.billing_snapshot_json, mr.cost_amount::text, mr.cost_currency,
             host(mr.client_ip) as client_ip, mr.user_agent,
             mr.reasoning_effort, mr.reasoning_preset, mr.subagent_kind, mr.compact,
             mr.started_at, ";
@@ -234,22 +234,24 @@ pub(crate) const USAGE_RECORD_DETAIL_SELECT: &str =
             (recovery.id is not null and mr.recovered_at is not null) as recovered,
             mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens,
             mr.reasoning_output_tokens, mr.image_input_tokens, mr.image_output_tokens,
-            mr.total_tokens, mr.billing_snapshot_json, mr.cost_source, mr.cost_amount::text,
+            mr.total_tokens, mr.billing_snapshot_json, mr.cost_amount::text,
             mr.cost_currency, host(mr.client_ip) as client_ip,
             mr.user_agent, mr.reasoning_effort, mr.reasoning_preset, mr.request_kind,
             mr.subagent_kind, mr.compact, mr.image_generation_requested,
             mr.image_generation_succeeded, mr.started_at, mr.effective_recovery_lease_expires_at as deadline_at, mr.completed_at, ";
 
-// 列表和详情只取扩展子对象，计数、筛选和分页候选查询不解码展示用耗时
-const USAGE_TIMINGS_FROM: &str =
-    "mr.transport_decision_wait_ms, mr.connect_ms, mr.headers_ms,
+// 列表和详情共用费用分类与耗时，计数、筛选和分页候选查询不解码展示字段
+fn push_usage_fields_from(statement: &mut QueryBuilder<Postgres>) {
+    statement.push(usage_cost_source("mr")).push(
+    " as cost_source, mr.transport_decision_wait_ms, mr.connect_ms, mr.headers_ms,
             mr.first_event_ms, mr.first_reasoning_ms, mr.first_text_ms, mr.first_token_ms,
             mr.provider_processing_ms, mr.upstream_response_ms,
             mr.upstream_api_overhead_ms, mr.upstream_engine_ms,
             mr.request_observation_json #> '{timings,upstream,extensions}' as upstream_timing_extensions,
             mr.latency_ms, mr.admission_decision_ms,
             mr.account_selection_wait_ms, mr.capacity_used_slots, mr.capacity_total_slots
-     from model_request_observations mr";
+     from model_request_observations mr");
+}
 
 pub(crate) async fn list_usage_records(
     connection: &mut ObservabilityConnection,
@@ -405,9 +407,8 @@ async fn list_usage_record_items_at<'e, E: sqlx::Executor<'e, Database = Postgre
     statement.push(" offset ");
     statement.push_bind(offset);
     statement.push(") ");
-    statement
-        .push(USAGE_LIST_RECORD_SELECT)
-        .push(USAGE_TIMINGS_FROM);
+    statement.push(USAGE_LIST_RECORD_SELECT);
+    push_usage_fields_from(&mut statement);
     push_recovery_join(&mut statement);
     statement
         .push(" cross join lateral ")
@@ -597,7 +598,7 @@ pub(crate) async fn usage_record_detail(
     require_nonempty("model request", "id", request_id)?;
     validate_text(request_id, MAX_FILTER_BYTES, "request ID")?;
     let mut statement = QueryBuilder::<Postgres>::new(USAGE_RECORD_DETAIL_SELECT);
-    statement.push(USAGE_TIMINGS_FROM);
+    push_usage_fields_from(&mut statement);
     push_recovery_join(&mut statement);
     statement.push(" where mr.id = ");
     statement.push_bind(request_id.to_owned());

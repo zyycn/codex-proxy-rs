@@ -115,20 +115,8 @@ pub(crate) fn admin_attempt_metrics(
         rate_limited_count: metrics.rate_limited_count,
         auth_failure_count: metrics.auth_failure_count,
         provider_5xx_count: metrics.provider_5xx_count,
-        cost_coverage: admin_cost_coverage(metrics.cost_coverage),
+        cost_coverage: metrics.cost_coverage,
         costs: metrics.costs,
-    }
-}
-
-pub(crate) const fn admin_cost_coverage(
-    coverage: CostCoverage,
-) -> admin_observability::CostCoverage {
-    admin_observability::CostCoverage {
-        provider_reported_count: coverage.provider_reported_count,
-        calculated_count: coverage.calculated_count,
-        partial_count: 0,
-        unavailable_count: coverage.unavailable_count,
-        not_billable_count: 0,
     }
 }
 
@@ -158,7 +146,7 @@ pub(crate) fn admin_dashboard_account_usage(
         image_request_count: usage.image_request_count,
         image_request_failed_count: usage.image_request_failed_count,
         total_tokens: usage.total_tokens,
-        cost_coverage: admin_cost_coverage(usage.cost_coverage),
+        cost_coverage: usage.cost_coverage,
         costs: usage.costs,
         last_used_at: usage.last_used_at,
         request_buckets: usage.request_buckets,
@@ -189,7 +177,7 @@ pub(crate) fn admin_account_model_usage(
         image_request_count: usage.image_request_count,
         image_request_failed_count: usage.image_request_failed_count,
         total_tokens: usage.total_tokens,
-        cost_coverage: admin_cost_coverage(usage.cost_coverage),
+        cost_coverage: usage.cost_coverage,
         costs: usage.costs,
         last_used_at: usage.last_used_at,
     }
@@ -202,7 +190,7 @@ pub(crate) fn admin_request_metric_point(
         bucket_start: point.bucket_start,
         granularity: point.granularity,
         metrics: point.metrics,
-        cost_coverage: admin_cost_coverage(point.cost_coverage),
+        cost_coverage: point.cost_coverage,
         costs: point.costs,
     }
 }
@@ -301,7 +289,7 @@ fn admin_diagnostic_observation(
         caller_error_count: observation.caller_error_count,
         retry_count: observation.retry_count,
         retried_request_count: observation.retried_request_count,
-        cost_coverage: admin_cost_coverage(observation.cost_coverage),
+        cost_coverage: observation.cost_coverage,
         costs: observation.costs,
     }
 }

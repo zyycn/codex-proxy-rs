@@ -243,6 +243,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                         "provider_reported_count",
                         "calculated_count",
                         "unavailable_count",
+                        "not_billable_count",
                     ]),
                     distribution_names: Some(&["latency_ms"]),
                 },
@@ -368,6 +369,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                         "provider_reported_count",
                         "calculated_count",
                         "unavailable_count",
+                        "not_billable_count",
                     ]),
                     distribution_names: Some(&["latency_ms", "first_token_ms", "throughput"]),
                     ..ReadSelection::FULL
@@ -439,6 +441,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                 "provider_reported_count",
                 "calculated_count",
                 "unavailable_count",
+                "not_billable_count",
             ],
             UsageInsightMetric::Cache => &[
                 "request_count",
@@ -450,6 +453,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                 "provider_reported_count",
                 "calculated_count",
                 "unavailable_count",
+                "not_billable_count",
             ],
             _ => &["request_count"],
         };
@@ -685,6 +689,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                         "provider_reported_count",
                         "calculated_count",
                         "unavailable_count",
+                        "not_billable_count",
                     ]),
                     distribution_names: Some(&["latency_ms", "first_token_ms"]),
                 },

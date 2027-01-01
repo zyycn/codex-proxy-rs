@@ -481,6 +481,40 @@ async fn replay_detail_and_export_only_compare_attempts_from_one_registered_prov
 }
 
 #[tokio::test]
+async fn free_count_tokens_detail_reports_non_billable_without_estimated_cost() {
+    use crate::admin::AdminTestFixture;
+    use gateway_admin::model::observability::UsageDetail;
+
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let mut record = usage_record_with_account(
+        "req_detail",
+        "acct_count",
+        "Count",
+        "count@example.invalid",
+        "oauth",
+        chrono::Utc::now(),
+    );
+    record.endpoint = "/v1/messages/count_tokens".to_owned();
+    record.operation = "count_tokens".to_owned();
+    record.cost_source = "not_billable".to_owned();
+    fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
+        trace: None,
+        related_requests: Vec::new(),
+        request: record,
+        attempts: Vec::new(),
+    });
+    let value = request_detail(&fixture).await;
+    assert_eq!(
+        value["data"]["costCoverage"],
+        serde_json::json!({"known":0,"partial":0,"unknown":0,"notBillable":1})
+    );
+    assert_eq!(value["data"]["costs"], serde_json::json!([]));
+    assert!(value["data"]["billing"].is_null());
+}
+
+#[tokio::test]
 async fn usage_detail_should_keep_attempt_snapshot_contract() {
     use crate::admin::AdminTestFixture;
     use chrono::Utc;

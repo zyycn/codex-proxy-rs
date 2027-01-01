@@ -1688,6 +1688,33 @@ async fn terminal_admin_quota_windows_assign_crossing_requests_by_completion() {
         store.load_account_usage_by_windows(&windows).await.unwrap(),
         pending
     );
+
+    // 跨界计数在已发布的窗口里按原分类撤销，待投影时则按当前分类撤销。
+    sqlx::query(
+        "update model_requests set operation='count_tokens', cost_source='unavailable',
+         cost_currency=null, cost_amount=null, total_tokens=null where id='next-model'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let counting = store.load_account_usage_by_windows(&windows).await.unwrap();
+    let next = counting.iter().find(|row| row.key == "next").unwrap();
+    assert_eq!(next.usage.cost_coverage.not_billable_count, 1);
+    super::drain_analytics(&database.pool).await;
+    assert_eq!(
+        store.load_account_usage_by_windows(&windows).await.unwrap(),
+        counting
+    );
+    // 还原未单独标记免费计数的已发布事实，用非整桶窗口走边缘明细。
+    sqlx::query(
+        "update request_analytics_facts set cost_source='unavailable' where id='next-model'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let edge = window("edge", end - TimeDelta::seconds(1), end, None);
+    let rows = store.load_account_usage_by_windows(&[edge]).await.unwrap();
+    assert_eq!(rows[0].usage.request_count, 0);
     database.close().await;
 }
 
