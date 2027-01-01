@@ -16,13 +16,15 @@ fn limited_pool() -> Arc<CodexWebSocketPool> {
 }
 
 async fn wait_until(mut condition: impl FnMut() -> bool) {
-    timeout(Duration::from_secs(3), async {
-        while !condition() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("proxy state should progress");
+    // 代理使用真实 TCP，冻结握手计时期间仍须限制等待时间。
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "proxy state should progress"
+        );
+        tokio::task::yield_now().await;
+    }
 }
 
 async fn respond(client: &CodexBackendClient, conversation: &str) {
@@ -673,9 +675,12 @@ async fn parallel_http_wait_stays_bounded_after_last_sibling_is_cancelled() {
         ..websocket_pool_config_for_tests(None)
     }));
     let client = proxy.client(pool.clone(), "acct_a", 2);
+    // 两条前置连接就绪后再恢复计时，避免慢握手先耗尽 150 ms 预算而改走 HTTP。
+    tokio::time::pause();
     let first = start_branch(&client, "shared", 0);
     let unrelated = start_branch(&client, "other", 0);
     wait_until(|| proxy.requests.lock().unwrap().len() == 2).await;
+    tokio::time::resume();
     let limited = proxy.client(pool.clone(), "acct_a", 1);
     let request = parallel_request("shared", 1);
     let waiting =
