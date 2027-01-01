@@ -84,7 +84,7 @@ ORDER BY version;
 为集成测试准备专用 PostgreSQL 与 Redis，启动方式见[开发指南](../../docs/development.md#启动宿主)。测试会创建随机 schema、Redis key 和临时认证用户，请使用独立于业务数据的实例
 
 - PostgreSQL 测试用户需要创建、删除 schema 和角色的权限
-- Redis 测试用户需要读写测试键、执行脚本及创建、删除 ACL 用户的权限
+- Redis 测试用户需要读写测试键、执行脚本及创建、删除 ACL 用户的权限。集群恢复用例另用同一测试实例的逻辑库 15，须留空且独占，不会清库
 - 备份恢复测试需要在测试进程的 `PATH` 中提供与 PostgreSQL 服务端版本匹配的 `pg_dump` 和 `psql`
 
 在运行测试的终端设置连接信息，两条 URL 都须包含符合 [Store 密码要求](../../deploy/README.md#设置密码)的密码。测试凭据可使用 `openssl rand -hex 24` 生成的十六进制值，避免 URL 转义

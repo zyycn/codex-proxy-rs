@@ -2,11 +2,18 @@
 
 use gateway_core::time::DeploymentTimeZone;
 use redis::aio::ConnectionManager;
-use sqlx::PgPool;
+use serde::Deserialize;
+use sqlx::{PgPool, postgres::PgExecutor};
 
-use crate::{StoreError, StoreResult, postgres_unavailable, redis_unavailable};
+use crate::{
+    StoreConfig, StoreError, StoreResult, postgres, postgres_unavailable, redis_unavailable,
+};
 
 const PREFIX: &str = "codex-proxy-rs";
+
+fn cluster_prefix(id: &str) -> String {
+    format!("{PREFIX}-{id}")
+}
 
 fn invalid(message: &'static str) -> StoreError {
     StoreError::InvalidData {
@@ -35,24 +42,139 @@ pub fn cluster_id() -> StoreResult<Option<String>> {
     Ok(Some(id))
 }
 
+/// 标记一致仅表示部署代次相同，无法证明租约和会话完整
+#[derive(Debug, PartialEq, Eq)]
+pub enum CoordinationStatus {
+    Matching,
+    Missing,
+    Mismatch,
+}
+
+/// 区分确定未写入和发出写请求后无法确认结果，避免把失答当作失败重试
+#[derive(Debug, thiserror::Error)]
+pub enum RedisRecoveryError {
+    #[error(transparent)]
+    Rejected(StoreError),
+    #[error("Redis recovery could not be confirmed ({0})")]
+    Unconfirmed(#[source] StoreError),
+}
+
 pub(crate) struct CoordinationMarker {
     key: String,
     pub(crate) generation: String,
 }
 
 impl CoordinationMarker {
-    pub(crate) async fn verify(&self, connection: &mut ConnectionManager) -> StoreResult<()> {
+    async fn load(
+        connection: impl PgExecutor<'_>,
+        id: &str,
+        timezone: DeploymentTimeZone,
+    ) -> StoreResult<(Self, bool)> {
+        let (bound, zone, generation, initialized): (String, String, String, bool) =
+            sqlx::query_as(
+                "select cluster_id, cluster_timezone, coordination_generation::text, coordination_initialized
+                 from runtime_settings where id = 1 and cluster_id is not null",
+            )
+            .fetch_optional(connection)
+            .await
+            .map_err(|err| postgres_unavailable("read cluster identity", err))?
+            .ok_or_else(|| invalid("cluster is not initialized"))?;
+        if bound != id || zone != timezone.name() {
+            return Err(invalid(
+                "CPR_CLUSTER_ID or host.timezone does not match this database",
+            ));
+        }
+        let marker = Self {
+            key: format!("{}:coordination:v1", cluster_prefix(id)),
+            generation,
+        };
+        Ok((marker, initialized))
+    }
+
+    async fn status(&self, connection: &mut ConnectionManager) -> StoreResult<CoordinationStatus> {
         let current = redis::cmd("GET")
             .arg(&self.key)
             .query_async::<Option<String>>(connection)
             .await
             .map_err(|err| redis_unavailable("read cluster marker", err))?;
-        if current.as_ref() != Some(&self.generation) {
+        Ok(match current {
+            None => CoordinationStatus::Missing,
+            Some(value) if value == self.generation => CoordinationStatus::Matching,
+            Some(_) => CoordinationStatus::Mismatch,
+        })
+    }
+
+    pub(crate) async fn verify(&self, connection: &mut ConnectionManager) -> StoreResult<()> {
+        if self.status(connection).await? != CoordinationStatus::Matching {
             return Err(invalid(
                 "Redis coordination state is missing or belongs to another database",
             ));
         }
         Ok(())
+    }
+}
+
+/// 单独加载集群运维配置，沿用 store 配置格式，不向常驻实例暴露恢复入口
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub struct ClusterConfig(StoreConfig);
+
+impl ClusterConfig {
+    #[must_use]
+    pub fn with_timezone(self, timezone: DeploymentTimeZone) -> Self {
+        Self(self.0.with_timezone(timezone))
+    }
+
+    // 运维命令不组装 StoreBundle，避免首次注册、迁移和启动期清理
+    async fn existing_cluster(self) -> StoreResult<(CoordinationMarker, ConnectionManager)> {
+        let id = cluster_id()?.ok_or_else(|| invalid("CPR_CLUSTER_ID is required"))?;
+        let mut config = self.0;
+        config.resolve_connections()?;
+        let pool = postgres::connect_verified(&config.database_url()?, config.pool, true).await?;
+        let (marker, initialized) = CoordinationMarker::load(&pool, &id, config.timezone).await?;
+        if !initialized {
+            return Err(invalid("cluster coordination is not initialized"));
+        }
+        let (_, connection) = config.connect_redis().await?;
+        Ok((marker, connection))
+    }
+
+    pub async fn check(self) -> StoreResult<CoordinationStatus> {
+        let (marker, mut connection) = self.existing_cluster().await?;
+        marker.status(&mut connection).await
+    }
+
+    /// 仅限旧写入方已隔离、租约风险已解除的独立协调库
+    pub async fn recover_empty_redis(self) -> Result<(), RedisRecoveryError> {
+        // 检查整个逻辑库与写入必须原子执行，不能把局部丢键当作空库
+        const RESTORE_EMPTY: &str = r"
+if redis.call('DBSIZE') ~= 0 then return 0 end
+if redis.call('SET', KEYS[1], ARGV[1], 'NX') then return 1 end
+return 0
+";
+        let (marker, mut connection) = self
+            .existing_cluster()
+            .await
+            .map_err(RedisRecoveryError::Rejected)?;
+        let restored = redis::cmd("EVAL")
+            .arg(RESTORE_EMPTY)
+            .arg(1)
+            .arg(&marker.key)
+            .arg(&marker.generation)
+            .query_async::<i64>(&mut connection)
+            .await
+            .map_err(|err| {
+                RedisRecoveryError::Unconfirmed(redis_unavailable("restore cluster marker", err))
+            })?;
+        if restored != 1 {
+            return Err(RedisRecoveryError::Rejected(invalid(
+                "Redis database is not empty, recovery refused",
+            )));
+        }
+        marker
+            .verify(&mut connection)
+            .await
+            .map_err(RedisRecoveryError::Unconfirmed)
     }
 }
 
@@ -78,7 +200,6 @@ pub(crate) async fn namespace(
         }
         return Ok((PREFIX.to_owned(), None));
     };
-    let prefix = format!("{PREFIX}-{id}");
     if !read_only {
         // 先固定代次，Redis 写入成功但数据库确认失败时可重试同一个值
         sqlx::query(
@@ -96,25 +217,8 @@ pub(crate) async fn namespace(
         .begin()
         .await
         .map_err(|err| postgres_unavailable("begin cluster check", err))?;
-    let (bound, zone, generation, initialized): (String, String, String, bool) =
-        sqlx::query_as(
-            "select cluster_id, cluster_timezone, coordination_generation::text, coordination_initialized
-             from runtime_settings where id = 1 and cluster_id is not null",
-        )
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|err| postgres_unavailable("read cluster identity", err))?
-        .ok_or_else(|| invalid("cluster is not initialized"))?;
-    if bound != id || zone != timezone.name() {
-        return Err(invalid(
-            "CPR_CLUSTER_ID or host.timezone does not match this database",
-        ));
-    }
+    let (marker, initialized) = CoordinationMarker::load(&mut *tx, id, timezone).await?;
     let mut connection = redis.clone();
-    let marker = CoordinationMarker {
-        key: format!("{prefix}:coordination:v1"),
-        generation,
-    };
     // 只有第一次初始化协调标记需要串行化，已绑定的副本不占用配置行锁
     if !initialized && !read_only {
         let initializing = sqlx::query(
@@ -143,5 +247,5 @@ pub(crate) async fn namespace(
     tx.commit()
         .await
         .map_err(|err| postgres_unavailable("finish cluster check", err))?;
-    Ok((prefix, Some(marker)))
+    Ok((cluster_prefix(id), Some(marker)))
 }

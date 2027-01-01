@@ -7,7 +7,7 @@ mod server;
 mod startup;
 
 pub use command::{PluginCommand, plugin_command};
-pub use config::{GatewayConfig, migration_config};
+pub use config::{GatewayConfig, cluster_config, migration_config};
 pub use server::{Role, run};
 
 /// 组合根只保留包级错误分类，不展开内部实现或敏感配置

@@ -45,7 +45,7 @@ pub mod redis;
 
 pub(crate) use admin_adapter::*;
 pub use bundle::*;
-pub use cluster::cluster_id;
+pub use cluster::{ClusterConfig, CoordinationStatus, RedisRecoveryError, cluster_id};
 pub use config::*;
 pub use error::{ConflictKind, StoreBackend, StoreError, StoreResult};
 pub(crate) use error::{

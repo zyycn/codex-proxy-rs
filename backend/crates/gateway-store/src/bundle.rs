@@ -137,7 +137,7 @@ async fn connect(
     let pool = if read_only {
         postgres::connect_read_only(&database_url, config.pool).await?
     } else if cluster_id.is_some() {
-        postgres::connect_verified(&database_url, config.pool).await?
+        postgres::connect_verified(&database_url, config.pool, false).await?
     } else {
         postgres::connect_and_migrate(&database_url, config.pool).await?
     };
@@ -146,12 +146,7 @@ async fn connect(
         config.pool.acquire_timeout(),
         config.pool.observability_timeout(),
     )?;
-    let redis_client = ::redis::Client::open(config.redis_url()?)
-        .map_err(|source| redis_unavailable("create Redis client", source))?;
-    let redis_connection = redis_client
-        .get_connection_manager()
-        .await
-        .map_err(|source| redis_unavailable("connect Redis manager", source))?;
+    let (redis_client, redis_connection) = config.connect_redis().await?;
 
     let (namespace, marker) = crate::cluster::namespace(
         cluster_id,

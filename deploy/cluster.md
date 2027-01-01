@@ -118,7 +118,7 @@ Gateway 仅从环境变量 `CPR_GATEWAY_RELAY_MODE` 读取模式，默认 CPR �
 
 | 变量 | 作用范围与取值 |
 | --- | --- |
-| `CPR_CLUSTER_ID` | Gateway 和 Worker 必填且相同。1 到 63 个小写字母、数字和连字符，首尾不能是连字符。不同部署使用不同 ID |
+| `CPR_CLUSTER_ID` | Gateway、Worker 和 `cluster` 命令必填且相同。1 到 63 个小写字母、数字和连字符，首尾不能是连字符。不同部署使用不同 ID |
 | `CPR_IDENTITY_SECRET_FILE` | Gateway 和 Worker 必填，指向同一份身份密钥的本机路径 |
 | `CPR_GATEWAY_RELAY_MODE` | 仅 Gateway 使用，默认 `native`。只有明确设为 `mesh` 才由[服务网格提供中继加密](#gateway-中继加密模式) |
 | `CPR_GATEWAY_TLS_DIR` | 原生模式仅 Gateway 必填，包含三个 TLS 文件的目录。网格模式不读取此变量 |
@@ -321,12 +321,25 @@ Redis 的 `codex-proxy-rs-<id>:coordination:v1` 必须与 PostgreSQL 的 `runtim
 
 1. 遇到切主、局部丢键、回档或[业务库恢复](README.md#备份与恢复)，先暂停入口与自动拉起，停止全部副本，隔离旧数据库、旧 Redis 主节点和所有旧写入方。无法确认旧业务停止时，保持停流
 2. 核对还可能执行的上游调用、备份对象、任务代次和未结算费用。确认旧占位已释放或过期。无法重建状态时，至少等到最后一次可能续租后的完整请求租约期（10 分钟）和 RPM 窗口都已结束。不得直接删除活跃租约
-3. 执行下面的只读查询，核对恢复库的部署 ID、时区、协调代次和初始化状态
+3. 锁定目标 PostgreSQL 和 Redis，暂停迁移和配置变更。沿用原部署的 `CPR_CLUSTER_ID`、`host.timezone` 和 `store` 连接配置，确认环境变量没有指向其他库。执行只读检查
 
-   ```sql
-   SELECT cluster_id, cluster_timezone, coordination_generation, coordination_initialized
-   FROM runtime_settings WHERE id = 1;
+   ```sh
+   codex-proxy-rs cluster check
    ```
 
-4. 如果原 Redis 状态完整且标记匹配，保留原状态。仅当业务库已初始化、旧写入方全部隔离、旧租约风险解除且目标是全新空协调库时，才可用受控 Redis 客户端执行 `SET codex-proxy-rs-<id>:coordination:v1 <coordination_generation> NX`，不设置过期时间。若已有不同值，立即停止并核对来源，不得覆盖。重建标记不能找回已丢失的会话、续接、锁或冷却记录
+   - `marker=matching` 退出码为 0。确认状态完整后保留原库，跳到第 5 步
+   - `marker=missing` 表示缺少标记，不能据此认定整库为空
+   - `marker=mismatch` 表示代次不同，立即停止并核对来源，不得覆盖
+   - 除匹配外均非零退出。检查报错时无法判断标记状态，保持隔离，先排除错误
+
+4. **仅当标记缺失、目标是全新独立空库且已完成上述隔离与核对时**，由一名管理员执行一次恢复。禁止配置自动重试或将该命令加入常规启动脚本
+
+   ```sh
+   codex-proxy-rs cluster recover-empty-redis
+   ```
+
+   两条命令都会校验迁移历史、部署 ID、时区和协调初始化状态，完成后退出，不注册部署、不迁移、不启动服务。恢复命令用 Lua 原子检查整个 Redis 逻辑库为空并写入无过期时间的标记，回读一致后输出 `marker=restored` 并以 0 退出。ACL 需允许 `GET`、`EVAL`、`DBSIZE` 和 `SET`
+
+   非零退出时保持停流。若脚本执行结果不明、写入后回读失败或进程丢失响应，标记可能已写入。对原目标执行 `cluster check`，不要直接重试恢复或清库。重建标记不能找回已丢失的会话、续接、锁或冷却记录
+
 5. 先启动少量实例，核对就绪、配置、队列、账本和任务，再恢复其余副本与流量。对 `client_api_key_pending_charges` 中 `needs_review` 为真的记录，按原请求 ID 对照 `attempts` 中的观测时间、已知金额和上游账单。不要因缺失用量自动重发或记零
