@@ -1926,7 +1926,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/proxies` | `page`、`pageSize`（1-200）、`search`（名称） | `{ items, page }` |
 | `GET` | `/api/admin/proxies/accounts` | `proxyId`、`page`、`pageSize`（1-200）、`search`（账号名称或邮箱） | `{ items, page }` |
-| `POST` | `/api/admin/proxies/accounts/remove` | `{ proxyId, accountIds }`，兼容 `{ proxyId, accountId }` | `{ configRevision }` |
+| `POST` | `/api/admin/proxies/accounts/remove` | `{ proxyId, accountIds }`，单个账号也传数组 | `{ configRevision }` |
 | `POST` | `/api/admin/proxies/create` | `[{ name, proxyUrl, location?, autoLocation?, maxWebsocketConnections? }]` | 逐项结果数组，成功项的 `data` 为 `{ record, configRevision }` |
 | `POST` | `/api/admin/proxies/update` | `{ id, revision, name, enabled?, disabledPolicy?, proxyUrl?, location?, autoLocation?, maxWebsocketConnections? }` | `{ record, configRevision }` |
 | `POST` | `/api/admin/proxies/probe` | `{ proxyUrl, useDeploymentProxy?, detectLocation? }` | 测试未保存的地址、部署默认出口或服务器直连出口，返回连通性及可选位置结果，不创建代理 |
@@ -1965,7 +1965,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 `upstream` 复用账号列表的互联观测结构和发现状态语义，只读取本地观测，不触发远端刷新
 
 移除关联账号只清除指定账号的代理绑定与连接地址，使其使用部署默认出口，保留凭据、调度参数与分组。
-`accountIds` 为 1–1000 个不重复的账号 ID，与单账号字段 `accountId` 二选一。整批在一个事务中更新，只递增一次配置版本。
+`accountIds` 为 1–1000 个不重复的账号 ID。整批在一个事务中更新，只递增一次配置版本。
 任一账号不存在或已不再绑定请求中的代理时，返回 409，整批回滚
 
 删除时传入各代理的 `revision`。每个代理的删除与账号解绑在同一事务内完成。删除成功后，关联的内置账号清除代理绑定与连接地址，保留其余设置，新请求使用部署默认出口。

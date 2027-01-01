@@ -45,6 +45,11 @@ export default async function request<T = unknown>(config: RequestConfig): Promi
   return (envelope ? data.data : data) as T
 }
 
+// 整批操作可能已部分提交，只允许用户核对结果后显式重试。
+export function requestOnce<T>(config: RequestConfig): Promise<T> {
+  return request<T>({ ...config, retry: false, skipSessionRecovery: true })
+}
+
 export async function requestRaw(config: RequestConfig, options: RawResponseOptions): Promise<RawResponse> {
   const { data } = await execute({ retry: false, ...config }, options)
   return data as RawResponse

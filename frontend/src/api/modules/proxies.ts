@@ -2,7 +2,7 @@ import type { RequestOptions } from '../request'
 import type { RequestLocation, RequestLocationDetection } from '../types/location'
 import type { AccountUpstream } from './accounts'
 import type { AccountGroupRef } from './groups'
-import request from '../request'
+import request, { requestOnce } from '../request'
 
 export interface DetectedProxyLocation {
   location: RequestLocation
@@ -132,7 +132,7 @@ export function getProxyAccounts(data: ProxyAccountListParams, options: RequestO
 }
 
 export function removeProxyAccounts(data: ProxyAccountRemoveParam, options: RequestOptions = {}) {
-  return request<ProxyMutationResponse>({
+  return requestOnce<ProxyMutationResponse>({
     url: '/api/admin/proxies/accounts/remove',
     method: 'POST',
     data,

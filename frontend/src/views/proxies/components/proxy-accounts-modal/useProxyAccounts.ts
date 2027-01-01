@@ -52,13 +52,13 @@ export function useProxyAccounts(options: {
 
   async function removeAccounts(accountIds: string[]) {
     const proxyId = options.proxyId()
-    if (!proxyId || !options.isOpen() || !accountIds.length || removal.loading.value)
+    if (!proxyId || !options.isOpen() || !accountIds.length || accountIds.length > MAX_ACCOUNT_BATCH_UPDATE || removal.loading.value)
       return false
     const requestId = removal.start()
     try {
       // 一次提交整批，服务端原子校验绑定；冲突或请求中断后先回读再确认。
       try {
-        await removeProxyAccounts({ proxyId, accountIds }, { signal: removal.signal, retry: false })
+        await removeProxyAccounts({ proxyId, accountIds }, { signal: removal.signal })
       }
       catch {
         if (!removal.isCurrent(requestId))

@@ -144,12 +144,12 @@ watch(search, () => {
               </ZTag>
               <ZPopover v-else :trigger="['hover', 'click']" placement="top" role="tooltip">
                 <template #reference="{ open, id }">
-                  <button
-                    type="button" class="inline-flex cursor-help rounded-z border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-z-control-outline"
+                  <ZButton
+                    link size="small" class="cursor-help! p-0!"
                     :aria-label="t('common.status.disabledName', { name: row.name })" :aria-expanded="open" :aria-describedby="open ? id : undefined"
                   >
                     <ZTag>{{ t('common.status.disabled') }}</ZTag>
-                  </button>
+                  </ZButton>
                 </template>
                 <div class="max-w-[min(20rem,calc(100vw-2rem))] px-3 py-2 text-z">
                   <ProxyDisablePolicy :policy="row.disabledPolicy" />

@@ -132,14 +132,14 @@ async function confirmAssignment() {
         <template #outboundProxy="{ row }">
           <AccountProxyCell :proxy="row.outboundProxySummary" :endpoint="row.outboundProxyEndpoint">
             <template #reference="{ open: visible, id, nameText, label }">
-              <button
-                type="button" class="max-w-full cursor-help truncate rounded-z-sm border-0 bg-transparent p-0 text-left text-z-sm focus-visible:outline-2 focus-visible:outline-z-control-outline"
-                :class="row.outboundProxyId === proxy?.id ? 'text-z-success-text' : 'text-z-text-secondary'"
+              <ZButton
+                link size="small" class="max-w-full cursor-help! p-0! text-z-sm! font-normal!"
+                :type="row.outboundProxyId === proxy?.id ? 'success' : 'default'"
+                :aria-label="row.outboundProxyId === proxy?.id ? [label, t('proxies.assignment.alreadyAssigned')].join(' · ') : label"
                 :aria-expanded="visible" :aria-describedby="visible ? id : undefined"
               >
-                <span aria-hidden="true">{{ nameText }}</span>
-                <span class="sr-only">{{ label }} <template v-if="row.outboundProxyId === proxy?.id">{{ t('proxies.assignment.alreadyAssigned') }}</template></span>
-              </button>
+                <span class="truncate">{{ nameText }}</span>
+              </ZButton>
             </template>
           </AccountProxyCell>
         </template>

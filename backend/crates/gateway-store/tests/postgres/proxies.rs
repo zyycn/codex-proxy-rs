@@ -3,7 +3,7 @@
 use gateway_admin::{
     model::{
         MutationActor, MutationContext, PageSize,
-        accounts::{AccountListQuery, AccountStatus, BatchUpdateAccounts, UpdateAccount},
+        accounts::{BatchUpdateAccounts, UpdateAccount},
         proxies::*,
     },
     ports::{
@@ -423,6 +423,7 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
 
 #[tokio::test]
 async fn blocking_disabled_proxy_excludes_bound_accounts_without_mutating_them() {
+    use gateway_admin::model::accounts::{AccountListQuery, AccountStatus};
     use gateway_core::{
         account::{ProviderAccountStore as _, ProviderRefreshQuery},
         error::StoreErrorKind,
@@ -439,32 +440,30 @@ async fn blocking_disabled_proxy_excludes_bound_accounts_without_mutating_them()
     let proxies = PgProxyRepository::new(database.pool.clone());
     let accounts = PgProviderAccountRepository::new(database.pool.clone());
     let admin = admin_account_store(&database.pool);
-    let mut saved = proxies
-        .create(
-            NewProxy {
-                name: "维护出口".into(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:18088").unwrap(),
-                auto_location: false,
-                location: None,
-                test: None,
-            },
-            &context(),
-        )
-        .await
-        .unwrap()
-        .record;
-    assert_eq!(
-        saved.disabled_policy,
-        ProxyDisabledPolicy::DeploymentDefault
-    );
+    let proxy = OutboundProxy::parse("http://127.0.0.1:18088").unwrap();
     for id in ["acct_active", "acct_disabled", "acct_unbound"] {
         let mut seed = account(id, id);
         seed.enabled = id != "acct_disabled";
-        seed.outbound_proxy = (id != "acct_unbound").then(|| saved.proxy.clone());
+        seed.outbound_proxy = (id != "acct_unbound").then(|| proxy.clone());
         seed.has_refresh_token = true;
         seed.access_token_expires_at = Some(chrono::Utc::now() + chrono::TimeDelta::minutes(2));
         accounts.insert_provider_account(seed).await.unwrap();
     }
+    let page = proxies
+        .list(ProxyListQuery {
+            page: 1,
+            page_size: PageSize::new(1).unwrap(),
+            search: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    let mut saved = page.items.into_iter().next().unwrap();
+    assert_eq!(saved.account_count, 2);
+    assert_eq!(
+        saved.disabled_policy,
+        ProxyDisabledPolicy::DeploymentDefault
+    );
     let kind = ProviderKind::new("openai").unwrap();
     let active = ProviderAccountId::new("acct_active").unwrap();
     let disabled = ProviderAccountId::new("acct_disabled").unwrap();

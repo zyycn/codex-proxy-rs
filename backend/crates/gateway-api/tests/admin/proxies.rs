@@ -966,19 +966,19 @@ async fn proxy_account_removal_validates_binding_and_input() {
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
-            json!({"proxyId":"", "accountId":"acct_linked"}),
+            json!({"proxyId":"", "accountIds":["acct_linked"]}),
             StatusCode::BAD_REQUEST,
         ),
         (
-            json!({"proxyId":"proxy_test", "accountId":""}),
+            json!({"proxyId":"proxy_test", "accountIds":[""]}),
             StatusCode::BAD_REQUEST,
         ),
         (
-            json!({"proxyId":"proxy_test", "accountId":"invalid"}),
+            json!({"proxyId":"proxy_test", "accountIds":["invalid"]}),
             StatusCode::BAD_REQUEST,
         ),
         (
-            json!({"proxyId":"proxy_test", "accountId":"acct_linked", "enabled":false}),
+            json!({"proxyId":"proxy_test", "accountIds":["acct_linked"], "enabled":false}),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
     ] {
@@ -1006,7 +1006,7 @@ async fn proxy_account_removal_validates_binding_and_input() {
     let (status, result) = request(
         &fixture,
         "/api/admin/proxies/accounts/remove",
-        Some(json!({"proxyId":"proxy_test", "accountId":"acct_linked"})),
+        Some(json!({"proxyId":"proxy_test", "accountIds":["acct_linked"]})),
         true,
     )
     .await;
@@ -1015,7 +1015,7 @@ async fn proxy_account_removal_validates_binding_and_input() {
     let (status, result) = request(
         &fixture,
         "/api/admin/proxies/accounts/remove",
-        Some(json!({"proxyId":"proxy_previous", "accountId":"acct_linked"})),
+        Some(json!({"proxyId":"proxy_previous", "accountIds":["acct_linked"]})),
         true,
     )
     .await;

@@ -9,12 +9,12 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use gateway_admin::model::proxies::ProxyDisabledPolicy;
 use gateway_admin::model::{
     AdminError as ServiceError, PageSize, Revision,
     proxies::{
-        DeleteProxy, NewProxy, ProxyAccountListQuery, ProxyBatchResult, ProxyDisabledPolicy,
-        ProxyListQuery, ProxyMutation, ProxyRecord, ProxyTestResult, ProxyTestTargets, TestProxy,
-        UpdateProxy,
+        DeleteProxy, NewProxy, ProxyAccountListQuery, ProxyBatchResult, ProxyListQuery,
+        ProxyMutation, ProxyRecord, ProxyTestResult, ProxyTestTargets, TestProxy, UpdateProxy,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -57,16 +57,10 @@ struct AccountsQuery {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
-enum RemoveAccountRequest {
-    Single {
-        proxy_id: String,
-        account_id: String,
-    },
-    Batch {
-        proxy_id: String,
-        account_ids: Vec<String>,
-    },
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveAccountRequest {
+    proxy_id: String,
+    account_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -481,20 +475,14 @@ async fn remove_account<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let (proxy_id, account_ids) = match request {
-        RemoveAccountRequest::Single {
-            proxy_id,
-            account_id,
-        } => (proxy_id, vec![account_id]),
-        RemoveAccountRequest::Batch {
-            proxy_id,
-            account_ids,
-        } => (proxy_id, account_ids),
-    };
     let revision = state
         .admin_services()
         .proxies()
-        .remove_accounts(&proxy_id, account_ids, &auth.context().mutation_context())
+        .remove_accounts(
+            &request.proxy_id,
+            request.account_ids,
+            &auth.context().mutation_context(),
+        )
         .await
         .map_err(map_error)?;
     Ok(AdminResponse::new(
