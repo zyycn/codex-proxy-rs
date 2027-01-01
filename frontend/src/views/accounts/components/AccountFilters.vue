@@ -10,12 +10,14 @@ import { MAX_ACCOUNT_BATCH_UPDATE } from '@/api'
 import BatchActionMenu from '@/components/BatchActionMenu.vue'
 import ProviderFilter from '@/components/ProviderFilter.vue'
 import { accountStatusFilterOptions } from '../constants'
+import AccountActionMenuItem from './AccountActionMenuItem.vue'
 
 const props = defineProps<{
   hasImportTasks: boolean
   activeImportCount: number
   selectedCount: number
   schedulingSelected: boolean
+  schedulingDisabledReason?: string
   batchDeleting: boolean
   exportingAccounts: boolean
   exportDisabledReason: string
@@ -37,7 +39,7 @@ const exceedsUpdateLimit = computed(() => props.selectedCount > MAX_ACCOUNT_BATC
 const updateLimitReason = computed(() => exceedsUpdateLimit.value
   ? t('accounts.actions.batchUpdateLimit', { count: MAX_ACCOUNT_BATCH_UPDATE })
   : undefined)
-const schedulingDisabled = computed(() => props.schedulingSelected || exceedsUpdateLimit.value)
+const schedulingReason = computed(() => updateLimitReason.value ?? props.schedulingDisabledReason)
 
 const search = defineModel<string>('search', { required: true })
 const status = defineModel<string>('status', { required: true })
@@ -115,18 +117,18 @@ const groupOptions = computed(() => [
           </template>
           {{ t('common.batch.edit') }}
         </ZMenuItem>
-        <ZMenuItem :disabled="schedulingDisabled" :aria-description="updateLimitReason" @click="emit('setSelectedScheduling', true)">
+        <AccountActionMenuItem :disabled="schedulingSelected" :disabled-reason="schedulingReason" @click="emit('setSelectedScheduling', true)">
           <template #icon>
-            <Power class="size-3.5" :class="!schedulingDisabled && 'text-z-success'" />
+            <Power class="size-3.5" :class="!schedulingSelected && !schedulingReason && 'text-z-success'" />
           </template>
           {{ t('accounts.actions.enableScheduling') }}
-        </ZMenuItem>
-        <ZMenuItem :disabled="schedulingDisabled" :aria-description="updateLimitReason" @click="emit('setSelectedScheduling', false)">
+        </AccountActionMenuItem>
+        <AccountActionMenuItem :disabled="schedulingSelected" :disabled-reason="schedulingReason" @click="emit('setSelectedScheduling', false)">
           <template #icon>
-            <PowerOff class="size-3.5" :class="!schedulingDisabled && 'text-z-warning'" />
+            <PowerOff class="size-3.5" :class="!schedulingSelected && !schedulingReason && 'text-z-warning'" />
           </template>
           {{ t('accounts.actions.disableScheduling') }}
-        </ZMenuItem>
+        </AccountActionMenuItem>
         <ZMenuItem
           :loading="exportingAccounts"
           :disabled="Boolean(exportDisabledReason)"

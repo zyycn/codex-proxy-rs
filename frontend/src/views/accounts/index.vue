@@ -150,6 +150,7 @@ const {
   downloadingCatalogAccountIds,
   togglingSchedulingAccountIds,
   schedulingSelected,
+  schedulingDisabledReason,
   exportingAccounts,
   exportDisabledReason,
   handleExportAccounts,
@@ -189,6 +190,7 @@ const {
           :groups-loading="groupsLoading"
           :selected-count="selectedIds.size"
           :scheduling-selected="schedulingSelected"
+          :scheduling-disabled-reason="schedulingDisabledReason"
           :batch-deleting="deleting"
           :exporting-accounts="exportingAccounts"
           :export-disabled-reason="exportDisabledReason"

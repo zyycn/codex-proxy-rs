@@ -430,6 +430,8 @@
       "discoverPeer": "Detect CPR Link",
       "disableScheduling": "Disable",
       "enableScheduling": "Enable",
+      "proxySchedulingBlocked": "The linked proxy is disabled. Enable or unlink it first",
+      "batchProxySchedulingBlocked": "Deselect accounts paused by a disabled proxy before changing scheduling",
       "refreshToken": "Refresh token",
       "reauthorize": "Reauthorize",
       "downloadModelCatalog": "Download model catalog",

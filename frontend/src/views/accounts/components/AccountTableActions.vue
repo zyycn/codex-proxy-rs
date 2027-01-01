@@ -8,6 +8,7 @@ import { Download, KeyRound, Pencil, Power, RefreshCw, RotateCcw, Trash2, Wifi }
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import RowActionMenu from '@/components/RowActionMenu.vue'
+import AccountActionMenuItem from './AccountActionMenuItem.vue'
 
 const props = defineProps<{
   account: Account
@@ -22,7 +23,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   edit: [account: Account]
   delete: [account: Account]
-  recover: [accountId: string]
+  recover: [account: Account]
   test: [account: Account]
   refresh: [accountId: string]
   reauthorize: [account: Account]
@@ -32,6 +33,9 @@ const emit = defineEmits<{
 
 const { t } = useI18n({ useScope: 'global' })
 const requestsBlocked = computed(() => props.account.outboundProxySummary?.requestsBlocked)
+const schedulingDisabledReason = computed(() => requestsBlocked.value
+  ? t('accounts.actions.proxySchedulingBlocked')
+  : undefined)
 </script>
 
 <template>
@@ -67,12 +71,12 @@ const requestsBlocked = computed(() => props.account.outboundProxySummary?.reque
         </template>
         {{ t('accounts.connectionTest.title') }}
       </ZMenuItem>
-      <ZMenuItem :disabled="togglingScheduling" @click.stop="emit('toggleScheduling', account)">
+      <AccountActionMenuItem :disabled="togglingScheduling" :disabled-reason="schedulingDisabledReason" @click="emit('toggleScheduling', account)">
         <template #icon>
-          <Power class="size-3.5" :class="!togglingScheduling && 'text-z-text-quaternary'" />
+          <Power class="size-3.5" :class="!togglingScheduling && !requestsBlocked && 'text-z-text-quaternary'" />
         </template>
         {{ account.enabled ? t('accounts.actions.disableScheduling') : t('accounts.actions.enableScheduling') }}
-      </ZMenuItem>
+      </AccountActionMenuItem>
       <ZMenuItem
         v-if="account.capabilities.credentialRefresh"
         :loading="refreshing"
@@ -107,16 +111,16 @@ const requestsBlocked = computed(() => props.account.outboundProxySummary?.reque
         </template>
         {{ t('accounts.actions.downloadModelCatalog') }}
       </ZMenuItem>
-      <ZMenuItem
+      <AccountActionMenuItem
         :loading="recovering"
-        :disabled="recovering"
-        @click.stop="emit('recover', account.id)"
+        :disabled-reason="account.enabled ? undefined : schedulingDisabledReason"
+        @click="emit('recover', account)"
       >
         <template #icon>
           <RotateCcw class="size-3.5 text-z-text-quaternary" />
         </template>
         {{ t('accounts.actions.restoreState') }}
-      </ZMenuItem>
+      </AccountActionMenuItem>
     </RowActionMenu>
   </div>
 </template>

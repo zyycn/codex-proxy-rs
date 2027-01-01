@@ -430,6 +430,8 @@
       "discoverPeer": "偵測 CPR 互聯",
       "disableScheduling": "停用",
       "enableScheduling": "啓用",
+      "proxySchedulingBlocked": "綁定的代理已禁用，請先啓用或解綁代理",
+      "batchProxySchedulingBlocked": "請先取消勾選因代理禁用而暫停的賬號",
       "refreshToken": "刷新令牌",
       "reauthorize": "重新授權",
       "downloadModelCatalog": "下載模型目錄",
