@@ -79,10 +79,10 @@ impl SocketRelay {
         while started.elapsed() < Duration::from_secs(600) {
             match tokio::fs::read_to_string(PATH).await {
                 Ok(value) if !value.trim().is_empty() => {
+                    announced = true;
                     let Some(pair) = self.pair.select(&value, self.advertise, now()) else {
                         break;
                     };
-                    announced = true;
                     if matches!(
                         tokio::time::timeout(HEARTBEAT_TIMEOUT, self.pair_roundtrip(pair)).await,
                         Ok(Ok(()))
@@ -96,7 +96,9 @@ impl SocketRelay {
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        eprintln!("CPR_PAIR_V1_FAILED");
+        if announced {
+            eprintln!("CPR_PAIR_V1_FAILED");
+        }
     }
 
     async fn pair_roundtrip(&self, pair: Pair) -> io::Result<()> {
