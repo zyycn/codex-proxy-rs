@@ -23,7 +23,7 @@
 
 | Rust | JSON | 纳入范围 |
 | --- | --- | --- |
-| `ProviderScope::Builtin` | `"builtin"` | 仅明确归属 `openai`、`xai`、`antigravity` 的明细和聚合贡献 |
+| `ProviderScope::Builtin` | `"builtin"` | 仅明确归属宿主已注册内置平台的明细和聚合贡献 |
 | `ProviderScope::PluginInstance(id)` | `{"plugin_instance":"实例 UUID"}` | 请求时归属该实例的记录 |
 | `ProviderScope::Provider(id)` | `{"provider":"p-video"}` | 指定平台的记录 |
 | `ProviderScope::All` | `"all"` | 所有平台和未选定平台的记录 |

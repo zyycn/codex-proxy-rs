@@ -1,7 +1,12 @@
 //! `model_requests` 完成用量事实的 PostgreSQL 语义
 
 use crate::StoreResult;
-use gateway_admin::model::usage_data::{ProviderScope, UsageReadFilter, UsageRecordFilter};
+use std::sync::LazyLock;
+
+use gateway_admin::{
+    model::usage_data::{ProviderScope, UsageReadFilter, UsageRecordFilter},
+    ports::provider::BuiltinProviders,
+};
 use sqlx::{Postgres, QueryBuilder};
 
 /// 只把已完整交付给客户端、且存在用量证据的成功响应投影为用量事实
@@ -61,7 +66,9 @@ pub(crate) fn push_unrecovered_request_filter(query: &mut QueryBuilder<Postgres>
 
 /// 明细和外部贡献都必须明确归属内置平台，已冻结的插件来源不能凭同名平台进入。
 pub(crate) fn builtin_provider_predicate(provider: &str, origin: Option<&str>) -> String {
-    let by_platform = format!("{provider} in ('openai','xai','antigravity')");
+    // 只展开编译期注册名，保持原有 IN 谓词及查询计划，不在请求路径读取动态目录
+    static KINDS: LazyLock<String> = LazyLock::new(|| BuiltinProviders::KINDS.join("','"));
+    let by_platform = format!("{provider} in ('{}')", KINDS.as_str());
     match origin {
         Some(column) => format!("({by_platform} and ({column} is null or {column}='builtin'))"),
         None => by_platform,

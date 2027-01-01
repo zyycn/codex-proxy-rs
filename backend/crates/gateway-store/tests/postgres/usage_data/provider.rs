@@ -438,3 +438,67 @@ async fn full_buckets_and_facts_agree_on_scope_and_unassigned_contributions() {
     assert_eq!(by_key[0].metrics.contribution_count.get(), 0);
     db.close().await;
 }
+
+#[tokio::test]
+async fn every_builtin_registration_is_visible_in_records_contributions_and_rollups() {
+    use gateway_admin::ports::provider::BuiltinProviders;
+
+    let Some(db) = TestDatabase::create("usage_registered_builtins").await else {
+        return;
+    };
+    let store = PgUsageDataStore::new(db.pool.clone(), observability_query_budget());
+    let mut requests = Vec::new();
+    let mut contributions = Vec::new();
+    for &kind in BuiltinProviders::KINDS {
+        let mut record = data(1);
+        record.provider = Some(kind.to_owned());
+        requests.push(UsageRecordChange::Put {
+            id: format!("record_{kind}"),
+            data: Box::new(record),
+        });
+        let mut change = contribution(kind, 2, 4, "0.25");
+        let UsageAggregateChange::Put { aggregate } = &mut change else {
+            unreachable!()
+        };
+        aggregate.identity.dimensions.provider = Some(kind.to_owned());
+        contributions.push(change);
+    }
+    store.write_records(records(requests)).await.unwrap();
+    store
+        .write_aggregates(aggregates(contributions))
+        .await
+        .unwrap();
+    drain_analytics(&db.pool).await;
+    let records = scoped(ProviderScope::Builtin);
+    let expected = BuiltinProviders::KINDS.len();
+    let limit = u16::try_from(expected).unwrap();
+    assert_eq!(
+        store
+            .list_records(page(records.clone(), limit))
+            .await
+            .unwrap()
+            .items
+            .len(),
+        expected
+    );
+    assert_eq!(
+        store
+            .list_aggregates(page(records.clone(), limit))
+            .await
+            .unwrap()
+            .items
+            .len(),
+        expected
+    );
+    let stats = read::statistics(
+        &store,
+        UsageReadFilter {
+            records,
+            routing_group_ref: None,
+        },
+        UsageGrouping::Key,
+    )
+    .await;
+    assert_eq!(request_count(&stats[0]), 3 * u64::from(limit));
+    db.close().await;
+}

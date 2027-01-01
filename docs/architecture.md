@@ -441,7 +441,7 @@ Core 按原始协议提取搜索能力要求，Chat 的 `web_search_options` 同
 
 ### 独立 Provider 的发布与调用
 
-组合根在启动时注册内置 `ProviderBundle`。独立平台按启用实例注册，Runtime 的[平台适配器](../backend/crates/gateway-plugin/runtime/src/adapter/provider)合并插件声明、当前账号归属和已发布目录。目录内未限定账号的模型共用实例的账号集合，显式指定账号的模型保留各自范围
+组合根按 `BuiltinProviders` 声明组装各平台的 `ProviderBundle`，启动时校验数据面和管理面的注册名。用量明细、汇总和外部贡献共用这份声明，无需查询实时账号或模型目录。独立平台按启用实例注册，Runtime 的[平台适配器](../backend/crates/gateway-plugin/runtime/src/adapter/provider)合并插件声明、当前账号归属和已发布目录。目录内未限定账号的模型共用实例的账号集合，显式指定账号的模型保留各自范围
 
 Core 通过 `RuntimeSnapshot::registry()` 提供[只读注册视图](../backend/crates/gateway-core/src/routing/registry.rs)。查找平台、列举模型和匹配端点直接读取快照，无需临时调用插件。平台的注册来源决定执行器归属，客户端协议、模型名和账号材料都不能替代注册身份
 
