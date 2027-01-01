@@ -1,12 +1,13 @@
 //! 按平台实例、客户端 Key 和任务摘要固定原账号，执行授权另行复核
 
-use super::{denied, invalid, owner_id, unavailable, version, write_error};
+use super::{denied, owner_id, unavailable, version, write_error};
 use gateway_admin::{
     model::{plugin_provider::EndpointAccountBinding, plugin_resources::PluginResourceOwner},
     ports::store::AdminStoreResult,
 };
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::num::NonZeroU32;
 
 pub(in crate::postgres::plugins) async fn endpoint_account(
     pool: &PgPool,
@@ -45,12 +46,8 @@ pub(in crate::postgres::plugins) async fn bind_endpoint_account(
     key_id: &str,
     task: &str,
     account_id: &str,
-    ttl_seconds: u64,
+    ttl_seconds: NonZeroU32,
 ) -> AdminStoreResult<()> {
-    let ttl = u32::try_from(ttl_seconds)
-        .ok()
-        .filter(|ttl| *ttl != 0)
-        .ok_or_else(invalid)?;
     let digest = Sha256::digest(task.as_bytes());
     // 过期行可直接复用，避免任务能否重建取决于清理批次
     // 冲突后锁定并复核原行，不能凭语句开始时的旧快照确认已删除又重建的任务
@@ -82,7 +79,7 @@ pub(in crate::postgres::plugins) async fn bind_endpoint_account(
     .bind(key_id)
     .bind(digest.as_slice())
     .bind(account_id)
-    .bind(f64::from(ttl))
+    .bind(f64::from(ttl_seconds.get()))
     .fetch_one(pool)
     .await
     .map_err(write_error)?;
@@ -104,11 +101,18 @@ pub(in crate::postgres::plugins) async fn release_endpoint_account(
     binding: &EndpointAccountBinding,
 ) -> AdminStoreResult<()> {
     let digest = Sha256::digest(task.as_bytes());
-    sqlx::query(
-        "delete from plugin_endpoint_accounts b using active_plugin_providers p
-         where p.instance_id=$1 and p.revision=$2 and p.artifact_sha256=$3
-           and b.instance_id=p.instance_id and b.client_api_key_id=$4 and b.task_digest=$5
-           and b.provider_account_id=$6 and b.xmin::text::bigint=$7",
+    // 只有当前实例可幂等释放，旧代调用不能把身份失效误报为已释放
+    let authorized: bool = sqlx::query_scalar(
+        "with active as materialized (
+           select instance_id from active_plugin_providers
+           where instance_id=$1 and revision=$2 and artifact_sha256=$3
+         ), released as (
+           delete from plugin_endpoint_accounts b
+           where b.instance_id=(select instance_id from active)
+             and b.client_api_key_id=$4 and b.task_digest=$5
+             and b.provider_account_id=$6 and b.xmin::text::bigint=$7
+         )
+         select exists (select from active)",
     )
     .bind(owner_id(&owner.instance_id)?)
     .bind(version(owner.revision.get())?)
@@ -117,8 +121,8 @@ pub(in crate::postgres::plugins) async fn release_endpoint_account(
     .bind(digest.as_slice())
     .bind(&binding.account_id)
     .bind(binding.version)
-    .execute(pool)
+    .fetch_one(pool)
     .await
     .map_err(write_error)?;
-    Ok(())
+    if authorized { Ok(()) } else { Err(denied()) }
 }

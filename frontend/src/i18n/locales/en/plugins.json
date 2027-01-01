@@ -486,10 +486,7 @@
       "pluginInstanceDeletionFailed": "plugin instance deletion failed"
     },
     "uninstall": {
-      "providerImpact": "Accounts {accounts} · Group grants {memberships} · In-flight requests {active}",
-      "aliases": "Model aliases · {aliases}",
       "waitForDrain": "Make sure {name} is disabled and wait for active requests to finish before trying again",
-      "impactChanged": "The removal scope for {name} changed. Reopen the dialog to review it",
       "newConfiguration": "A new plugin configuration appeared, close this dialog and confirm the uninstall scope again",
       "versionChanged": "“{name}” changed versions, confirm the uninstall scope again",
       "removingConfiguration": "Disabling and deleting configuration: {name}",

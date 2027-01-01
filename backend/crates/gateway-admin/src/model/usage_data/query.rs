@@ -7,11 +7,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderScope {
-    /// 内置平台和未选定平台的网关错误
+    /// 仅明确归属内置平台的请求和聚合贡献
     #[default]
     Builtin,
+    /// 仅执行时记录了指定插件实例的请求
     PluginInstance(String),
+    /// 指定平台的请求和聚合贡献
     Provider(String),
+    /// 全部请求和聚合贡献，包括未选定平台的网关错误和无平台归属的贡献
     All,
 }
 

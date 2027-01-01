@@ -10,11 +10,10 @@ import PluginEnableModal from './components/PluginEnableModal.vue'
 import PluginExtensionsPanel from './components/PluginExtensionsPanel.vue'
 import PluginHelpPopover from './components/PluginHelpPopover.vue'
 import PluginInstallModal from './components/PluginInstallModal.vue'
-import PluginRemovalImpact from './components/PluginRemovalImpact.vue'
 import PluginRollbackModal from './components/PluginRollbackModal.vue'
 import PluginUpdateCheckModal from './components/PluginUpdateCheckModal.vue'
 import { usePluginManagement } from './composables/usePluginManagement'
-import { providerRemovalBlocked } from './utils/actions'
+import { instanceRemovalBlocked } from './utils/actions'
 import { pluginInstanceLabel } from './utils/catalog'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -218,15 +217,14 @@ const management = usePluginManagement()
       destructive
       :confirm-text="t('common.actions.delete')"
       :loading="Boolean(management.busyInstanceId.value)"
-      :confirm-disabled="providerRemovalBlocked(management.pendingDeleteInstance.value)"
+      :confirm-disabled="instanceRemovalBlocked(management.pendingDeleteInstance.value)"
       @confirm="management.confirmInstanceDelete"
     >
       <div class="grid gap-3 text-z-sm font-normal">
         <p v-if="management.pendingDeleteInstance.value" class="m-0 wrap-anywhere">
           {{ pluginInstanceLabel(management.pendingDeleteInstance.value, management.instances.value) }}
         </p>
-        <PluginRemovalImpact v-if="management.pendingDeleteInstance.value" :instance="management.pendingDeleteInstance.value" />
-        <p v-if="providerRemovalBlocked(management.pendingDeleteInstance.value)" role="alert" class="m-0 wrap-anywhere text-z-xs text-z-warning-text">
+        <p v-if="instanceRemovalBlocked(management.pendingDeleteInstance.value)" role="alert" class="m-0 wrap-anywhere text-z-xs text-z-warning-text">
           {{ t('plugins.uninstall.waitForDrain', { name: management.pendingDeleteInstance.value?.name }) }}
         </p>
         <p class="m-0 text-z-xs">
@@ -252,7 +250,6 @@ const management = usePluginManagement()
         <ul v-if="management.uninstall.pending.value?.configurations.length" class="m-0 max-h-40 space-y-1 overflow-y-auto pl-4">
           <li v-for="instance in management.uninstall.pending.value.configurations" :key="instance.id" class="wrap-anywhere">
             {{ pluginInstanceLabel(instance, management.uninstall.pending.value.configurations) }}
-            <PluginRemovalImpact :instance="instance" />
           </li>
         </ul>
         <div class="flex items-center gap-1.5 text-z-xs text-z-text-secondary">

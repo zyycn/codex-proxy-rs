@@ -50,7 +50,7 @@ pub(super) async fn replay_evidence(
           where {failure_scope} and (f.id = $1 or f.recovery_request_id = $1) and f.client_api_key_ref = $2
             and f.error_kind = 'continuation_recovery_required'
             and f.client_transport = 'websocket' and f.continuation_affinity_hash is not null
-            and (f.recovery_request_id is not null or f.recovery_attempt_count > 0)
+            and (r.id is not null or (f.recovery_request_id is null and f.recovery_attempt_count > 0))
           limit 2"
     )))
     .bind(&request.id)

@@ -7,7 +7,7 @@ import { useAsyncAction } from '@/composables/useAsyncAction'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { generateRequestId } from '@/utils/operation'
-import { checkProviderRemoval, notifyPluginError, providerRemovalBlocked } from '../utils/actions'
+import { checkInstanceRemoval, instanceRemovalBlocked, notifyPluginError } from '../utils/actions'
 import { configurationStatus } from '../utils/catalog'
 import { artifactForInstance, hasInvalidFailurePolicy } from '../utils/model'
 
@@ -225,19 +225,19 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
 
   async function confirmInstanceDelete() {
     const instance = pendingDeleteInstance.value
-    if (!instance || busyInstanceId.value || providerRemovalBlocked(instance))
+    if (!instance || busyInstanceId.value || instanceRemovalBlocked(instance))
       return
     busyInstanceId.value = instance.id
+    const artifact = artifactForInstance(instance, artifacts.value)
     try {
-      if (instance.providerImpact) {
-        const artifact = artifactForInstance(instance, artifacts.value)
-        if (!artifact)
-          throw new Error(t('plugins.instances.versionMissing'))
+      if (!artifact)
+        throw new Error(t('plugins.instances.versionMissing'))
+      if (artifact.metadata.contributes.provider) {
         const detail = await getPluginDetail(artifact.metadata.pluginId, { silent: true })
         const current = detail?.configurations.find(value => value.id === instance.id)
-        if (!current || current.enabled || current.revision !== instance.revision)
+        if (!current || current.enabled)
           throw new Error(t('plugins.configuration.stale'))
-        checkProviderRemoval(instance, current)
+        checkInstanceRemoval(instance, current)
       }
       await deletePluginInstance({ id: instance.id }, { silent: true })
       showInstanceDelete.value = false
@@ -247,7 +247,7 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
       await refresh(true)
     }
     catch (error) {
-      if (instance.providerImpact) {
+      if (!artifact || artifact.metadata.contributes.provider) {
         showInstanceDelete.value = false
         await refresh(true, true)
       }

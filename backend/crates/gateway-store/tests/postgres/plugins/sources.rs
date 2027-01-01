@@ -8,7 +8,11 @@ use gateway_admin::{
         },
         proxies::{NewProxy, UpdateProxy},
     },
-    ports::{plugins::PluginStore, proxy::ProxyStore, store::AdminStoreErrorKind},
+    ports::{
+        plugins::PluginStore,
+        proxy::{PROXY_REFERENCE, ProxyStore},
+        store::AdminStoreErrorKind,
+    },
 };
 use gateway_core::account::OutboundProxy;
 use gateway_store::postgres::{
@@ -375,15 +379,12 @@ async fn source_proxy_is_revision_fenced_and_referenced_until_the_artifact_is_de
         )
         .await
         .unwrap();
-    assert_eq!(
-        proxies
-            .delete(&updated.id, updated.revision, &context())
-            .await
-            .unwrap_err()
-            .kind(),
-        AdminStoreErrorKind::Conflict,
-        "历史制品仍引用该代理时不得删除"
-    );
+    let blocked = proxies
+        .delete(&updated.id, updated.revision, &context())
+        .await
+        .expect_err("历史制品仍引用该代理时不得删除");
+    assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(blocked.resource(), PROXY_REFERENCE);
     plugins
         .delete_artifact(&installed.artifact.metadata.sha256, &context())
         .await

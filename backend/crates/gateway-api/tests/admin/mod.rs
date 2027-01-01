@@ -46,12 +46,12 @@ use gateway_admin::{
             UsageOverview, UsagePage, UsageQuery, UsageSummaryObservation,
         },
         provider_credentials::{
-            AuthorizationCommit, AuthorizationStarted, CompleteAuthorization, CredentialDetails,
-            CredentialExportScope, CredentialImportCommit, CredentialImportResult,
-            CredentialMutationResult, CredentialRotationCommit, PrepareCredentialImport,
-            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
-            PreparedCredentialImport, PreparedCredentialRotation, ProviderExport,
-            ProviderExportCredentialInput, ProviderModels, ProviderQuota,
+            AuthorizationCommit, AuthorizationStarted, BuiltinAccountIdentity,
+            CompleteAuthorization, CredentialDetails, CredentialImportCommit,
+            CredentialImportResult, CredentialMutationResult, CredentialRotationCommit,
+            PrepareCredentialImport, PrepareCredentialRefresh, PrepareCredentialRotation,
+            PreparedAuthorizationCommit, PreparedCredentialImport, PreparedCredentialRotation,
+            ProviderExport, ProviderExportCredentialInput, ProviderModels, ProviderQuota,
         },
         settings::{
             AdminApiKey, AdminApiKeyMutation, ModelMappings, ReplaceRuntimeSettings,
@@ -750,7 +750,6 @@ impl MemoryAccountGroupStore {
                     color: group_color("#2563ebff"),
                     enabled: true,
                     member_count: 2,
-                    plugin_member_count: 3,
                     provider_counts: BTreeMap::from([
                         ("openai".to_owned(), 1),
                         ("xai".to_owned(), 1),
@@ -775,7 +774,6 @@ impl MemoryAccountGroupStore {
                     color: group_color("#64748B80"),
                     enabled: false,
                     member_count: 0,
-                    plugin_member_count: 0,
                     provider_counts: BTreeMap::new(),
                     client_key_count: 0,
                     account_summary: account_summary(0, 0, 0),
@@ -940,7 +938,6 @@ impl AccountGroupStore for MemoryAccountGroupStore {
             color: command.color,
             enabled: true,
             member_count: 0,
-            plugin_member_count: 0,
             provider_counts: BTreeMap::new(),
             client_key_count: 0,
             account_summary: account_summary(0, 0, 0),
@@ -1417,11 +1414,23 @@ impl AccountStore for UnusedStore {
         Err(unavailable("plugin credential"))
     }
 
-    async fn credential_export_scopes(
+    async fn builtin_account_identities(
         &self,
-        _: &[ProviderAccountId],
-    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
-        Err(unavailable("credential export"))
+        ids: &[ProviderAccountId],
+    ) -> AdminStoreResult<BTreeMap<String, BuiltinAccountIdentity>> {
+        Ok(ids
+            .iter()
+            .filter(|id| id.as_str() == "acct_b")
+            .map(|id| {
+                (
+                    id.as_str().to_owned(),
+                    BuiltinAccountIdentity {
+                        provider_kind: ProviderKind::new("openai").unwrap(),
+                        authentication_kind: "api_key".into(),
+                    },
+                )
+            })
+            .collect())
     }
 
     async fn load_credentials_for_export(
@@ -2329,6 +2338,12 @@ impl gateway_admin::ports::store::QueueStore for UnusedStore {
         &self,
         ids: &[gateway_core::policy::ClientApiKeyId],
     ) -> Vec<gateway_admin::model::observability::QueueCounts> {
-        vec![Default::default(); ids.len()]
+        vec![
+            gateway_admin::model::observability::QueueCounts {
+                waiting: Some(1),
+                in_flight: Some(4)
+            };
+            ids.len()
+        ]
     }
 }

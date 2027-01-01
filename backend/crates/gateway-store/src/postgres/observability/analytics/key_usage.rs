@@ -26,6 +26,7 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(range.start)
             .push(" and bucket_start < ")
             .push_bind(range.end);
+        contributions::push_contribution_scope(&mut sql, &ProviderScope::Builtin);
 
         let spans = if boundaries
             .iter()
@@ -57,6 +58,7 @@ impl AnalyticsSnapshot<'_> {
                 .push_bind(HISTOGRAM_VERSION)
                 .push(" and dimensions[1]=")
                 .push_bind(key.to_owned());
+                query::push_summary_scope(&mut sql, "key_model", &ProviderScope::Builtin)?;
                 push_summary_buckets(&mut sql, &buckets);
             }
             spans
@@ -94,6 +96,10 @@ impl AnalyticsSnapshot<'_> {
                 .push_bind(key.to_owned())
                 .push(" and f.started_at >= span.start_at and f.started_at < span.end_at");
             push_unrecovered_request_filter(&mut sql, "f");
+            sql.push(" and ").push(builtin_provider_predicate(
+                "f.provider_kind",
+                Some("f.provider_origin"),
+            ));
             sql.push(" offset 0) mr)");
             aggregate::push_fact_aggregation_selected(
                 &mut sql,

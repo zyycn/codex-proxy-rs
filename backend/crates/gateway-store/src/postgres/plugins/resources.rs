@@ -30,7 +30,7 @@ use gateway_admin::{
     },
 };
 use sqlx::{Postgres, Row as _, Transaction};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 fn unavailable() -> AdminStoreError {
     AdminStoreError::new(
@@ -200,7 +200,7 @@ impl PluginResourceStore for PgPluginStore {
         key_id: &str,
         task: &str,
         account_id: &str,
-        ttl_seconds: u64,
+        ttl_seconds: NonZeroU32,
     ) -> AdminStoreResult<()> {
         provider::bind_endpoint_account(&self.pool, owner, key_id, task, account_id, ttl_seconds)
             .await

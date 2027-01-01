@@ -23,12 +23,14 @@
 
 | Rust | JSON | 纳入范围 |
 | --- | --- | --- |
-| `ProviderScope::Builtin` | `"builtin"` | 内置平台，包含网关在选定平台前拒绝的请求 |
+| `ProviderScope::Builtin` | `"builtin"` | 仅明确归属 `openai`、`xai`、`antigravity` 的明细和聚合贡献 |
 | `ProviderScope::PluginInstance(id)` | `{"plugin_instance":"实例 UUID"}` | 请求时归属该实例的记录 |
 | `ProviderScope::Provider(id)` | `{"provider":"p-video"}` | 指定平台的记录 |
 | `ProviderScope::All` | `"all"` | 所有平台和未选定平台的记录 |
 
-`Some(ProviderScope::default())` 显式选择 `Builtin`。查询使用请求时保存的身份，插件停用、升级或卸载不影响历史筛选。缺少来源的历史记录和外部聚合按平台 ID 区分，`p-` 前缀归插件，其余计入内置范围。没有实例归属的记录不会命中实例筛选
+`Some(ProviderScope::default())` 显式选择 `Builtin`。查询使用请求时保存的身份，停用、升级或卸载实例不改变历史归属。已标记为插件来源的记录不能进入内置范围。导入明细和外部聚合缺少执行身份，按明确的平台 ID 区分，不能用实例 ID 匹配
+
+要包含选定平台前的网关拒绝、未知平台或未指定平台的贡献，使用 `All`。知道平台 ID 时也可用 `Provider(id)` 精确筛选
 
 `provider` 与 `provider_operation` 分别按平台 ID 和实际操作名精确筛选。操作名长度为 1～128 字节，不能含控制字符。多个条件取交集，在分页和统计前应用。`get_record` 查询范围外的 ID 返回 `not_found`，跨实例取回明细时要沿用列表的 `scope`
 

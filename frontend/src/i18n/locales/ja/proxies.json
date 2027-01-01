@@ -35,7 +35,7 @@
       "invalidConnectionLimit": "接続上限には 0 ～ 4294967295 の整数を入力してください",
       "saved": "プロキシを保存しました",
       "proxyEnabled": "プロキシを有効にしました",
-      "disabled": "プロキシを無効にしました。関連アカウントはデプロイ環境の標準の出口を使用します",
+      "disabled": "プロキシを無効にしました",
       "deleted": "プロキシを削除しました",
       "deleteSummary": "プロキシを {total} 件中 {removed} 件削除しました",
       "refreshFailed": "一覧を更新できませんでした。再読み込みして確認してください"

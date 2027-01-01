@@ -165,18 +165,8 @@ pub(super) async fn inventory(
             }
         }
     }
-    let provider_impacts = if matches!(scope, PluginViewScope::Catalog)
-        || !artifacts
-            .values()
-            .any(|artifact| artifact.metadata.contributes.contains_key("provider"))
-    {
-        BTreeMap::new()
-    } else {
-        super::provider::impacts(&mut tx, plugin_id).await?
-    };
     tx.commit().await.map_err(|_| unavailable())?;
     Ok(PluginInventory {
-        provider_impacts,
         snapshot,
         artifacts,
         groups,

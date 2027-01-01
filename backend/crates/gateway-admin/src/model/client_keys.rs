@@ -60,7 +60,6 @@ pub enum ClientKeySortField {
     Name,
     Enabled,
     CreatedAt,
-    LastUsedAt,
 }
 
 /// Client Key 列表排序方向
@@ -83,7 +82,6 @@ pub enum ClientKeyCursorValue {
     Name(String),
     Enabled(bool),
     CreatedAt(DateTime<Utc>),
-    LastUsedAt(Option<DateTime<Utc>>),
 }
 
 impl ClientKeyCursorValue {
@@ -95,8 +93,7 @@ impl ClientKeyCursorValue {
             }
             (ClientKeySortField::Name, Self::Name(_))
             | (ClientKeySortField::Enabled, Self::Enabled(_))
-            | (ClientKeySortField::CreatedAt, Self::CreatedAt(_))
-            | (ClientKeySortField::LastUsedAt, Self::LastUsedAt(_)) => Ok(()),
+            | (ClientKeySortField::CreatedAt, Self::CreatedAt(_)) => Ok(()),
             _ => Err("cursor value does not match its sort field"),
         }
     }

@@ -575,7 +575,7 @@ async fn timeout_and_cancellation_release_connections_and_rollback_the_whole_bat
 }
 
 #[tokio::test]
-async fn unassigned_correction_changes_totals_without_inventing_dimension_members() {
+async fn unassigned_correction_changes_global_totals_only() {
     let Some(db) = TestDatabase::create("usage_global_correction").await else {
         return;
     };
@@ -596,25 +596,33 @@ async fn unassigned_correction_changes_totals_without_inventing_dimension_member
         .unwrap();
     let repo = observability_repository(&db.pool);
     let range = ObservabilityRange::new(start(), start() + TimeDelta::days(1)).unwrap();
-    let summary = repo
-        .usage_insights_observation(
-            range,
-            NativeFilter::default(),
-            gateway_admin::model::observability::Granularity::Hour,
-            true,
-        )
-        .await
-        .map(|snapshot| snapshot.overview)
-        .unwrap();
-    assert_eq!(
-        (
-            summary.requests.request_count,
-            summary.requests.total_tokens
-        ),
-        (1, 150)
-    );
-    assert_eq!(summary.providers.len(), 1);
-    assert_eq!(summary.providers[0].request_count, 2);
+    for (scope, expected) in [
+        (ProviderScope::Builtin, (2, 200)),
+        (ProviderScope::All, (1, 150)),
+    ] {
+        let summary = repo
+            .usage_insights_observation(
+                range,
+                NativeFilter {
+                    scope,
+                    ..Default::default()
+                },
+                gateway_admin::model::observability::Granularity::Hour,
+                true,
+            )
+            .await
+            .map(|snapshot| snapshot.overview)
+            .unwrap();
+        assert_eq!(
+            (
+                summary.requests.request_count,
+                summary.requests.total_tokens
+            ),
+            expected
+        );
+        assert_eq!(summary.providers.len(), 1);
+        assert_eq!(summary.providers[0].request_count, 2);
+    }
     db.close().await;
 }
 

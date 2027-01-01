@@ -69,7 +69,7 @@
       "capacity": "容量"
     },
     "page": {
-      "description": "通过分组控制 API 密钥可用的账号。费用仅统计组内的内置账号",
+      "description": "将账号归类管理，并为每个 API密钥指定可使用的账号",
       "empty": "暂无分组",
       "selectCurrentPageGroup": "选择当前页分组",
       "selectGroup": "选择分组",
@@ -84,8 +84,6 @@
       "disable": "确定禁用“{name}”吗？",
       "affectedApiKeys": "将影响 {count} 个 API密钥：{value}",
       "affectedKeys": "将影响 {count} 个 API密钥",
-      "affectedPluginAccounts": "此分组包含 {count} 个未在账号列表中显示的插件账号",
-      "affectedPluginMemberships": "将解除插件账号与所选分组的 {count} 条关联",
       "deleteAccountGroup": "删除账号分组",
       "deleteWarning": "删除后该分组将立即失效，此操作不可撤销",
       "unnamedGroup": "该分组",

@@ -139,7 +139,6 @@ pub struct PluginApiDeprecation {
 }
 
 pub struct PluginInstanceView {
-    pub provider_impact: Option<super::catalog::ProviderImpact>,
     pub instance: PluginInstance,
     pub configuration_required: bool,
     pub compatibility_warning: Option<String>,

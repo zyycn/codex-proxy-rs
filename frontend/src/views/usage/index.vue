@@ -137,20 +137,8 @@ watch(timeRange, () => {
 
     <ZCard
       class="mt-4 flex flex-col"
+      :header="t('usage.page.requestDetails')"
     >
-      <template #header>
-        <div>
-          <h2 class="m-0 text-xl leading-[1.15] font-heavy text-z-text">
-            {{ t('usage.page.requestDetails') }}
-          </h2>
-          <p
-            class="mt-1.75 mb-0 text-z leading-[1.15] font-emphasis text-z-text-secondary"
-          >
-            {{ t('usage.page.recordsDescription') }}
-          </p>
-        </div>
-      </template>
-
       <template #body>
         <div
           class="grid min-h-130 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-3"

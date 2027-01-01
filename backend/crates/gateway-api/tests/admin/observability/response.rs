@@ -2414,7 +2414,8 @@ async fn live_queues_require_admin_and_reject_invalid_or_unbounded_queries() {
             .await
             .unwrap()
     };
-    let valid = json!({"accountIds":["acct_b","acct_a"],"clientKeyIds":["key-1"]});
+    let valid =
+        json!({"accountIds":["acct_a","acct_b","acct_a","acct_b"],"clientKeyIds":["key-1"]});
     assert_eq!(
         query(valid.clone(), false).await.status(),
         StatusCode::UNAUTHORIZED
@@ -2442,10 +2443,15 @@ async fn live_queues_require_admin_and_reject_invalid_or_unbounded_queries() {
         serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
     let data = &body["data"];
     assert_eq!(
-        data["accounts"][0],
+        data["accounts"][1],
         json!({"accountId":"acct_b","ordinary":{"inFlight":null,"waiting":2},"reserved":{"inFlight":null,"waiting":0}})
     );
-    assert_eq!(data["accounts"][1]["accountId"], "acct_a");
+    assert_eq!(
+        data["accounts"][0],
+        json!({"accountId":"acct_a","ordinary":{"inFlight":null,"waiting":null},"reserved":{"inFlight":null,"waiting":null}})
+    );
+    assert_eq!(data["accounts"][2], data["accounts"][0]);
+    assert_eq!(data["accounts"][3], data["accounts"][1]);
     assert_eq!(
         data["clientKeys"],
         json!([{"clientKeyId":"key-1","waiting":null,"inFlight":null}])

@@ -5,6 +5,7 @@ use crate::postgres::admin_account_store;
 use gateway_admin::{
     model::{
         PageSize,
+        client_keys::{ClientKeySort, ClientKeySortField, SortDirection},
         plugin_provider::{ChangeProviderGroups, ProviderExecutionCheck},
         plugin_resources::GroupMembersChange,
         provider_credentials::PluginAccountListQuery,
@@ -13,6 +14,7 @@ use gateway_admin::{
 };
 use gateway_core::account::{ProviderAccountId, ProviderAccountStore};
 use gateway_store::postgres::{
+    ClientApiKeyListQuery, ClientApiKeyRepository, PgClientApiKeyRepository,
     PgProviderAccountRepository, PgRuntimeSnapshotRepository, RuntimeSnapshotRepository,
 };
 
@@ -30,6 +32,85 @@ pub(super) async fn configure_group(f: &Fixture) {
         .bind(KEY).bind(GROUP).execute(pool).await.unwrap();
     sqlx::query("insert into plugin_account_group_resources(instance_id,resource_key,group_id) values($1,'group',$2)")
         .bind(uuid::Uuid::parse_str(&f.owner.instance_id).unwrap()).bind(GROUP).execute(pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn native_group_deletion_preserves_managed_groups_and_external_members() {
+    use gateway_admin::{
+        model::account_groups::{DeleteAccountGroup, SetAccountGroupEnabled},
+        ports::store::{AccountGroupStore, AdminStoreErrorKind},
+    };
+    use gateway_core::routing::AccountGroupId;
+    use gateway_store::postgres::PgAccountGroupRepository;
+
+    let Some(f) = Fixture::new("provider_group_delete").await else {
+        return;
+    };
+    configure_group(&f).await;
+    let groups = PgAccountGroupRepository::new(
+        f.db.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    );
+    let id = AccountGroupId::new(GROUP).unwrap();
+    let delete = DeleteAccountGroup { id: id.clone() };
+    let ctx = context();
+    // 去掉 Key 引用，分别验证资源归属和账号成员两种独立保护条件
+    sqlx::query("delete from client_api_key_groups where account_group_id=$1")
+        .bind(GROUP)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let error = groups
+        .delete_account_group(delete.clone(), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
+    sqlx::query("delete from plugin_account_group_resources where group_id=$1")
+        .bind(GROUP)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let account = f.account("member").await;
+    let membership = |expected_revision, group_ids| ChangeProviderGroups {
+        account_id: account.account_id.clone(),
+        expected_revision,
+        group_ids,
+    };
+    let added = f
+        .store
+        .change_provider_groups(
+            &f.owner,
+            membership(account.revision, vec![GROUP.into()]),
+            &ctx,
+        )
+        .await
+        .unwrap()
+        .value;
+    let disabled = groups
+        .set_account_group_enabled(SetAccountGroupEnabled { id, enabled: false }, &ctx)
+        .await
+        .unwrap();
+    let record = disabled.record.unwrap();
+    assert!(!record.enabled);
+    assert_eq!(record.member_count, 0);
+    assert!(record.provider_counts.is_empty());
+    let error = groups
+        .delete_account_group(delete.clone(), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(
+        f.store.load_instances().await.unwrap().config_revision,
+        disabled.config_revision
+    );
+    let accounts = f.store.list_provider_accounts(&f.owner).await.unwrap();
+    assert_eq!(accounts[0].group_ids, [GROUP]);
+    f.store
+        .change_provider_groups(&f.owner, membership(added.revision, vec![]), &ctx)
+        .await
+        .unwrap();
+    groups.delete_account_group(delete, &ctx).await.unwrap();
+    f.db.close().await;
 }
 
 #[tokio::test]
@@ -258,6 +339,24 @@ async fn builtin_account_ports_isolate_plugin_accounts_and_snapshot_hides_disabl
     assert_eq!(data.provider_accounts[0].id, account.account_id);
     assert_eq!(data.group_memberships.len(), 1);
     assert_eq!(data.group_memberships[0].account_id, account.account_id);
+    // 分组对调度有效，原生 Key 列表和详情只展示内置平台
+    let keys = PgClientApiKeyRepository::new(f.db.pool.clone());
+    let page = keys
+        .list_client_api_keys(ClientApiKeyListQuery {
+            cursor: None,
+            page_size: 1,
+            search: None,
+            sort: ClientKeySort {
+                field: ClientKeySortField::Name,
+                direction: SortDirection::Asc,
+            },
+        })
+        .await
+        .unwrap();
+    let key = keys.get_client_api_key(KEY).await.unwrap().unwrap();
+    assert_eq!(key.groups[0].id, GROUP);
+    assert!(key.provider_kinds.is_empty());
+    assert_eq!(page.items, [key]);
     let groups = gateway_store::postgres::PgAccountGroupRepository::new(
         f.db.pool.clone(),
         crate::postgres::observability_query_budget(),
@@ -275,7 +374,6 @@ async fn builtin_account_ports_isolate_plugin_accounts_and_snapshot_hides_disabl
     .unwrap();
     let group = page.items.iter().find(|g| g.id.as_str() == GROUP).unwrap();
     assert_eq!(group.member_count, 0);
-    assert_eq!(group.plugin_member_count, 1);
     assert!(group.provider_counts.is_empty());
     let builtin = PgProviderAccountRepository::new(f.db.pool.clone());
     assert!(builtin.list_accounts().await.unwrap().is_empty());

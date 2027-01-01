@@ -359,13 +359,16 @@ pub(super) fn collection_columns(collection: &str) -> StoreResult<&'static [&'st
 pub(super) fn collections(
     row: &sqlx::postgres::PgRow,
 ) -> StoreResult<Vec<(&'static str, Vec<String>)>> {
-    let mut result = vec![(forecast::COLLECTION, forecast::dimensions(row)?)];
-    // 预测保留原始完成状态，包括被恢复的请求；其他统计继续排除恢复记录
+    // 新投影给插件和未归属请求各加一维，存量空来源仍按原桶键扣减。
+    let extra = get::<Option<&str>>(row, "provider_origin")?.filter(|origin| *origin != "builtin");
+    let mut result = Vec::with_capacity(COLLECTION_COLUMNS.len() + 1);
+    // 额度预测只服务内置账号，保留被恢复请求的原始完成状态。
+    if extra.is_none() {
+        result.push((forecast::COLLECTION, forecast::dimensions(row)?));
+    }
     if get::<Option<DateTime<Utc>>>(row, "recovered_at")?.is_some() {
         return Ok(result);
     }
-    // 只为插件增加一维。内置与未选平台的汇总键保持不变，过期时仍能按原键扣减
-    let plugin = get::<Option<&str>>(row, "provider_origin")?.filter(|origin| *origin == "plugin");
     for &(collection, columns) in COLLECTION_COLUMNS {
         let mut dimensions = columns
             .iter()
@@ -379,7 +382,7 @@ pub(super) fn collections(
                 }
             })
             .collect::<StoreResult<Vec<_>>>()?;
-        dimensions.extend(plugin.map(str::to_owned));
+        dimensions.extend(extra.map(str::to_owned));
         result.push((collection, dimensions));
     }
     Ok(result)
@@ -426,7 +429,8 @@ fn project_request(columns: &str) -> String {
     source.admission_decision_ms, source.account_selection_wait_ms, source.upstream_response_ms,
     ops.failure_count, ops.rate_limited_count, ops.auth_failure_count, ops.provider_5xx_count,
     costs.standard::numeric, costs.no_cache::numeric,
-    case when {builtin} then 'builtin' else 'plugin' end, source.provider_instance_id, source.provider_operation
+    case when {builtin} then 'builtin' when source.provider_origin='plugin' then 'plugin' else 'unknown' end,
+    source.provider_instance_id, source.provider_operation
 from unnest($1::text[]) job(id)
 join model_request_observations source on source.id=job.id
 left join unnest($2::text[], $3::text[], $4::text[]) costs(id, standard, no_cache) on costs.id=source.id

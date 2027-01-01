@@ -37,7 +37,7 @@
       "recent": "最近"
     },
     "title": "系統概覽",
-    "today": "內置平臺當日統計",
+    "today": "當日統計",
     "refresh": {
       "action": "刷新概覽",
       "lastUpdated": "自動刷新 30 秒，最近刷新 {updatedAt}",
@@ -59,7 +59,7 @@
       "totalRequests": "總請求",
       "requestCount": "請求次數",
       "totalTokens": "總 Token",
-      "totalCharges": "內置費用",
+      "totalCharges": "總計費",
       "totalCacheHits": "總緩存命中",
       "totalCache": "總緩存"
     },

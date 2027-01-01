@@ -37,15 +37,10 @@
       "configure": "Configure"
     },
     "day": "Day",
-    "dailyUsage": "Daily usage",
     "week": "Week",
-    "weeklyUsage": "Weekly usage",
-    "viewUsageAndCostsFor": "View usage and costs for {name}",
-    "costDetailsTitle": "Cost details (USD)",
-    "confirmNextTime": "Confirm next time",
     "statistics": {
       "title": "Usage statistics",
-      "heading": "Usage across all platforms · {name}",
+      "heading": "Usage statistics · {name}",
       "metric": "Metric",
       "period": "Period",
       "days": "Last {days} days",
@@ -81,12 +76,9 @@
       "dailyQuota": "Daily quota",
       "weeklyQuota": "Weekly quota",
       "keyQuotaReset": "Key quota reset",
-      "description": "Clear spending for the selected periods and start them again now",
+      "description": "Restart the selected periods now with zero usage. Limits and past charges stay the same",
       "targetKey": "Target key",
       "resetScope": "Reset scope",
-      "currentlyUsed": "Currently used",
-      "afterReset": "After reset",
-      "remainUnchanged": "Remain unchanged",
       "confirmReset": "Confirm reset"
     },
     "created": {
@@ -131,14 +123,13 @@
     },
     "fields": {
       "copyFullKey": "Copy full key",
-      "allAccounts": "All built-ins",
+      "allAccounts": "All accounts",
       "keyPrefix": "Prefix",
-      "quotaUsage": "Quota",
-      "requestLimits": "Limits",
-      "lastUsed": "Last used"
+      "spendingLimits": "Spending limits",
+      "requestLimits": "Limits"
     },
     "page": {
-      "description": "Key budgets cover charges from built-in and plugin platforms",
+      "description": "Manage API keys and account access",
       "noApiKeyYet": "No API key yet",
       "selectCurrentPageKey": "Select current page key",
       "selectKey": "Select key",
@@ -153,9 +144,9 @@
     },
     "scope": {
       "allAccounts": {
-        "title": "Allow access to all built-in accounts",
+        "title": "Allow access to all accounts",
         "confirm": "Allow access",
-        "description": "With no groups selected, the key can access all built-in accounts, including ungrouped ones and those added later. To use a plugin account, select an enabled group that includes it"
+        "description": "After saving, this includes ungrouped and future accounts"
       }
     },
     "batch": {

@@ -4,6 +4,7 @@ use super::billing::usd_cost;
 use super::dashboard::{dashboard_period_metrics, health_timeline_at, trend};
 use super::insights::{insights_from_observation, select_usage_metric};
 use super::metrics::{average, rate_or_zero};
+use crate::model::auth::AdminPrincipal;
 use crate::model::observability::{
     AccountQueues, DashboardAccountUsage, DashboardCapacity, DashboardQuery, DashboardResult,
     DiagnosticDimension, DiagnosticsItem, DiagnosticsResult, Granularity, OpsErrorPage,
@@ -33,6 +34,7 @@ use std::sync::Arc;
 pub trait ObservabilityService: Send + Sync {
     async fn queue_snapshot(
         &self,
+        principal: &AdminPrincipal,
         accounts: Vec<ProviderAccountId>,
         keys: Vec<ClientApiKeyId>,
     ) -> Result<QueueSnapshot, AdminError>;
@@ -117,6 +119,7 @@ impl DefaultObservabilityService {
 impl ObservabilityService for DefaultObservabilityService {
     async fn queue_snapshot(
         &self,
+        principal: &AdminPrincipal,
         accounts: Vec<ProviderAccountId>,
         keys: Vec<ClientApiKeyId>,
     ) -> Result<QueueSnapshot, AdminError> {
@@ -126,21 +129,56 @@ impl ObservabilityService for DefaultObservabilityService {
                 "账号和 Key 的 ID 数量合计须为 1 到 {limit} 个"
             )));
         }
+        // 内部插件可查看共享队列。原生查询先批量核对账号归属，Key 队列无法拆分平台。
+        let plugin = matches!(principal, AdminPrincipal::Plugin { .. });
+        let selected = if plugin || accounts.is_empty() {
+            None
+        } else {
+            let builtin = self
+                .accounts
+                .builtin_account_identities(&accounts)
+                .await
+                .map_err(|error| map_store_error(error, "account"))?;
+            Some(
+                accounts
+                    .iter()
+                    .filter(|id| builtin.contains_key(id.as_str()))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let ids = selected.as_deref().unwrap_or(&accounts);
         let (ordinary, reserved, counts) = tokio::join!(
-            self.queues
-                .accounts(&accounts, ProviderConcurrencyPool::Shared),
-            self.queues
-                .accounts(&accounts, ProviderConcurrencyPool::Reserved),
-            self.queues.keys(&keys),
+            self.queues.accounts(ids, ProviderConcurrencyPool::Shared),
+            self.queues.accounts(ids, ProviderConcurrencyPool::Reserved),
+            async {
+                if plugin {
+                    self.queues.keys(&keys).await
+                } else {
+                    Vec::new()
+                }
+            },
         );
+        // 按原请求顺序补回不可见项，使其与不存在的 ID 具有相同结果。
+        let mut visible = selected.as_ref().map(|ids| ids.iter().peekable());
+        let mut queues = ordinary.into_iter().zip(reserved);
         Ok(QueueSnapshot {
             accounts: accounts
                 .into_iter()
-                .enumerate()
-                .map(|(i, account_id)| AccountQueues {
-                    account_id,
-                    ordinary: ordinary.get(i).copied().unwrap_or_default(),
-                    reserved: reserved.get(i).copied().unwrap_or_default(),
+                .map(|account_id| {
+                    let allowed = visible
+                        .as_mut()
+                        .is_none_or(|ids| ids.next_if_eq(&&account_id).is_some());
+                    let (ordinary, reserved) = if allowed {
+                        queues.next().unwrap_or_default()
+                    } else {
+                        Default::default()
+                    };
+                    AccountQueues {
+                        account_id,
+                        ordinary,
+                        reserved,
+                    }
                 })
                 .collect(),
             client_keys: keys

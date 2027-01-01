@@ -1,4 +1,4 @@
-//! 命名代理持有认证信息，账号保留解析后的 URL 供 Provider 传输使用
+//! 命名代理持有认证信息，内置账号保留解析后的 URL，插件账号只引用代理 ID
 
 use gateway_admin::model::audit::MutationAuditOperation;
 use std::{collections::BTreeMap, sync::Arc};
@@ -11,7 +11,7 @@ use gateway_admin::{
         proxies::*,
     },
     ports::{
-        proxy::{ProxyImportGuard, ProxyImportReservation, ProxyStore},
+        proxy::{PROXY_REFERENCE, ProxyImportGuard, ProxyImportReservation, ProxyStore},
         store::{AdminStoreError, AdminStoreResult},
     },
 };
@@ -30,7 +30,7 @@ use crate::{
 
 const ENTITY: &str = "outbound proxy";
 const SELECT: &str = "select p.*,
-    (select count(*) from provider_accounts a where a.outbound_proxy_id = p.id) as account_count
+    (select count(*) from builtin_provider_accounts a where a.outbound_proxy_id = p.id) as account_count
     from outbound_proxies p";
 
 #[derive(Clone)]
@@ -951,10 +951,10 @@ impl ProxyStore for PgProxyRepository {
             .await
             .map_err(|error| {
                 // PostgreSQL 18 为 RESTRICT 返回不同于普通外键违规的错误码
-                if error.as_database_error().is_some_and(|error| {
-                    error.is_foreign_key_violation() || error.code().as_deref() == Some("23001")
+                if error.as_database_error().is_some_and(|db| {
+                    db.is_foreign_key_violation() || db.code().as_deref() == Some("23001")
                 }) {
-                    store_error(conflict(id))
+                    admin_store_error(PROXY_REFERENCE, conflict(id).with_source(error))
                 } else {
                     store_error(unavailable(error))
                 }

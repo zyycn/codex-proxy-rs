@@ -91,11 +91,7 @@ impl PluginsService {
             return Ok(None);
         };
         let mut configurations = self
-            .instance_views(
-                inventory.snapshot,
-                &inventory.artifacts,
-                inventory.provider_impacts,
-            )
+            .instance_views(inventory.snapshot, &inventory.artifacts)
             .await?;
         configurations.sort_by_key(|view| instance_priority(&view.instance));
         let mut artifacts: Vec<_> = inventory.artifacts.into_values().collect();

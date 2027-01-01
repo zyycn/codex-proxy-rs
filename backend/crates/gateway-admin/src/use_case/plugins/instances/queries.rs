@@ -69,12 +69,8 @@ impl PluginsService {
 
     pub async fn instances(&self) -> Result<Vec<PluginInstanceView>, AdminError> {
         let inventory = self.inventory(PluginViewScope::Instances).await?;
-        self.instance_views(
-            inventory.snapshot,
-            &inventory.artifacts,
-            inventory.provider_impacts,
-        )
-        .await
+        self.instance_views(inventory.snapshot, &inventory.artifacts)
+            .await
     }
 
     pub(in crate::use_case::plugins) async fn inventory(
@@ -154,7 +150,6 @@ impl PluginsService {
         &self,
         snapshot: PluginInstanceSnapshot,
         artifacts: &BTreeMap<String, crate::model::plugins::InstalledPluginArtifact>,
-        mut impacts: BTreeMap<String, crate::model::plugins::catalog::ProviderImpact>,
     ) -> Result<Vec<PluginInstanceView>, AdminError> {
         let mut diagnostics = self.diagnostics(&snapshot).await;
         let mut views = Vec::with_capacity(snapshot.instances.len());
@@ -162,10 +157,9 @@ impl PluginsService {
             let artifact = artifacts
                 .get(&instance.artifact_sha256)
                 .ok_or_else(|| AdminError::not_found("插件制品不存在"))?;
-            let mut view = self
+            let view = self
                 .instance_view(instance, &artifact.metadata, &mut diagnostics)
                 .await?;
-            view.provider_impact = impacts.remove(&view.instance.id);
             views.push(view);
         }
         Ok(views)
@@ -188,7 +182,6 @@ impl PluginsService {
                 .configuration_ready(instance.clone(), metadata)
                 .await?;
         Ok(PluginInstanceView {
-            provider_impact: None,
             api_deprecations: if package_status.load_error.is_none() {
                 self.inspector.api_deprecations(metadata)?
             } else {

@@ -795,7 +795,7 @@ impl AccountsService for DefaultAccountsService {
         }
         let mut scopes = self
             .accounts
-            .credential_export_scopes(&account_ids)
+            .builtin_account_identities(&account_ids)
             .await
             .map_err(|error| map_store_error(error, "provider account export"))?;
         let mut grouped = BTreeMap::new();
@@ -971,7 +971,7 @@ impl AccountsService for DefaultAccountsService {
         {
             Some(
                 self.accounts
-                    .credential_export_scopes(&account_ids)
+                    .builtin_account_identities(&account_ids)
                     .await
                     .map_err(|error| map_store_error(error, "provider accounts"))?,
             )

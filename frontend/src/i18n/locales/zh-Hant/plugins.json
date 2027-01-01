@@ -486,10 +486,7 @@
       "pluginInstanceDeletionFailed": "插件實例刪除失敗"
     },
     "uninstall": {
-      "providerImpact": "帳號 {accounts} · 分組授權 {memberships} · 在途請求 {active}",
-      "aliases": "模型別名 · {aliases}",
       "waitForDrain": "請確認 {name} 已停用，等待在途請求結束後再試",
-      "impactChanged": "{name} 的刪除範圍已變更，請重新開啓確認視窗核對",
       "newConfiguration": "出現了新的插件配置，請關閉並重新確認卸載範圍",
       "versionChanged": "“{name}”已切換版本，請重新確認卸載範圍",
       "removingConfiguration": "正在停用並刪除配置：{name}",

@@ -1,9 +1,23 @@
 //! 账号资源键幂等，管理事实与凭据按提交结果同步生效
 
 use super::{Fixture, context, create_account};
+use crate::postgres::provider_accounts::account;
 use gateway_admin::{
-    model::plugin_provider::ProviderCredentialRequest,
-    ports::{plugin_resources::PluginResourceStore, plugins::PluginStore},
+    model::{
+        PageSize,
+        plugin_provider::ProviderCredentialRequest,
+        proxies::{NewProxy, ProxyAccountListQuery, ProxyListQuery, UpdateProxy},
+    },
+    ports::{
+        plugin_resources::PluginResourceStore,
+        plugins::PluginStore,
+        proxy::{PROXY_REFERENCE, ProxyStore},
+        store::AdminStoreErrorKind,
+    },
+};
+use gateway_core::account::OutboundProxy;
+use gateway_store::postgres::{
+    PgProviderAccountRepository, PgProxyRepository, ProviderAccountRepository,
 };
 use secrecy::ExposeSecret as _;
 
@@ -85,5 +99,116 @@ async fn unchanged_management_facts_preserve_the_credential_and_revision() {
             .expose_secret()
             == initial.expose_secret()
     );
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn proxy_management_counts_builtin_accounts_and_preserves_plugin_bindings() {
+    let Some(f) = Fixture::new("provider_proxy").await else {
+        return;
+    };
+    let proxies = PgProxyRepository::new(f.db.pool.clone());
+    let proxy = proxies
+        .create(
+            NewProxy {
+                name: "shared".into(),
+                proxy: OutboundProxy::parse("http://127.0.0.1:18080").unwrap(),
+                auto_location: false,
+                location: None,
+                test: None,
+            },
+            &context(),
+        )
+        .await
+        .unwrap()
+        .record;
+    let mut command = create_account("plugin");
+    command.proxy_id = Some(proxy.id.clone());
+    let bound = f
+        .store
+        .save_provider_account(&f.owner, command, &context())
+        .await
+        .unwrap()
+        .value;
+    let accounts = || {
+        proxies.list_accounts(ProxyAccountListQuery {
+            proxy_id: proxy.id.clone(),
+            page: 1,
+            page_size: PageSize::new(20).unwrap(),
+            search: String::new(),
+        })
+    };
+    let list = proxies
+        .list(ProxyListQuery {
+            page: 1,
+            page_size: PageSize::new(20).unwrap(),
+            search: proxy.name.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list.items[0].account_count, 0);
+    assert_eq!(accounts().await.unwrap().total, 0);
+
+    let mut builtin = account("acct_builtin", "builtin");
+    builtin.outbound_proxy = Some(proxy.proxy.clone());
+    PgProviderAccountRepository::new(f.db.pool.clone())
+        .insert_provider_account(builtin)
+        .await
+        .unwrap();
+    let edited = proxies
+        .update(
+            UpdateProxy {
+                id: proxy.id.clone(),
+                revision: proxy.revision,
+                name: proxy.name,
+                proxy: Some(OutboundProxy::parse("http://127.0.0.1:18081").unwrap()),
+                enabled: None,
+                auto_location: None,
+                location: None,
+                max_websocket_connections: None,
+                test: None,
+            },
+            &context(),
+        )
+        .await
+        .unwrap()
+        .record;
+    assert_eq!(edited.account_count, 1);
+    let unchanged = f.store.load_instances().await.unwrap().config_revision;
+    let stale = proxies
+        .delete(&proxy.id, proxy.revision, &context())
+        .await
+        .unwrap_err();
+    assert_eq!(stale.kind(), AdminStoreErrorKind::Conflict);
+    assert_ne!(stale.resource(), PROXY_REFERENCE);
+    let blocked = proxies
+        .delete(&proxy.id, edited.revision, &context())
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(blocked.resource(), PROXY_REFERENCE);
+    assert_eq!(
+        f.store.load_instances().await.unwrap().config_revision,
+        unchanged
+    );
+    let visible = accounts().await.unwrap();
+    assert_eq!(visible.total, 1);
+    assert_eq!(visible.items[0].id, "acct_builtin");
+    let id_only: bool = sqlx::query_scalar(
+        "select outbound_proxy_id=$2 and outbound_proxy_url is null from provider_accounts where id=$1"
+    ).bind(&bound.account_id).bind(&proxy.id).fetch_one(&f.db.pool).await.unwrap();
+    assert!(id_only);
+
+    let mut detach = create_account("plugin");
+    detach.credential = None;
+    detach.expected_revision = Some(bound.revision);
+    f.store
+        .save_provider_account(&f.owner, detach, &context())
+        .await
+        .unwrap();
+    proxies
+        .delete(&proxy.id, edited.revision, &context())
+        .await
+        .unwrap();
     f.db.close().await;
 }

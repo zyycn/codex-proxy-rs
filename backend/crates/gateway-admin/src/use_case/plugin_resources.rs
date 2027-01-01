@@ -26,7 +26,7 @@ use gateway_core::{
     routing::{AccountGroupId, UpstreamModelId},
     runtime::SnapshotControl,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, num::NonZeroU32, sync::Arc};
 use uuid::Uuid;
 
 pub(crate) struct DefaultPluginResourceAccess {
@@ -178,9 +178,10 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
     ) -> Result<(), AdminError> {
         validate_binding(key_id, task)?;
         ProviderAccountId::new(account_id).map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
-        if !(1..=u64::from(u32::MAX)).contains(&ttl_seconds) {
-            return Err(AdminError::invalid("任务绑定有效期不合法"));
-        }
+        let ttl_seconds = u32::try_from(ttl_seconds)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| AdminError::invalid("任务绑定有效期不合法"))?;
         self.store
             .bind_endpoint_account(owner, key_id, task, account_id, ttl_seconds)
             .await

@@ -1047,13 +1047,17 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
     let start = chrono::DateTime::parse_from_rfc3339("2026-09-01T00:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
-    // 同一 Key、同模型、同一时间桶，历史记录无 origin 时才依赖平台名前缀
+    // 同一 Key、同模型、同一时间桶。只有内置平台且来源不冲突的明细进入宿主视图。
     for (minute, id, provider, origin) in [
         (1, "native", Some("openai"), Some("builtin")),
         (2, "plugin", Some("p-team"), Some("plugin")),
-        (3, "historical", Some("p-legacy"), None),
+        (3, "imported", Some("p-imported"), None),
         (4, "explicit", Some("openai"), Some("plugin")),
-        (5, "rejected", None, None),
+        (5, "unknown", Some("legacy-import"), None),
+        (6, "conflicting", Some("p-other"), Some("builtin")),
+        (7, "historical", Some("antigravity"), None),
+        (8, "failed", Some("xai"), None),
+        (9, "rejected", None, None),
     ] {
         seed(&database.pool, id, start + TimeDelta::minutes(minute), &[]).await;
         sqlx::query("update model_requests set provider_kind=$2,provider_origin=$3 where id=$1")
@@ -1064,16 +1068,45 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
             .await
             .unwrap();
     }
-    sqlx::query("update model_requests set outcome='failed',client_status_code=403,downstream_committed_at=null,error_kind='gateway_rejected' where id='rejected'")
+    sqlx::query("update model_requests set outcome='failed',client_status_code=403,downstream_committed_at=null,error_kind='gateway_rejected' where id in ('rejected','failed')")
         .execute(&database.pool).await.unwrap();
     super::drain_analytics(&database.pool).await;
     let repo = observability_repository(&database.pool);
     let day = ObservabilityRange::new(start, start + TimeDelta::days(1)).unwrap();
-    for (scope, ids) in [
-        (ProviderScope::Builtin, vec!["rejected", "native"]),
+    for id in ["rejected", "explicit", "unknown", "conflicting"] {
+        assert!(matches!(
+            repo.usage_record_detail(id).await,
+            Err(gateway_store::StoreError::NotFound { .. })
+        ));
+    }
+    assert_eq!(
+        repo.usage_record_detail("historical")
+            .await
+            .unwrap()
+            .request
+            .id,
+        "historical"
+    );
+    for (scope, ids, failures) in [
+        (
+            ProviderScope::Builtin,
+            vec!["failed", "historical", "native"],
+            1,
+        ),
         (
             ProviderScope::All,
-            vec!["rejected", "explicit", "historical", "plugin", "native"],
+            vec![
+                "rejected",
+                "failed",
+                "historical",
+                "conflicting",
+                "unknown",
+                "explicit",
+                "imported",
+                "plugin",
+                "native",
+            ],
+            2,
         ),
     ] {
         let filter = UsageRecordFilter {
@@ -1083,8 +1116,8 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
         };
         for (status, expected) in [
             (UsageRecordStatus::All, ids.as_slice()),
-            (UsageRecordStatus::Success, &ids[1..]),
-            (UsageRecordStatus::Error(None), &ids[..1]),
+            (UsageRecordStatus::Success, &ids[failures..]),
+            (UsageRecordStatus::Error(None), &ids[..failures]),
         ] {
             for page in 0..=expected.len() {
                 let result = repo
@@ -1105,7 +1138,7 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
             }
         }
         // 完整日、小时、十五分钟和零散区间分别命中不同的汇总与事实来源
-        for minutes in [1440, 60, 15, 9] {
+        for minutes in [1440, 60, 15, 11] {
             let range =
                 ObservabilityRange::new(start, start + TimeDelta::minutes(minutes)).unwrap();
             let summary = repo
@@ -1114,8 +1147,8 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
                 .unwrap()
                 .requests;
             assert_eq!(summary.request_count, ids.len() as u64);
-            assert_eq!(summary.failure_count, 1);
-            assert_eq!(summary.total_tokens, (ids.len() as u64 - 1) * 120);
+            assert_eq!(summary.failure_count, failures as u64);
+            assert_eq!(summary.total_tokens, (ids.len() - failures) as u64 * 120);
             let keys = repo
                 .usage_diagnostics(range, filter.clone(), DiagnosticDimension::ApiKey, 1)
                 .await
@@ -1124,14 +1157,15 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
             assert_eq!(keys.items[0].request_count, summary.request_count);
         }
     }
-    // 手工汇入的插件用量也参与全局消费，但不应挤入内置排名
+    // 手工汇入的插件和未知平台用量只参与全局统计。
     sqlx::query(
         r#"insert into request_analytics_1h
          (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
-         values ($1,'usage_contribution',array['p-import','model_a','','key_analytics','','','import'],'',0,0,
-         '{"request_count":10,"success_count":10}','{}','{}')"#,
+         select $1,'usage_contribution',array[platform,'model_a','','key_analytics','','','import'],'',0,0,
+         '{"request_count":10,"success_count":10}','{}','{}'
+         from unnest(array['p-import','legacy-import','','xai']) platform"#,
     ).bind(start).execute(&database.pool).await.unwrap();
-    for (scope, count) in [(ProviderScope::Builtin, 2), (ProviderScope::All, 15)] {
+    for (scope, count) in [(ProviderScope::Builtin, 13), (ProviderScope::All, 49)] {
         let filter = UsageRecordFilter {
             scope,
             ..Default::default()
@@ -1152,14 +1186,14 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
         assert_eq!(top.items[0].request_count, count);
     }
     // 来源发生修正时，分页计数先撤销已发布旧版本，再纳入待投影源版本
-    sqlx::query("update model_requests set provider_kind='openai',provider_origin=case id when 'native' then 'plugin' else 'builtin' end where id in ('native','explicit','plugin')")
+    sqlx::query("update model_requests set provider_kind='openai',provider_origin=case when id in ('native','historical','failed') then 'plugin' else 'builtin' end where id in ('native','historical','failed','explicit','plugin')")
         .execute(&database.pool).await.unwrap();
-    // 同一模型下，已发布的失败转入插件，另一条插件成功转为内置未完成
+    // 同一模型下，未选平台失败转入插件，另一条插件成功转为内置未完成。
     sqlx::query(
         "update model_requests set provider_kind='openai',
         provider_origin=case id when 'rejected' then 'plugin' else 'builtin' end,
         outcome=case id when 'rejected' then 'failed' else 'incomplete' end
-        where id in ('rejected','historical')",
+        where id in ('rejected','imported')",
     )
     .execute(&database.pool)
     .await
@@ -1182,7 +1216,7 @@ async fn host_scope_precedes_paging_counts_rollups_and_diagnostic_rankings() {
         assert_eq!(page.items[0].id, "plugin");
         for (status, total, id) in [
             (UsageRecordStatus::All, 3, "explicit"),
-            (UsageRecordStatus::Error(None), 1, "historical"),
+            (UsageRecordStatus::Error(None), 1, "imported"),
         ] {
             let page = repo
                 .list_usage_records(UsageRecordQuery {

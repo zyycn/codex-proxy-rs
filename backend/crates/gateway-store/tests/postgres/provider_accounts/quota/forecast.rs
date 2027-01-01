@@ -79,9 +79,17 @@ async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_
         .insert_provider_account(account("acct_prewarm", "user-prewarm"))
         .await
         .unwrap();
-    let start = Utc::now() - TimeDelta::minutes(30);
+    // 对齐刻钟，保证发布后从完整汇总桶读取这些请求。
+    let start = "2026-09-12T00:00:00Z"
+        .parse::<chrono::DateTime<Utc>>()
+        .unwrap();
     let end = start + TimeDelta::minutes(20);
-    for (id, minute, tokens) in [("normal", 1, 100), ("review", 2, 200), ("prewarm", 3, 400)] {
+    for (id, minute, tokens) in [
+        ("normal", 1, 100),
+        ("review", 2, 200),
+        ("prewarm", 3, 400),
+        ("foreign", 5, 800),
+    ] {
         // 普通成功推理也可以只有输入 Token，不能用 output_tokens = 0 判定预热
         seed_model_request(
             &database.pool,
@@ -98,6 +106,9 @@ async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_
         .await
         .unwrap();
     }
+    // 同名账号的外部用量既不参与预测，也不能贡献采样文档。
+    sqlx::query("update model_requests set provider_origin='plugin',provider_observation_json='{}'::jsonb where id='foreign'")
+        .execute(&database.pool).await.unwrap();
     sqlx::query("update model_requests set request_kind = 'review' where id = 'review'")
         .execute(&database.pool)
         .await

@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use gateway_admin::{
     model::{MutationContext, Revision, proxies::*},
     ports::{
-        proxy::{ProbeRoute, ProxyProbe, ProxyStore},
-        store::AdminStoreResult,
+        proxy::{PROXY_REFERENCE, ProbeRoute, ProxyProbe, ProxyStore},
+        store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
     },
 };
 use gateway_core::account::{OutboundProxy, ProviderAccountId};
@@ -117,6 +117,13 @@ impl ProxyStore for TestProxies {
     ) -> AdminStoreResult<Revision> {
         if let Some(events) = &self.events {
             events.lock().unwrap().push("proxy.delete");
+        }
+        if id == "plugin_bound" {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::Conflict,
+                PROXY_REFERENCE,
+                "private conflict detail",
+            ));
         }
         self.get(id).await.map(|record| record.revision)
     }
@@ -578,27 +585,47 @@ async fn batch_delete_publishes_committed_changes_once_and_stops_on_store_failur
         .snapshot(Arc::new(RecordingAccountPublication(events.clone())))
         .build()
         .await;
-    let commands = ["proxy_0", "proxy_1", "unavailable", "proxy_3"]
-        .into_iter()
-        .map(|id| {
-            Ok(DeleteProxy {
-                id: id.to_owned(),
-                revision: Revision::new(1).unwrap(),
-            })
+    let commands = [
+        "proxy_0",
+        "plugin_bound",
+        "proxy_1",
+        "unavailable",
+        "proxy_3",
+    ]
+    .into_iter()
+    .map(|id| {
+        Ok(DeleteProxy {
+            id: id.to_owned(),
+            revision: Revision::new(1).unwrap(),
         })
-        .collect();
+    })
+    .collect();
     let results = services
         .proxies()
         .delete_batch(commands, &context("batch-delete"))
         .await
         .unwrap();
-    assert!(
-        matches!(&results[2], ProxyBatchResult::Completed(Err(error)) if error.kind() == gateway_admin::model::AdminErrorKind::Unavailable)
+    let ProxyBatchResult::Completed(Err(conflict)) = &results[1] else {
+        panic!("expected a plugin binding conflict");
+    };
+    assert_eq!(
+        conflict.kind(),
+        gateway_admin::model::AdminErrorKind::Conflict
     );
-    assert!(matches!(&results[3], ProxyBatchResult::Skipped));
+    assert!(conflict.message().contains("仍在使用"));
+    assert!(!conflict.message().contains("插件"));
+    assert!(!conflict.message().contains("private conflict detail"));
+    assert!(
+        matches!(&results[2], ProxyBatchResult::Completed(Ok(revision)) if revision.get() == 2)
+    );
+    assert!(
+        matches!(&results[3], ProxyBatchResult::Completed(Err(error)) if error.kind() == gateway_admin::model::AdminErrorKind::Unavailable)
+    );
+    assert!(matches!(&results[4], ProxyBatchResult::Skipped));
     assert_eq!(
         recorded(&events),
         vec![
+            "proxy.delete",
             "proxy.delete",
             "proxy.delete",
             "proxy.delete",

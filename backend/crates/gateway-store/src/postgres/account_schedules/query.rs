@@ -151,11 +151,7 @@ pub(super) async fn page(pool: &PgPool, q: &ScheduleQuery) -> AdminStoreResult<S
         .await
         .map_err(database_error)?;
     if counts.get("missing_target") {
-        return Err(AdminStoreError::new(
-            AdminStoreErrorKind::StaleRevision,
-            super::ENTITY,
-            "排班对象已删除",
-        ));
+        return Err(super::missing_target());
     }
     let total = counts.get("total");
     let rows = bind_query(PAGE, q)

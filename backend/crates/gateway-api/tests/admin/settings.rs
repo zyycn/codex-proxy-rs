@@ -741,6 +741,184 @@ async fn settings_post_should_replace_global_model_mappings() {
 }
 
 #[tokio::test]
+async fn native_settings_replace_only_visible_mappings_and_keep_plugin_alias_chains() {
+    use gateway_admin::model::settings::ReplaceRuntimeSettings;
+
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let services = fixture.services.public_services();
+    let mut command =
+        ReplaceRuntimeSettings::from(fixture.services.settings().load().await.unwrap());
+    let mut reserved = json!({
+        "team": "p-team/实验室/chat",
+        "team-short": "team",
+        "P-disabled/old": "retired",
+        "other": "P-disabled/old"
+    });
+    // 不能因为链长超过执行时的映射深度就允许原生页面覆盖中间项
+    let mut previous = "team-short".to_owned();
+    for index in 0..24 {
+        let alias = format!("link-{index}");
+        reserved[&alias] = json!(previous);
+        previous = alias;
+    }
+    let visible = json!({
+        "coding-default": "gpt-5.4",
+        "provider/model": "p-model",
+        "cycle-a": "cycle-b",
+        "cycle-b": "cycle-a"
+    });
+    command.model_mappings = serde_json::from_value(reserved.clone()).unwrap();
+    command.model_mappings.extend(
+        serde_json::from_value::<gateway_admin::model::settings::ModelMappings>(visible.clone())
+            .unwrap(),
+    );
+    let published = services
+        .call(
+            "settings.replace",
+            json!([{"actor":"system", "request_id":"publish-models"}, command]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(published["model_mappings"]["link-23"], "link-22");
+
+    let app = app(fixture.state());
+    // SDK 已发布新版，旧草稿与提前猜测的版本均不能替换它
+    let revision = published["config_revision"].as_u64().unwrap();
+    for outdated in [revision - 1, revision + 1] {
+        let mut draft = update_body();
+        draft["configRevision"] = json!(outdated);
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(draft),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+    assert_eq!(
+        services.call("settings.load", Value::Null).await.unwrap(),
+        published
+    );
+    let loaded = response_json(
+        app.clone()
+            .oneshot(request(Method::GET, "/api/admin/settings", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(loaded["data"]["modelMappings"], visible);
+    let mut body = update_body();
+    body["configRevision"] = loaded["data"]["configRevision"].clone();
+    for mappings in [json!({"new-alias":"gpt-5.5"}), json!({})] {
+        body["modelMappings"] = mappings.clone();
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body.clone()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data = response_json(response).await;
+        assert_eq!(data["data"]["modelMappings"], mappings);
+        body["configRevision"] = data["data"]["configRevision"].clone();
+        let full = services.call("settings.load", Value::Null).await.unwrap();
+        let mut expected = reserved.clone();
+        expected
+            .as_object_mut()
+            .unwrap()
+            .extend(mappings.as_object().unwrap().clone());
+        assert_eq!(full["model_mappings"], expected);
+    }
+}
+
+#[tokio::test]
+async fn native_settings_cannot_claim_hidden_names_or_modify_reserved_profiles() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let original = {
+        let mut settings = fixture.settings.settings.lock().unwrap();
+        settings.model_mappings = serde_json::from_value(json!({
+            "chat": "p-team/chat", "assistant": "chat"
+        }))
+        .unwrap();
+        settings.values.provider_settings =
+            serde_json::from_value(json!({"p-team":{"enabled":true}})).unwrap();
+        settings.request_profiles =
+            serde_json::from_value(json!({"p-team":{"preset":"private"}})).unwrap();
+        settings.clone()
+    };
+    let app = app(fixture.state());
+    let loaded = response_json(
+        app.clone()
+            .oneshot(request(Method::GET, "/api/admin/settings", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    for field in [
+        "modelMappings",
+        "providerSettings",
+        "providerRequestProfiles",
+    ] {
+        assert_eq!(loaded["data"][field], json!({}));
+    }
+    let full = (0..512)
+        .map(|index| (format!("alias-{index}"), json!("model")))
+        .collect::<serde_json::Map<_, _>>();
+    for (field, value) in [
+        ("modelMappings", json!({"P-new/chat": "gpt-5.4"})),
+        ("modelMappings", json!({"new": "p-missing/chat"})),
+        ("modelMappings", json!({"chat":"gpt-5.4"})),
+        ("modelMappings", json!({"assistant":"gpt-5.4"})),
+        ("modelMappings", json!({"new":"assistant"})),
+        ("modelMappings", Value::Object(full)),
+        ("providerSettings", json!({"p-team":{"enabled":false}})),
+        ("providerRequestProfiles", json!({"p-team":null})),
+    ] {
+        let mut body = update_body();
+        body[field] = value;
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field}");
+        assert_eq!(*fixture.settings.settings.lock().unwrap(), original);
+    }
+    let saved = response_json(
+        app.oneshot(request(
+            Method::POST,
+            "/api/admin/settings/update",
+            Some(update_body()),
+        ))
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(saved["data"]["providerSettings"], json!({}));
+    assert_eq!(saved["data"]["providerRequestProfiles"], json!({}));
+    let complete = fixture
+        .services
+        .public_services()
+        .call("settings.load", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(complete["provider_settings"]["p-team"]["enabled"], true);
+    assert_eq!(complete["request_profiles"]["p-team"]["preset"], "private");
+}
+
+#[tokio::test]
 async fn client_downloads_should_return_validated_direct_links() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -1195,10 +1373,19 @@ fn custom_pricing() -> Value {
     json!({"multiplierBps":12500,"bands":{"standard":{"input":"3","output":"12","cacheRead":"0","cacheWrite":"0"}}})
 }
 
+fn seed_plugin_pricing(fixture: &AdminTestFixture) -> gateway_admin::model::pricing::StoredPricing {
+    let mut pricing = fixture.settings.pricing.lock().unwrap();
+    pricing.overrides =
+        serde_json::from_value(json!({"p-team":{"gpt-5.4":custom_pricing()}})).unwrap();
+    pricing.synced = pricing.overrides.clone();
+    pricing.clone()
+}
+
 #[tokio::test]
 async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
+    let plugin = seed_plugin_pricing(&fixture);
     let app = app(fixture.state());
     let response = app.clone().oneshot(request(Method::POST, "/api/admin/settings/pricing/update", Some(json!({
         "provider":"openai", "models":["gpt-5.4"], "change":{"action":"replace", "pricing":custom_pricing()}
@@ -1216,6 +1403,7 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
     )
     .await;
     let approved = preview["data"].clone();
+    assert!(approved["prices"].get("p-team").is_none());
     let response = app
         .clone()
         .oneshot(request(
@@ -1283,6 +1471,25 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
     .await;
     assert!(result["data"]["overrides"]["openai"]["gpt-5.4"].is_null());
     assert!(result["data"]["synced"]["openai"]["gpt-5.4"].is_object());
+    for layer in ["defaults", "supportedBands", "synced", "overrides"] {
+        assert!(result["data"][layer].get("p-team").is_none(), "{layer}");
+    }
+    // 原生接口只管理内置平台，插件公开服务仍可读取同名实际型号的两层价目
+    let complete = fixture
+        .services
+        .public_services()
+        .call("settings.pricing", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
+        complete["overrides"]["p-team"],
+        json!(plugin.overrides["p-team"])
+    );
+    assert_eq!(complete["synced"]["p-team"], json!(plugin.synced["p-team"]));
+    assert_eq!(
+        complete["synced"]["openai"],
+        result["data"]["synced"]["openai"]
+    );
 }
 
 #[tokio::test]
@@ -1371,9 +1578,16 @@ async fn pricing_delete_removes_selected_nonbuiltin_models_from_both_layers() {
 async fn pricing_rejects_invalid_edits_and_tampered_sync_without_writes() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
+    let before = seed_plugin_pricing(&fixture);
     let app = app(fixture.state());
     for body in [
         json!({"provider":"unknown","models":["model"],"change":{"action":"reset"}}),
+        json!({"provider":"p-team","models":["gpt-5.4"],"change":{"action":"replace","pricing":custom_pricing()}}),
+        json!({"provider":"p-team","models":["gpt-5.4"],"change":{"action":"multiplier","multiplierBps":12000}}),
+        json!({"provider":"p-team","models":["gpt-5.4"],"change":{"action":"reset"}}),
+        json!({"provider":"p-team","models":["gpt-5.4"],"change":{"action":"delete"}}),
+        // 仅插件拥有此型号的标准价，不能用来批准内置平台的倍率
+        json!({"provider":"openai","models":["gpt-5.4"],"change":{"action":"multiplier","multiplierBps":12000}}),
         json!({"provider":"openai","models":[],"change":{"action":"reset"}}),
         json!({"provider":"openai","models":["bad model"],"change":{"action":"reset"}}),
         json!({"provider":"openai","models":["model"],"change":{"action":"multiplier","multiplierBps":1_000_001}}),
@@ -1422,6 +1636,7 @@ async fn pricing_rejects_invalid_edits_and_tampered_sync_without_writes() {
     .await;
     assert_eq!(result["data"]["overrides"], json!({}));
     assert_eq!(result["data"]["synced"], json!({}));
+    assert_eq!(*fixture.settings.pricing.lock().unwrap(), before);
 }
 
 #[tokio::test]
@@ -1518,6 +1733,7 @@ async fn pricing_sync_removes_only_selected_retired_source_prices() {
 async fn pricing_sync_rejects_empty_unknown_or_oversized_selections_without_writes() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
+    let before = seed_plugin_pricing(&fixture);
     let app = app(fixture.state());
     let preview = response_json(
         app.clone()
@@ -1534,6 +1750,7 @@ async fn pricing_sync_rejects_empty_unknown_or_oversized_selections_without_writ
         json!({}),
         json!({"openai": []}),
         json!({"unknown": ["gpt-5.4"]}),
+        json!({"openai": ["gpt-5.4"], "p-team": ["gpt-5.4"]}),
         json!({"openai": ["gpt-5.4", "missing"]}),
         json!({"openai": ["gpt-5.4"], "xai": []}),
         json!({"openai": (0..10_001).map(|index| format!("model-{index}")).collect::<Vec<_>>()}),
@@ -1549,11 +1766,7 @@ async fn pricing_sync_rejects_empty_unknown_or_oversized_selections_without_writ
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
-    let pricing = fixture.settings.pricing.lock().unwrap();
-    assert_eq!(
-        *pricing,
-        gateway_admin::model::pricing::StoredPricing::default()
-    );
+    assert_eq!(*fixture.settings.pricing.lock().unwrap(), before);
 }
 
 #[tokio::test]

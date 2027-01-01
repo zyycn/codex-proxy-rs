@@ -1344,9 +1344,9 @@ pub struct ProviderExport {
     pub document: ProviderDocument,
 }
 
-/// 判断账号能否导出凭据所需的公开事实
+/// 内置账号的公开身份，供账号范围核对和凭据导出共用
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CredentialExportScope {
+pub struct BuiltinAccountIdentity {
     pub provider_kind: ProviderKind,
     pub authentication_kind: String,
 }

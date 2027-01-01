@@ -786,7 +786,7 @@
       "count": "アカウント数"
     },
     "page": {
-      "description": "組み込みアカウントの可用性、利用枠、使用状況を確認できます",
+      "description": "アカウントプールを管理し、可用性、利用枠、使用状況を確認できます",
       "noAccountDataYet": "アカウントデータがありません",
       "collapseStatistics": "統計を折りたたむ",
       "expandStatistics": "統計を展開",

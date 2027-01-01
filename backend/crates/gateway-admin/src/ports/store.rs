@@ -37,7 +37,7 @@ use crate::model::{
         UsageSummaryObservation,
     },
     provider_credentials::{
-        AuthorizationCommit, CredentialDetails, CredentialExportScope, CredentialImportCommit,
+        AuthorizationCommit, BuiltinAccountIdentity, CredentialDetails, CredentialImportCommit,
         CredentialImportResult, CredentialMutationResult, CredentialRotationCommit,
         PluginAccountListQuery, PluginAccountPage, ProviderExportCredentialInput,
     },
@@ -237,10 +237,10 @@ pub trait AccountStore:
     ) -> AdminStoreResult<Option<CredentialDetails>>;
 
     /// 只读取所选账号的 Provider 和认证方式，缺失的 ID 不在结果中
-    async fn credential_export_scopes(
+    async fn builtin_account_identities(
         &self,
         account_ids: &[gateway_core::account::ProviderAccountId],
-    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>>;
+    ) -> AdminStoreResult<BTreeMap<String, BuiltinAccountIdentity>>;
 
     /// 按请求顺序读取凭据，同时复核每个账号仍属于获准的 Provider 和认证方式
     async fn load_credentials_for_export(

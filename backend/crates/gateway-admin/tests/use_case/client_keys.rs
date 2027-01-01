@@ -207,8 +207,32 @@ impl ClientKeyStore for TestClientKeyStore {
         _: DeleteClientKey,
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
-        Err(unused())
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Conflict,
+            "client key",
+            "private binding",
+        ))
     }
+}
+
+#[tokio::test]
+async fn key_delete_conflict_reports_occupancy_without_disclosing_dependencies() {
+    let services = super::AdminHarness::new()
+        .client_keys(Arc::new(TestClientKeyStore::default()))
+        .build()
+        .await;
+    let error = services
+        .client_keys()
+        .delete(
+            &mutation_context(),
+            DeleteClientKey {
+                id: ClientApiKeyId::new("key_existing").unwrap(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::Conflict);
+    assert_eq!(error.message(), "API Key 仍在使用，暂时无法删除");
 }
 
 #[tokio::test]

@@ -1115,6 +1115,29 @@ async fn successful_new_chain_should_mark_recent_continuation_failure_recovered(
     assert!(candidate.before.is_none());
     assert_eq!(recovered.3, Some(4_000));
     assert!(recovered.4.is_some_and(|latency| latency >= 4_000));
+
+    sqlx::query(
+        "update model_requests set provider_kind='p-other', provider_origin='plugin'
+          where id='req_continuation_recovery'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let audit = admin_observability_store(&database.pool);
+    let id = "req_continuation_failed";
+    let detail = audit
+        .usage_record_detail(id, &ProviderScope::Builtin)
+        .await
+        .unwrap();
+    assert!(detail.replay.is_none());
+    assert!(detail.related_requests.is_empty());
+    let replay = audit
+        .usage_record_detail(id, &ProviderScope::All)
+        .await
+        .unwrap()
+        .replay
+        .unwrap();
+    assert_eq!(replay.recovery.unwrap().id, "req_continuation_recovery");
     database.close().await;
 }
 
@@ -1968,7 +1991,7 @@ fn zero_attempt_range(request: &CoreNewModelRequest) -> ObservabilityRange {
 }
 
 #[tokio::test]
-async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() {
+async fn unassigned_failure_is_retained_without_becoming_a_builtin_error() {
     let Some(database) = TestDatabase::create("zero_attempt_queries").await else {
         return;
     };
@@ -1991,8 +2014,13 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
         .expect("finalize zero-attempt failure with trace");
 
     let repository = observability_repository(&database.pool);
-    let detail = repository
-        .usage_record_detail(request.id.as_str())
+    let admin = admin_observability_store(&database.pool);
+    assert!(matches!(
+        repository.usage_record_detail(request.id.as_str()).await,
+        Err(gateway_store::StoreError::NotFound { .. })
+    ));
+    let detail = admin
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("load failed request detail");
     assert_eq!(detail.request.outcome.as_str(), "failed");
@@ -2073,9 +2101,20 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
         .list_ops_errors(query.clone())
         .await
         .expect("ops errors");
-    assert_eq!(errors.total, 1);
-    assert_eq!(errors.items.len(), 1);
-    let error = &errors.items[0];
+    assert_eq!(errors.total, 0);
+    assert!(errors.items.is_empty());
+    let errors = admin
+        .diagnostic_errors(
+            &gateway_admin::model::diagnostics::DiagnosticTarget::Request(
+                request.id.as_str().into(),
+            ),
+            &ProviderScope::All,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(errors.len(), 1);
+    let error = &errors[0];
     assert_eq!(error.source, "model_request");
     assert_eq!(error.request_id.as_deref(), Some(request.id.as_str()));
     assert_eq!(error.attempt_index, None);
@@ -2110,14 +2149,6 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
         assert_eq!(page.total, 0);
         assert!(page.items.is_empty());
     }
-    let admin = admin_observability_store(&database.pool);
-    let admin_detail = admin
-        .usage_record_detail(request.id.as_str(), &ProviderScope::Builtin)
-        .await
-        .expect("admin detail");
-    assert_eq!(admin_detail.trace, Some(trace));
-    assert_eq!(admin_detail.request.attempt_count, 0);
-    assert!(admin_detail.attempts.is_empty());
     let admin_errors = admin
         .list_ops_errors(admin_observability::OpsErrorQuery {
             range: admin_observability::TimeRange::new(query.range.start, query.range.end)
@@ -2131,10 +2162,8 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
         })
         .await
         .expect("admin ops errors without provider facts");
-    assert_eq!(admin_errors.total, 1);
-    assert_eq!(admin_errors.items.len(), 1);
-    assert_eq!(admin_errors.items[0].attempt_index, None);
-    assert_eq!(admin_errors.items[0].provider_kind, None);
+    assert_eq!(admin_errors.total, 0);
+    assert!(admin_errors.items.is_empty());
     database.close().await;
 }
 
@@ -2315,8 +2344,9 @@ async fn zero_attempt_recovery_respects_deadline_and_does_not_invent_a_trace() {
         recovered
     );
     let repository = observability_repository(&database.pool);
-    let detail = repository
-        .usage_record_detail(request.id.as_str())
+    let audit = admin_observability_store(&database.pool);
+    let detail = audit
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("recovered detail");
     assert_eq!(detail.request.outcome.as_str(), "incomplete");
@@ -2341,12 +2371,11 @@ async fn zero_attempt_recovery_respects_deadline_and_does_not_invent_a_trace() {
         })
         .await
         .expect("recovered ops error");
-    assert_eq!(errors.total, 1);
-    assert_eq!(errors.items[0].failure_kind, "process_interrupted");
-    assert_eq!(errors.items[0].attempt_index, None);
+    assert_eq!(errors.total, 0);
+    assert!(errors.items.is_empty());
     assert_eq!(
-        repository
-            .usage_record_detail(active.id.as_str())
+        audit
+            .usage_record_detail(active.id.as_str(), &ProviderScope::All)
             .await
             .expect("active detail")
             .request
@@ -2414,21 +2443,7 @@ async fn zero_attempt_failure_does_not_enter_successful_usage_or_cost_aggregates
         .await
         .map(|snapshot| snapshot.overview)
         .expect("usage after failure");
-    assert_eq!(
-        after.requests.request_count,
-        before.requests.request_count + 1
-    );
-    assert_eq!(
-        after.requests.failure_count,
-        before.requests.failure_count + 1
-    );
-    assert_eq!(after.requests.success_count, before.requests.success_count);
-    assert_eq!(after.requests.total_tokens, before.requests.total_tokens);
-    assert_eq!(
-        after.requests.latency_sum_ms,
-        before.requests.latency_sum_ms
-    );
-    assert_eq!(after.requests.latency_count, before.requests.latency_count);
+    assert_eq!(after.requests, before.requests);
     assert_eq!(after.attempts, before.attempts);
     let successes = repository
         .usage_insights_observation(
@@ -2460,6 +2475,7 @@ async fn zero_attempt_failure_does_not_enter_successful_usage_or_cost_aggregates
     assert!(successes.analytics.coverage_start.is_some());
     assert!(successes.analytics.coverage_end >= before.analytics.coverage_end);
     let filter = UsageRecordFilter {
+        scope: ProviderScope::All,
         request_id: Some(request.id.as_str().to_owned()),
         ..Default::default()
     };
@@ -2549,7 +2565,14 @@ async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
             })
             .await
             .unwrap();
-        let detail = repository.usage_record_detail(&id).await.unwrap();
+        assert!(matches!(
+            repository.usage_record_detail(&id).await,
+            Err(gateway_store::StoreError::NotFound { .. })
+        ));
+        let detail = admin_observability_store(&database.pool)
+            .usage_record_detail(&id, &ProviderScope::All)
+            .await
+            .unwrap();
         assert_eq!(
             detail.request.error_kind.as_deref(),
             Some(limit.error_kind())
@@ -2570,30 +2593,32 @@ async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
         assert!(detail.attempts.is_empty());
     }
     let page_size = ObservabilityPageSize::new(10).unwrap();
-    let page = repository
-        .list_usage_records(UsageRecordQuery {
-            range,
-            current_page: 1,
-            page_size,
-            filter: UsageRecordFilter {
-                client_api_key_name: Some("queue-test".to_owned()),
-                status_code: Some(429),
-                ..Default::default()
-            },
-            status: admin_observability::UsageRecordStatus::Error(Some(
-                admin_observability::UsageErrorOrigin::Proxy,
-            )),
-        })
-        .await
-        .unwrap();
+    let mut query = UsageRecordQuery {
+        range,
+        current_page: 1,
+        page_size,
+        filter: UsageRecordFilter {
+            client_api_key_name: Some("queue-test".to_owned()),
+            status_code: Some(429),
+            ..Default::default()
+        },
+        status: admin_observability::UsageRecordStatus::Error(Some(
+            admin_observability::UsageErrorOrigin::Proxy,
+        )),
+    };
+    let page = repository.list_usage_records(query.clone()).await.unwrap();
+    assert_eq!(page.total, 0);
+    assert!(page.items.is_empty());
+    query.filter.scope = ProviderScope::All;
+    let page = repository.list_usage_records(query).await.unwrap();
     assert_eq!(page.total, 4);
     assert_eq!(page.items.len(), 4);
 
-    for (status_code, client_status_code, upstream_status_code, total) in [
-        (Some(429), None, None, 1),
-        (None, Some(429), None, 1),
-        (None, None, Some(429), 0),
-        (None, Some(429), Some(429), 0),
+    for (status_code, client_status_code, upstream_status_code) in [
+        (Some(429), None, None),
+        (None, Some(429), None),
+        (None, None, Some(429)),
+        (None, Some(429), Some(429)),
     ] {
         let page = repository
             .list_ops_errors(OpsErrorQuery {
@@ -2611,7 +2636,7 @@ async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
             })
             .await
             .unwrap();
-        assert_eq!(page.total, total);
+        assert_eq!(page.total, 0);
     }
     let extra: bool = sqlx::query_scalar(
         "select exists(select from model_request_leases)
@@ -2625,7 +2650,10 @@ async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
     let insights = repository
         .usage_insights_observation(
             range,
-            Default::default(),
+            UsageRecordFilter {
+                scope: ProviderScope::All,
+                ..Default::default()
+            },
             admin_observability::Granularity::FifteenMinutes,
             true,
         )

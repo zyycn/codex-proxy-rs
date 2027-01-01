@@ -20,7 +20,7 @@ pub(super) async fn seed(pool: &sqlx::PgPool, id: &str, start: DateTime<Utc>, gr
         "routing": {"scope":if groups.is_empty(){"all"}else{"groups"},"groupRefs":groups,"groupNamesSnapshot":names},
         "timings":{"local":{"latencyMs":100,"firstTokenMs":50}}
     });
-    sqlx::query("insert into model_requests(id,client_api_key_ref,operation,client_transport,requested_model_id,outcome,client_status_code,downstream_committed_at,input_tokens,output_tokens,total_tokens,started_at,recovery_lease_expires_at,completed_at,request_observation_json) values($1,'key_analytics','responses','http_sse','model_a','succeeded',200,$2+interval '1 minute',100,20,120,$2,$2+interval '2 minutes',$2+interval '1 minute',$3)")
+    sqlx::query("insert into model_requests(id,client_api_key_ref,operation,client_transport,provider_kind,requested_model_id,outcome,client_status_code,downstream_committed_at,input_tokens,output_tokens,total_tokens,started_at,recovery_lease_expires_at,completed_at,request_observation_json) values($1,'key_analytics','responses','http_sse','openai','model_a','succeeded',200,$2+interval '1 minute',100,20,120,$2,$2+interval '2 minutes',$2+interval '1 minute',$3)")
         .bind(id).bind(start).bind(observation).execute(pool).await.expect("seed analytic request");
 }
 
@@ -300,7 +300,11 @@ async fn provider_counts_match_for_rollups_boundaries_and_filtered_facts() {
     ] {
         seed(&database.pool, id, start + TimeDelta::minutes(5), &[]).await;
     }
-    sqlx::query("update model_requests set provider_kind='openai',provider_account_ref='account_provider_counts',upstream_transport='http',attempt_count=case when id='provider_counts_ok' then 2 else 1 end where id in ('provider_counts_ok','provider_counts_fail')")
+    sqlx::query("update model_requests set provider_kind=null where id='provider_counts_unrouted'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query("update model_requests set provider_account_ref='account_provider_counts',upstream_transport='http',attempt_count=case when id='provider_counts_ok' then 2 else 1 end where id in ('provider_counts_ok','provider_counts_fail')")
         .execute(&database.pool).await.unwrap();
     sqlx::query("update model_requests set outcome='failed',client_status_code=502,downstream_committed_at=null where id='provider_counts_fail'")
         .execute(&database.pool).await.unwrap();
@@ -332,7 +336,7 @@ async fn provider_counts_match_for_rollups_boundaries_and_filtered_facts() {
             .await
             .map(|snapshot| snapshot.overview)
             .unwrap();
-        assert_eq!(summary.requests.request_count, 3);
+        assert_eq!(summary.requests.request_count, 2);
         let providers = summary
             .providers
             .into_iter()
@@ -350,16 +354,13 @@ async fn provider_counts_match_for_rollups_boundaries_and_filtered_facts() {
             .collect::<std::collections::BTreeMap<_, _>>();
         assert_eq!(
             providers,
-            std::collections::BTreeMap::from([
-                ("openai".to_owned(), (2, 3, 1, 120)),
-                ("unrouted".to_owned(), (1, 0, 0, 120)),
-            ])
+            std::collections::BTreeMap::from([("openai".to_owned(), (2, 3, 1, 120))])
         );
         let diagnostic = repo
             .usage_diagnostics(range, filter, DiagnosticDimension::Provider, 100)
             .await
             .unwrap();
-        assert_eq!(diagnostic.total_request_count, 3);
+        assert_eq!(diagnostic.total_request_count, 2);
         let openai = diagnostic
             .items
             .iter()

@@ -601,17 +601,17 @@ impl AccountStore for PgAdminAccountStore {
         }))
     }
 
-    async fn credential_export_scopes(
+    async fn builtin_account_identities(
         &self,
         account_ids: &[CoreProviderAccountId],
-    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
+    ) -> AdminStoreResult<BTreeMap<String, BuiltinAccountIdentity>> {
         let ids = account_ids
             .iter()
             .map(CoreProviderAccountId::as_str)
             .collect::<Vec<_>>();
         let rows: Vec<(String, String, String)> = self
             .read(
-                "read credential export scopes",
+                "read builtin account identities",
                 |mut connection| async move {
                     sqlx::query_as(
                         "select id, provider_kind, authentication_kind
@@ -620,7 +620,9 @@ impl AccountStore for PgAdminAccountStore {
                     .bind(&ids)
                     .fetch_all(&mut *connection)
                     .await
-                    .map_err(|source| postgres_unavailable("read credential export scopes", source))
+                    .map_err(|source| {
+                        postgres_unavailable("read builtin account identities", source)
+                    })
                 },
             )
             .await?;
@@ -634,7 +636,7 @@ impl AccountStore for PgAdminAccountStore {
                 })?;
                 Ok((
                     id,
-                    CredentialExportScope {
+                    BuiltinAccountIdentity {
                         provider_kind,
                         authentication_kind,
                     },

@@ -27,7 +27,7 @@
 - **[模型接口](docs/api.md#3-模型数据面与模型目录)**　原生透传 Responses / Messages / GenAI，兼容 Chat Completions
 - **[服务扩展](docs/plugins.md#独立-provider)**　通过独立插件接入新平台和自定义 HTTP、WebSocket 服务，复用 Client Key 鉴权、限流和计费
 - **[账号调度](docs/api.md#智能调度)**　按负载、余量与健康度智能选路，支持故障转移与轮询
-- **[用量查询](docs/api.md#key-用量与客户端配置)**　在 Key 自助看板查看内置与插件平台的调用明细、用量趋势和剩余额度
+- **[用量查询](docs/api.md#key-用量与客户端配置)**　在 Key 自助看板查看内置平台的调用明细、用量趋势和费用
 - **[设计美学](docs/theme.md)**　现代设计语言，支持深浅模式与实时换肤
 
 ## 快速预览

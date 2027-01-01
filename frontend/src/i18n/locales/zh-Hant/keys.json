@@ -37,15 +37,10 @@
       "configure": "配置"
     },
     "day": "日",
-    "dailyUsage": "日用量",
     "week": "周",
-    "weeklyUsage": "周用量",
-    "viewUsageAndCostsFor": "查看 {name} 的費用用量",
-    "costDetailsTitle": "費用詳情（USD）",
-    "confirmNextTime": "下次使用時確定",
     "statistics": {
       "title": "用量統計",
-      "heading": "全平臺用量統計 · {name}",
+      "heading": "用量統計 · {name}",
       "metric": "統計指標",
       "period": "統計期間",
       "days": "近 {days} 天",
@@ -81,12 +76,9 @@
       "dailyQuota": "日額度",
       "weeklyQuota": "周額度",
       "keyQuotaReset": "已重置密鑰額度",
-      "description": "所選週期的已用金額歸零，新週期從現在開始",
+      "description": "清零所選週期的已用額度，立即開始新週期。限額和歷史費用不變",
       "targetKey": "目標密鑰",
       "resetScope": "重置範圍",
-      "currentlyUsed": "當前已用",
-      "afterReset": "重置後",
-      "remainUnchanged": "保持不變",
       "confirmReset": "確認重置"
     },
     "created": {
@@ -131,14 +123,13 @@
     },
     "fields": {
       "copyFullKey": "複製完整密鑰",
-      "allAccounts": "全部內置賬號",
+      "allAccounts": "全部賬號",
       "keyPrefix": "密鑰前綴",
-      "quotaUsage": "額度使用",
-      "requestLimits": "請求限制",
-      "lastUsed": "最後使用"
+      "spendingLimits": "消費限額",
+      "requestLimits": "請求限制"
     },
     "page": {
-      "description": "內置平臺和插件平臺的消費共用密鑰預算",
+      "description": "管理 API密鑰及賬號訪問範圍",
       "noApiKeyYet": "暫無 API密鑰",
       "selectCurrentPageKey": "選擇當前頁密鑰",
       "selectKey": "選擇密鑰",
@@ -153,9 +144,9 @@
     },
     "scope": {
       "allAccounts": {
-        "title": "允許訪問全部內置賬號",
+        "title": "允許訪問全部賬號",
         "confirm": "允許訪問",
-        "description": "不選分組時，可訪問全部內置賬號，包括未分組和以後新增的賬號。要訪問插件賬號，請選擇其所在的已啟用分組"
+        "description": "保存後也可訪問未分組和以後新增的賬號"
       }
     },
     "batch": {

@@ -15,7 +15,10 @@ use gateway_admin::{
     ports::store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
 };
 use gateway_core::{routing::ConfigRevision, runtime::SnapshotControl};
-use std::sync::{Arc, Mutex};
+use std::{
+    num::NonZeroU32,
+    sync::{Arc, Mutex},
+};
 
 #[async_trait::async_trait]
 impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginPorts {
@@ -128,14 +131,14 @@ impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginP
         key_id: &str,
         task: &str,
         account_id: &str,
-        ttl_seconds: u64,
+        ttl_seconds: NonZeroU32,
     ) -> AdminStoreResult<()> {
-        assert_eq!(ttl_seconds, 300);
         assert_eq!(owner.instance_id, "owned");
-        assert_eq!(
-            (key_id, task, account_id),
-            ("key_a", "task_a", "acct_sample")
-        );
+        assert_eq!((key_id, account_id), ("key_a", "acct_sample"));
+        assert!(matches!(
+            (task, ttl_seconds.get()),
+            ("minimum", 1) | ("maximum", u32::MAX) | ("task_a", 300)
+        ));
         Ok(())
     }
 
@@ -499,7 +502,7 @@ async fn endpoint_tasks_validate_identity_and_forward_the_original_binding() {
             .kind(),
         AdminErrorKind::Invalid
     );
-    for ttl in [0, u64::from(u32::MAX) + 1] {
+    for ttl in [0, u64::from(u32::MAX) + 1, u64::MAX] {
         assert_eq!(
             access
                 .bind_endpoint_account(&id, "key_a", "task_a", "acct_sample", ttl)
@@ -509,10 +512,16 @@ async fn endpoint_tasks_validate_identity_and_forward_the_original_binding() {
             AdminErrorKind::Invalid
         );
     }
-    access
-        .bind_endpoint_account(&id, "key_a", "task_a", "acct_sample", 300)
-        .await
-        .unwrap();
+    for (task, ttl) in [
+        ("minimum", 1),
+        ("maximum", u64::from(u32::MAX)),
+        ("task_a", 300),
+    ] {
+        access
+            .bind_endpoint_account(&id, "key_a", task, "acct_sample", ttl)
+            .await
+            .unwrap();
+    }
     let binding = access
         .endpoint_account(&id, "key_a", "task_a")
         .await

@@ -12,7 +12,7 @@ use crate::{
         AdminError, MutationContext,
         settings::{
             AdminApiKey, AdminApiKeyMutation, RegeneratedAdminApiKey, ReplaceRuntimeSettings,
-            RuntimeSettings,
+            RuntimeSettings, take_plugin_mappings,
         },
     },
     ports::store::SettingsStore,
@@ -20,9 +20,21 @@ use crate::{
 
 use super::{map_store_error, publish_committed};
 
-/// API 消费的 Runtime settings 管理服务
+/// 原生页面只管理内置平台，保存完整草稿时也不能覆盖其他平台的配置
 #[async_trait]
-pub trait SettingsService: Send + Sync {
+pub trait BuiltinSettingsService: Send + Sync {
+    async fn builtin_load(&self) -> Result<RuntimeSettings, AdminError>;
+    async fn builtin_replace(
+        &self,
+        context: &MutationContext,
+        command: ReplaceRuntimeSettings,
+    ) -> Result<RuntimeSettings, AdminError>;
+    async fn builtin_pricing(&self) -> Result<crate::model::pricing::PricingCatalog, AdminError>;
+}
+
+/// SDK 公开服务保持完整的运行设置合同
+#[async_trait]
+pub trait SettingsService: BuiltinSettingsService {
     async fn preview_prompt_rewrite(
         &self,
         request: gateway_core::settings::prompt_rewrite::PromptRewritePreviewRequest,
@@ -413,7 +425,115 @@ impl SettingsService for DefaultSettingsService {
     async fn replace(
         &self,
         context: &MutationContext,
+        command: ReplaceRuntimeSettings,
+    ) -> Result<RuntimeSettings, AdminError> {
+        self.replace_with_current(context, command, None).await
+    }
+
+    async fn admin_api_key_exists(&self) -> Result<bool, AdminError> {
+        self.store
+            .admin_api_key_exists()
+            .await
+            .map_err(|error| map_store_error(error, "administrator API key"))
+    }
+
+    async fn regenerate_admin_api_key(
+        &self,
+        context: &MutationContext,
+    ) -> Result<RegeneratedAdminApiKey, AdminError> {
+        let mut bytes = [0_u8; 32];
+        OsRng.fill_bytes(&mut bytes);
+        let key = AdminApiKey::new(format!("admin-{}", hex::encode(bytes)));
+        let mutation = self
+            .store
+            .replace_admin_api_key(key.clone(), context)
+            .await
+            .map_err(|error| map_store_error(error, "administrator API key"))?;
+        publish_committed(self.snapshot.as_ref(), mutation.config_revision).await?;
+        Ok(RegeneratedAdminApiKey { mutation, key })
+    }
+
+    async fn delete_admin_api_key(
+        &self,
+        context: &MutationContext,
+    ) -> Result<AdminApiKeyMutation, AdminError> {
+        let mutation = self
+            .store
+            .delete_admin_api_key(context)
+            .await
+            .map_err(|error| map_store_error(error, "administrator API key"))?;
+        publish_committed(self.snapshot.as_ref(), mutation.config_revision).await?;
+        Ok(mutation)
+    }
+}
+
+fn builtin_settings(mut settings: RuntimeSettings) -> RuntimeSettings {
+    take_plugin_mappings(&mut settings.model_mappings);
+    settings.request_profiles.retain(|id, _| !id.is_plugin());
+    settings
+        .values
+        .provider_settings
+        .retain(|id, _| !id.is_plugin());
+    settings
+}
+
+#[async_trait]
+impl BuiltinSettingsService for DefaultSettingsService {
+    async fn builtin_load(&self) -> Result<RuntimeSettings, AdminError> {
+        self.load().await.map(builtin_settings)
+    }
+
+    async fn builtin_replace(
+        &self,
+        context: &MutationContext,
         mut command: ReplaceRuntimeSettings,
+    ) -> Result<RuntimeSettings, AdminError> {
+        if command
+            .request_profile_updates
+            .keys()
+            .chain(command.values.provider_settings.keys())
+            .any(|id| id.is_plugin())
+        {
+            return Err(AdminError::invalid("不能修改该服务商的运行设置"));
+        }
+        // 预读同时用于恢复保留项与校验画像，提交仍在同一事务内复核草稿版本
+        let mut current = self.load().await?;
+        if command.expected_revision > current.config_revision {
+            return Err(AdminError::conflict("运行设置已变更，请刷新核对后提交"));
+        }
+        let reserved = take_plugin_mappings(&mut current.model_mappings);
+        if command.model_mappings.iter().any(|(name, target)| {
+            name.is_plugin_qualified()
+                || gateway_core::routing::PublicModelId::qualified(target.as_str())
+                || reserved.contains_key(name)
+                || reserved.contains_key(target.as_str())
+        }) {
+            return Err(AdminError::invalid("模型映射使用了保留的名称或目标"));
+        }
+        command.model_mappings.extend(reserved);
+        self.replace_with_current(context, command, Some(current))
+            .await
+            .map(builtin_settings)
+    }
+
+    async fn builtin_pricing(&self) -> Result<crate::model::pricing::PricingCatalog, AdminError> {
+        let mut catalog = self.pricing().await?;
+        catalog
+            .overrides
+            .retain(|id, _| catalog.defaults.contains_key(id));
+        catalog
+            .synced
+            .retain(|id, _| catalog.defaults.contains_key(id));
+        Ok(catalog)
+    }
+}
+
+impl DefaultSettingsService {
+    async fn replace_with_current(
+        &self,
+        context: &MutationContext,
+        mut command: ReplaceRuntimeSettings,
+        current: Option<RuntimeSettings>,
     ) -> Result<RuntimeSettings, AdminError> {
         validate_settings(&command)?;
         if command.values.codex_privacy_policy != Default::default() {
@@ -424,11 +544,10 @@ impl SettingsService for DefaultSettingsService {
         if !command.request_profile_updates.is_empty()
             || !command.values.provider_settings.is_empty()
         {
-            let current = self
-                .store
-                .load_runtime_settings()
-                .await
-                .map_err(|error| map_store_error(error, "runtime settings"))?;
+            let current = match current {
+                Some(settings) => settings,
+                None => self.load().await?,
+            };
             command.values.provider_settings.retain(|kind, settings| {
                 current.values.provider_settings.get(kind) != Some(settings)
             });
@@ -475,41 +594,5 @@ impl SettingsService for DefaultSettingsService {
             })?;
         publish_committed(self.snapshot.as_ref(), settings.config_revision).await?;
         Ok(settings)
-    }
-
-    async fn admin_api_key_exists(&self) -> Result<bool, AdminError> {
-        self.store
-            .admin_api_key_exists()
-            .await
-            .map_err(|error| map_store_error(error, "administrator API key"))
-    }
-
-    async fn regenerate_admin_api_key(
-        &self,
-        context: &MutationContext,
-    ) -> Result<RegeneratedAdminApiKey, AdminError> {
-        let mut bytes = [0_u8; 32];
-        OsRng.fill_bytes(&mut bytes);
-        let key = AdminApiKey::new(format!("admin-{}", hex::encode(bytes)));
-        let mutation = self
-            .store
-            .replace_admin_api_key(key.clone(), context)
-            .await
-            .map_err(|error| map_store_error(error, "administrator API key"))?;
-        publish_committed(self.snapshot.as_ref(), mutation.config_revision).await?;
-        Ok(RegeneratedAdminApiKey { mutation, key })
-    }
-
-    async fn delete_admin_api_key(
-        &self,
-        context: &MutationContext,
-    ) -> Result<AdminApiKeyMutation, AdminError> {
-        let mutation = self
-            .store
-            .delete_admin_api_key(context)
-            .await
-            .map_err(|error| map_store_error(error, "administrator API key"))?;
-        publish_committed(self.snapshot.as_ref(), mutation.config_revision).await?;
-        Ok(mutation)
     }
 }

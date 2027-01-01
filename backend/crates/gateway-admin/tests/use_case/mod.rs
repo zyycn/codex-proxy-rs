@@ -54,12 +54,12 @@ use gateway_admin::{
             TimeRange, UsageDetail, UsageFilter, UsagePage, UsageQuery, UsageSummaryObservation,
         },
         provider_credentials::{
-            AuthorizationCommit, AuthorizationStarted, CompleteAuthorization, CredentialDetails,
-            CredentialExportScope, CredentialImportCommit, CredentialImportResult,
-            CredentialMutationResult, CredentialRotationCommit, PrepareCredentialImport,
-            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
-            PreparedCredentialImport, PreparedCredentialRotation, ProviderExport,
-            ProviderExportCredentialInput, ProviderModels, ProviderQuota,
+            AuthorizationCommit, AuthorizationStarted, BuiltinAccountIdentity,
+            CompleteAuthorization, CredentialDetails, CredentialImportCommit,
+            CredentialImportResult, CredentialMutationResult, CredentialRotationCommit,
+            PrepareCredentialImport, PrepareCredentialRefresh, PrepareCredentialRotation,
+            PreparedAuthorizationCommit, PreparedCredentialImport, PreparedCredentialRotation,
+            ProviderExport, ProviderExportCredentialInput, ProviderModels, ProviderQuota,
         },
         settings::{AdminApiKey, AdminApiKeyMutation, ReplaceRuntimeSettings, RuntimeSettings},
         system::{SystemOperationAccepted, SystemUpdateDetail, SystemUpdateStatus, SystemVersion},
@@ -592,10 +592,10 @@ impl AccountStore for UnavailableStore {
         Err(unavailable("credential"))
     }
 
-    async fn credential_export_scopes(
+    async fn builtin_account_identities(
         &self,
         _: &[ProviderAccountId],
-    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
+    ) -> AdminStoreResult<BTreeMap<String, BuiltinAccountIdentity>> {
         Err(unavailable("credential export"))
     }
 

@@ -56,11 +56,8 @@ impl DefaultObservabilityService {
             gaps: Vec::new(),
         };
         let mut remaining_errors = MAX_ERRORS;
-        // 导出入口决定全链路范围，关联请求和补充错误必须沿用同一选择
-        let scope = match &bundle.target {
-            DiagnosticTarget::Request(_) => ProviderScope::Builtin,
-            DiagnosticTarget::Operation(_) => ProviderScope::All,
-        };
+        // 错误事件和请求 ID 都来自原生入口，补充证据沿用同一范围
+        let scope = ProviderScope::Builtin;
         let first_id = match &bundle.target {
             DiagnosticTarget::Request(id) => Some(id.clone()),
             DiagnosticTarget::Operation(_) => {

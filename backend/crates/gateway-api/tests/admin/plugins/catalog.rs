@@ -6,6 +6,7 @@ async fn catalog_separates_list_detail_history_and_runtime_projections() {
         body::{Body, to_bytes},
         http::{Request, StatusCode},
     };
+    use gateway_admin::ports::plugins::PluginStore as _;
     use tower::ServiceExt as _;
     let fixture = super::super::AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -85,6 +86,56 @@ async fn catalog_separates_list_detail_history_and_runtime_projections() {
         runtime["instances"]["plugin-instance-diagnostic"],
         item["current"]["runtime"]
     );
+    // 已停用的 Provider 仍要在列表、详情和运行诊断中保留同一份排空状态
+    let mut instances = fixture
+        .plugin_ports
+        .load_instances()
+        .await
+        .unwrap()
+        .instances;
+    instances[0].artifact_sha256 = platform["artifacts"][0]["metadata"]["sha256"]
+        .as_str()
+        .unwrap()
+        .into();
+    instances[0].enabled = false;
+    instances[0].configuration = serde_json::json!({"provider_id":"p-test","region":"lab"});
+    *fixture.plugin_ports.instances.lock().unwrap() = Some(instances);
+    let list = fetch("instances", StatusCode::OK).await;
+    let provider = fetch("catalog/test.platform", StatusCode::OK).await;
+    assert_eq!(list, provider["configurations"]);
+    let instance = &list[0];
+    // 平台能力不改变宿主配置项的字段范围
+    assert!(
+        instance
+            .as_object()
+            .unwrap()
+            .keys()
+            .eq(detail["configurations"][0].as_object().unwrap().keys())
+    );
+    assert_eq!(instance["enabled"], false);
+    assert_eq!(instance["configuration"]["region"], "lab");
+    let diagnostics = fetch("instances/runtime", StatusCode::OK).await;
+    assert_eq!(
+        instance["runtime"],
+        diagnostics["instances"]["plugin-instance-diagnostic"]
+    );
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/plugins/instances/delete")
+                .header("x-request-id", "req_plugin_drain")
+                .header("cookie", "cpr_session=valid-session")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"id":instance["id"]}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(
         fetch("artifacts?pluginId=test.missing", StatusCode::OK).await,
         serde_json::json!([])

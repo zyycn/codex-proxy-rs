@@ -16,6 +16,7 @@ use crate::model::{
     },
 };
 use async_trait::async_trait;
+use std::num::NonZeroU32;
 
 #[async_trait]
 pub trait PluginResourceAccess: Send + Sync {
@@ -184,7 +185,7 @@ pub trait PluginResourceStore: Send + Sync {
         key_id: &str,
         task: &str,
         account_id: &str,
-        ttl_seconds: u64,
+        ttl_seconds: NonZeroU32,
     ) -> AdminStoreResult<()>;
 
     /// 只解除查询时命中的那一条绑定，已消失或已被替换时不做修改

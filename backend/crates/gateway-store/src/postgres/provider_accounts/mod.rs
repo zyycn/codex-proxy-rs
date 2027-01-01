@@ -18,8 +18,8 @@ use gateway_admin::{
         },
         observability::TimeRange,
         provider_credentials::{
-            AuthorizationCommit, AuthorizationCredentialCommit, CredentialDetails,
-            CredentialExportScope, CredentialImportCommit, CredentialImportResult,
+            AuthorizationCommit, AuthorizationCredentialCommit, BuiltinAccountIdentity,
+            CredentialDetails, CredentialImportCommit, CredentialImportResult,
             CredentialMutationResult, CredentialRotationCommit, PluginAccountListQuery,
             PluginAccountPage, PreparedCredentialCreate, PreparedCredentialImport,
             PreparedCredentialRotationFacts, ProviderDocument, ProviderExportCredentialInput,

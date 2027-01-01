@@ -5,9 +5,6 @@ mod bindings;
 mod catalog;
 mod credential;
 mod execution;
-mod impact;
-
-pub(super) use impact::impacts;
 
 use gateway_admin::{
     model::{plugin_provider::valid_provider_id, plugins::instances::PluginInstance},

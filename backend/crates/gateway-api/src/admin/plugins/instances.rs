@@ -49,8 +49,6 @@ pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Route
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct InstanceView {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    provider_impact: Option<gateway_admin::model::plugins::catalog::ProviderImpact>,
     id: String,
     name: String,
     artifact_sha256: String,
@@ -180,7 +178,6 @@ impl From<PluginInstanceView> for InstanceView {
             name,
             artifact_sha256,
             enabled,
-            provider_impact: value.provider_impact,
             configuration_required: value.configuration_required,
             compatibility_warning: value.compatibility_warning,
             load_error: value.load_error,

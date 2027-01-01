@@ -7,6 +7,7 @@ mod credential;
 mod execution;
 mod impact;
 mod lifecycle;
+mod schedules;
 
 use super::{
     super::TestDatabase,
@@ -79,6 +80,10 @@ fn owner(instance: &PluginInstance) -> PluginResourceOwner {
 impl Fixture {
     async fn new(label: &str) -> Option<Self> {
         let db = TestDatabase::create(label).await?;
+        Some(Self::install(db).await)
+    }
+
+    async fn install(db: TestDatabase) -> Self {
         initialize_revision(&db).await;
         let store = PgPluginStore::new(db.pool.clone());
         let mut package = artifact('a', &["linux-x86_64"]);
@@ -105,12 +110,12 @@ impl Fixture {
             .unwrap()
             .instance;
         let owner = owner(&instance);
-        Some(Self {
+        Self {
             db,
             store,
             instance,
             owner,
-        })
+        }
     }
 
     async fn account(&self, resource: &str) -> ProviderAccount {

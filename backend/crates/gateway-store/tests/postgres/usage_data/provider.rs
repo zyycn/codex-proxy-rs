@@ -16,6 +16,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 const PROVIDER: &str = "p-video";
+const EXTERNAL: &str = "legacy-import";
 const CREATE: &str = "video.create";
 const POLL: &str = "video.poll";
 
@@ -67,6 +68,8 @@ async fn write_requests(db: &TestDatabase, store: &PgUsageDataStore) -> Provider
     // 外部导入的原生明细只有平台，既无注册表身份也没有插件业务操作。
     let mut history = data(7);
     history.provider = Some(PROVIDER.into());
+    let mut external = data(11);
+    external.provider = Some(EXTERNAL.into());
     let mut gateway = data(0);
     gateway.provider = None;
     gateway.account_ref = None;
@@ -76,6 +79,10 @@ async fn write_requests(db: &TestDatabase, store: &PgUsageDataStore) -> Provider
             UsageRecordChange::Put {
                 id: "history".into(),
                 data: Box::new(history),
+            },
+            UsageRecordChange::Put {
+                id: "a_external".into(),
+                data: Box::new(external),
             },
             UsageRecordChange::Put {
                 id: "gateway".into(),
@@ -150,6 +157,8 @@ async fn scope_precedes_pagination_and_matches_detail_and_scan() {
         ("history", scope.clone()),
         ("req_b_first", ProviderScope::Builtin),
         ("history", ProviderScope::Builtin),
+        ("gateway", ProviderScope::Builtin),
+        ("a_external", ProviderScope::Builtin),
         ("builtin", ProviderScope::Provider(PROVIDER.into())),
     ] {
         assert_eq!(
@@ -164,18 +173,27 @@ async fn scope_precedes_pagination_and_matches_detail_and_scan() {
             UsageErrorKind::NotFound
         );
     }
+    // 未知平台在排序中位于内置请求之前，不能占用页容量或制造下一页。
     let builtin = store
-        .list_records(page(scoped(ProviderScope::Builtin), 10))
+        .list_records(page(scoped(ProviderScope::Builtin), 1))
         .await
         .unwrap();
-    assert_eq!(
-        builtin
-            .items
-            .iter()
-            .map(|v| v.id.as_str())
-            .collect::<Vec<_>>(),
-        ["builtin", "gateway"]
-    );
+    assert_eq!(builtin.items[0].id, "builtin");
+    assert!(builtin.next_cursor.is_none());
+    let all = store
+        .list_records(page(scoped(ProviderScope::All), 10))
+        .await
+        .unwrap();
+    assert_eq!(all.items.len(), 7);
+    assert!(all.items.iter().any(|row| row.id == "gateway"));
+    let external = store
+        .get_record(GetUsageRecord {
+            id: "a_external".into(),
+            scope: Some(ProviderScope::Provider(EXTERNAL.into())),
+        })
+        .await
+        .unwrap();
+    assert_eq!(external, all.items[0]);
     let mut selected = scoped(scope);
     selected.provider_operation = Some(POLL.into());
     let items = store
@@ -184,29 +202,38 @@ async fn scope_precedes_pagination_and_matches_detail_and_scan() {
         .unwrap()
         .items;
     assert_eq!(items, second.items);
-    let mut scan = store
-        .open_read(
-            UsageReadQuery::Records(ScanUsageRecords {
-                filter: UsageReadFilter {
-                    records: selected,
-                    routing_group_ref: None,
-                },
-                batch_size: Some(8),
-            }),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    let batch = scan.next_batch().await.unwrap();
-    assert!(batch.complete);
-    let [UsageReadItem::Record(fact)] = batch.items.as_slice() else {
-        panic!("one scoped fact expected")
-    };
-    assert_eq!(fact.id, items[0].id);
-    assert_eq!(fact.provider_origin, items[0].provider_origin);
-    assert_eq!(fact.provider_instance_id, items[0].provider_instance_id);
-    assert_eq!(fact.provider_operation, items[0].provider_operation);
-    scan.close().await;
+    for (records, list) in [
+        (selected, items),
+        (scoped(ProviderScope::Builtin), builtin.items),
+        (scoped(ProviderScope::All), all.items),
+    ] {
+        let mut scan = store
+            .open_read(
+                UsageReadQuery::Records(ScanUsageRecords {
+                    filter: UsageReadFilter {
+                        records,
+                        routing_group_ref: None,
+                    },
+                    batch_size: Some(8),
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let batch = scan.next_batch().await.unwrap();
+        assert!(batch.complete);
+        assert_eq!(batch.items.len(), list.len());
+        for (item, row) in batch.items.iter().zip(list) {
+            let UsageReadItem::Record(fact) = item else {
+                panic!("scoped fact expected")
+            };
+            assert_eq!(fact.id, row.id);
+            assert_eq!(fact.provider_origin, row.provider_origin);
+            assert_eq!(fact.provider_instance_id, row.provider_instance_id);
+            assert_eq!(fact.provider_operation, row.provider_operation);
+        }
+        scan.close().await;
+    }
     db.close().await;
 }
 
@@ -308,20 +335,34 @@ async fn full_buckets_and_facts_agree_on_scope_and_unassigned_contributions() {
     aggregate.identity.dimensions.provider = Some(PROVIDER.into());
     // 即使同名也不能将贡献的网关操作当成插件操作。
     aggregate.identity.dimensions.operation = Some(CREATE.into());
+    let mut unassigned = contribution("unassigned", 2, 4, "2");
+    let UsageAggregateChange::Put { aggregate } = &mut unassigned else {
+        unreachable!()
+    };
+    aggregate.identity.dimensions.provider = None;
+    let mut external = contribution("legacy", 5, 10, "5");
+    let UsageAggregateChange::Put { aggregate } = &mut external else {
+        unreachable!()
+    };
+    aggregate.identity.dimensions.provider = Some(EXTERNAL.into());
     store
         .write_aggregates(aggregates(vec![
             imported,
-            contribution("builtin", 3, 6, "0"),
+            unassigned,
+            external,
+            contribution("builtin", 3, 6, "0.25"),
         ]))
         .await
         .unwrap();
 
     let provider = ProviderScope::Provider(PROVIDER.into());
-    for (scope, native, contributions, expected) in [
-        (ProviderScope::Builtin, 2, 1, 5),
-        (provider.clone(), 4, 1, 11),
-        (instance.clone(), 2, 0, 2),
-        (ProviderScope::All, 6, 2, 16),
+    for (scope, native, contributions, expected, cost) in [
+        (ProviderScope::Builtin, 1, 1, 4, "0.25"),
+        (ProviderScope::Provider("openai".into()), 1, 1, 4, "0.25"),
+        (ProviderScope::Provider(EXTERNAL.into()), 1, 1, 6, "5"),
+        (provider.clone(), 4, 1, 11, "1.5"),
+        (instance.clone(), 2, 0, 2, "1"),
+        (ProviderScope::All, 7, 4, 24, "8.75"),
     ] {
         let records = scoped(scope);
         let page = store
@@ -342,6 +383,7 @@ async fn full_buckets_and_facts_agree_on_scope_and_unassigned_contributions() {
         assert_eq!(rows[0], key[0]);
         assert_eq!(rows[0].metrics.native_request_count.get(), native);
         assert_eq!(request_count(&rows[0]), expected);
+        assert_eq!(rows[0].metrics.costs[0].amount, cost);
         assert_eq!(rows[1..].iter().map(request_count).sum::<u64>(), expected);
     }
 

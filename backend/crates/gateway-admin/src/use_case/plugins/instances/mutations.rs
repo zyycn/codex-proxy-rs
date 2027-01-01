@@ -296,10 +296,11 @@ impl PluginsService {
         id: &str,
         context: &MutationContext,
     ) -> Result<Revision, AdminError> {
-        let inventory = self
-            .inventory(crate::model::plugins::catalog::PluginViewScope::Instances)
-            .await?;
-        let snapshot = inventory.snapshot;
+        let snapshot = self
+            .store
+            .load_instances()
+            .await
+            .map_err(|e| map_store_error(e, "plugin"))?;
         let instance = snapshot
             .instances
             .iter()
@@ -308,8 +309,8 @@ impl PluginsService {
         if instance.enabled {
             return Err(AdminError::conflict("请先停用插件实例"));
         }
-        if inventory.provider_impacts.contains_key(id)
-            && let Some(runtime) = self.diagnostics(&snapshot).await.instances.get(id)
+        // 本机正在排空的旧版本可能仍持有实例资源，共享请求租约由删除事务复核
+        if let Some(runtime) = self.diagnostics(&snapshot).await.instances.get(id)
             && (!runtime.draining_revisions.is_empty()
                 || runtime.status
                     == crate::model::plugins::instances::PluginInstanceRuntimeStatus::Draining
@@ -319,7 +320,7 @@ impl PluginsService {
                     .is_some_and(|load| load.active_calls > 0))
         {
             return Err(AdminError::conflict(
-                "插件平台仍有请求正在排空，请稍后再删除",
+                "插件实例仍有请求正在排空，请稍后再删除",
             ));
         }
         let revision = self

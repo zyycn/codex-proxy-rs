@@ -786,7 +786,7 @@
       "count": "賬號數"
     },
     "page": {
-      "description": "管理內置平臺賬號，查看可用性、配額和用量",
+      "description": "維護賬號池，查看可用性、配額與使用狀態",
       "noAccountDataYet": "暫無賬號數據",
       "collapseStatistics": "收起統計",
       "expandStatistics": "展開統計",

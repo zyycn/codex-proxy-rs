@@ -665,7 +665,6 @@ impl PluginStore for LifecycleFixture {
                 .any(|a| a.metadata.sha256 == i.artifact_sha256)
         });
         Ok(PluginInventory {
-            provider_impacts: Default::default(),
             snapshot,
             groups,
             artifacts: artifacts

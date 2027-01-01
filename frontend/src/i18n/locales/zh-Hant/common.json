@@ -73,7 +73,6 @@
     },
     "providers": {
       "all": "全部平臺",
-      "allBuiltin": "全部內置平臺",
       "filter": "按平臺篩選",
       "unknown": "未知平臺",
       "customAuth": "自定義認證 · {normalized}",

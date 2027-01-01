@@ -40,11 +40,11 @@ use gateway_admin::{
         provider_credentials::{
             AccountUsagePeriod, AuthorizationCommit, AuthorizationCommitGuard,
             AuthorizationCredentialCommit, AuthorizationMutationTarget, AuthorizationStarted,
-            CompleteAuthorization, ConsumeProviderResetCredit, CredentialChange,
-            CredentialCommitGuard, CredentialDetails, CredentialExportScope,
-            CredentialImportCommit, CredentialImportResult, CredentialMutationResult,
-            CredentialRotationCommit, PendingAuthorizationMutation, PrepareCredentialImport,
-            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
+            BuiltinAccountIdentity, CompleteAuthorization, ConsumeProviderResetCredit,
+            CredentialChange, CredentialCommitGuard, CredentialDetails, CredentialImportCommit,
+            CredentialImportResult, CredentialMutationResult, CredentialRotationCommit,
+            PendingAuthorizationMutation, PrepareCredentialImport, PrepareCredentialRefresh,
+            PrepareCredentialRotation, PreparedAuthorizationCommit,
             PreparedAuthorizationCredential, PreparedCredentialCreate, PreparedCredentialImport,
             PreparedCredentialRotation, PreparedCredentialRotationFacts, PreparedPluginAccountSave,
             ProviderDocument, ProviderExport, ProviderExportCredentialInput, ProviderModels,
@@ -1011,11 +1011,11 @@ impl AccountStore for FakeAccountStore {
         }))
     }
 
-    async fn credential_export_scopes(
+    async fn builtin_account_identities(
         &self,
         ids: &[ProviderAccountId],
-    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
-        self.record("store.credential_export_scopes");
+    ) -> AdminStoreResult<BTreeMap<String, BuiltinAccountIdentity>> {
+        self.record("store.builtin_account_identities");
         Ok(self
             .accounts
             .lock()
@@ -1025,7 +1025,7 @@ impl AccountStore for FakeAccountStore {
             .map(|account| {
                 (
                     account.id.clone(),
-                    CredentialExportScope {
+                    BuiltinAccountIdentity {
                         provider_kind: account.provider_kind.clone(),
                         authentication_kind: account.authentication_kind.clone(),
                     },
@@ -1644,7 +1644,7 @@ async fn unsupported_account_export_stops_before_loading_credentials() {
             )
             .await;
         assert_eq!(result.unwrap_err().kind(), expected);
-        assert_eq!(*calls.lock().unwrap(), ["store.credential_export_scopes"]);
+        assert_eq!(*calls.lock().unwrap(), ["store.builtin_account_identities"]);
     }
 }
 
@@ -2186,7 +2186,7 @@ async fn accounts_batch_update_should_commit_once_and_notify_each_provider() {
     assert_eq!(
         recorded(&events),
         [
-            "store.credential_export_scopes",
+            "store.builtin_account_identities",
             "store.batch_update_accounts",
             "provider.account_unavailable",
             "provider.account_facts_changed",

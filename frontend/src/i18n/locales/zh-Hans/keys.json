@@ -37,15 +37,10 @@
       "configure": "配置"
     },
     "day": "日",
-    "dailyUsage": "日用量",
     "week": "周",
-    "weeklyUsage": "周用量",
-    "viewUsageAndCostsFor": "查看 {name} 的费用用量",
-    "costDetailsTitle": "费用详情（USD）",
-    "confirmNextTime": "下次使用时确定",
     "statistics": {
       "title": "用量统计",
-      "heading": "全平台用量统计 · {name}",
+      "heading": "用量统计 · {name}",
       "metric": "统计指标",
       "period": "统计周期",
       "days": "近 {days} 天",
@@ -81,12 +76,9 @@
       "dailyQuota": "日额度",
       "weeklyQuota": "周额度",
       "keyQuotaReset": "已重置密钥额度",
-      "description": "所选周期的已用金额清零，新周期从现在开始",
+      "description": "清零所选周期的已用额度，立即开始新周期。限额和历史费用不变",
       "targetKey": "目标密钥",
       "resetScope": "重置范围",
-      "currentlyUsed": "当前已用",
-      "afterReset": "重置后",
-      "remainUnchanged": "保持不变",
       "confirmReset": "确认重置"
     },
     "created": {
@@ -131,14 +123,13 @@
     },
     "fields": {
       "copyFullKey": "复制完整密钥",
-      "allAccounts": "全部内置账号",
+      "allAccounts": "全部账号",
       "keyPrefix": "密钥前缀",
-      "quotaUsage": "额度使用",
-      "requestLimits": "请求限制",
-      "lastUsed": "最后使用"
+      "spendingLimits": "消费限额",
+      "requestLimits": "请求限制"
     },
     "page": {
-      "description": "内置平台和插件平台的消费共用密钥预算",
+      "description": "管理 API密钥及账号访问范围",
       "noApiKeyYet": "暂无 API密钥",
       "selectCurrentPageKey": "选择当前页密钥",
       "selectKey": "选择密钥",
@@ -153,9 +144,9 @@
     },
     "scope": {
       "allAccounts": {
-        "title": "允许访问全部内置账号",
+        "title": "允许访问全部账号",
         "confirm": "允许访问",
-        "description": "不选分组时，可访问全部内置账号，包括未分组和以后新增的账号。要访问插件账号，请选择其所在的已启用分组"
+        "description": "保存后也可访问未分组和以后新增的账号"
       }
     },
     "batch": {

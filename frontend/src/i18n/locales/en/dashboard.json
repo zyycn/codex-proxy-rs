@@ -37,7 +37,7 @@
       "recent": "Last used"
     },
     "title": "Overview",
-    "today": "Built-in usage today",
+    "today": "Today",
     "refresh": {
       "action": "Refresh overview",
       "lastUpdated": "Refreshes every 30 seconds, last refreshed {updatedAt}",
@@ -59,7 +59,7 @@
       "totalRequests": "Total",
       "requestCount": "Requests",
       "totalTokens": "Total",
-      "totalCharges": "Built-in cost",
+      "totalCharges": "Total cost",
       "totalCacheHits": "Overall",
       "totalCache": "Cached"
     },

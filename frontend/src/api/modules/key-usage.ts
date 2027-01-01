@@ -27,13 +27,7 @@ export interface KeyUsageBudget {
   maxConcurrency: number
   requestsPerMinute: number
   dailyLimitUsd: string
-  dailyUsedUsd: string
-  dailyResetsAt: string | null
-  dailyResetsAtDisplay: string | null
   weeklyLimitUsd: string
-  weeklyUsedUsd: string
-  weeklyResetsAt: string | null
-  weeklyResetsAtDisplay: string | null
 }
 
 export interface KeyUsageTrendPoint extends KeyUsageMetrics {

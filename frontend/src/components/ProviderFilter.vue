@@ -17,7 +17,7 @@ const provider = defineModel<string>({ required: true })
         v-model="provider"
         :display="compact ? 'dropdown' : 'icon'"
         :aria-label="t('common.providers.filter')"
-        :leading-option="{ label: t('common.providers.allBuiltin'), value: '', icon: LayoutGrid }"
+        :leading-option="{ label: t('common.providers.all'), value: '', icon: LayoutGrid }"
         :disabled="disabled"
       />
     </div>

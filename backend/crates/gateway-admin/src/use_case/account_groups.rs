@@ -222,7 +222,7 @@ impl AccountGroupService for DefaultAccountGroupService {
     ) -> Result<AccountGroupMutation, AdminError> {
         match self.store.delete_account_group(command, context).await {
             Err(error) if error.kind() == AdminStoreErrorKind::Conflict => {
-                Err(AdminError::conflict("分组仍绑定 API Key，请先解除绑定").with_source(error))
+                Err(AdminError::conflict("分组仍在使用，暂时无法删除").with_source(error))
             }
             result => self.publish(result).await,
         }

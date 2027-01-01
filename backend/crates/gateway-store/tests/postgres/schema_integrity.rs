@@ -1,6 +1,7 @@
 //! 验证数据库拒绝不完整请求事实、缺失快照与无效时间关系
 
 use super::TestDatabase;
+use gateway_admin::{model::usage_data::ProviderScope, ports::store::ObservabilityStore as _};
 
 async fn seed_request(pool: &sqlx::PgPool) {
     sqlx::query(
@@ -273,8 +274,8 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
         "select upstream_engine_iapi_tbt_ms, upstream_api_overhead_ms, upstream_engine_ms from model_request_observations",
     ).fetch_one(&db.pool).await.unwrap();
     assert_eq!(metrics, (2.450638, 0.0, None));
-    let detail = super::observability_repository(&db.pool)
-        .usage_record_detail("req_integrity")
+    let detail = super::admin_observability_store(&db.pool)
+        .usage_record_detail("req_integrity", &ProviderScope::All)
         .await
         .unwrap();
     assert_eq!(detail.request.upstream_model_ttft_ms, Some(0.0));

@@ -474,7 +474,13 @@ impl ClientKeyService for DefaultClientKeyService {
             .store
             .delete_client_key(command, context)
             .await
-            .map_err(|error| map_store_error(error, "client API key"))?;
+            .map_err(|error| {
+                if error.kind() == AdminStoreErrorKind::Conflict {
+                    AdminError::conflict("API Key 仍在使用，暂时无法删除").with_source(error)
+                } else {
+                    map_store_error(error, "client API key")
+                }
+            })?;
         publish_committed(self.snapshot.as_ref(), config_revision).await?;
         Ok(ClientKeyMutation {
             config_revision,

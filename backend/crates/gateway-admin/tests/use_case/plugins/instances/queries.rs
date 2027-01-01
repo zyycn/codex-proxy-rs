@@ -74,6 +74,39 @@ async fn disabled_instance_without_runtime_diagnostics_has_a_known_disabled_stat
 }
 
 #[tokio::test]
+async fn disabled_instance_cannot_be_removed_while_local_calls_or_old_revisions_drain() {
+    let fixture = LifecycleFixture::new(MigrationBehavior::Succeed);
+    let service = service(fixture.clone(), Arc::new(Published::default()));
+    let id = fixture.snapshot().instances.remove(0).id;
+    fixture.data.lock().unwrap().snapshot.instances[0].enabled = false;
+    for (status, draining_revisions, active_calls) in [
+        (PluginInstanceRuntimeStatus::Draining, vec![], 0),
+        (PluginInstanceRuntimeStatus::Disabled, vec![8], 0),
+        (PluginInstanceRuntimeStatus::Disabled, vec![], 1),
+    ] {
+        let runtime = PluginInstanceRuntime {
+            status,
+            actual_revision: None,
+            actual_artifact_sha256: None,
+            failure: None,
+            draining_revisions,
+            load: Some(PluginInstanceRuntimeLoad {
+                active_calls,
+                executing_calls: active_calls,
+                queued_calls: 0,
+                resuming_calls: 0,
+                pending_callbacks: 0,
+                active_streams: 0,
+            }),
+        };
+        fixture.data.lock().unwrap().diagnostics = Some(BTreeMap::from([(id.clone(), runtime)]));
+        let error = service.delete_instance(&id, &context()).await.unwrap_err();
+        assert_eq!(error.kind(), AdminErrorKind::Conflict);
+    }
+    assert_eq!(fixture.data.lock().unwrap().artifact_reads, 0);
+}
+
+#[tokio::test]
 async fn matching_publication_without_process_diagnostics_does_not_imply_running() {
     for diagnostics in [None, Some(BTreeMap::new())] {
         let fixture = LifecycleFixture::new(MigrationBehavior::Succeed);

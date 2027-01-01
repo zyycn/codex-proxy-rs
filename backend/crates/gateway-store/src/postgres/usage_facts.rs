@@ -59,13 +59,12 @@ pub(crate) fn push_unrecovered_request_filter(query: &mut QueryBuilder<Postgres>
     query.push(format!(" and {alias}.recovered_at is null"));
 }
 
-/// 历史请求和外部贡献可能没有来源，此时仅保留命名空间能区分插件和内置。
-/// 选定平台前的网关错误归入内置视图。
+/// 明细和外部贡献都必须明确归属内置平台，已冻结的插件来源不能凭同名平台进入。
 pub(crate) fn builtin_provider_predicate(provider: &str, origin: Option<&str>) -> String {
-    let historical = format!("coalesce({provider},'') not like 'p-%'");
+    let by_platform = format!("{provider} in ('openai','xai','antigravity')");
     match origin {
-        Some(column) => format!("coalesce({column}='builtin', {historical})"),
-        None => historical,
+        Some(column) => format!("({by_platform} and ({column} is null or {column}='builtin'))"),
+        None => by_platform,
     }
 }
 

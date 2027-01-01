@@ -1125,10 +1125,12 @@ async fn plugin_dispatch_reads_capacity_and_queues_and_updates_accounts_without_
     assert!(group["capacity"]["totalSlots"].is_number());
     let queues = dispatch(
         "/api/admin/queues",
-        Some(json!({"accountIds":["acct_cooldown"]})),
+        Some(json!({"accountIds":["acct_cooldown"],"clientKeyIds":["key-1"]})),
     )
     .await;
     assert_eq!(queues["accounts"][0]["ordinary"]["waiting"], 2);
+    assert_eq!(queues["clientKeys"][0]["waiting"], 1);
+    assert_eq!(queues["clientKeys"][0]["inFlight"], 4);
     dispatch(
         "/api/admin/accounts/update",
         Some(json!({

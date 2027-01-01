@@ -27,7 +27,7 @@ export interface AccountGroupFormValue {
   color: string
 }
 
-export function useAccountGroups(selectedRows: () => AccountGroup[]) {
+export function useAccountGroups() {
   const searchQuery = shallowRef('')
   const showFormModal = shallowRef(false)
   const showDeleteModal = shallowRef(false)
@@ -37,7 +37,7 @@ export function useAccountGroups(selectedRows: () => AccountGroup[]) {
   const editingGroup = shallowRef<AccountGroup | null>(null)
   const pendingDeleteGroup = shallowRef<AccountGroup | null>(null)
   const pendingDisableGroup = shallowRef<AccountGroup | null>(null)
-  const deleteImpact = shallowRef({ groups: 0, pluginMemberships: 0 })
+  const deleteCount = shallowRef(0)
   const form = ref<AccountGroupFormValue>(emptyForm())
   const savingAction = useAsyncAction()
   const deletingAction = useAsyncAction()
@@ -68,15 +68,10 @@ export function useAccountGroups(selectedRows: () => AccountGroup[]) {
   const disabling = disablingAction.loading
   const updatingStatusGroupIds = updatingStatusGroups.ids
 
-  watch([showBatchDeleteModal, batchDeleting, groups], ([open, busy]) => {
-    if (!open || busy)
-      return
-    // 一个账号可以加入多个分组，跨页勾选时按将解除的成员关系计数
-    deleteImpact.value = {
-      groups: selectedIds.value.size,
-      pluginMemberships: selectedRows().reduce((sum, group) => sum + group.pluginMemberCount, 0),
-    }
-  }, { flush: 'post' })
+  watch([showBatchDeleteModal, batchDeleting], ([open, busy]) => {
+    if (open && !busy)
+      deleteCount.value = selectedIds.value.size
+  })
 
   function openCreate() {
     editingGroup.value = null
@@ -275,7 +270,7 @@ export function useAccountGroups(selectedRows: () => AccountGroup[]) {
     editingGroup,
     pendingDeleteGroup,
     pendingDisableGroup,
-    deleteImpact,
+    deleteCount,
     form,
     saving,
     deleting,

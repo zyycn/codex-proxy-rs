@@ -181,7 +181,6 @@ impl ClientApiKeyCursor {
             ClientKeySortField::Name => ClientKeyCursorValue::Name(record.name.clone()),
             ClientKeySortField::Enabled => ClientKeyCursorValue::Enabled(record.enabled),
             ClientKeySortField::CreatedAt => ClientKeyCursorValue::CreatedAt(record.created_at),
-            ClientKeySortField::LastUsedAt => ClientKeyCursorValue::LastUsedAt(record.last_used_at),
         };
         Self {
             sort,
@@ -428,7 +427,7 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
                   from client_api_key_groups kg
                   join account_groups g on g.id = kg.account_group_id and g.enabled
                   join account_group_accounts gm on gm.account_group_id = g.id
-                  join routing_provider_accounts a on a.id = gm.provider_account_id
+                  join builtin_provider_accounts a on a.id = gm.provider_account_id
                   where kg.client_api_key_id = k.id) as provider_kinds
              ) groups on true
              where k.id = ",
@@ -1439,12 +1438,36 @@ pub(crate) async fn delete_client_api_key_in_transaction(
     id: &str,
 ) -> StoreResult<()> {
     require_nonempty(ENTITY, "id", id)?;
-    let result = sqlx::query("delete from client_api_keys where id = $1")
+    // 新建任务持有外键共享锁，先锁 Key，再以新快照看到等待期间提交的绑定
+    let locked = sqlx::query("select 1 from client_api_keys where id = $1 for update")
         .bind(id)
-        .execute(&mut **transaction)
+        .fetch_optional(&mut **transaction)
         .await
-        .map_err(|source| postgres_unavailable("delete client API key in transaction", source))?;
-    require_single_key(result.rows_affected() == 1, id)
+        .map_err(|source| postgres_unavailable("lock client API key for deletion", source))?;
+    require_single_key(locked.is_some(), id)?;
+    // 复用过期行不会更换 Key，必须在锁定该行后再判断有效期
+    let result = sqlx::query(
+        "with tasks as materialized (
+           select expires_at from plugin_endpoint_accounts
+           where client_api_key_id = $1 for update
+         )
+         delete from client_api_keys where id = $1
+           and not exists (select 1 from plugin_client_api_key_resources where key_id = $1)
+           and not exists (select 1 from tasks where expires_at > statement_timestamp())",
+    )
+    .bind(id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|source| postgres_unavailable("delete client API key in transaction", source))?;
+    if result.rows_affected() == 0 {
+        return Err(StoreError::Conflict {
+            source: None,
+            entity: ENTITY,
+            id: id.to_owned(),
+            kind: crate::ConflictKind::InvalidTransition,
+        });
+    }
+    Ok(())
 }
 
 fn require_single_key(found: bool, id: &str) -> StoreResult<()> {
@@ -1802,7 +1825,7 @@ async fn load_client_key_memberships(
              from (select distinct account_group_id from bindings) b
              join account_groups g on g.id = b.account_group_id and g.enabled
              join account_group_accounts m on m.account_group_id = g.id
-             join routing_provider_accounts a on a.id = m.provider_account_id
+             join builtin_provider_accounts a on a.id = m.provider_account_id
             group by m.account_group_id
          )
          select requested_keys.key_id,
@@ -1900,20 +1923,6 @@ fn push_client_key_cursor(statement: &mut QueryBuilder<Postgres>, cursor: &Clien
             statement.push_bind(cursor.id.clone());
             statement.push(")");
         }
-        ClientKeyCursorValue::LastUsedAt(Some(last_used_at)) => {
-            statement.push(" and (last_used_at is null or (last_used_at, id)");
-            statement.push(comparison);
-            statement.push("(");
-            statement.push_bind(*last_used_at);
-            statement.push(", ");
-            statement.push_bind(cursor.id.clone());
-            statement.push("))");
-        }
-        ClientKeyCursorValue::LastUsedAt(None) => {
-            statement.push(" and last_used_at is null and id");
-            statement.push(comparison);
-            statement.push_bind(cursor.id.clone());
-        }
     }
 }
 
@@ -1926,12 +1935,8 @@ fn push_client_key_order(statement: &mut QueryBuilder<Postgres>, sort: ClientKey
         ClientKeySortField::Name => statement.push(" order by lower(name)"),
         ClientKeySortField::Enabled => statement.push(" order by enabled"),
         ClientKeySortField::CreatedAt => statement.push(" order by created_at"),
-        ClientKeySortField::LastUsedAt => statement.push(" order by last_used_at"),
     };
     statement.push(direction);
-    if sort.field == ClientKeySortField::LastUsedAt {
-        statement.push(" nulls last");
-    }
     statement.push(", id");
     statement.push(direction);
 }

@@ -320,42 +320,16 @@ impl ClientKeyMutationRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ClientBudgetView {
+pub(crate) struct ClientBudgetLimitsView {
     daily_limit_usd: String,
     weekly_limit_usd: String,
-    daily_used_usd: String,
-    weekly_used_usd: String,
-    daily_resets_at: Option<DateTime<Utc>>,
-    daily_resets_at_display: Option<String>,
-    weekly_resets_at: Option<DateTime<Utc>>,
-    weekly_resets_at_display: Option<String>,
 }
 
-impl
-    From<(
-        gateway_core::engine::budget::ClientBudgetStatus,
-        crate::time::TimePresenter,
-    )> for ClientBudgetView
-{
-    fn from(
-        (budget, time): (
-            gateway_core::engine::budget::ClientBudgetStatus,
-            crate::time::TimePresenter,
-        ),
-    ) -> Self {
+impl From<ClientBudgetLimits> for ClientBudgetLimitsView {
+    fn from(limits: ClientBudgetLimits) -> Self {
         Self {
-            daily_limit_usd: budget.limits.daily_usd.canonical(),
-            weekly_limit_usd: budget.limits.weekly_usd.canonical(),
-            daily_used_usd: budget.daily_used_usd.canonical(),
-            weekly_used_usd: budget.weekly_used_usd.canonical(),
-            daily_resets_at_display: budget
-                .daily_resets_at()
-                .map(|value| time.datetime(&value.into())),
-            daily_resets_at: budget.daily_resets_at().map(DateTime::from),
-            weekly_resets_at_display: budget
-                .weekly_resets_at()
-                .map(|value| time.datetime(&value.into())),
-            weekly_resets_at: budget.weekly_resets_at().map(DateTime::from),
+            daily_limit_usd: limits.daily_usd.canonical(),
+            weekly_limit_usd: limits.weekly_usd.canonical(),
         }
     }
 }
@@ -381,14 +355,11 @@ pub struct ClientKeyView {
     max_concurrency: u64,
     requests_per_minute: u64,
     #[serde(flatten)]
-    budget: ClientBudgetView,
+    budget: ClientBudgetLimitsView,
     created_at: DateTime<Utc>,
     created_at_display: String,
     updated_at: DateTime<Utc>,
     updated_at_display: String,
-    last_used_at: Option<DateTime<Utc>>,
-    last_used_at_display: String,
-    last_used_at_full_display: Option<String>,
 }
 
 impl From<(ClientKeyRecord, crate::time::TimePresenter)> for ClientKeyView {
@@ -428,17 +399,11 @@ impl From<(ClientKeyRecord, crate::time::TimePresenter)> for ClientKeyView {
             enabled: record.enabled,
             max_concurrency: record.limits.max_concurrency,
             requests_per_minute: record.limits.requests_per_minute,
-            budget: ClientBudgetView::from((record.budget, time)),
+            budget: record.budget.limits.into(),
             created_at_display: time.datetime(&record.created_at),
             created_at: record.created_at,
             updated_at_display: time.datetime(&record.updated_at),
             updated_at: record.updated_at,
-            last_used_at_display: time.relative_optional(record.last_used_at, time.now()),
-            last_used_at_full_display: record
-                .last_used_at
-                .as_ref()
-                .map(|value| time.datetime(value)),
-            last_used_at: record.last_used_at,
         }
     }
 }
@@ -610,7 +575,6 @@ enum SortFieldWire {
     Name,
     Enabled,
     CreatedAt,
-    LastUsedAt,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -651,7 +615,6 @@ enum CursorValueWire {
     Name(String),
     Enabled(bool),
     CreatedAt(DateTime<Utc>),
-    LastUsedAt(Option<DateTime<Utc>>),
 }
 
 /// 把 owner 游标编码为不透明 wire 值

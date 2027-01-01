@@ -29,7 +29,7 @@ async fn diagnostic_export_requires_admin_and_exactly_one_target() {
 }
 
 #[tokio::test]
-async fn export_uses_the_entry_scope_for_both_details_and_errors() {
+async fn export_limits_both_targets_and_related_evidence_to_builtin_providers() {
     use gateway_admin::model::usage_data::ProviderScope;
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -39,7 +39,7 @@ async fn export_uses_the_entry_scope_for_both_details_and_errors() {
     fixture.ops_errors.lock().unwrap().push(error);
     for (query, expected) in [
         ("?requestId=req_err", vec![ProviderScope::Builtin; 2]),
-        ("?errorId=err_snapshot", vec![ProviderScope::All; 3]),
+        ("?errorId=err_snapshot", vec![ProviderScope::Builtin; 3]),
     ] {
         assert_eq!(export(&fixture, query, true).await.0, StatusCode::OK);
         let mut observed = fixture.observations.lock().unwrap();

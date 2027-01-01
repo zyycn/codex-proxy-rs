@@ -69,7 +69,7 @@
       "capacity": "容量"
     },
     "page": {
-      "description": "API キーが使えるアカウントをグループで管理します。料金はグループ内の組み込みアカウントのみを集計します",
+      "description": "アカウントを分類し、API キーごとに利用可能なアカウントを指定します",
       "empty": "グループがありません",
       "selectCurrentPageGroup": "このページのグループを選択",
       "selectGroup": "グループを選択",
@@ -84,8 +84,6 @@
       "disable": "「{name}」を無効にしますか？",
       "affectedApiKeys": "影響を受ける API キーは {count} 件です（{value}）",
       "affectedKeys": "{count} 件の API キーに影響します",
-      "affectedPluginAccounts": "このグループにはアカウント一覧に表示されないプラグインのアカウントが {count} 件あります",
-      "affectedPluginMemberships": "プラグインのアカウントと選択したグループの関連付けを {count} 件解除します",
       "deleteAccountGroup": "アカウントグループを削除",
       "deleteWarning": "削除するとグループは直ちに無効になります。この操作は取り消せません",
       "unnamedGroup": "このグループ",

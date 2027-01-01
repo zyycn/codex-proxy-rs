@@ -40,9 +40,9 @@ export const apiKeyColumns = computed(() => (defineTableColumns<ApiKey>([
   },
   {
     key: 'budget',
-    label: t('keys.fields.quotaUsage'),
+    label: t('keys.fields.spendingLimits'),
     kind: 'text',
-    size: 'xl',
+    size: 'lg',
   },
   {
     key: 'limits',
@@ -55,14 +55,6 @@ export const apiKeyColumns = computed(() => (defineTableColumns<ApiKey>([
     label: t('common.fields.createdAt'),
     kind: 'datetime',
     sortable: 'createdAt',
-  },
-  {
-    key: 'lastUsedAt',
-    label: t('keys.fields.lastUsed'),
-    kind: 'datetime',
-    size: 'md',
-    sortable: true,
-    emptyText: '',
   },
   actionColumn(3),
 ])))

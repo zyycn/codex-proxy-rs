@@ -41,7 +41,6 @@ export interface AccountGroup extends AccountGroupRef, AccountGroupPermissions {
   modelAccess: AccountModelAccess
   description: string | null
   memberCount: number
-  pluginMemberCount: number
   providerCounts: Record<string, number>
   clientKeyCount: number
   accountSummary: AccountGroupAccountSummary

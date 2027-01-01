@@ -35,7 +35,7 @@
       "invalidConnectionLimit": "連接上限須爲 0 到 4294967295 之間的整數",
       "saved": "代理已保存",
       "proxyEnabled": "代理已啓用",
-      "disabled": "代理已禁用，關聯賬號已使用部署預設出口",
+      "disabled": "代理已禁用",
       "deleted": "代理已刪除",
       "deleteSummary": "已刪除 {removed} / {total} 個代理",
       "refreshFailed": "清單重新整理失敗，請重新整理後核對"

@@ -33,6 +33,23 @@ pub(crate) fn host_request_predicate(scope: &ProviderScope, alias: &str) -> Stri
     }
 }
 
+// 恢复目标有独立的平台归属，不能只凭主请求的可见性展示目标 ID 与恢复信息
+pub(super) fn push_recovery_join(query: &mut QueryBuilder<Postgres>, scope: &ProviderScope) {
+    query
+        .push(" left join model_requests recovery on recovery.id = mr.recovery_request_id and ")
+        .push(host_request_predicate(scope, "recovery"));
+}
+
+fn push_attempt_scope(query: &mut QueryBuilder<Postgres>, scope: &ProviderScope, alias: &str) {
+    if *scope == ProviderScope::Builtin {
+        let column = format!("{alias}.provider_kind");
+        query
+            .push(format!(" and ({column} is null or "))
+            .push(builtin_provider_predicate(&column, None))
+            .push(")");
+    }
+}
+
 pub(crate) fn push_usage_filter(
     query: &mut QueryBuilder<Postgres>,
     filter: &UsageRecordFilter,
@@ -120,6 +137,7 @@ pub(crate) fn push_usage_filter(
                             and attempt_event.attempt_index = "
         ));
         query.push_bind(i32::try_from(value).unwrap_or(i32::MAX));
+        push_attempt_scope(query, &filter.scope, "attempt_event");
         query.push("))");
     }
     if let Some(value) = &filter.response_id {
@@ -162,7 +180,7 @@ pub(crate) const USAGE_LIST_RECORD_SELECT: &str =
             mr.error_kind, mr.upstream_status_code,
             facts.has_upstream_error, facts.websocket_close_code, facts.upstream_error_message, mr.retry_after_ms,
             mr.continuation_unavailable_reason, mr.upstream_connection_exit_reason,
-            (mr.recovery_request_id is not null and mr.recovered_at is not null) as recovered,
+            (recovery.id is not null and mr.recovered_at is not null) as recovered,
             mr.provider_kind, mr.provider_account_ref,
             case when mr.outcome = 'succeeded' and mr.request_kind is distinct from 'prewarm'
                  then mr.provider_observation_json -> 'rateLimitHeaders' end as rate_limit_headers,
@@ -235,7 +253,7 @@ pub(crate) const USAGE_RECORD_DETAIL_SELECT: &str =
             mr.client_response_id, mr.upstream_request_id, mr.upstream_response_id,
             mr.error_kind, mr.provider_error_code, mr.error_message, mr.retry_after_ms,
             mr.error_details, mr.continuation_unavailable_reason, mr.upstream_connection_exit_reason,
-            (mr.recovery_request_id is not null and mr.recovered_at is not null) as recovered,
+            (recovery.id is not null and mr.recovered_at is not null) as recovered,
             mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens,
             mr.reasoning_output_tokens, mr.image_input_tokens, mr.image_output_tokens,
             mr.total_tokens, mr.billing_snapshot_json, mr.cost_source, mr.cost_amount::text,
@@ -411,7 +429,9 @@ async fn list_usage_record_items_at<'e, E: sqlx::Executor<'e, Database = Postgre
     statement.push(") ");
     statement
         .push(USAGE_LIST_RECORD_SELECT)
-        .push(USAGE_TIMINGS_FROM)
+        .push(USAGE_TIMINGS_FROM);
+    push_recovery_join(&mut statement, &query.filter.scope);
+    statement
         .push(" cross join lateral ")
         .push(SAVED_ERROR_FACTS);
     statement.push(" join candidate_page page on page.id = mr.id");
@@ -660,6 +680,7 @@ pub(crate) async fn usage_record_detail(
     validate_text(request_id, MAX_FILTER_BYTES, "request ID")?;
     let mut statement = QueryBuilder::<Postgres>::new(USAGE_RECORD_DETAIL_SELECT);
     statement.push(USAGE_TIMINGS_FROM);
+    push_recovery_join(&mut statement, scope);
     statement.push(" where mr.id = ");
     statement.push_bind(request_id.to_owned());
     push_provider_scope(&mut statement, Some(scope))?;
@@ -674,7 +695,7 @@ pub(crate) async fn usage_record_detail(
             id: request_id.to_owned(),
         })?;
     let request = usage_record_from_row(&row)?;
-    let rows = sqlx::query(
+    let mut attempts_query = QueryBuilder::<Postgres>::new(
         "select id, attempt_index, component, operation,
                 provider_kind, provider_account_ref,
                 provider_account_name_snapshot as provider_account_name,
@@ -684,13 +705,16 @@ pub(crate) async fn usage_record_detail(
                 upstream_model_id,
                 failure_kind, status_code, provider_error_code, retry_after_ms,
                 upstream_request_id, latency_ms, message, created_at
-         from ops_events where model_request_id = $1
-         order by attempt_index, created_at, id",
-    )
-    .bind(request_id)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|source| postgres_unavailable("load usage attempt observations", source))?;
+         from ops_events oe where model_request_id = ",
+    );
+    attempts_query.push_bind(request_id);
+    push_attempt_scope(&mut attempts_query, scope, "oe");
+    let rows = attempts_query
+        .push(" order by attempt_index, created_at, id")
+        .build()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|source| postgres_unavailable("load usage attempt observations", source))?;
     let mut attempts = rows
         .iter()
         .map(intermediate_attempt_from_row)

@@ -246,12 +246,13 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         assert_eq!(restored.requests.request_count, expected_requests);
         assert_eq!(restored.requests.total_tokens, expected_tokens);
         assert_eq!(restored.attempts.costs, before.attempts.costs);
-        // 再次归档时，首次恢复后新增的未选平台请求仍计入宿主，两个插件的费用都不计入
+        // 再次归档仍保留未选平台请求与插件用量，原生统计只计入明确归属的内置请求。
         let builtin = observability_repository(&database.pool)
             .usage_summary(range, UsageRecordFilter::default())
             .await
             .unwrap();
-        assert_eq!(builtin.requests.request_count, expected_requests - 9);
+        assert_eq!(builtin.requests.request_count, 1);
+        assert_eq!(builtin.requests.total_tokens, 120);
         assert_eq!(builtin.attempts.costs[0].amount.as_str(), "0.5");
         for (provider, requests, cost) in [("openai", 1, "0.5"), ("p-video", 2, "1")] {
             let by_platform = observability_repository(&database.pool)
@@ -282,6 +283,10 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
                 &[],
             )
             .await;
+            sqlx::query("update model_requests set provider_kind=null where id='after_restore'")
+                .execute(&database.pool)
+                .await
+                .unwrap();
             drain_analytics(&database.pool).await;
         }
     }

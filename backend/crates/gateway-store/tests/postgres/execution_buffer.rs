@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
+use gateway_admin::{model::usage_data::ProviderScope, ports::store::ObservabilityStore as _};
 use gateway_core::account::ProviderAccountId;
 use gateway_core::engine::{
     AttemptRecord, ExecutionStore, IntermediateFailure, ModelRequestFinalization, ModelRequestId,
@@ -22,11 +23,10 @@ use gateway_store::postgres::BufferedExecutionStore;
 use tokio::sync::{Notify, Semaphore};
 
 use super::{
-    TestDatabase,
+    TestDatabase, admin_observability_store,
     execution::{
         accepted_request, early_failure, endpoints::endpoint_attempt, successful_core_finalization,
     },
-    observability_repository,
 };
 
 #[derive(Default)]
@@ -703,8 +703,8 @@ async fn zero_attempt_create_and_finalize_drain_in_order_with_trace() {
     assert_eq!(stats.dropped_total, 0);
     assert_eq!(stats.queued_items, 0);
     assert_eq!(stats.queued_bytes, 0);
-    let detail = observability_repository(&database.pool)
-        .usage_record_detail(request.id.as_str())
+    let detail = admin_observability_store(&database.pool)
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("queued failure detail");
     assert_eq!(detail.request.outcome.as_str(), "failed");
@@ -805,9 +805,9 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
         .run(WorkerDaemonContext::new(cancellation))
         .await
         .expect("drain create only");
-    let repository = observability_repository(&database.pool);
+    let repository = admin_observability_store(&database.pool);
     let pending = repository
-        .usage_record_detail(request.id.as_str())
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("pending record");
     assert_eq!(pending.request.outcome.as_str(), "running");
@@ -822,7 +822,7 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
         1
     );
     let recovered = repository
-        .usage_record_detail(request.id.as_str())
+        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
         .await
         .expect("recovered record");
     assert_eq!(recovered.request.outcome.as_str(), "incomplete");
@@ -852,7 +852,7 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
     assert_eq!(store.stats().write_failure_total, 0);
     assert_eq!(
         repository
-            .usage_record_detail(request.id.as_str())
+            .usage_record_detail(request.id.as_str(), &ProviderScope::All)
             .await
             .expect("unchanged recovery"),
         recovered
@@ -998,8 +998,8 @@ async fn zero_attempt_postgres_write_failures_are_not_retried_and_do_not_stop_th
             .requests,
         1
     );
-    let recovered = observability_repository(&database.pool)
-        .usage_record_detail("req_zero_attempt_finalize_rejected")
+    let recovered = admin_observability_store(&database.pool)
+        .usage_record_detail("req_zero_attempt_finalize_rejected", &ProviderScope::All)
         .await
         .expect("recovered detail");
     assert_eq!(

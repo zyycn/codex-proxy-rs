@@ -946,7 +946,6 @@ impl PluginStore for TestPluginPorts {
                 .any(|a| a.metadata.sha256 == i.artifact_sha256)
         });
         Ok(PluginInventory {
-            provider_impacts: Default::default(),
             snapshot,
             groups,
             artifacts: artifacts
@@ -992,9 +991,13 @@ impl PluginStore for TestPluginPorts {
         Ok(artifacts)
     }
     async fn load_artifact(&self, digest: &str) -> AdminStoreResult<InspectedPluginArtifact> {
-        if digest == "a".repeat(64) {
+        if let Some(artifact) = self
+            .query_artifacts(None, Some(&[digest.to_owned()]))
+            .await?
+            .pop()
+        {
             return Ok(InspectedPluginArtifact {
-                metadata: accepted_artifact().metadata,
+                metadata: artifact.metadata,
                 archive: Arc::from([1_u8]),
             });
         }
@@ -1206,7 +1209,7 @@ impl gateway_admin::ports::plugin_resources::PluginResourceStore for TestPluginP
         _: &str,
         _: &str,
         _: &str,
-        _: u64,
+        _: std::num::NonZeroU32,
     ) -> AdminStoreResult<()> {
         unreachable!("resource port is not used by this fixture")
     }

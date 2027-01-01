@@ -71,6 +71,26 @@ fn daily_schedule_combines_memberships_and_preserves_default_pool() {
 }
 
 #[test]
+fn group_shifts_only_apply_to_members_visible_in_the_builtin_roster() {
+    let group = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+    let schedules = AccountSchedules {
+        groups: BTreeMap::from([(group.as_str().to_owned(), Vec::new())]),
+        ..AccountSchedules::default()
+    };
+    for (provider, expected) in [("openai", Some(ScheduleDuty::OffDuty)), ("p-team", None)] {
+        let account = RuntimeAccount::new(
+            ProviderKind::new(provider).unwrap(),
+            BTreeSet::from([group.clone()]),
+        );
+        let id = ProviderAccountId::new(format!("acct_{provider}")).unwrap();
+        assert_eq!(
+            schedules.duty(&id, &account, std::time::UNIX_EPOCH, None),
+            expected
+        );
+    }
+}
+
+#[test]
 fn shifts_follow_the_deployment_zone_across_daylight_saving_time() {
     let managed = candidate("acct_managed", 0, None);
     let account = RuntimeAccount::new(managed.account.provider().clone(), BTreeSet::new());

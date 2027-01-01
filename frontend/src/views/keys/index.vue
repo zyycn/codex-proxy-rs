@@ -8,7 +8,6 @@ import { useI18n } from 'vue-i18n'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import ApiKeyConfigModal from '@/components/api-key-config-modal/index.vue'
 import ClientImportModal from '@/components/ClientImportModal.vue'
-import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { useTableSelection } from '@/composables/useTableSelection'
 import ApiKeyActions from './components/ApiKeyActions.vue'
@@ -228,9 +227,6 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
             </template>
             <template #enabled="{ row }">
               <ApiKeyStatusBadge :api-key="row" />
-            </template>
-            <template #lastUsedAt="{ row }">
-              <LastUsedAtCell :value="row.lastUsedAt" />
             </template>
             <template #actions="{ row }">
               <ApiKeyActions

@@ -90,11 +90,13 @@ session.run(plugin).await?;
 
 服务模式下，维护任务和管理处理器用 `client::HttpRequest` 构造相对路径，调用 `call.host.admin().dispatch(request).await?`。[HTTP 入口](#http-入口)注入实例身份，写入按实例及调用作系统审计，无需管理 API Key 或 Cookie
 
+通过 `dispatch` 访问原生接口时，账号、请求记录、统计和诊断都遵循[原生查询范围](../../../../../docs/api.md#用量查询范围)。使用[独立平台服务](providers.md#管理账号和目录)管理本实例的账号与模型，使用[用量服务](usage-data.md)查询插件业务数据
+
 独立 CLI 无网关 HTTP 路由，内部请求和队列查询返回 `fault`（`HTTP dispatcher is unavailable`）。受管出站 `host.http().send(request, body)` 不携带宿主管理身份
 
 | 操作 | 管理接口 |
 | --- | --- |
-| 低频读取账号与 Key 的等待数和占用数 | `host.queues().snapshot(query)` 封装 [`POST /api/admin/queues`](../../../../../docs/api.md#实时队列) |
+| 低频读取账号与 Key 的等待数和占用数 | [`host.queues().snapshot(query)`](#实时队列) |
 | 查询管理员分组及可用成员容量 | [`GET /api/admin/account-groups`](../../../../../docs/api.md#6-账号分组)，分页读取 `data.items[].capacity.totalSlots`，`null` 表示不限 |
 | 调整启用状态、权重、并发上限或分组 | [`POST /api/admin/accounts/batch-update`](../../../../../docs/api.md#5-账号)，单个账号也可用，只提交需要修改的字段 |
 | 修改账号名称 | [`POST /api/admin/accounts/update`](../../../../../docs/api.md#5-账号)，先读取账号详情，保留其余必填设置 |
@@ -106,6 +108,8 @@ session.run(plugin).await?;
 #### 实时队列
 
 在管理或维护处理器中按 ID 批量读取。账号和 Key 合计 1～200 个 ID，越界返回 `invalid_input`。两组结果各自保持输入顺序，未查询的一组为空
+
+SDK 以插件身份调用 [`POST /api/admin/queues`](../../../../../docs/api.md#实时队列)，可获取所查账号和 Key 的完整计数。管理员身份只能读取内置账号的计数。一个请求可以持有 Key 租约并在账号队列等待，跨层相加会重复计数
 
 ```rust,no_run
 use gateway_plugin_sdk::{PluginFault, client::HostClient};
@@ -231,8 +235,9 @@ for account in page.accounts {
 同名的管理员资源不会被接管，名称冲突会失败。账号已被删除时增量加入会忽略该 ID。
 无实际变化时不会写审计或递增配置版本。创建与归属登记、成员变更、实例版本复验均在同一事务完成
 
-插件升级沿用实例资源；停用保留分组和 Key，其原生启用状态保持不变。删除实例解除归属，资源仍由管理员管理；
-重新安装为新实例不会接管旧资源。管理员删除自有资源后，仍启用的维护逻辑可在下次对账重新创建。
+升级沿用实例资源，停用保留分组与 Key 的归属和启用状态。只要保留归属，管理员就不能删除这些资源。删除实例会解除归属，已有分组和 Key 保留。新安装的实例不会接管它们
+
+解除归属后，分组仍须先移出插件账号并解除 Key 引用，Key 须等[任务绑定](providers.md#任务账号绑定)到期或释放后才能删除。普通请求范围与入口认证中的 ID 引用不登记资源归属。
 Key 明文仍通过宿主管理面查看，插件模型调用使用返回的 Key ID
 
 典型处理器先确保分组存在，再通过 `host.accounts().facts` 分页查询账号并增量补齐成员，最后确保 Key 存在。
@@ -439,7 +444,11 @@ JSON 中每项形如 `["x-example","AP8="]`，第二项是标准带填充的 Bas
 各入口共用同一业务实现，业务方法内部调用不重复进入 `service` 组合。
 其他管理接口复用既有 HTTP 路由，不要求按内部方法另建服务目录；既有账号、Key 等资源回调不自动进入 `service` 组合
 
-`Load`（`settings.load`）读取持久化的运行设置和 `config_revision`。`request_profiles` 只含已保存的画像，读取不会初始化缺失项。查询某个 Provider 的有效全局画像，使用 `ClientProfileOptions` 返回的 `globalConfiguration`。当前请求经中间件、Client Key 改写后的值见[模型请求与 attempt](#模型请求与-attempt)。
+`Load`（`settings.load`）读取持久化的运行设置和 `config_revision`。`request_profiles` 只含已保存的画像，读取不会初始化缺失项。查询某个 Provider 的有效全局画像，使用 `ClientProfileOptions` 返回的 `globalConfiguration`。当前请求经中间件、Client Key 改写后的值见[模型请求与 attempt](#模型请求与-attempt)
+
+`host.settings().load()` 读取完整 `model_mappings`，包含原生设置中隐藏的独立平台限定名及直接或间接指向它的别名。`replace` 整体替换映射。为本实例配置 `team-chat → p-team/chat` 时，先读取所有映射，保留其他平台的条目，修改后用相同版本提交。映射上限与原生接口的保护规则见[模型映射](../../../../../docs/api.md#模型映射)
+
+`host.settings().pricing()` 可读完整价目配置，包括已保存的独立平台覆盖项。`update_pricing` 要求平台在 `supported_bands` 中声明可用档位。独立平台通过[端点或模型声明价目](providers.md#计价)
 
 写入时从读取结果构造完整命令，保留 `config_revision` 作为 `expected_revision`。例如调整默认账号 RPM
 

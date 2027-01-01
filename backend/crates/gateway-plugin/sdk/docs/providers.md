@@ -76,7 +76,7 @@
 - `tokens` 指定每百万 token 的美元单价，使用十进制字符串。`cached_input_per_million` 省略时按输入价计。插件报告实际用量，由宿主结算
 - `plugin` 传入自定义 JSON，例如 `{"kind":"plugin","configuration":{"per_image":"0.01"}}`。插件在完成时填报美元十进制字符串，免费时明确填写 `"0"`。标准模型用 `ProviderEvent::new(completed).report_cost_usd("0")`，端点用 `EndpointEvent::complete().report_cost_usd("0")?`
 
-管理员为实际型号设置的标准档覆盖价优先，倍率由宿主应用。省略价目时插件仍可上报金额，未上报表示未知。要求计价的 Key 须在请求前已有有效价目
+原生定价页面只管理内置平台。插件通过模型或端点声明价目。已有实际型号的标准档覆盖价优先，倍率由宿主应用。省略价目时插件仍可上报金额，未上报表示未知。要求计价的 Key 须在请求前已有有效价目
 
 ### 上报业务数据
 
@@ -136,7 +136,7 @@ fn created(task_id: &str) -> Result<EndpointEvent, ExecutionEncodingError> {
 }
 ```
 
-查询和删除端点使用 `{"bound":{"parameter":"task"}}`，例如 `GET /v1/team/jobs/{task}` 和 `DELETE /v1/team/jobs/{task}`。查询时省略绑定操作。确认任务已删除后，可用 `EndpointEvent::complete().release_binding()?` 释放本次调用使用的绑定，释放时不能指定任务 ID 或有效期
+查询和删除端点使用 `{"bound":{"parameter":"task"}}`，例如 `GET /v1/team/jobs/{task}` 和 `DELETE /v1/team/jobs/{task}`。路径参数保留原始百分号编码。例如查询路径为 `/v1/team/jobs/a%2Fb` 时，创建时传给 `bind_account` 的任务 ID 也应为 `"a%2Fb"`。查询时省略绑定操作。确认任务已删除后，可用 `EndpointEvent::complete().release_binding()?` 释放本次调用使用的绑定，释放时不能指定任务 ID 或有效期
 
 `EndpointEvent::Complete.binding` 的类型为 `Option<EndpointBinding>`。每个完成事件最多携带一个操作，宿主确认流正常结束后才提交。自定义 RPC 客户端按下表编码该字段，字符串值无效
 
@@ -148,7 +148,8 @@ fn created(task_id: &str) -> Result<EndpointEvent, ExecutionEncodingError> {
 
 - 任务 ID 不能为空、全为空白或含控制字符。插件自行指定有效期，`ttl_seconds` 为 `u64`，范围 1～4,294,967,295 秒。`bind_account` 只接受整秒时长，传入 1.5 秒会报错
 - 同一实例和客户端 Key 下，有效绑定只能使用原账号。重复绑定同一账号或查询任务均不续期。到期或释放后，新的 `bound` 调用立即失去该绑定，宿主不会另选账号。插件可重新使用任务 ID 创建绑定
-- 并发调用取得同一绑定时，重复释放保持幂等。迟到的释放不会删除同一任务 ID 后来创建的绑定
+- 绑定有效期间，管理员不能删除对应的客户端 Key。完成任务清理后及时释放绑定，或等待有效期结束。删除原账号或实例会一并清除绑定
+- 释放时宿主复核实例是否启用、配置版本与制品是否仍匹配。身份失效时释放失败。身份有效的并发调用取得同一绑定时，重复释放保持幂等，迟到的释放不会删除同一任务 ID 后来创建的绑定
 
 ### 收发端点数据
 

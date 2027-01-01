@@ -94,7 +94,9 @@ impl PublicModelId {
         Self::qualified(self.as_str())
     }
 
-    pub(crate) fn qualified(name: &str) -> bool {
+    /// 映射目标在解析前也要按公开模型名判断是否属于插件命名空间
+    #[must_use]
+    pub fn qualified(name: &str) -> bool {
         ProviderKind::plugin_namespace(name) && name.contains('/')
     }
 }

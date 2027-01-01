@@ -35,19 +35,10 @@ export interface ApiKey {
   requestsPerMinute: number
   dailyLimitUsd: string
   weeklyLimitUsd: string
-  dailyUsedUsd: string
-  weeklyUsedUsd: string
-  dailyResetsAt: string | null
-  dailyResetsAtDisplay: string | null
-  weeklyResetsAt: string | null
-  weeklyResetsAtDisplay: string | null
   createdAt: string
   createdAtDisplay: string
   updatedAt: string
   updatedAtDisplay: string
-  lastUsedAt: string | null
-  lastUsedAtDisplay: string
-  lastUsedAtFullDisplay: string | null
   routingScope: ApiKeyRoutingScope
   groups: AccountGroupRef[]
   providerKinds: string[]
@@ -221,7 +212,7 @@ export interface KeyModelRow {
   peakRequests: number
 }
 export interface KeyStatistics {
-  budget: Pick<ApiKey, 'dailyLimitUsd' | 'weeklyLimitUsd' | 'dailyUsedUsd' | 'weeklyUsedUsd' | 'dailyResetsAt' | 'weeklyResetsAt' | 'dailyResetsAtDisplay' | 'weeklyResetsAtDisplay'>
+  budget: Pick<ApiKey, 'dailyLimitUsd' | 'weeklyLimitUsd'>
   dates: string[]
   asOf: number
   totals: KeyUsageTotals

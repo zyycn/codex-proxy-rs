@@ -22,7 +22,7 @@ use crate::{
     },
     ports::{
         provider::ProviderAdminRegistry,
-        proxy::{PluginProxyAccess, ProbeRoute, ProxyProbe, ProxyStore},
+        proxy::{PROXY_REFERENCE, PluginProxyAccess, ProbeRoute, ProxyProbe, ProxyStore},
         store::AdminStoreErrorKind,
     },
 };
@@ -454,7 +454,15 @@ impl ProxiesService for DefaultProxiesService {
             self.store
                 .delete(&command.id, command.revision, context)
                 .await
-                .map_err(|error| map_store_error(error, "proxy"))
+                .map_err(|error| {
+                    if error.kind() == AdminStoreErrorKind::Conflict
+                        && error.resource() == PROXY_REFERENCE
+                    {
+                        AdminError::conflict("代理仍在使用，暂时无法删除").with_source(error)
+                    } else {
+                        map_store_error(error, "proxy")
+                    }
+                })
         })
         .await;
         // 每项独立提交，即使后续失败也要发布已提交的最后一个版本

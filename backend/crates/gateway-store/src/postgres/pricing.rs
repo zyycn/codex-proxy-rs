@@ -171,7 +171,7 @@ impl PgControlPlaneRepository {
         .await
         .map_err(|source| postgres_unavailable("lock synced model pricing", source))?;
         for (provider, models) in changes {
-            let stored = prices.entry(provider).or_default();
+            let stored = prices.entry(provider.clone()).or_default();
             for (model, price) in models {
                 if let Some(price) = price {
                     stored.insert(model, price);
@@ -179,8 +179,10 @@ impl PgControlPlaneRepository {
                     stored.remove(&model);
                 }
             }
+            if stored.is_empty() {
+                prices.remove(&provider);
+            }
         }
-        prices.retain(|_, models| !models.is_empty());
         validate_pricing(&prices)?;
         sqlx::query("update runtime_settings set pricing_synced_json = $1, pricing_synced_at = now() where id = 1")
             .bind(Json(prices)).execute(&mut *transaction).await.map_err(|source| postgres_unavailable("sync model pricing", source))?;
@@ -211,7 +213,7 @@ impl PgControlPlaneRepository {
         .await
         .map_err(|source| postgres_unavailable("lock model pricing", source))?;
         let models = pricing.entry(command.provider.clone()).or_default();
-        let source = synced.entry(command.provider).or_default();
+        let source = synced.entry(command.provider.clone()).or_default();
         for model in command.models {
             match &command.change {
                 PricingChange::Reset => {
@@ -235,8 +237,12 @@ impl PgControlPlaneRepository {
                 }
             }
         }
-        pricing.retain(|_, models| !models.is_empty());
-        synced.retain(|_, models| !models.is_empty());
+        if models.is_empty() {
+            pricing.remove(&command.provider);
+        }
+        if source.is_empty() {
+            synced.remove(&command.provider);
+        }
         validate_pricing(&pricing)?;
         sqlx::query("update runtime_settings set pricing_overrides_json = $1, pricing_synced_json = $2 where id = 1")
             .bind(Json(pricing))

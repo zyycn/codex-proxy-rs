@@ -486,10 +486,7 @@
       "pluginInstanceDeletionFailed": "プラグインインスタンスの削除に失敗しました"
     },
     "uninstall": {
-      "providerImpact": "アカウント {accounts} · グループ権限 {memberships} · 処理中のリクエスト {active}",
-      "aliases": "モデルの別名 · {aliases}",
       "waitForDrain": "{name} が無効で、処理中のリクエストがすべて完了したことを確認してから再試行してください",
-      "impactChanged": "{name} の削除対象が変わりました。ダイアログを開き直して確認してください",
       "newConfiguration": "プラグイン設定が追加されたため、画面を閉じてアンインストールの対象を再確認してください",
       "versionChanged": "「{name}」のバージョンが変わったため、アンインストールの対象を再確認してください",
       "removingConfiguration": "設定「{name}」を無効にして削除しています",

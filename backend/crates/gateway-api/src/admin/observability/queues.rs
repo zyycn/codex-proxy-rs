@@ -53,7 +53,7 @@ struct Snapshot {
 }
 
 pub(super) async fn read<S>(
-    _auth: AdminAuth,
+    auth: AdminAuth,
     State(state): State<S>,
     AdminJson(query): AdminJson<Query>,
 ) -> Result<impl IntoResponse, AdminError>
@@ -75,7 +75,7 @@ where
     let snapshot = state
         .admin_services()
         .observability()
-        .queue_snapshot(accounts, keys)
+        .queue_snapshot(&auth.context().principal, accounts, keys)
         .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(

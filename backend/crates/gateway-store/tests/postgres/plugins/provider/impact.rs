@@ -1,27 +1,29 @@
-//! 删除平台的影响按实例计数，停用后仍能查到授权和间接别名
+//! 停用和删除实例时保留共享资源，跨节点仍有请求时完整保留实例
 
 use super::{
     Fixture, context,
-    execution::{GROUP, configure_group},
+    execution::{GROUP, KEY, configure_group},
 };
 use gateway_admin::{
     model::{plugin_provider::ChangeProviderGroups, plugins::catalog::PluginViewScope},
-    ports::{plugin_resources::PluginResourceStore, plugins::PluginStore},
+    ports::{
+        plugin_resources::PluginResourceStore, plugins::PluginStore, store::AdminStoreErrorKind,
+    },
 };
 
 #[tokio::test]
-async fn disabled_platform_retains_exact_account_membership_and_alias_impact() {
-    let Some(f) = Fixture::new("provider_impact").await else {
+async fn disabling_preserves_ownership_and_removal_only_clears_the_instances_resources() {
+    let Some(f) = Fixture::new("provider_removal").await else {
         return;
     };
     let account = f.account("first").await;
-    f.account("second").await;
+    let second = f.account("second").await;
     configure_group(&f).await;
     f.store
         .change_provider_groups(
             &f.owner,
             ChangeProviderGroups {
-                account_id: account.account_id,
+                account_id: account.account_id.clone(),
                 expected_revision: account.revision,
                 group_ids: vec![GROUP.into()],
             },
@@ -29,15 +31,18 @@ async fn disabled_platform_retains_exact_account_membership_and_alias_impact() {
         )
         .await
         .unwrap();
+    let mappings =
+        serde_json::json!({"direct":"p-test/chat","other":"p-testing/chat","chain":"direct"});
     sqlx::query("update runtime_settings set model_mappings_json=$1 where id=1")
-        .bind(serde_json::json!({"direct":"p-test/chat","other":"p-testing/chat","chain":"direct"}))
+        .bind(&mappings)
         .execute(&f.db.pool)
         .await
         .unwrap();
     let snapshot = f.store.load_instances().await.unwrap();
     let mut instance = snapshot.instances[0].clone();
     instance.enabled = false;
-    f.store
+    let disabled = f
+        .store
         .save_instance(instance, snapshot.config_revision, &context())
         .await
         .unwrap();
@@ -46,11 +51,53 @@ async fn disabled_platform_retains_exact_account_membership_and_alias_impact() {
         .load_plugin_inventory(PluginViewScope::Instances)
         .await
         .unwrap();
-    let impact = &inventory.provider_impacts[&f.owner.instance_id];
-    assert_eq!(impact.account_count, 2);
-    assert_eq!(impact.group_membership_count, 1);
-    assert_eq!(impact.active_request_count, 0);
-    assert_eq!(impact.aliases, ["chain", "direct"]);
+    let [instance] = inventory.snapshot.instances.as_slice() else {
+        panic!("expected one disabled instance")
+    };
+    assert!(!instance.enabled);
+    assert_eq!(instance.revision, disabled.instance.revision);
+    // 即使当前实例已停用，旧快照也没有权限删除这次新提交的配置
+    let stale = f
+        .store
+        .delete_instance(&instance.id, snapshot.config_revision, &context())
+        .await
+        .unwrap_err();
+    assert_eq!(stale.kind(), AdminStoreErrorKind::Conflict);
+    let accounts = f
+        .store
+        .provider_snapshot(&instance.id)
+        .await
+        .unwrap()
+        .account_ids;
+    assert_eq!(accounts.len(), 2);
+    assert!(accounts.contains(&account.account_id) && accounts.contains(&second.account_id));
+    let references = || {
+        sqlx::query_as::<_, (bool, bool, serde_json::Value)>(
+            "select exists(select 1 from account_group_accounts
+                            where account_group_id=$1 and provider_account_id=$2),
+                    exists(select 1 from client_api_key_groups
+                            where account_group_id=$1 and client_api_key_id=$3),
+                    model_mappings_json from runtime_settings where id=1",
+        )
+        .bind(GROUP)
+        .bind(&account.account_id)
+        .bind(KEY)
+        .fetch_one(&f.db.pool)
+    };
+    assert_eq!(references().await.unwrap(), (true, true, mappings.clone()));
+    f.store
+        .delete_instance(&instance.id, disabled.config_revision, &context())
+        .await
+        .unwrap();
+    assert!(
+        f.store
+            .provider_snapshot(&instance.id)
+            .await
+            .unwrap()
+            .account_ids
+            .is_empty()
+    );
+    assert_eq!(references().await.unwrap(), (false, true, mappings));
     f.db.close().await;
 }
 
@@ -87,17 +134,15 @@ async fn removal_waits_for_other_nodes_live_requests_only_on_this_platform() {
         .await
         .unwrap();
     let id = &f.owner.instance_id;
-    let inventory = f
+    let error = f
         .store
-        .load_plugin_inventory(PluginViewScope::Instances)
+        .delete_instance(id, disabled.config_revision, &context())
         .await
-        .unwrap();
-    assert_eq!(inventory.provider_impacts[id].active_request_count, 1);
-    assert!(
-        f.store
-            .delete_instance(id, disabled.config_revision, &context())
-            .await
-            .is_err()
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(
+        f.store.load_instances().await.unwrap().config_revision,
+        disabled.config_revision
     );
     assert_eq!(
         f.store.provider_snapshot(id).await.unwrap().account_ids,

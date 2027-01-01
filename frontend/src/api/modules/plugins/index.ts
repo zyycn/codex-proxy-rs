@@ -241,12 +241,6 @@ export interface PluginInstance {
   running: boolean
   publishedRevision: number | null
   runtime: PluginInstanceRuntime
-  providerImpact?: {
-    accountCount: number
-    groupMembershipCount: number
-    activeRequestCount: number
-    aliases: string[]
-  }
 }
 
 export interface PluginApiDeprecation {

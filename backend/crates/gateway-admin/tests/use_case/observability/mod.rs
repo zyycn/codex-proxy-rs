@@ -130,10 +130,14 @@ impl ObservabilityStore for FixtureObservabilityStore {
     async fn diagnostic_errors(
         &self,
         _target: &gateway_admin::model::diagnostics::DiagnosticTarget,
-        _scope: &gateway_admin::model::usage_data::ProviderScope,
+        scope: &gateway_admin::model::usage_data::ProviderScope,
         _limit: u16,
     ) -> AdminStoreResult<Vec<gateway_admin::model::observability::OpsError>> {
-        Err(super::unavailable("diagnostic errors"))
+        assert_eq!(
+            *scope,
+            gateway_admin::model::usage_data::ProviderScope::Builtin
+        );
+        Ok(Vec::new())
     }
 
     fn query_timeout(&self) -> std::time::Duration {
@@ -272,9 +276,18 @@ impl ObservabilityStore for FixtureObservabilityStore {
     async fn usage_record_detail(
         &self,
         _: &str,
-        _scope: &gateway_admin::model::usage_data::ProviderScope,
+        scope: &gateway_admin::model::usage_data::ProviderScope,
     ) -> AdminStoreResult<UsageDetail> {
-        Err(super::unavailable("usage detail"))
+        use gateway_admin::ports::store::{AdminStoreError, AdminStoreErrorKind};
+        assert_eq!(
+            *scope,
+            gateway_admin::model::usage_data::ProviderScope::Builtin
+        );
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::NotFound,
+            "request",
+            "not found",
+        ))
     }
 
     async fn usage_summary(
@@ -435,6 +448,25 @@ async fn observability_services(store: Arc<FixtureObservabilityStore>) -> AdminS
         .provider(super::dashboard_profile_provider())
         .build()
         .await
+}
+
+#[tokio::test]
+async fn diagnostic_export_returns_not_found_when_no_builtin_evidence_is_visible() {
+    use gateway_admin::model::{AdminErrorKind, diagnostics::DiagnosticTarget};
+
+    let store = Arc::new(FixtureObservabilityStore::new(
+        observation_range(Utc::now()),
+    ));
+    let services = observability_services(store).await;
+    for target in [
+        DiagnosticTarget::Request("req_foreign".into()),
+        DiagnosticTarget::Operation("event_foreign".into()),
+    ] {
+        assert!(
+            matches!(services.observability().export_diagnostics(target).await,
+            Err(error) if error.kind() == AdminErrorKind::NotFound)
+        );
+    }
 }
 
 pub(super) async fn historical_peer_flags(
