@@ -4236,9 +4236,11 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 
 Trace v3 为路由、账号选择、失败、重试、响应边界及终态事实预留独立的 64 KiB 预算，
 普通事件另有 64 KiB 预算，总事件数最多 128。包含元数据的完整 JSON 快照最多 128 KiB，
-生成与持久化共用同一上限；完整编码超限时先淘汰普通事件，再淘汰关键证据。
+生成与解压共用同一上限。完整编码超限时先淘汰普通事件，再淘汰关键证据。
 `stageCounts` 记录至多 64 类已采集阶段的次数，
-事件淘汰不抹除阶段计数；`droppedEvidenceEvents` 与 `stageCountOverflow` 分别报告关键证据淘汰和阶段统计超限
+事件淘汰不抹除阶段计数。`droppedEvidenceEvents` 与 `stageCountOverflow` 分别报告关键证据淘汰和阶段统计超限
+
+迁移 0070 删除升级前的诊断快照，原记录的用量和费用仍可查询。涉及旧记录的续写回放可能缺少关联证据
 
 请求正文事件 `client.request.body` 和 `upstream.request.body` 只记录该阶段的字节数 `body.bytes`。
 入站和出站可能经过协议改写或压缩，长度不同不能直接说明内容丢失

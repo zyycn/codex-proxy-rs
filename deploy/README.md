@@ -872,6 +872,10 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 
 升级到 [0069](../backend/migrations/0069_plugin_providers.sql) 时请[停流升级](cluster.md#升级与回滚)。迁移会检查已有账号并为插件账号建立索引。平台来源、实例和业务操作从新请求开始记录，迁移不扫描或回填历史请求，也不触发统计重建。旧记录按原保留期清理，按实例或业务操作筛选时不命中
 
+升级到 [0070](../backend/migrations/0070_diagnostic_trace_zstd.sql) 时请[停流并排空旧进程](cluster.md#升级与回滚)。**这一步永久删除原诊断快照**，保留请求记录、用量和费用。需要留存旧诊断时请提前单独导出，业务备份不含请求明细。迁移需要排他锁，不扫描或重写请求表，也不立即回收旧快照的磁盘占用。
+
+迁移会重建 `model_request_observations`。如有自定义依赖视图或单独授权，升级前保存定义和授权，移除依赖后按新结构恢复。在线预检如报告该视图结构冲突，先核对迁移历史、字段和类型。如果唯一差异是 `service_tier` 的列序，可使用新版程序停流执行 `migrate`。其他差异请按[迁移冲突排查](../backend/migrations/README.md#排查迁移冲突)处理
+
 若库中有 OpenAI SIWC 账号，升级时会将账号、分组关系和账号排班移入 `retired_openai_siwc_accounts`。归档和备份含凭据，须按生产库权限保护。分组及 Key 绑定保留。若需继续使用，请重新授权 Codex OAuth 账号并加入对应分组
 
 ### 更新镜像

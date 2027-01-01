@@ -118,6 +118,7 @@ Core、数据库和插件管道基准各有独立入口。中间件测试程序�
 网关排空后从隔离库读取 `totals.storage_bytes`，含预热。中间件矩阵每项独立建库，分别统计。
 
 - `model_requests` 是整张请求表的分配字节数，已含主表索引 `indexes` 和大字段表及其索引 `toast`。尝试事件 `ops_events` 和费用账本 `charge_events` 单列
+- `totals.trace_bytes` 只统计有快照的请求，当前为 Zstd 数据长度，对照旧提交时为 JSONB 文本长度。跨存储格式比较请使用 `storage_bytes.trace_per_request` 和整表占用
 - `*_per_request` 按全部请求取各列 `pg_column_size` 的平均值，空值按零计。覆盖诊断、请求观测、上游观测和计费快照。列大小已反映数据库压缩，与整表占用有重叠
 - 用 `model_requests / totals.requests` 估算同类请求的平均空间。空库固定开销、页内空闲和更新产生的旧行会影响结果。比较时固定请求量和场景，不计 WAL、日志和备份
 

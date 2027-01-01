@@ -129,7 +129,7 @@ impl Container {
                 "psql",
                 "-U",
                 "postgres",
-                "-Atc",
+                "-XqAtc",
                 include_str!("totals.sql"),
             ])
             .stderr(Stdio::inherit())

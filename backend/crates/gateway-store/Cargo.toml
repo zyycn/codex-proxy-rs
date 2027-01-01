@@ -37,6 +37,7 @@ tokio = { version = "1.52", default-features = false, features = ["fs", "io-std"
 tracing = "0.1.44"
 url = "2.5.8"
 uuid = { version = "1.23.3", features = ["v4", "v7"] }
+zstd = "=0.14.5"
 
 [dev-dependencies]
 percent-encoding = "2.3"

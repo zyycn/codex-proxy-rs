@@ -33,7 +33,7 @@
 
 `report.md` 汇总吞吐、延迟、首帧、管道字节、网关 RSS 及回收。按 `report.json` 的 `request.results[].dataset` 定位矩阵项，`settings` 和 `fixture` 记录实际驱动与上游参数。每项分别保留 `warmups`、`resources`、`upstream`、`totals` 和 `problems`，账本含预热
 
-- `totals.trace_bytes` 是排空后每条有诊断快照记录的平均 JSON 文本字节数（含预热），无快照时为空。数据库按 `jsonb::text` 输出，口径与宿主紧凑编码预算、压缩后磁盘占用不同
+- `totals.trace_bytes` 是排空后每条有诊断快照记录的平均 Zstd 数据字节数（含预热），无快照时为空。按全部请求摊销的列占用见 `totals.storage_bytes.trace_per_request`
 - `middleware.calls/completed/cancelled` 来自 SDK 处理器入口、正常返回和返回前析构。超时项的延迟是客户端收到预期错误的耗时
 - `received_bytes/sent_bytes` 从 SDK 侧统计实际 stdin/stdout 字节。每会话每 20 ms 输出计数快照，结束时补写。按预热后差值汇总，更新时包含新会话握手。采样有额外开销
 - `updates` 为负载期确认的配置发布次数。`drain_ms` 从驱动返回起算，包含查询开销，最多等待 5 秒核对旧版本及当前会话调用、回调和流归零。单次取消确认耗时见 [stdio](../stdio/README.md)

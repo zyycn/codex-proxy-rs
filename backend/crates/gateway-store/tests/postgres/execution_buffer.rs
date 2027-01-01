@@ -25,8 +25,8 @@ use tokio::sync::{Notify, Semaphore};
 use super::{
     TestDatabase,
     execution::{
-        accepted_request, early_failure, endpoints::endpoint_attempt, successful_core_finalization,
-        zero_attempt_observation,
+        accepted_request, early_failure, endpoints::endpoint_attempt, stored_trace,
+        successful_core_finalization, zero_attempt_observation,
     },
     usage_data::audit_record,
 };
@@ -707,8 +707,11 @@ async fn zero_attempt_create_and_finalize_drain_in_order_with_trace() {
     assert_eq!(stats.queued_bytes, 0);
     let detail = audit_record(&database.pool, request.id.as_str()).await;
     assert_eq!(detail.data.outcome, UsageOutcome::Failed);
-    let row = zero_attempt_observation(&database.pool, request.id.as_str()).await;
-    assert_eq!(row["diagnostic_trace_json"], expected_trace);
+    zero_attempt_observation(&database.pool, request.id.as_str()).await;
+    assert_eq!(
+        stored_trace(&database.pool, request.id.as_str()).await,
+        expected_trace
+    );
     database.close().await;
 }
 
@@ -808,7 +811,7 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
         UsageOutcome::Running
     );
     let pending = zero_attempt_observation(&database.pool, id).await;
-    assert!(pending["diagnostic_trace_json"].is_null());
+    assert!(pending["diagnostic_trace_zstd"].is_null());
     assert_eq!(
         store
             .recover_expired(request.deadline_at.at().unwrap())
@@ -823,7 +826,7 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
     );
     let recovered = zero_attempt_observation(&database.pool, id).await;
     assert_eq!(recovered["error_kind"], "process_interrupted");
-    assert!(recovered["diagnostic_trace_json"].is_null());
+    assert!(recovered["diagnostic_trace_zstd"].is_null());
     assert_eq!(
         store
             .recover_expired(request.deadline_at.at().unwrap())
@@ -961,8 +964,8 @@ async fn zero_attempt_postgres_write_failures_are_not_retried_and_do_not_stop_th
             .await
             .expect("count failed PostgreSQL writes without rollback");
     assert_eq!(rejected_writes, 2);
-    let rows: Vec<(String, String, Option<serde_json::Value>)> =
-        sqlx::query_as("select id, outcome, diagnostic_trace_json from model_requests order by id")
+    let rows: Vec<(String, String, Option<Vec<u8>>)> =
+        sqlx::query_as("select id, outcome, diagnostic_trace_zstd from model_requests order by id")
             .fetch_all(&database.pool)
             .await
             .expect("load successfully persisted rows");
@@ -993,7 +996,7 @@ async fn zero_attempt_postgres_write_failures_are_not_retried_and_do_not_stop_th
     );
     let recovered = zero_attempt_observation(&database.pool, id).await;
     assert_eq!(recovered["error_kind"], "process_interrupted");
-    assert!(recovered["diagnostic_trace_json"].is_null());
+    assert!(recovered["diagnostic_trace_zstd"].is_null());
     database.close().await;
 }
 
