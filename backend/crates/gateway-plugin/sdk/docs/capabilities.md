@@ -84,7 +84,7 @@ session.run(plugin).await?;
 
 独立平台的账号、凭据、分组和模型使用[实例资源回调](providers.md#管理账号和目录)。`provider.execute` 和 `provider.serve` 均可自行执行或使用普通宿主服务。声明 `upstream` 后，有账号的调用也可使用[托管出站](providers.md#执行请求)
 
-下文 `host.accounts().facts(query)` 等为 Rust 调用，`host.data.accounts.list` 等为 RPC 方法名。底层可用 `host.call(method, params, payload)` 发送回调，或用 `host.service::<O>(input)` 调用公开服务。领域方法各自固定回调、服务或内部 HTTP 路径，失败不切换路径或自动重试
+下文 `host.accounts().facts(query)` 等为 Rust 调用，`host.data.accounts.list` 等为 RPC 方法名。底层可用 `host.call(method, params, payload)` 发送回调，或用 `host.service::<O>(input)` 调用公开服务。领域方法各自固定[回调、服务或内部 HTTP 路径](../../../../../docs/architecture.md#宿主回调)，失败不切换路径或自动重试
 
 ### 调用宿主管理接口
 

@@ -103,7 +103,7 @@ Gateway 与 Worker 分别订阅变更并[核对配置版本](#7-控制面与-rev
 
 管理变更的审计意图归 Admin，Store 将实际提交的差异、实体标识与 revision 写入同一事务。发布与版本冲突处理见[控制面与 revision](#7-控制面与-revision)
 
-[`benchmarks/`](../benchmarks/README.md) 是独立的 Rust 工作区。只有 Core 和数据库测量目标通过开发依赖调用后端端口。请求驱动、被测网关与模拟上游分进程运行。后端工作区的构建、测试和发行镜像不依赖基准工具。
+[`benchmarks/`](../benchmarks/README.md) 是独立的 Rust 工作区。Core、数据库和插件 stdio 基准通过开发依赖调用后端库。stdio 基准在同一会话中驱动真实 SDK 子进程。请求驱动、被测网关与模拟上游分进程运行。后端工作区的构建、测试和发行镜像不依赖基准工具。
 
 `frontend/` 独立管理 Node 依赖、锁文件和 ESLint，根目录不建立前端 workspace。
 `modules/ui` 与 `modules/plugins` 是两个独立仓库的可选子模块，不加入宿主 Cargo 或 pnpm workspace，也不参与宿主发行构建。
@@ -171,11 +171,13 @@ Core 区分未匹配、有效业务决定与调用故障。重试策略只可收
 | --- | --- |
 | 接入自定义 HTTP 或 WebSocket 服务 | 在[独立 Provider](../backend/crates/gateway-plugin/sdk/docs/providers.md) 中声明端点和操作，实现业务协议。宿主复用现有鉴权、准入和结算 |
 | 按用量给一组账号打分 | 在独立插件的调度处理器中读取已有事实，返回带 `Score` 规则的委托决定。打分公式和业务阈值由插件维护 |
-| 开放一项宿主操作 | 在所属[领域入口](../backend/crates/gateway-plugin/sdk/src/client/domains.rs)定义类型化方法，接入对应的服务或资源处理器。接入流程复用[回调分派](../backend/crates/gateway-plugin/runtime/src/callback/dispatch.rs)中的身份和生命周期校验 |
+| 开放一项宿主操作 | 在所属[领域入口](../backend/crates/gateway-plugin/sdk/src/client/domains.rs)定义类型化方法，按[宿主回调](#宿主回调)选择处理位置 |
 | 增加一种通用调度规则 | 以 `Score` 为例，SDK 定义取值，Runtime 转换决定，Core 校验候选并[按分数选号](../backend/crates/gateway-core/src/account/selection.rs)。三个平台共用[调度执行器](../backend/crates/gateway-core/src/engine/scheduling/executor.rs)，无需分别实现评分 |
 | 增加平台独有的资格条件 | 由对应 Provider 在候选快照和提交前检查。只有插件需要据此决定时才扩充对外事实合同 |
 
 #### 制品、配置与发布
+
+[`PluginRuntime`](../backend/crates/gateway-plugin/runtime/src/generation/runtime.rs) 负责装配。[`PluginCallbackPorts`](../backend/crates/gateway-plugin/runtime/src/callback/ports.rs) 组合宿主端口，`ValidationResources` 管理并行校验、暂存额度和配置模式缓存，`ExtensionIndexes` 汇集扩展索引。[`Generations`](../backend/crates/gateway-plugin/runtime/src/generation/lifecycle.rs) 管理候选准备、实例复用与排空。实例弱索引的锁串行化准备，已发布代次的读取不等候制品校验或进程启动
 
 | 阶段 | 约束 |
 | --- | --- |
@@ -187,6 +189,7 @@ Core 区分未匹配、有效业务决定与调用故障。重试策略只可收
 - **持久化**　Admin 定义投影，Store 原子保存信任、密钥、绑定与版本。Runtime 只缓存不可变制品的静态检查。单次变更可按摘要复用包，授权、绑定、配置及状态每次复核
 - **并发**　按完成顺序补位，按快照顺序合并贡献。注册后释放归档与解包字节，进程监控持私有目录租约至退出。就绪且实例、制品、配置版本与信任一致时可跨集合共享。弱索引不保活，末位使用者退出才关进程
 - **故障**　按实例隔离。准入后准备失败按绑定处理，认证不得降级，命中不可用的[账号调度](#智能调度)实例时终止选号。目录恢复失败时，隐藏并拒绝本进程上一份已发布快照中该实例的有效模型名及别名，防止同名误路由。忽略在途旧目录，恢复或停用后解除
+- **进程通信**　同一实例复用一对标准输入输出管道。Runtime 在取得字节额度和队列名额后分配调用编号。[宿主写泵](../backend/crates/gateway-plugin/runtime/src/rpc/writer.rs)按协商大小交错发送大正文，SDK 收齐后再交付，取消时丢弃未完成的正文。插件侧写泵只允许控制帧越过其他父调用。未协商分片时使用 RPC v9 完整帧。详见[帧与会话](../backend/crates/gateway-plugin/sdk/README.md#帧与会话)和[单进程基准](../benchmarks/src/scenarios/stdio/README.md)
 - **失效范围**　结果解码失败只结束本次调用。帧封装、关联或传输损坏才终结共享会话。配置或 revision 无法确认时暂停新请求
 
 #### 请求组合与设置
@@ -204,7 +207,15 @@ Core 从逻辑请求开始记录受管出站与主动服务调用的副作用。
 
 `RequestSettings` 与扩展计划取自同一冻结快照。按宿主默认、Key 默认、显式覆盖依次计算。换 Key 重算默认值，在途沿用旧快照。路由、重试与适配器共享正文预算，期限从原始请求开始。Responses WebSocket 逐轮认证，连接独立于 101 响应正文
 
-[SDK 宿主客户端](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#宿主资源回调)按领域组织主动调用，共用父调用身份、期限、取消和回调预算。Runtime 校验父调用与资源归属，各领域声明并处理自己的回调方法。每项操作固定走受管回调、公开服务或内部 HTTP，失败不换通道重试
+#### 宿主回调
+
+[SDK 宿主客户端](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#宿主资源回调)按领域组织主动调用。三类入口共用 RPC 的 `Callback` 帧，由 Runtime [统一校验](../backend/crates/gateway-plugin/runtime/src/callback/dispatch.rs)父调用身份、期限、取消和回调预算。为新增操作按下表从上到下选取一个入口，失败不换通道重试
+
+| 操作需要什么 | 入口和职责 | 示例 |
+| --- | --- | --- |
+| 依赖父调用持有的资源或当前阶段 | 专用回调。Runtime 核对资源归属，随父调用回收句柄 | 分段读取 HTTP 正文、使用本次受管出站连接 |
+| 可独立复用的业务用例 | 类型化公开服务。Admin 定义操作和输入输出，SDK 领域方法复用服务合同 | `host.settings().load()` |
+| 已有路由的 HTTP 方法、状态码、响应头或中间件语义 | 内部 HTTP。API 按插件身份执行路由及其数据范围，依赖在线网关 | `host.admin().dispatch(request)` |
 
 身份查询只读 Core 认证结果与冻结权限，执行时才申请资源、建子调用并确定结算归属。见 [SDK 中间件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#洋葱中间件)
 
