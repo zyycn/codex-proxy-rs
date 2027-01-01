@@ -27,6 +27,7 @@ Codex CLI、Claude Code、Grok Build、Antigravity を 1 つのゲートウェ�
 - **[アクセス制御](docs/api.md#限额与调度)**　グループごとに利用できるモデルを指定し、Client Key ごとに同時リクエスト数、1 分あたりのリクエスト数、利用額の上限を設定できます。
 - **[アカウント管理](docs/api.md#账号能力导入与-oauth)**　OpenAI（Codex）、xAI（Grok）、Google Antigravity のアカウントプールと API キーを一元管理できます。
 - **[モデル API](docs/api.md#3-模型数据面与模型目录)**　Responses、Messages、GenAI のリクエストを元の形式で転送します。いずれも Chat Completions 経由で利用できます。
+- **[プラグイン機能](docs/plugins.md)**　新しいプロバイダーを追加し、アカウントの選択ルールや管理画面を自由にカスタマイズできます。
 - **[リクエストの振り分け](docs/api.md#智能调度)**　負荷、残りの利用枠、稼働状況に応じてアカウントを自動選択します。フェイルオーバーとラウンドロビンにも対応します。
 - **[利用状況の確認](docs/api.md#key-用量与客户端配置)**　Client Key でログインすると、使用量の推移、予算の残額、リクエストごとの詳細をリアルタイムで確認できます。
 - **[テーマのカスタマイズ](docs/theme.md)**　ライトモードとダークモードを切り替えられます。テーマの変更はすぐに反映されます。
@@ -114,7 +115,8 @@ curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/in
 
 [Telegram グループ][telegram-group]で交流できます。リリース情報は[公式チャンネル][telegram-channel]でお届けします。
 
-[<img src="docs/community/telegram-qr.png" alt="Telegram グループの QR コード" width="138">][telegram-group] &nbsp; [<img src="docs/community/telegram-channel-qr.png" alt="CPR 公式 Telegram チャンネルの QR コード" width="138">][telegram-channel]
+[<img src="docs/community/telegram-qr.png" alt="Telegram グループの QR コード" width="138">][telegram-group]&nbsp;
+[<img src="docs/community/telegram-channel-qr.png" alt="CPR 公式 Telegram チャンネルの QR コード" width="138">][telegram-channel]
 
 [telegram-group]: https://t.me/+9tk761zbNAMyNWY9
 [telegram-channel]: https://t.me/codex_proxy_rs

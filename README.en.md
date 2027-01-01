@@ -27,6 +27,7 @@ Connect Codex CLI, Claude Code, Grok Build, and Antigravity to one gateway. Rout
 - **[Access control](docs/api.md#限额与调度)** — Grant model access by group and set concurrency, rate, and spending limits per Client Key.
 - **[Upstream accounts](docs/api.md#账号能力导入与-oauth)** — Manage account pools and API keys for OpenAI (Codex), xAI (Grok), and Google Antigravity.
 - **[Model APIs](docs/api.md#3-模型数据面与模型目录)** — Forward Responses, Messages, and GenAI requests in their native formats, or use Chat Completions with all three.
+- **[Plugin system](docs/plugins.md)** — Add providers, customize account scheduling, and build your own admin pages.
 - **[Account routing](docs/api.md#智能调度)** — Route requests by load, remaining quota, and account health, with support for automatic failover and round-robin routing.
 - **[Usage dashboard](docs/api.md#key-用量与客户端配置)** — Sign in with a Client Key to track usage trends, remaining budget, and individual requests in real time.
 - **[Custom themes](docs/theme.md)** — Switch between light and dark modes and apply theme changes instantly.
@@ -114,7 +115,8 @@ The detailed guides below are in Chinese.
 
 Join the [Telegram group][telegram-group] for discussions or subscribe to the [official channel][telegram-channel] for release notes.
 
-[<img src="docs/community/telegram-qr.png" alt="Telegram group QR code" width="138">][telegram-group] &nbsp; [<img src="docs/community/telegram-channel-qr.png" alt="CPR official Telegram channel QR code" width="138">][telegram-channel]
+[<img src="docs/community/telegram-qr.png" alt="Telegram group QR code" width="138">][telegram-group]&nbsp;
+[<img src="docs/community/telegram-channel-qr.png" alt="CPR official Telegram channel QR code" width="138">][telegram-channel]
 
 [telegram-group]: https://t.me/+9tk761zbNAMyNWY9
 [telegram-channel]: https://t.me/codex_proxy_rs

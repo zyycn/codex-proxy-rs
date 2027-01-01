@@ -25,7 +25,7 @@
 - **[访问控制](docs/api.md#限额与调度)**　分组级模型授权，支持 Key 级并发、限流与预算配额
 - **[账号接入](docs/api.md#账号能力导入与-oauth)**　纳管 OpenAI（Codex）、xAI（Grok）、Google Antigravity 号池与 API Key
 - **[模型接口](docs/api.md#3-模型数据面与模型目录)**　原生透传 Responses / Messages / GenAI，兼容 Chat Completions
-- **[服务扩展](docs/plugins.md#独立-provider)**　通过独立插件接入新平台和自定义 HTTP、WebSocket 服务，复用 Client Key 鉴权、限流和计费
+- **[插件体系](docs/plugins.md)**　丰富的插件能力，接入新平台、定制调度策略、打造专属管理界面
 - **[账号调度](docs/api.md#智能调度)**　按负载、余量与健康度智能选路，支持故障转移与轮询
 - **[用量查询](docs/api.md#key-用量与客户端配置)**　在 Key 自助看板查看内置平台的调用明细、用量趋势和费用
 - **[设计美学](docs/theme.md)**　现代设计语言，支持深浅模式与实时换肤
@@ -106,7 +106,8 @@ curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/in
 
 点击或扫码加入 Telegram 群 [小酒馆][telegram-group]，订阅 [官方频道][telegram-channel] 获取版本更新
 
-[<img src="docs/community/telegram-qr.png" alt="扫码加入小酒馆 Telegram 群" width="138">][telegram-group] &nbsp; [<img src="docs/community/telegram-channel-qr.png" alt="扫码订阅 CPR 官方频道" width="138">][telegram-channel]
+[<img src="docs/community/telegram-qr.png" alt="扫码加入小酒馆 Telegram 群" width="138">][telegram-group]&nbsp;
+[<img src="docs/community/telegram-channel-qr.png" alt="扫码订阅 CPR 官方频道" width="138">][telegram-channel]
 
 [telegram-group]: https://t.me/+9tk761zbNAMyNWY9
 [telegram-channel]: https://t.me/codex_proxy_rs
