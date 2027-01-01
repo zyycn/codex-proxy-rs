@@ -58,6 +58,7 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
   {
     key: 'outboundProxy',
     label: t('accounts.fields.proxy'),
+    sortable: true,
     kind: 'custom',
     size: 'xs',
     align: 'center',

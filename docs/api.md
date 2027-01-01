@@ -1664,7 +1664,7 @@ OpenAI 账号周额度提前重置后，若响应头或流内事件报告的同�
 - `provider`: `openai`、`xai` 或 `antigravity`，省略或空值表示不过滤
 - `groupId`: 分组 ID、`ungrouped`，或省略以不过滤
 - `status`: `normal`、`quota_paused`、`quota_exhausted`、`rate_limited`、`disabled`、`error`
-- `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID）、`status`、`planType`、`usage`、`groups`、`lastUsedAt`、`expiresAt`
+- `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID）、`outboundProxy`、`status`、`planType`、`usage`、`groups`、`lastUsedAt`、`expiresAt`
 - `sortDirection`: `asc`、`desc`
 
 账号列表的 `search` 仅按字面量包含匹配名称和邮箱，不区分大小写；`%`、`_` 和 `\` 按普通字符处理
@@ -1675,6 +1675,7 @@ OpenAI 账号周额度提前重置后，若响应头或流内事件报告的同�
 
 例如 `sortBy=status,planType,usage&sortDirection=asc,desc,desc` 先按状态升序，同状态按套餐降序，同套餐再按用量降序。排序只影响列表展示，不改变账号调度优先级
 
+- `outboundProxy` 按绑定的代理名称排序，忽略大小写，包含已禁用的代理。未绑定代理的账号升序排最前，降序排最后
 - `status` 升序依次为正常、限流、配额耗尽、配额暂停、异常、已停用
 - `planType` 按[套餐展示名](#名称备注与套餐)排序，API Key 账号按 `API` 归组
 - `groups` 忽略大小写，先将每个账号的分组名称按升序排列，再逐项比较。未分组账号在升序时排最前，降序时排最后

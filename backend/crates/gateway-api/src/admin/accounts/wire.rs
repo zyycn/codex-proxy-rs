@@ -231,6 +231,7 @@ fn parse_sort(
 fn parse_sort_field(value: &str) -> Option<AccountSortField> {
     match value.trim() {
         "name" => Some(AccountSortField::Name),
+        "outboundProxy" => Some(AccountSortField::OutboundProxy),
         "status" => Some(AccountSortField::Status),
         "planType" => Some(AccountSortField::PlanType),
         "usage" => Some(AccountSortField::Usage),

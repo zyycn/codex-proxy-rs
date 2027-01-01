@@ -44,7 +44,7 @@ fn account_proxy_summary(row: &sqlx::postgres::PgRow) -> StoreResult<Option<Acco
 // 目录筛选同时用于普通分页和需要额外事实的排序，分页前按相同条件确定集合
 const DIRECTORY_CTES: &str = "
 with account_statuses as (
-  select a.id, a.provider_kind, a.name, a.email, a.upstream_account_id, a.created_at, a.access_token_expires_at,
+  select a.id, a.provider_kind, a.name, a.email, a.upstream_account_id, a.outbound_proxy_id, a.created_at, a.access_token_expires_at,
          case
            when not a.enabled then 'disabled'
            when a.credential_state <> 'ready'
@@ -147,6 +147,15 @@ pub(crate) async fn load_admin_account_page(
     } else {
         ""
     };
+    let proxy_join = if query
+        .sort
+        .iter()
+        .any(|s| s.field == AdminAccountSortField::OutboundProxy)
+    {
+        "left join outbound_proxies proxy on proxy.id = a.outbound_proxy_id"
+    } else {
+        ""
+    };
     let page_sql = format!(
         ", sort_values as (
            select * from unnest($12::text[], $13::bigint[], $14::timestamptz[], $15::text[])
@@ -201,7 +210,7 @@ pub(crate) async fn load_admin_account_page(
              select ordered.*, row_number() over ()::bigint as page_position
                from (
                  select a.id
-                   from {candidates} {group_join}
+                   from {candidates} {group_join} {proxy_join}
                   order by {order_by}
                   limit $10 offset $11
                ) ordered
@@ -370,6 +379,7 @@ fn admin_account_order(sort: &[AdminAccountSort]) -> String {
             AdminAccountSortField::Name => {
                 "lower(coalesce(nullif(btrim(a.name), ''), nullif(btrim(a.email), ''), a.upstream_account_id, a.id))"
             }
+            AdminAccountSortField::OutboundProxy => "lower(proxy.name)",
             AdminAccountSortField::Status => {
                 "case a.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"
             }

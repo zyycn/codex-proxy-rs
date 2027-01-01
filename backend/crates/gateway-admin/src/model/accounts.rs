@@ -66,6 +66,7 @@ pub struct AccountImportSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountSortField {
     Name,
+    OutboundProxy,
     Status,
     PlanType,
     Usage,

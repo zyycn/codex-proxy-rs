@@ -828,6 +828,17 @@ async fn directory_applies_sort_rules_in_priority_order_before_paging() {
         .await
         .unwrap();
     }
+    // 代理名与 ID、地址顺序相反。停用代理仍按绑定名称排序，b 使用默认出口
+    sqlx::raw_sql(
+        "insert into outbound_proxies (id, name, proxy_url, enabled)
+         values ('proxy_2', 'alpha', 'http://127.0.0.1:18002/', false),
+                ('proxy_1', 'Beta', 'http://127.0.0.1:18001/', true);
+         update provider_accounts set outbound_proxy_id =
+           case when id = 'y' then 'proxy_1' else 'proxy_2' end where id <> 'b'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     // 分组 ID 与名称顺序相反，最早入库的 z 同时属于两个分组，b 未分组
     let alpha = format!("grp_{}", "2".repeat(32));
     let beta = format!("grp_{}", "1".repeat(32));
@@ -870,10 +881,16 @@ async fn directory_applies_sort_rules_in_priority_order_before_paging() {
         .unwrap();
     }
 
-    use AccountSortField::{Groups, LastUsedAt, Name, PlanType, Status, Usage};
+    use AccountSortField::{Groups, LastUsedAt, Name, OutboundProxy, PlanType, Status, Usage};
     use SortDirection::{Asc, Desc};
     for (sort, expected) in [
         (vec![], ["z", "y", "x", "a", "b"]),
+        (vec![(OutboundProxy, Asc)], ["b", "a", "x", "z", "y"]),
+        (vec![(OutboundProxy, Desc)], ["y", "z", "x", "a", "b"]),
+        (
+            vec![(OutboundProxy, Asc), (Usage, Desc)],
+            ["b", "z", "x", "a", "y"],
+        ),
         (vec![(PlanType, Asc)], ["y", "z", "x", "b", "a"]),
         (vec![(PlanType, Desc)], ["a", "b", "x", "z", "y"]),
         (vec![(Groups, Asc)], ["b", "y", "x", "z", "a"]),

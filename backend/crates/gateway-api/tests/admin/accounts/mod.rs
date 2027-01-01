@@ -174,17 +174,21 @@ mod query {
 
     #[test]
     fn account_query_preserves_sort_priority_and_independent_directions() {
-        use AccountSortField::{PlanType, Status, Usage};
+        use AccountSortField::{OutboundProxy, PlanType, Status, Usage};
         use SortDirection::{Asc, Desc};
 
         let query: ListQuery = serde_json::from_value(json!({
-            "sortBy": "status,planType,usage",
-            "sortDirection": "asc,desc,desc"
+            "sortBy": "outboundProxy,status,planType,usage",
+            "sortDirection": "desc,asc,desc,desc"
         }))
         .unwrap();
         assert_eq!(
             query.validate().unwrap().sort,
             [
+                AccountSort {
+                    field: OutboundProxy,
+                    direction: Desc
+                },
                 AccountSort {
                     field: Status,
                     direction: Asc
