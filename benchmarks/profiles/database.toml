@@ -1,0 +1,3 @@
+rows = 100000
+dataset = "both"
+iterations = 10

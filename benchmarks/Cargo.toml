@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "cpr-bench"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+rust-version = "1.99.1"
+autotests = false
+
+[[test]]
+name = "main"
+path = "tests/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-stream = "0.3.6"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "ws"] }
+clap = { version = "4.6.7", features = ["derive"] }
+futures = "0.3.34"
+hdrhistogram = { version = "7.6", default-features = false }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3.27"
+tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "signal", "io-util"] }
+tokio-tungstenite = "0.29.0"
+uuid = { version = "1", features = ["v4"] }
+
+[lints.rust]
+warnings = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = 10 }
+redundant_clone = { level = "deny", priority = 9 }
+large_enum_variant = { level = "warn", priority = 8 }
+needless_collect = { level = "deny", priority = 7 }
+
+[[bench]]
+name = "core"
+path = "benches/core/main.rs"
+harness = false
+
+[[bench]]
+name = "database"
+path = "src/scenarios/database/main.rs"
+harness = false
+
+[dev-dependencies]
+allocation-counter = "0.8.1"
+async-trait = "0.1.89"
+bytes = "1"
+chrono = "0.4"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+gateway-admin = { path = "../backend/crates/gateway-admin" }
+gateway-core = { path = "../backend/crates/gateway-core" }
+gateway-store = { path = "../backend/crates/gateway-store" }
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
+url = "2"
+
+[profile.release]
+debug = false
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[patch.crates-io]
+# 保留 BEGIN 取消回滚和 SQLite 安全版本支持，使用默认禁用 rustls 会话恢复的上游连接器，见 transact-rs/sqlx#4394、#4502、#4553
+sqlx = { git = "https://github.com/transact-rs/sqlx", rev = "c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca" }

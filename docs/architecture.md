@@ -103,6 +103,8 @@ Gateway 与 Worker 分别订阅变更并[核对配置版本](#7-控制面与-rev
 
 管理变更的审计意图归 Admin，Store 将实际提交的差异、实体标识与 revision 写入同一事务。发布与版本冲突处理见[控制面与 revision](#7-控制面与-revision)
 
+[`benchmarks/`](../benchmarks/README.md) 是独立的 Rust 工作区。只有 Core 和数据库测量目标通过开发依赖调用后端端口。请求驱动、被测网关与模拟上游分进程运行。后端工作区的构建、测试和发行镜像不依赖基准工具。
+
 `frontend/` 独立管理 Node 依赖、锁文件和 ESLint，根目录不建立前端 workspace。
 `modules/ui` 与 `modules/plugins` 是两个独立仓库的可选子模块，不加入宿主 Cargo 或 pnpm workspace，也不参与宿主发行构建。
 固定依赖、安装许可与源码联调见[开发指南](development.md)；组件、主题和插件页面的消费边界见[主题架构](theme.md#架构概览)。

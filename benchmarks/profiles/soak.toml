@@ -1,0 +1,9 @@
+scenarios = ["mixed"]
+duration = 600
+warmup = 15
+concurrency = 10
+rps = 100
+cancel_rate = 0.01
+disconnect_rate = 0.01
+first_token_ms = 5
+chunk_ms = 2

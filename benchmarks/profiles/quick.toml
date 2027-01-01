@@ -1,0 +1,8 @@
+scenarios = ["http", "sse", "ws"]
+requests = 16
+concurrency = 2
+warmup = 2
+iterations = 5
+size = "small"
+rows = 1000
+dataset = "both"

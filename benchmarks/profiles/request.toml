@@ -1,0 +1,4 @@
+scenarios = ["http", "sse", "ws"]
+requests = 1000
+warmup = 30
+concurrency = 10
