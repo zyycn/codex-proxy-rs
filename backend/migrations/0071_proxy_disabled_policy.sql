@@ -8,7 +8,7 @@ from outbound_proxies p;
 
 -- 权限快照须覆盖所有绑定，包括退出路由后仍被连接持有的账号。
 -- 独立插件账号沿用原有约束，禁用代理时禁止回退。
-create view blocked_account_egress as
+create view egress_blocked_provider_accounts as
 select a.id from provider_accounts a
 join account_outbound_proxies p on p.id = a.outbound_proxy_id
 where p.requests_blocked or (a.plugin_instance_id is not null and not p.enabled);

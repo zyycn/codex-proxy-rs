@@ -137,7 +137,7 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
         let account_groups = load_account_groups(&mut transaction).await?;
         let provider_accounts = load_provider_accounts(&mut transaction).await?;
         let blocked_accounts =
-            sqlx::query_scalar::<_, String>("select id from blocked_account_egress")
+            sqlx::query_scalar::<_, String>("select id from egress_blocked_provider_accounts")
                 .fetch_all(&mut *transaction)
                 .await
                 .map_err(|source| {

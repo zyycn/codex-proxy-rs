@@ -642,14 +642,14 @@ async fn proxy_pause_blocks_candidates_and_preserves_manual_account_switches() {
         }
     }
     let revision = control.snapshots().acquire().unwrap().revision();
-    sqlx::query("alter view blocked_account_egress rename to missing_projection")
+    sqlx::query("alter view egress_blocked_provider_accounts rename to missing_projection")
         .execute(&database.pool)
         .await
         .unwrap();
     control.snapshot_control().publish_committed(revision).await;
     assert!(control.snapshots().acquire().is_err());
     assert!(!policy.allows(active));
-    sqlx::query("alter view missing_projection rename to blocked_account_egress")
+    sqlx::query("alter view missing_projection rename to egress_blocked_provider_accounts")
         .execute(&database.pool)
         .await
         .unwrap();
