@@ -1,6 +1,9 @@
 import type { RequestOptions } from '../request'
+import type { BatchResult } from '../types/batch'
 import type { AccountModelAccess } from './accounts'
-import request from '../request'
+import request, { requestOnce } from '../request'
+
+export const MAX_ACCOUNT_GROUP_BATCH_SIZE = 1000
 
 export type FastMode = 'default' | 'enabled' | 'disabled' | 'ultrafast'
 
@@ -100,29 +103,29 @@ interface AccountGroupIdParam {
   id: string
 }
 
-export function getAccountGroups(data: AccountGroupListParams, options: RequestOptions = {}) {
+export function getAccountGroups(params: AccountGroupListParams, options: RequestOptions = {}) {
   return request<AccountGroupListResponse>({
     url: '/api/admin/account-groups',
     method: 'GET',
-    params: data,
+    params,
     ...options,
   })
 }
 
-export function getAccountGroupOptions(data: AccountGroupListParams, options: RequestOptions = {}) {
+export function getAccountGroupOptions(params: AccountGroupListParams, options: RequestOptions = {}) {
   return request<AccountGroupOptionsResponse>({
     url: '/api/admin/account-groups/options',
     method: 'GET',
-    params: data,
+    params,
     ...options,
   })
 }
 
-export function getAccountGroupModels(id: string, options: RequestOptions = {}) {
+export function getAccountGroupModels(params: AccountGroupIdParam, options: RequestOptions = {}) {
   return request<{ models: Array<{ id: string, label: string }> }>({
     url: '/api/admin/account-groups/models',
     method: 'GET',
-    params: { id },
+    params,
     ...options,
   })
 }
@@ -159,11 +162,11 @@ export function disableAccountGroup(data: AccountGroupIdParam) {
   })
 }
 
-export function deleteAccountGroup(data: AccountGroupIdParam, options: RequestOptions = {}) {
-  return request<AccountGroupMutationResponse>({
+export function deleteAccountGroups(ids: string[], options: RequestOptions = {}) {
+  return requestOnce<BatchResult<{ configRevision: number }>[]>({
     url: '/api/admin/account-groups/delete',
     method: 'POST',
-    data,
+    data: ids,
     ...options,
   })
 }

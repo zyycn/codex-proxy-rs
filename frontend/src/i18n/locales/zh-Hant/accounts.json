@@ -440,7 +440,6 @@
       "deleted": "賬號已刪除",
       "deletedAccountDeletedAccounts": "已刪除 {count} 個賬號",
       "partialDeletion": "已刪除 {count} 個賬號，其餘未刪除：{value}",
-      "batchDeletionFailed": "批量刪除失敗",
       "exportSelectionRequired": "請選擇要導出的賬號",
       "exported": "已導出 {count} 個賬號",
       "exportFailed": "導出失敗",
@@ -454,8 +453,7 @@
       "refreshQuotaManually": "請手動刷新額度",
       "resetRefreshFailed": "額度已重置，但最新額度加載失敗：{value}",
       "statusRestored": "賬號狀態已恢復",
-      "staleAccount": "賬號 {id} 的頁面數據已失效，請重新選擇",
-      "deletionResultUnknown": "刪除結果未知，請核對賬號列表"
+      "staleAccount": "賬號 {id} 的頁面數據已失效，請重新選擇"
     },
     "usage": {
       "call": "調用",
@@ -539,9 +537,7 @@
       "accountPlatformIsNotSupported": "賬號平臺不受支持",
       "apiKeyUnsupported": "當前平臺不支持 API密鑰賬號",
       "apiKeyAccountAdded": "API密鑰賬號已添加",
-      "importTasksCreated": "已創建 {submitted} 個導入任務",
       "importTaskCreated": "導入任務已創建",
-      "partialSubmission": "部分導入任務已創建，保持輸入不變重試可繼續提交",
       "failedToStartAuthorization": "啓動授權失敗"
     },
     "importTasks": {
@@ -794,12 +790,11 @@
       "selectAccount": "選擇賬號",
       "deleteDescription": "刪除後該賬號將不再參與調度，此操作不可撤銷",
       "batchDeleteDescription": "確定要刪除選中的 {count} 個賬號嗎？此操作不可撤銷",
-      "thisAccount": "該賬號",
       "delete": "確定要刪除 {value} 嗎？"
     },
     "import": {
       "jsonFormatIsIncorrect": "JSON 格式不正確",
-      "documentTooLarge": "單條導入文檔超過 4 MiB，請拆分文件後重試",
+      "documentTooLarge": "匯入請求超過 4 MiB，請減少匯入內容後重試",
       "batchImportFileMustBeCprMulti": "批量導入文件必須是 CPR 多平臺導出文件",
       "invalidProvider": "批量導入文件包含無效的 Provider 文檔",
       "noAccounts": "批量文件沒有可導入的賬號文檔",

@@ -3,12 +3,12 @@
 use async_trait::async_trait;
 use gateway_core::account::{OutboundProxy, ProviderAccountId};
 
-use super::store::AdminStoreResult;
+use super::store::{AdminStoreResult, DeleteResults};
 use crate::model::{
     AdminError, MutationContext, Revision,
     proxies::{
-        ImportProxyBinding, NewProxy, ProxyAccountListQuery, ProxyAccountPage, ProxyListQuery,
-        ProxyMutation, ProxyPage, ProxyRecord, ProxyTestResult, ProxyTestTargets,
+        DeleteProxy, ImportProxyBinding, NewProxy, ProxyAccountListQuery, ProxyAccountPage,
+        ProxyListQuery, ProxyMutation, ProxyPage, ProxyRecord, ProxyTestResult, ProxyTestTargets,
         TargetProbeResult, UpdateProxy,
     },
 };
@@ -51,20 +51,20 @@ pub trait ProxyStore: Send + Sync {
     ) -> AdminStoreResult<Revision>;
     async fn create(
         &self,
-        command: NewProxy,
+        commands: Vec<NewProxy>,
         context: &MutationContext,
-    ) -> AdminStoreResult<ProxyMutation>;
+    ) -> AdminStoreResult<Vec<AdminStoreResult<ProxyMutation>>>;
     async fn update(
         &self,
         command: UpdateProxy,
         context: &MutationContext,
     ) -> AdminStoreResult<ProxyMutation>;
+    /// 同一事务内仅解绑可删除的代理，冲突项的绑定保持不变。
     async fn delete(
         &self,
-        id: &str,
-        revision: Revision,
+        commands: Vec<DeleteProxy>,
         context: &MutationContext,
-    ) -> AdminStoreResult<Revision>;
+    ) -> AdminStoreResult<DeleteResults>;
     async fn record_test(
         &self,
         id: &str,

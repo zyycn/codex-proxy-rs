@@ -4,8 +4,7 @@ use gateway_core::account::ProviderAccountId;
 
 use gateway_admin::{
     model::provider_credentials::{
-        AuthorizationMutationTarget, CompleteAuthorization, CredentialDeletion, ImportCredentials,
-        StartAuthorization,
+        AuthorizationMutationTarget, CompleteAuthorization, ImportCredentials, StartAuthorization,
     },
     ports::provider::ProviderAdminErrorKind,
 };
@@ -22,18 +21,26 @@ async fn openai_delete_should_commit_then_release_provider_resources() {
     let store = FakeAccountStore::new("openai", events.clone());
     let services = service(provider, store.clone()).await;
 
-    services
+    let results = services
         .credentials()
-        .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
-        .unwrap()
-        .delete(deletion("acct_test"))
+        .delete(
+            &context("request-openai"),
+            vec![(
+                gateway_core::routing::ProviderKind::new("openai").unwrap(),
+                ProviderAccountId::new("acct_test").unwrap(),
+            )],
+        )
         .await
         .expect("delete credential");
+    assert!(matches!(
+        results.as_slice(),
+        [gateway_admin::model::BatchResult::Completed(Ok(_))]
+    ));
 
     assert_eq!(
         recorded(&events),
         [
-            "store.credential_details",
+            "store.builtin_account_identities",
             "store.delete",
             "provider.account_unavailable",
             "provider.account_facts_changed",
@@ -237,13 +244,6 @@ async fn openai_reauthorization_should_commit_after_credential_revision_advances
     );
     assert_eq!(provider.quota_requests().len(), 1);
     assert_eq!(store.audit_requests(), ["oauth-complete-openai"]);
-}
-
-fn deletion(account_id: &str) -> CredentialDeletion {
-    CredentialDeletion {
-        context: context("request-openai"),
-        account_ids: vec![ProviderAccountId::new(account_id).expect("account ID")],
-    }
 }
 
 #[tokio::test]

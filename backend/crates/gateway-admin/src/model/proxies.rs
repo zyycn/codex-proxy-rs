@@ -172,6 +172,13 @@ pub struct ProxyMutation {
     pub record: ProxyRecord,
 }
 
+/// 保存和后续探测是两个独立结果，探测失败不能让已保存的代理被重复添加。
+#[derive(Debug)]
+pub struct CreatedProxy {
+    pub mutation: ProxyMutation,
+    pub test: Option<super::BatchResult<ProxyRecord>>,
+}
+
 pub const MAX_PROXY_BATCH_SIZE: usize = 100;
 
 #[derive(Debug)]
@@ -185,12 +192,6 @@ pub struct TestProxy {
     pub id: String,
     pub revision: Revision,
     pub detect_location: bool,
-}
-
-#[derive(Debug)]
-pub enum ProxyBatchResult<T> {
-    Completed(Result<T, super::AdminError>),
-    Skipped,
 }
 
 /// 检测失败与连通性分开，双栈冲突不得继续应用旧位置
@@ -235,19 +236,29 @@ impl ProxyRecord {
         &self,
         result: &ProxyTestResult,
     ) -> Option<DetectedProxyLocation> {
-        match &result.location {
+        result.detected_location(self.detected_location.as_ref())
+    }
+}
+
+impl ProxyTestResult {
+    #[must_use]
+    pub fn detected_location(
+        &self,
+        previous: Option<&DetectedProxyLocation>,
+    ) -> Option<DetectedProxyLocation> {
+        match &self.location {
             ProxyLocationDetection::Detected { location } => Some(DetectedProxyLocation {
                 location: location.clone(),
-                exit_ipv4: result.exit_ipv4,
-                exit_ipv6: result.exit_ipv6,
+                exit_ipv4: self.exit_ipv4,
+                exit_ipv6: self.exit_ipv6,
                 detected_at: Utc::now(),
             }),
-            ProxyLocationDetection::Failed { .. } => self.detected_location.clone().filter(|old| {
-                !result.success
-                    || (old.exit_ipv4 == result.exit_ipv4 && old.exit_ipv6 == result.exit_ipv6)
+            ProxyLocationDetection::Failed { .. } => previous.cloned().filter(|old| {
+                !self.success
+                    || (old.exit_ipv4 == self.exit_ipv4 && old.exit_ipv6 == self.exit_ipv6)
             }),
             ProxyLocationDetection::Conflict => None,
-            ProxyLocationDetection::NotRequested => self.detected_location.clone(),
+            ProxyLocationDetection::NotRequested => previous.cloned(),
         }
     }
 }

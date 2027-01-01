@@ -86,6 +86,7 @@ impl InstallResultView {
 
 pub(in crate::admin) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
+        .route("/api/admin/plugins/uninstall", post(uninstall::<S>))
         .route("/api/admin/plugins/artifacts", get(list::<S>))
         .route("/api/admin/plugins/artifacts/{sha256}/icon", get(icon::<S>))
         .route(
@@ -262,6 +263,20 @@ async fn remove<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .delete(&request.sha256, &auth.context().mutation_context())
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
+}
+
+async fn uninstall<S: SessionState + Send + Sync>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<gateway_admin::model::plugins::instances::UninstallPlugin>,
+) -> Result<impl IntoResponse, AdminError> {
+    state
+        .admin_services()
+        .plugins()
+        .uninstall(request, &auth.context().mutation_context())
         .await
         .map_err(map_admin_service_error)?;
     Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))

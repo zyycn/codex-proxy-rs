@@ -201,13 +201,18 @@ async function load(refresh = false) {
   const options = { signal: request.signal }
   try {
     if (groupCatalog.value) {
-      const result = await getAccountGroupModels(id, options)
+      const result = await getAccountGroupModels({ id }, options)
       if (request.isCurrent(requestId))
         catalog.value = result.models
     }
     else {
       const result = refresh
-        ? await refreshAccountModels({ accountId: id, provider: props.provider }, options)
+        ? await refreshAccountModels({ accountId: id }, {
+            ...options,
+            timeout: props.provider === 'openai'
+              ? 0
+              : undefined,
+          })
         : await getAccountModels({ accountId: id }, options)
       if (request.isCurrent(requestId)) {
         catalog.value = result.models

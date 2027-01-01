@@ -1008,27 +1008,35 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         mutation(&mut state, command.id, true)
     }
 
-    async fn delete_account_group(
+    async fn delete_account_groups(
         &self,
-        command: DeleteAccountGroup,
+        commands: Vec<DeleteAccountGroup>,
         _: &MutationContext,
-    ) -> AdminStoreResult<AccountGroupMutation> {
+    ) -> AdminStoreResult<gateway_admin::ports::store::DeleteResults> {
+        use gateway_admin::model::BatchResult;
         let mut state = self.state.lock().expect("account groups");
-        if state
-            .groups
-            .get(&command.id)
-            .is_some_and(|group| group.client_key_count > 0)
-        {
-            return Err(AdminStoreError::new(
-                AdminStoreErrorKind::Conflict,
-                gateway_admin::ports::store::CLIENT_KEY_REFERENCE,
-                "private key association",
-            ));
-        }
-        if state.groups.remove(&command.id).is_none() {
-            return Err(not_found("account group"));
-        }
-        mutation(&mut state, command.id, false)
+        let revision = next_revision(state.revision);
+        Ok(commands
+            .into_iter()
+            .map(|command| {
+                if state
+                    .groups
+                    .get(&command.id)
+                    .is_some_and(|group| group.client_key_count > 0)
+                {
+                    return BatchResult::Completed(Err(AdminStoreError::new(
+                        AdminStoreErrorKind::Conflict,
+                        gateway_admin::ports::store::CLIENT_KEY_REFERENCE,
+                        "private key association",
+                    )));
+                }
+                if state.groups.remove(&command.id).is_none() {
+                    return BatchResult::Completed(Err(not_found("account group")));
+                }
+                state.revision = revision;
+                BatchResult::Completed(Ok(revision))
+            })
+            .collect())
     }
 }
 
@@ -1256,19 +1264,34 @@ impl ClientKeyStore for MemoryClientKeyStore {
         Err(unavailable("client key enabled"))
     }
 
-    async fn delete_client_key(
+    async fn delete_client_keys(
         &self,
-        command: DeleteClientKey,
+        commands: Vec<DeleteClientKey>,
         _: &MutationContext,
-    ) -> AdminStoreResult<Revision> {
-        if command.id.as_str() == "key-42" {
-            return Err(AdminStoreError::new(
-                AdminStoreErrorKind::Conflict,
-                gateway_admin::ports::store::PLUGIN_TASK_BINDING,
-                "private task binding",
-            ));
-        }
-        Err(unavailable("client key delete"))
+    ) -> AdminStoreResult<gateway_admin::ports::store::DeleteResults> {
+        use gateway_admin::model::BatchResult;
+        let mut stopped = false;
+        Ok(commands
+            .into_iter()
+            .map(|command| {
+                if stopped {
+                    return BatchResult::Skipped;
+                }
+                if command.id.as_str() == "key-41" {
+                    return BatchResult::Completed(Ok(Revision::new(2).unwrap()));
+                }
+                stopped = true;
+                BatchResult::Completed(Err(if command.id.as_str() == "key-42" {
+                    AdminStoreError::new(
+                        AdminStoreErrorKind::Conflict,
+                        gateway_admin::ports::store::PLUGIN_TASK_BINDING,
+                        "private task binding",
+                    )
+                } else {
+                    unavailable("client key delete")
+                }))
+            })
+            .collect())
     }
 }
 

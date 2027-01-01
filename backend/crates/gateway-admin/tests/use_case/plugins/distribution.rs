@@ -19,14 +19,14 @@ use gateway_admin::{
             instances::{PluginInstance, PluginInstanceMutation, PluginInstanceSnapshot},
         },
         proxies::{
-            NewProxy, ProxyAccountListQuery, ProxyAccountPage, ProxyListQuery, ProxyMutation,
-            ProxyPage, ProxyRecord, ProxyTestResult, UpdateProxy,
+            DeleteProxy, NewProxy, ProxyAccountListQuery, ProxyAccountPage, ProxyListQuery,
+            ProxyMutation, ProxyPage, ProxyRecord, ProxyTestResult, UpdateProxy,
         },
     },
     ports::{
         plugins::{PluginDistribution, PluginPackageInspector, PluginStore},
         proxy::{ProxyImportReservation, ProxyStore},
-        store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
+        store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult, DeleteResults},
     },
 };
 use gateway_core::{
@@ -147,7 +147,11 @@ impl ProxyStore for Fixture {
         unreachable!()
     }
 
-    async fn create(&self, _: NewProxy, _: &MutationContext) -> AdminStoreResult<ProxyMutation> {
+    async fn create(
+        &self,
+        _: Vec<NewProxy>,
+        _: &MutationContext,
+    ) -> AdminStoreResult<Vec<AdminStoreResult<ProxyMutation>>> {
         unreachable!()
     }
 
@@ -157,10 +161,9 @@ impl ProxyStore for Fixture {
 
     async fn delete(
         &self,
-        _: &str,
-        _: Revision,
+        _: Vec<DeleteProxy>,
         _: &MutationContext,
-    ) -> AdminStoreResult<Revision> {
+    ) -> AdminStoreResult<DeleteResults> {
         unreachable!()
     }
 

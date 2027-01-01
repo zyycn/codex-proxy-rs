@@ -30,17 +30,17 @@ const {
   searchQuery,
   showFormModal,
   showDeleteModal,
-  showBatchDeleteModal,
+  pendingDelete,
+  confirmDelete,
+  requestDelete,
+  deleting,
+  deleteCount,
   showDisableModal,
   selectedIds,
   editingGroup,
-  pendingDeleteGroup,
   pendingDisableGroup,
-  deleteCount,
   form,
   saving,
-  deleting,
-  batchDeleting,
   disabling,
   updatingStatusGroupIds,
   openCreate,
@@ -48,9 +48,6 @@ const {
   save,
   requestToggle,
   confirmDisable,
-  requestDelete,
-  confirmDelete,
-  confirmBatchDelete,
   handlePageChange,
   handlePageSizeChange,
 } = useAccountGroups()
@@ -71,10 +68,10 @@ const { selectedRowKeys } = useTableSelection(selectedIds)
       <template #header>
         <AccountGroupFilters
           v-model:search="searchQuery"
-          :batch-deleting="batchDeleting"
+          :batch-deleting="deleting"
           :selected-count="selectedIds.size"
           @create="openCreate"
-          @delete-selected="showBatchDeleteModal = true"
+          @delete-selected="requestDelete()"
         />
       </template>
 
@@ -182,20 +179,6 @@ const { selectedRowKeys } = useTableSelection(selectedIds)
       @save="save"
     />
 
-    <ZConfirmDialog
-      v-model="showBatchDeleteModal"
-      :title="t('common.actions.delete')"
-      :description="t('groups.page.batchDeleteWarning')"
-      destructive
-      :confirm-text="t('common.actions.delete')"
-      :loading="batchDeleting"
-      @confirm="confirmBatchDelete"
-    >
-      <p class="m-0">
-        {{ t('groups.page.batchDeleteDescription', { count: deleteCount }) }}
-      </p>
-    </ZConfirmDialog>
-
     <AccountGroupDisableDialog
       v-model="showDisableModal"
       :group="pendingDisableGroup"
@@ -205,15 +188,15 @@ const { selectedRowKeys } = useTableSelection(selectedIds)
 
     <ZConfirmDialog
       v-model="showDeleteModal"
-      :title="t('groups.page.deleteAccountGroup')"
-      :description="t('groups.page.deleteWarning')"
+      :title="pendingDelete ? t('groups.page.deleteAccountGroup') : t('common.actions.delete')"
+      :description="pendingDelete ? t('groups.page.deleteWarning') : t('groups.page.batchDeleteWarning')"
       destructive
       :confirm-text="t('common.actions.delete')"
       :loading="deleting"
       @confirm="confirmDelete"
     >
-      <p class="m-0">
-        {{ t('groups.page.deleteAccountsWillBeKept', { name: pendingDeleteGroup?.name || t('groups.page.unnamedGroup') }) }}
+      <p class="m-0 wrap-anywhere">
+        {{ pendingDelete ? t('groups.page.deleteAccountsWillBeKept', { name: pendingDelete.name || t('groups.page.unnamedGroup') }) : t('groups.page.batchDeleteDescription', { count: deleteCount }) }}
       </p>
     </ZConfirmDialog>
   </div>

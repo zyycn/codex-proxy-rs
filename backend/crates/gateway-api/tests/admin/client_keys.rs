@@ -143,7 +143,7 @@ async fn key_deletion_reports_task_bindings_only_to_admins() {
         let mut request = json_request(
             Method::POST,
             "/api/admin/client-keys/delete",
-            json!({"id": "key-42"}),
+            json!(["key-42"]),
         );
         if authenticated {
             request
@@ -155,9 +155,12 @@ async fn key_deletion_reports_task_bindings_only_to_admins() {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             continue;
         }
-        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.status(), StatusCode::OK);
         let error = response_json(response).await;
-        let message = error["message"].as_str().unwrap();
+        assert_eq!(error["data"].as_array().unwrap().len(), 1);
+        assert_eq!(error["data"][0]["status"], "failed");
+        assert_eq!(error["data"][0]["httpStatus"], 409);
+        let message = error["data"][0]["message"].as_str().unwrap();
         assert!(message.contains("任务绑定") && message.contains("到期"));
         assert!(!error.to_string().contains("private task binding"));
     }
@@ -939,6 +942,47 @@ async fn key_statistics_route_returns_calendar_days_and_shared_budget_only_to_ad
         assert_eq!(response.status(), status);
         if status == StatusCode::OK {
             assert_eq!(response_json(response).await["data"], serde_json::json!([]));
+        }
+    }
+}
+
+#[tokio::test]
+async fn batch_delete_stops_after_a_key_with_task_bindings() {
+    use crate::support::{json_request, key_fixture, response_json};
+    use axum::http::{Method, StatusCode, header};
+    use tower::ServiceExt as _;
+    let fixture = key_fixture().await;
+    fixture.auth.insert_session("valid-admin");
+    let app = crate::data_plane::api_router_with_admin(fixture.services);
+    let path = "/api/admin/client-keys/delete";
+    let keys = (41..=1041)
+        .map(|id| format!("key-{id}"))
+        .collect::<Vec<_>>();
+    for (payload, expected) in [
+        (json!([]), StatusCode::BAD_REQUEST),
+        (json!(["key-42", "key-42"]), StatusCode::BAD_REQUEST),
+        (json!(["key-41", ""]), StatusCode::BAD_REQUEST),
+        (json!(keys), StatusCode::BAD_REQUEST),
+        (json!(keys[..1000]), StatusCode::OK),
+    ] {
+        let mut request = json_request(Method::POST, path, payload);
+        request
+            .headers_mut()
+            .insert(header::COOKIE, "cpr_session=valid-admin".parse().unwrap());
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            let data = response_json(response).await;
+            assert_eq!(data["data"].as_array().unwrap().len(), 1000);
+            assert_eq!(data["data"][0]["status"], "succeeded");
+            assert_eq!(data["data"][0]["data"]["configRevision"], 2);
+            assert_eq!(data["data"][1]["httpStatus"], 409);
+            assert!(
+                data["data"].as_array().unwrap()[2..]
+                    .iter()
+                    .all(|item| item["status"] == "skipped")
+            );
+            assert!(!data.to_string().contains("private task binding"));
         }
     }
 }

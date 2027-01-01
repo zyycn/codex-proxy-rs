@@ -398,7 +398,13 @@ export function useAccountConnectionTest(onComplete: () => void) {
     try {
       const requestOptions = { signal: modelsRequest.signal }
       const result = refresh
-        ? await refreshAccountModels({ accountId: account.id, provider: account.provider }, requestOptions)
+        ? await refreshAccountModels({ accountId: account.id }, {
+            ...requestOptions,
+            // OpenAI 由上游正文进度决定超时，弹窗通过 signal 取消等待
+            timeout: account.provider === 'openai'
+              ? 0
+              : undefined,
+          })
         : await getAccountModels({ accountId: account.id }, requestOptions)
       if (!modelsRequest.isCurrent(requestId))
         return

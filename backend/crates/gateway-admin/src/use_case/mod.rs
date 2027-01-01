@@ -35,5 +35,18 @@ use credential_mutation::{
 use error::{map_provider_error, map_store_error};
 use publication::{
     notify_account_facts_changed, notify_account_unavailable, publish_account_changes,
-    publish_committed,
+    publish_committed, publish_deletions,
 };
+
+fn validate_delete_ids<'a>(
+    ids: impl ExactSizeIterator<Item = &'a str>,
+) -> Result<(), crate::model::AdminError> {
+    let count = ids.len();
+    if !(1..=1000).contains(&count) || ids.collect::<std::collections::HashSet<_>>().len() != count
+    {
+        return Err(crate::model::AdminError::invalid(
+            "请选择 1 至 1000 个不同的项目",
+        ));
+    }
+    Ok(())
+}

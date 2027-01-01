@@ -147,7 +147,9 @@ where
         return Err(map_wire_error(WireValidationError::new("submissionId")));
     }
     if request.items.is_empty() || request.items.len() > MAX_IMPORT_TASK_ITEMS {
-        return Err(map_wire_error(WireValidationError::new("items")));
+        return Err(AdminError::bad_request(format!(
+            "每个导入任务须包含 1 至 {MAX_IMPORT_TASK_ITEMS} 条输入"
+        )));
     }
     let icons: Vec<_> = request
         .items

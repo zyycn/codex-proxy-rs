@@ -14,10 +14,10 @@ use gateway_core::{
 };
 use tokio::sync::Semaphore;
 
-use super::{map_store_error, publish_committed};
+use super::{map_store_error, publish_committed, publish_deletions};
 use crate::{
     model::{
-        AdminError, AdminErrorKind, MutationContext, Revision,
+        AdminError, AdminErrorKind, BatchResult, MutationContext, Revision,
         provider_credentials::ProviderQuotaRequest, proxies::*,
     },
     ports::{
@@ -26,7 +26,7 @@ use crate::{
             PROXY_ARTIFACT, PROXY_BUSY, PROXY_REFERENCE, PROXY_UPDATE_SOURCE, PluginProxyAccess,
             ProbeRoute, ProxyProbe, ProxyStore,
         },
-        store::{AdminStoreErrorKind, PLUGIN_ACCOUNT_REFERENCE},
+        store::{AdminStoreError, AdminStoreErrorKind, PLUGIN_ACCOUNT_REFERENCE},
     },
 };
 
@@ -82,16 +82,23 @@ pub trait ProxiesService: Send + Sync {
         name: &str,
         revision: Revision,
     ) -> Result<(String, TargetProbeResult), AdminError>;
+    async fn test_target_batch(
+        &self,
+        ids: Vec<String>,
+        name: &str,
+        revision: Revision,
+    ) -> Result<Vec<BatchResult<(String, TargetProbeResult)>>, AdminError>;
     async fn create_batch(
         &self,
         commands: Vec<Result<NewProxy, AdminError>>,
+        test_after_create: bool,
         context: &MutationContext,
-    ) -> Result<Vec<ProxyBatchResult<ProxyMutation>>, AdminError>;
+    ) -> Result<Vec<BatchResult<CreatedProxy>>, AdminError>;
     async fn test_batch(
         &self,
         commands: Vec<Result<TestProxy, AdminError>>,
         context: &MutationContext,
-    ) -> Result<Vec<ProxyBatchResult<ProxyRecord>>, AdminError>;
+    ) -> Result<Vec<BatchResult<ProxyRecord>>, AdminError>;
     async fn list(&self, query: ProxyListQuery) -> Result<ProxyPage, AdminError>;
     async fn list_accounts(
         &self,
@@ -103,11 +110,6 @@ pub trait ProxiesService: Send + Sync {
         account_id: &str,
         context: &MutationContext,
     ) -> Result<Revision, AdminError>;
-    async fn create(
-        &self,
-        command: NewProxy,
-        context: &MutationContext,
-    ) -> Result<ProxyMutation, AdminError>;
     async fn update(
         &self,
         command: UpdateProxy,
@@ -117,7 +119,7 @@ pub trait ProxiesService: Send + Sync {
         &self,
         commands: Vec<Result<DeleteProxy, AdminError>>,
         context: &MutationContext,
-    ) -> Result<Vec<ProxyBatchResult<Revision>>, AdminError>;
+    ) -> Result<Vec<BatchResult<Revision>>, AdminError>;
     async fn test(
         &self,
         id: &str,
@@ -143,6 +145,21 @@ pub(crate) struct DefaultProxiesService {
 }
 
 impl DefaultProxiesService {
+    async fn prepare_create(&self, mut command: NewProxy) -> Result<NewProxy, AdminError> {
+        command.name = validate_name(&command.name)?;
+        command.location = command
+            .location
+            .map(|location| location.normalized())
+            .transpose()
+            .map_err(|_| AdminError::invalid("代理位置不合法"))?;
+        command.test = if command.auto_location {
+            Some(self.probe(ProbeRoute::Proxy(&command.proxy), true).await?)
+        } else {
+            None
+        };
+        Ok(command)
+    }
+
     fn test_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, AdminError> {
         self.test_slots
             .try_acquire()
@@ -250,48 +267,132 @@ impl ProxiesService for DefaultProxiesService {
     async fn create_batch(
         &self,
         commands: Vec<Result<NewProxy, AdminError>>,
+        test_after_create: bool,
         context: &MutationContext,
-    ) -> Result<Vec<ProxyBatchResult<ProxyMutation>>, AdminError> {
+    ) -> Result<Vec<BatchResult<CreatedProxy>>, AdminError> {
         validate_batch_size(commands.len())?;
-        Ok(run_mutations(commands, |command| self.create(command, context)).await)
+        // 自动定位需要访问各自的出口，在持有数据库锁之前完成。
+        let prepared = run_tests(
+            commands,
+            |command| self.prepare_create(command),
+            batch_should_stop,
+        )
+        .await;
+        let mut results = Vec::with_capacity(prepared.len());
+        let mut valid = Vec::new();
+        let mut indices = Vec::new();
+        for item in prepared {
+            results.push(match item {
+                BatchResult::Completed(Ok(command)) => {
+                    indices.push(results.len());
+                    valid.push(command);
+                    BatchResult::Skipped
+                }
+                BatchResult::Completed(Err(error)) => BatchResult::Completed(Err(error)),
+                BatchResult::Skipped => BatchResult::Skipped,
+            });
+        }
+        if valid.is_empty() {
+            return Ok(results);
+        }
+        let stored = self
+            .store
+            .create(valid, context)
+            .await
+            .map_err(|error| map_store_error(error, "proxy"))?;
+        if let Some(created) = stored.iter().find_map(|item| item.as_ref().ok()) {
+            publish_committed(self.snapshot.as_ref(), created.config_revision).await?;
+        }
+        if stored.len() != indices.len() {
+            return Err(AdminError::internal("代理创建结果数量不匹配"));
+        }
+        for (index, result) in indices.into_iter().zip(stored) {
+            results[index] = BatchResult::Completed(
+                result
+                    .map(|mutation| CreatedProxy {
+                        mutation,
+                        test: None,
+                    })
+                    .map_err(|error| map_store_error(error, "proxy")),
+            );
+        }
+        if !test_after_create {
+            return Ok(results);
+        }
+
+        let mut pending = Vec::new();
+        for result in &mut results {
+            if let BatchResult::Completed(Ok(created)) = result {
+                let record = &created.mutation.record;
+                if record.last_test.is_some() {
+                    // 自动定位已在保存时探测，不重复访问同一出口。
+                    created.test = Some(BatchResult::Completed(Ok(record.clone())));
+                } else {
+                    pending.push(created);
+                }
+            }
+        }
+        let targets = pending
+            .iter()
+            .map(|created| {
+                let record = &created.mutation.record;
+                Ok((record.id.clone(), record.revision))
+            })
+            .collect();
+        let tests = run_tests(
+            targets,
+            |(id, revision)| async move { self.test(&id, revision, true, context).await },
+            batch_should_stop,
+        )
+        .await;
+        for (created, test) in pending.into_iter().zip(tests) {
+            created.test = Some(test);
+        }
+        Ok(results)
     }
 
     async fn test_batch(
         &self,
         commands: Vec<Result<TestProxy, AdminError>>,
         context: &MutationContext,
-    ) -> Result<Vec<ProxyBatchResult<ProxyRecord>>, AdminError> {
+    ) -> Result<Vec<BatchResult<ProxyRecord>>, AdminError> {
         validate_batch_targets(&commands, |command| &command.id)?;
-        let stopped = AtomicBool::new(false);
-        // 与单条测试共用全局容量，批次最多占用两槽，保留交互操作的容量
-        Ok(stream::iter(commands)
-            .map(|command| {
-                let stopped = &stopped;
-                async move {
-                    if stopped.load(Ordering::Relaxed) {
-                        return ProxyBatchResult::Skipped;
-                    }
-                    let result = match command {
-                        Ok(command) => {
-                            self.test(
-                                &command.id,
-                                command.revision,
-                                command.detect_location,
-                                context,
-                            )
-                            .await
-                        }
-                        Err(error) => Err(error),
-                    };
-                    if result.as_ref().is_err_and(batch_should_stop) {
-                        stopped.store(true, Ordering::Relaxed);
-                    }
-                    ProxyBatchResult::Completed(result)
-                }
-            })
-            .buffered(2)
-            .collect()
-            .await)
+        Ok(run_tests(
+            commands,
+            |command| async move {
+                self.test(
+                    &command.id,
+                    command.revision,
+                    command.detect_location,
+                    context,
+                )
+                .await
+            },
+            batch_should_stop,
+        )
+        .await)
+    }
+
+    async fn test_target_batch(
+        &self,
+        ids: Vec<String>,
+        name: &str,
+        revision: Revision,
+    ) -> Result<Vec<BatchResult<(String, TargetProbeResult)>>, AdminError> {
+        let commands = ids.into_iter().map(Ok).collect::<Vec<_>>();
+        validate_batch_targets(&commands, |id| id)?;
+        Ok(run_tests(
+            commands,
+            |id| async move { self.test_target(&id, name, revision).await },
+            |error| {
+                batch_should_stop(error)
+                    || matches!(
+                        error.kind(),
+                        AdminErrorKind::Conflict | AdminErrorKind::RateLimited
+                    )
+            },
+        )
+        .await)
     }
 
     async fn remove_account(
@@ -383,31 +484,6 @@ impl ProxiesService for DefaultProxiesService {
         list_proxies(self.store.as_ref(), query).await
     }
 
-    async fn create(
-        &self,
-        mut command: NewProxy,
-        context: &MutationContext,
-    ) -> Result<ProxyMutation, AdminError> {
-        command.name = validate_name(&command.name)?;
-        command.location = command
-            .location
-            .map(|location| location.normalized())
-            .transpose()
-            .map_err(|_| AdminError::invalid("代理位置不合法"))?;
-        command.test = if command.auto_location {
-            Some(self.probe(ProbeRoute::Proxy(&command.proxy), true).await?)
-        } else {
-            None
-        };
-        let result = self
-            .store
-            .create(command, context)
-            .await
-            .map_err(|error| map_store_error(error, "proxy"))?;
-        publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
-        Ok(result)
-    }
-
     async fn update(
         &self,
         mut command: UpdateProxy,
@@ -450,37 +526,39 @@ impl ProxiesService for DefaultProxiesService {
         &self,
         commands: Vec<Result<DeleteProxy, AdminError>>,
         context: &MutationContext,
-    ) -> Result<Vec<ProxyBatchResult<Revision>>, AdminError> {
+    ) -> Result<Vec<BatchResult<Revision>>, AdminError> {
         validate_batch_targets(&commands, |command| &command.id)?;
-        let results = run_mutations(commands, |command| async move {
-            validate_proxy_id(&command.id)?;
-            self.store
-                .delete(&command.id, command.revision, context)
-                .await
-                .map_err(|error| {
-                    if error.kind() != AdminStoreErrorKind::Conflict {
-                        return map_store_error(error, "proxy");
-                    }
-                    let message = match error.resource() {
-                        PROXY_BUSY => "代理正被占用，请等待账号导入或代理操作结束后重试",
-                        PLUGIN_ACCOUNT_REFERENCE => "请先在所属插件中解除账号与该代理的绑定",
-                        PROXY_UPDATE_SOURCE => "请先在插件更新来源中更换或移除该代理",
-                        PROXY_ARTIFACT => {
-                            "已安装的插件版本仍引用该代理，删除相关版本后才会解除该引用"
-                        }
-                        PROXY_REFERENCE => "代理仍在使用，暂时无法删除",
-                        _ => return map_store_error(error, "proxy"),
-                    };
-                    AdminError::conflict(message).with_source(error)
-                })
-        })
-        .await;
-        // 每项独立提交，即使后续失败也要发布已提交的最后一个版本
-        if let Some(revision) = results.iter().rev().find_map(|result| match result {
-            ProxyBatchResult::Completed(Ok(revision)) => Some(*revision),
-            _ => None,
-        }) {
-            publish_committed(self.snapshot.as_ref(), revision).await?;
+        let mut valid = Vec::with_capacity(commands.len());
+        let mut indices = Vec::with_capacity(commands.len());
+        let mut results = Vec::with_capacity(commands.len());
+        // 保留输入中的字段错误和位置，所有可执行项只交给仓储一次。
+        for command in commands {
+            match command.and_then(|command| {
+                validate_proxy_id(&command.id)?;
+                Ok(command)
+            }) {
+                Ok(command) => {
+                    indices.push(results.len());
+                    valid.push(command);
+                    results.push(BatchResult::Skipped);
+                }
+                Err(error) => results.push(BatchResult::Completed(Err(error))),
+            }
+        }
+        if valid.is_empty() {
+            return Ok(results);
+        }
+        let stored = self
+            .store
+            .delete(valid, context)
+            .await
+            .map_err(|error| map_store_error(error, "proxy"))?;
+        let deleted = publish_deletions(self.snapshot.as_ref(), stored, map_delete_error).await?;
+        if deleted.len() != indices.len() {
+            return Err(AdminError::internal("代理删除结果数量不匹配"));
+        }
+        for (index, result) in indices.into_iter().zip(deleted) {
+            results[index] = result;
         }
         Ok(results)
     }
@@ -566,25 +644,50 @@ fn validate_batch_targets<T>(
     Ok(())
 }
 
-async fn run_mutations<C, T, F: Future<Output = Result<T, AdminError>>>(
+async fn run_tests<C, T, F: Future<Output = Result<T, AdminError>>>(
     commands: Vec<Result<C, AdminError>>,
-    apply: impl Fn(C) -> F,
-) -> Vec<ProxyBatchResult<T>> {
-    let mut results = Vec::with_capacity(commands.len());
-    let mut stopped = false;
-    for command in commands {
-        if stopped {
-            results.push(ProxyBatchResult::Skipped);
-            continue;
-        }
-        let result = match command {
-            Ok(command) => apply(command).await,
-            Err(error) => Err(error),
-        };
-        stopped = result.as_ref().is_err_and(batch_should_stop);
-        results.push(ProxyBatchResult::Completed(result));
+    test: impl Fn(C) -> F,
+    stop: impl Fn(&AdminError) -> bool,
+) -> Vec<BatchResult<T>> {
+    let stopped = AtomicBool::new(false);
+    // 与单条测试共用全局容量，批次最多占用两槽，保留交互操作的容量
+    stream::iter(commands)
+        .map(|command| {
+            let stopped = &stopped;
+            let test = &test;
+            let stop = &stop;
+            async move {
+                if stopped.load(Ordering::Relaxed) {
+                    return BatchResult::Skipped;
+                }
+                let result = match command {
+                    Ok(command) => test(command).await,
+                    Err(error) => Err(error),
+                };
+                if result.as_ref().is_err_and(stop) {
+                    stopped.store(true, Ordering::Relaxed);
+                }
+                BatchResult::Completed(result)
+            }
+        })
+        .buffered(2)
+        .collect()
+        .await
+}
+
+fn map_delete_error(error: AdminStoreError) -> AdminError {
+    if error.kind() != AdminStoreErrorKind::Conflict {
+        return map_store_error(error, "proxy");
     }
-    results
+    let message = match error.resource() {
+        PROXY_BUSY => "代理正被占用，请等待账号导入或代理操作结束后重试",
+        PLUGIN_ACCOUNT_REFERENCE => "请先在所属插件中解除账号与该代理的绑定",
+        PROXY_UPDATE_SOURCE => "请先在插件更新来源中更换或移除该代理",
+        PROXY_ARTIFACT => "已安装的插件版本仍引用该代理，删除相关版本后才会解除该引用",
+        PROXY_REFERENCE => "代理仍在使用，暂时无法删除",
+        _ => return map_store_error(error, "proxy"),
+    };
+    AdminError::conflict(message).with_source(error)
 }
 
 fn batch_should_stop(error: &AdminError) -> bool {

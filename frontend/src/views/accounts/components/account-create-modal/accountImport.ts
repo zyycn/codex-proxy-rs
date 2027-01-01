@@ -1,11 +1,8 @@
-import type { AccountImportParam } from '@/api'
 import { t } from '@/i18n'
 import { providerAccounts } from '@/providers/accounts'
 import { formatProviderLabel, isBuiltinProvider } from '@/providers/catalog'
 import { isRecord } from '@/utils/data'
 
-const MAX_ACCOUNT_IMPORT_COUNT = 200
-const MAX_ACCOUNT_IMPORT_BYTES = 4 * 1024 * 1024
 interface AccountImportDocument {
   provider: string
   document: Record<string, unknown>
@@ -25,30 +22,6 @@ function splitAccountDocuments(entry: AccountImportDocument): AccountImportDocum
   return split
     ? split(entry.document).map(document => ({ provider: entry.provider, document }))
     : [entry]
-}
-
-export function accountImportBatches(items: AccountImportParam[]): AccountImportParam[][] {
-  const encoder = new TextEncoder()
-  // UUID 固定 36 字符，计入信封及数组逗号后与实际 JSON 请求体使用同一字节上限
-  const envelopeBytes = encoder.encode(JSON.stringify({ submissionId: '00000000-0000-0000-0000-000000000000', items: [] })).length
-  const batches: AccountImportParam[][] = []
-  let batch: AccountImportParam[] = []
-  let bytes = envelopeBytes
-  for (const item of items) {
-    const itemBytes = encoder.encode(JSON.stringify(item)).length
-    if (envelopeBytes + itemBytes > MAX_ACCOUNT_IMPORT_BYTES)
-      throw new Error(t('accounts.import.documentTooLarge'))
-    if (batch.length >= MAX_ACCOUNT_IMPORT_COUNT || bytes + itemBytes + Number(batch.length > 0) > MAX_ACCOUNT_IMPORT_BYTES) {
-      batches.push(batch)
-      batch = []
-      bytes = envelopeBytes
-    }
-    bytes += itemBytes + Number(batch.length > 0)
-    batch.push(item)
-  }
-  if (batch.length)
-    batches.push(batch)
-  return batches
 }
 
 export function mixedImportDocuments(text: string): AccountImportDocument[] {

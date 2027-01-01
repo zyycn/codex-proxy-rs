@@ -1,12 +1,13 @@
 import type { Ref } from 'vue'
 import type { OutboundProxyRecord } from '@/api'
-import { chunk } from 'es-toolkit'
 import { computed, shallowRef } from 'vue'
 import { deleteProxies, MAX_PROXY_BATCH_SIZE } from '@/api'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
-import { proxyBatchFailure, proxyRequestFailure } from '../utils/batch'
+import { deletionRequestFailure, summarizeDeletion } from '@/utils/batchResult'
+import { checkBatchSelection } from '@/utils/batchSelection'
+import { errorMessage } from '@/utils/operation'
 
 type DeleteTarget = Pick<OutboundProxyRecord, 'id' | 'revision' | 'name' | 'accountCount'>
 
@@ -23,12 +24,12 @@ export function useProxyDeletion(options: ProxyDeletionOptions) {
   const linkedAccounts = computed(() => pendingDelete.value.reduce((sum, proxy) => sum + proxy.accountCount, 0))
 
   function requestDelete(proxy?: OutboundProxyRecord) {
-    if (request.loading.value)
+    if (request.loading.value || (!proxy && !checkBatchSelection(options.selectedIds.value.size, MAX_PROXY_BATCH_SIZE)))
       return
     const rows = proxy
       ? [proxy]
       : options.selectedRows()
-    if (!rows.length || (!proxy && rows.length !== options.selectedIds.value.size)) {
+    if (!proxy && (rows.length !== options.selectedIds.value.size || rows.some(row => !options.selectedIds.value.has(row.id)))) {
       ZNotification.warning({
         message: t('proxies.batchTest.proxyMissing'),
       })
@@ -39,48 +40,19 @@ export function useProxyDeletion(options: ProxyDeletionOptions) {
     showDelete.value = true
   }
 
-  async function removeTargets(targets: DeleteTarget[], signal: AbortSignal | undefined) {
-    const removed = new Set<string>()
-    let failure = ''
-    try {
-      for (const group of chunk(targets, MAX_PROXY_BATCH_SIZE)) {
-        const commands = group.map(({ id, revision }) => ({ id, revision }))
-        const results = await deleteProxies(commands, { silent: true, retry: false, signal })
-        if (signal?.aborted)
-          break
-        let stop = false
-        for (const [index, proxy] of group.entries()) {
-          const result = results[index]
-          if (result?.status === 'succeeded') {
-            removed.add(proxy.id)
-            continue
-          }
-          const reason = proxyBatchFailure(result)
-          if (!failure || reason.status === 'unknown')
-            failure = `${proxy.name}：${reason.message}`
-          stop ||= reason.stop
-        }
-        if (stop)
-          break
-      }
-    }
-    catch (error) {
-      failure = proxyRequestFailure(error).message
-    }
-    return { removed, failure }
-  }
-
   async function confirmDelete() {
     const targets = pendingDelete.value
     if (!showDelete.value || !targets.length || request.loading.value)
       return
     const requestId = request.start()
     try {
-      const { removed, failure } = await removeTargets(targets, request.signal)
+      const commands = targets.map(({ id, revision }) => ({ id, revision }))
+      const results = await deleteProxies(commands, { silent: true, signal: request.signal }).catch(deletionRequestFailure)
+      const { deletedCount, deselect, failure, uncertain } = summarizeDeletion(targets.map(row => row.id), results)
       if (!request.isCurrent(requestId))
         return
       const retained = new Set(options.selectedIds.value)
-      for (const id of removed)
+      for (const id of deselect)
         retained.delete(id)
       options.selectedIds.value = retained
       const refreshed = await options.reload()
@@ -88,9 +60,9 @@ export function useProxyDeletion(options: ProxyDeletionOptions) {
         return
       showDelete.value = false
       const summary = []
-      if (targets.length > 1)
-        summary.push(t('proxies.actions.deleteSummary', { removed: removed.size, total: targets.length }))
-      else if (removed.size)
+      if (targets.length > 1 && !uncertain)
+        summary.push(t('proxies.actions.deleteSummary', { removed: deletedCount, total: targets.length }))
+      else if (deletedCount && !uncertain)
         summary.push(t('proxies.actions.deleted'))
       if (failure)
         summary.push(failure)
@@ -102,6 +74,13 @@ export function useProxyDeletion(options: ProxyDeletionOptions) {
       notify({
         message: summary.join(' · '),
       })
+    }
+    catch (error) {
+      if (request.isCurrent(requestId)) {
+        ZNotification.error({
+          message: errorMessage(error),
+        })
+      }
     }
     finally {
       request.finish(requestId)

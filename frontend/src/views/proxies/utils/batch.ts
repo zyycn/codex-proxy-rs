@@ -12,6 +12,7 @@ export interface ProxyBatchItem {
   status: ProxyBatchStatus
   message: string
   record?: OutboundProxyRecord
+  missing?: boolean
 }
 
 export function summarizeProxyBatch(items: ProxyBatchItem[]) {
@@ -38,7 +39,6 @@ export class ProxyTestBusyError extends Error {}
 interface ProxyFailure {
   status: ProxyBatchStatus
   message: string
-  stop: boolean
 }
 
 function proxyHttpFailure(status: number, message: string): ProxyFailure {
@@ -46,31 +46,28 @@ function proxyHttpFailure(status: number, message: string): ProxyFailure {
     return {
       status: 'unknown',
       message: t('proxies.batchTest.interrupted'),
-      stop: true,
     }
   }
   if (status === 409)
-    return { status: 'conflict', message, stop: false }
+    return { status: 'conflict', message }
   if (status === 429)
-    return { status: 'busy', message, stop: false }
-  return { status: 'error', message, stop: status === 401 || status === 403 }
+    return { status: 'busy', message }
+  return { status: 'error', message }
 }
 
 export function proxyRequestFailure(error: unknown): ProxyFailure {
   if (error instanceof ProxyTestBusyError)
-    return { status: 'busy', message: error.message, stop: false }
+    return { status: 'busy', message: error.message }
   if (!(error instanceof ApiError)) {
     return {
       status: 'unknown',
       message: t('proxies.batchTest.resultUnknown'),
-      stop: true,
     }
   }
   if (error.kind === 'timeout' || error.kind === 'network' || error.kind === 'cancelled') {
     return {
       status: 'unknown',
       message: t('proxies.batchTest.interrupted'),
-      stop: true,
     }
   }
   return proxyHttpFailure(error.status, error.message)
@@ -81,7 +78,6 @@ export function proxyBatchFailure(result: ProxyBatchResult<unknown> | undefined)
     return {
       status: 'skipped' as const,
       message: t('proxies.batchTest.skippedAfterFailure'),
-      stop: true,
     }
   }
   return result?.status === 'failed'

@@ -536,28 +536,25 @@ where
     )
 }
 
-async fn delete<S>(
+async fn delete<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
-    AdminJson(request): AdminJson<AccountGroupIdRequest>,
-) -> Result<impl IntoResponse, AdminError>
-where
-    S: SessionState + Send + Sync,
-{
-    mutation_response(
-        StatusCode::OK,
-        state
-            .admin_services()
-            .account_groups()
-            .delete(
-                &auth.context().mutation_context(),
-                DeleteAccountGroup {
-                    id: group_id(request.id)?,
-                },
-            )
-            .await,
-        crate::time::TimePresenter::new(state.admin_services().timezone()),
-    )
+    AdminJson(ids): AdminJson<Vec<String>>,
+) -> Result<impl IntoResponse, AdminError> {
+    let commands = ids
+        .into_iter()
+        .map(|id| group_id(id).map(|id| DeleteAccountGroup { id }))
+        .collect::<Result<Vec<_>, _>>()?;
+    let results = state
+        .admin_services()
+        .account_groups()
+        .delete_batch(&auth.context().mutation_context(), commands)
+        .await
+        .map_err(map_service_error)?;
+    Ok(super::wire::batch_response(
+        results,
+        |revision| serde_json::json!({"configRevision":revision}),
+    ))
 }
 
 fn mutation_response(

@@ -30,6 +30,62 @@ async fn service(provider: Arc<FakeProviderAdmin>, store: Arc<FakeAccountStore>)
 }
 
 #[tokio::test]
+async fn batch_deletion_should_group_by_provider_and_stop_without_losing_original_order() {
+    use gateway_admin::model::BatchResult;
+    use gateway_core::routing::ProviderKind;
+
+    let log = events();
+    let store = FakeAccountStore::new("xai", log.clone());
+    let mut second = account_record("xai");
+    second.id = "acct_second".to_owned();
+    let mut last = account_record("antigravity");
+    last.id = "acct_last".to_owned();
+    store.set_accounts(vec![account_record("xai"), second, last]);
+    let mut harness = AdminHarness::new().accounts(store.clone());
+    for kind in ["openai", "xai", "antigravity"] {
+        harness = harness.provider(FakeProviderAdmin::new(kind, log.clone()));
+    }
+    let services = harness.build().await;
+    let items = [
+        ("xai", "acct_test"),
+        ("openai", "acct_last"),
+        ("xai", "acct_second"),
+        ("antigravity", "acct_pending"),
+    ]
+    .into_iter()
+    .map(|(kind, id)| {
+        (
+            ProviderKind::new(kind).unwrap(),
+            ProviderAccountId::new(id).unwrap(),
+        )
+    })
+    .collect();
+    let results = services
+        .credentials()
+        .delete(&context("delete-selected"), items)
+        .await
+        .unwrap();
+    assert!(matches!(results.as_slice(), [
+        BatchResult::Completed(Ok(_)),
+        BatchResult::Completed(Err(error)),
+        BatchResult::Completed(Ok(_)),
+        BatchResult::Skipped,
+    ] if error.kind() == AdminErrorKind::NotFound));
+    assert_eq!(store.audit_requests(), ["delete-selected"]);
+    assert_eq!(
+        recorded(&log),
+        [
+            "store.builtin_account_identities",
+            "store.delete",
+            "provider.account_unavailable",
+            "provider.account_unavailable",
+            "provider.account_facts_changed",
+            "store.builtin_account_identities",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn account_rotation_should_dispatch_by_saved_provider_for_each_authentication_kind() {
     for kind in ["openai", "xai", "antigravity"] {
         for authentication in ["oauth", "api_key"] {

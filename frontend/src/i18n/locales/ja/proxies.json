@@ -58,8 +58,7 @@
       "defaultProtocolLabel": "プロトコル省略時の既定値",
       "namePrefix": "名前の接頭辞",
       "proxy": "プロキシ",
-      "conflict": "プロキシが既に存在するか、設定が競合しています。既存の設定は上書きしていません",
-      "stopped": "以降の追加を停止しました"
+      "conflict": "プロキシが既に存在するか、設定が競合しています。既存の設定は上書きしていません"
     },
     "batchTest": {
       "resultsTitle": "一括追加の結果",
@@ -75,7 +74,6 @@
       "lineNumber": "{key} 行目",
       "addedStatus": "追加済み",
       "connectionIsNormal": "接続成功",
-      "stopped": "以降のテストを停止しました",
       "proxyMissing": "選択したプロキシは既に削除されています。一覧を更新してください",
       "batchTestCompletedConnected": "一括テストが完了しました。接続成功 {succeeded} 件",
       "unsuccessful": "失敗 {count} 件",
@@ -117,8 +115,7 @@
       "affectedAccounts": "関連アカウント {count} 件の出口を更新します",
       "pendingResultsHelp": "確認待ちの項目は既に保存されている可能性があります。追加を続ける前に一覧を更新して確認してください",
       "saveAction": "プロキシを保存",
-      "waitForCurrentOperationToEnd": "終了処理中",
-      "stopSubsequentOperations": "以降を停止",
+      "stopWaiting": "待機を中止",
       "testing": "テスト実行中",
       "adding": "追加中",
       "editItemsNotAdded": "未追加の項目を修正",
@@ -126,7 +123,7 @@
       "testAfterAdding": "追加後にテスト",
       "add": "{count} 件を追加",
       "addProxy": "プロキシを追加",
-      "stopHelp": "停止後も現在の操作は完了まで続行します"
+      "stopHelp": "待機を中止しても、送信済みの操作は取り消されません。一覧を更新して結果を確認してください。"
     },
     "region": {
       "connectionFailed": "接続失敗",

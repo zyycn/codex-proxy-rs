@@ -1,49 +1,37 @@
+import type { Ref } from 'vue'
 import type { ProxyTestExecutor } from './useProxyBatchTest'
 import type { OutboundProxyRecord } from '@/api'
-import { getProxies } from '@/api'
+import { MAX_PROXY_BATCH_SIZE } from '@/api'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
+import { checkBatchSelection } from '@/utils/batchSelection'
 import { summarizeProxyTests } from '../utils/batch'
 import { useProxyBatchTest } from './useProxyBatchTest'
 
-export function useProxyBatchTesting(options: { test: ProxyTestExecutor, reload: () => Promise<unknown> }) {
+export function useProxyBatchTesting(options: {
+  selectedIds: Ref<Set<string>>
+  selectedRows: () => OutboundProxyRecord[]
+  test: ProxyTestExecutor
+  reload: () => Promise<unknown>
+}) {
   const request = useRequestState()
   const tests = useProxyBatchTest(options.test)
 
-  async function start(ids: string[]) {
-    if (request.loading.value || !ids.length)
+  async function start() {
+    const ids = options.selectedIds.value
+    if (request.loading.value || !checkBatchSelection(ids.size, MAX_PROXY_BATCH_SIZE))
       return
-    const wanted = new Set(ids)
+    const targets = options.selectedRows()
+    if (targets.length !== ids.size || targets.some(row => !ids.has(row.id))) {
+      ZNotification.warning({
+        message: t('proxies.batchTest.proxyMissing'),
+      })
+      return
+    }
     const requestId = request.start()
-    const collected = new Map<string, OutboundProxyRecord>()
     try {
-      let totalPages = 1
-      for (let page = 1; page <= totalPages; page += 1) {
-        const result = await getProxies({ page, pageSize: 200 }, { silent: true, signal: request.signal })
-        if (!request.isCurrent(requestId))
-          return
-        // 只读取首次分页给出的范围，完成后固定实际名单，不追随新增记录无限加载
-        if (page === 1)
-          totalPages = result.page.totalPages
-        for (const proxy of result.items) {
-          if (wanted.has(proxy.id))
-            collected.set(proxy.id, proxy)
-        }
-        if (collected.size === wanted.size)
-          break
-      }
-      if (!request.isCurrent(requestId))
-        return
-      if (!collected.size) {
-        ZNotification.warning({
-          message: t('proxies.batchTest.proxyMissing'),
-        })
-        return
-      }
-      await tests.run([
-        ...collected.values(),
-      ])
+      await tests.run(targets)
       if (!request.isCurrent(requestId))
         return
       await options.reload()
@@ -51,7 +39,7 @@ export function useProxyBatchTesting(options: { test: ProxyTestExecutor, reload:
         return
       const { succeeded, locationPending } = summarizeProxyTests(tests.items.value)
       const incomplete = tests.items.value.length - succeeded
-      const missing = wanted.size - collected.size
+      const missing = tests.items.value.filter(item => item.missing).length
       const summary = [
         t('proxies.batchTest.batchTestCompletedConnected', { succeeded }),
       ]

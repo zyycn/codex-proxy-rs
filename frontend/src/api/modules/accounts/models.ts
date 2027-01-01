@@ -33,15 +33,11 @@ export function getAccountModelCatalog(data: AccountIdParam, options: RequestOpt
   })
 }
 
-export function refreshAccountModels({ accountId, provider }: AccountIdParam & { provider?: string }, options: RequestOptions = {}) {
+export function refreshAccountModels(data: AccountIdParam, options: RequestOptions = {}) {
   return request<AccountModelsResponse>({
     url: '/api/admin/accounts/models/refresh',
     method: 'POST',
-    data: { accountId },
-    // OpenAI 由上游正文进度决定超时，弹窗通过 signal 取消等待
-    timeout: provider === 'openai'
-      ? 0
-      : undefined,
+    data,
     ...options,
   })
 }

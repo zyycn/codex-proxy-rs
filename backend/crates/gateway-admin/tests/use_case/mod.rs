@@ -501,11 +501,11 @@ impl AccountGroupStore for UnavailableAccountGroupStore {
         Err(unavailable("account group state"))
     }
 
-    async fn delete_account_group(
+    async fn delete_account_groups(
         &self,
-        _: DeleteAccountGroup,
+        _: Vec<DeleteAccountGroup>,
         _: &MutationContext,
-    ) -> AdminStoreResult<AccountGroupMutation> {
+    ) -> AdminStoreResult<gateway_admin::ports::store::DeleteResults> {
         Err(unavailable("account group delete"))
     }
 }
@@ -863,11 +863,11 @@ impl ClientKeyStore for UnavailableStore {
         Err(unavailable("client key enabled"))
     }
 
-    async fn delete_client_key(
+    async fn delete_client_keys(
         &self,
-        _: DeleteClientKey,
+        _: Vec<DeleteClientKey>,
         _: &MutationContext,
-    ) -> AdminStoreResult<Revision> {
+    ) -> AdminStoreResult<gateway_admin::ports::store::DeleteResults> {
         Err(unavailable("client key delete"))
     }
 }

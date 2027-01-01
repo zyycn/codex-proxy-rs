@@ -974,3 +974,46 @@ async fn public_callback_rejects_head_missing_duplicate_state_and_body_before_di
         assert_eq!(response.status(), expected, "{method} {query}");
     }
 }
+
+#[tokio::test]
+async fn management_resources_require_one_authenticated_version_and_preserve_order() {
+    use crate::support::{json_request, response_json};
+    use axum::http::{Method, header};
+    use base64::Engine as _;
+    use serde_json::json;
+    let fixture = published_fixture().await;
+    let app = crate::data_plane::api_router_with_admin_and_execution(
+        fixture.services.clone(),
+        ModelExecution::new(ModelReply::Complete),
+    );
+    let paths = json!(["ui/index.html", "ui/other.css"]);
+    for (rev, authenticated, body, expected) in [
+        (7, false, paths.clone(), StatusCode::UNAUTHORIZED),
+        (7, true, json!(["same", "same"]), StatusCode::BAD_REQUEST),
+        (6, true, paths.clone(), StatusCode::CONFLICT),
+        (7, true, paths, StatusCode::OK),
+    ] {
+        let uri = format!(
+            "/api/admin/plugins/extensions/plugin-instance-diagnostic/{}/{rev}/resources",
+            "a".repeat(64)
+        );
+        let mut request = json_request(Method::POST, &uri, body);
+        if authenticated {
+            request.headers_mut().insert(
+                header::COOKIE,
+                "cpr_session=management-session".parse().unwrap(),
+            );
+        }
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            let data = response_json(response).await;
+            for (idx, path) in ["ui/index.html", "ui/other.css"].iter().enumerate() {
+                assert_eq!(
+                    data["data"][idx]["body"],
+                    base64::engine::general_purpose::STANDARD.encode(path)
+                );
+            }
+        }
+    }
+}

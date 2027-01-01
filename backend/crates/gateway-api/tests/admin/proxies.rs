@@ -9,10 +9,10 @@ use axum::{
 };
 use chrono::Utc;
 use gateway_admin::{
-    model::{MutationContext, Revision, proxies::*},
+    model::{BatchResult, MutationContext, Revision, proxies::*},
     ports::{
         proxy::{ProbeRoute, ProxyProbe, ProxyStore},
-        store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
+        store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult, DeleteResults},
     },
 };
 use gateway_core::account::ProviderAccountId;
@@ -133,24 +133,40 @@ async fn site_tests_use_saved_targets_and_preserve_the_exit_test() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let run_path = "/api/admin/proxies/targets/test";
-    let mut run = json!({"proxyId":"proxy_test","targetName":"ChatGPT","revision":revision});
+    let mut run = json!({"proxyIds":["proxy_test"],"targetName":"ChatGPT","revision":revision});
     assert_eq!(
-        request(&fixture, run_path, Some(run.clone()), true).await.0,
-        StatusCode::CONFLICT
+        request(&fixture, run_path, Some(run.clone()), true).await.1["data"][0]["httpStatus"],
+        409
     );
     run["revision"] = saved["data"]["revision"].clone();
     let (status, response) = request(&fixture, run_path, Some(run.clone()), true).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        response["data"],
+        response["data"][0]["data"],
         json!({"proxyName":"Office","result":{"kind":"http","status":403,"exitIp":null,"latencyMs":18}})
     );
     let (_, page) = request(&fixture, "/api/admin/proxies", None, true).await;
     assert!(page["data"]["items"][0]["lastTest"].is_null());
+    let path = run_path;
+    let mut batch = json!({"targetName":"ChatGPT","revision":saved["data"]["revision"],"proxyIds":["proxy_test","missing"]});
+    let (status, mixed) = request(&fixture, path, Some(batch.clone()), true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mixed["data"][0], response["data"][0]);
+    assert_eq!(mixed["data"][1]["httpStatus"], 404);
+    batch["revision"] = revision.clone();
+    batch["proxyIds"] = json!(["proxy_test", "missing", "skipped"]);
+    let (_, stale) = request(&fixture, path, Some(batch.clone()), true).await;
+    assert_eq!(stale["data"][0]["httpStatus"], 409);
+    assert_eq!(stale["data"][2]["status"], "skipped");
+    batch["proxyIds"] = json!(["proxy_test", "proxy_test"]);
+    assert_eq!(
+        request(&fixture, path, Some(batch), true).await.0,
+        StatusCode::BAD_REQUEST
+    );
     run["targetName"] = json!("https://another.example");
     assert_eq!(
-        request(&fixture, run_path, Some(run), true).await.0,
-        StatusCode::NOT_FOUND
+        request(&fixture, run_path, Some(run), true).await.1["data"][0]["httpStatus"],
+        404
     );
 }
 
@@ -306,50 +322,17 @@ impl ProxyStore for MemoryProxies {
     }
     async fn create(
         &self,
-        command: NewProxy,
+        commands: Vec<NewProxy>,
         _: &MutationContext,
-    ) -> AdminStoreResult<ProxyMutation> {
+    ) -> AdminStoreResult<Vec<AdminStoreResult<ProxyMutation>>> {
         let mut stored = self.0.lock().unwrap();
-        if stored
-            .iter()
-            .any(|record| record.proxy.expose_url() == command.proxy.expose_url())
-        {
-            return Err(AdminStoreError::new(
-                AdminStoreErrorKind::Conflict,
-                "proxy",
-                "duplicate",
-            ));
-        }
-        let mut record = ProxyRecord {
-            enabled: true,
-            auto_location: command.auto_location,
-            detected_location: None,
-            location: command.location,
-            id: if stored.is_empty() {
-                "proxy_test".to_owned()
-            } else {
-                format!("proxy_test_{}", stored.len() + 1)
-            },
-            name: command.name,
-            proxy: command.proxy,
-            revision: Revision::new(1).unwrap(),
-            account_count: 0,
-            last_test: None,
-            last_test_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
-        if let Some(result) = command.test {
-            record.detected_location = record.detected_location_after_test(&result);
-            record.last_test = Some(result);
-            record.last_test_at = Some(Utc::now());
-        }
-        stored.push(record.clone());
-        Ok(ProxyMutation {
-            config_revision: record.revision,
-            record,
-        })
+        let config_revision = Revision::new(2).unwrap();
+        Ok(commands
+            .into_iter()
+            .map(|command| Self::insert(&mut stored, command, config_revision))
+            .collect())
     }
+
     async fn update(
         &self,
         command: UpdateProxy,
@@ -396,31 +379,47 @@ impl ProxyStore for MemoryProxies {
     }
     async fn delete(
         &self,
-        id: &str,
-        revision: Revision,
+        commands: Vec<DeleteProxy>,
         _: &MutationContext,
-    ) -> AdminStoreResult<Revision> {
-        if id == "proxy_plugin" {
+    ) -> AdminStoreResult<DeleteResults> {
+        if commands
+            .iter()
+            .any(|command| command.id == "proxy_unavailable")
+        {
             return Err(AdminStoreError::new(
-                AdminStoreErrorKind::Conflict,
-                gateway_admin::ports::store::PLUGIN_ACCOUNT_REFERENCE,
-                "private proxy association",
+                AdminStoreErrorKind::Unavailable,
+                "proxy",
+                "private store failure",
             ));
         }
         let mut stored = self.0.lock().unwrap();
-        let index = stored
-            .iter()
-            .position(|record| record.id == id)
-            .ok_or_else(missing)?;
-        if stored[index].revision != revision {
-            return Err(AdminStoreError::new(
-                AdminStoreErrorKind::Conflict,
-                "proxy",
-                "stale revision",
-            ));
-        }
-        stored.remove(index);
-        Ok(Revision::new(3).unwrap())
+        let config_revision = Revision::new(3).unwrap();
+        Ok(commands
+            .into_iter()
+            .map(|command| {
+                if command.id == "proxy_plugin" {
+                    return Err(AdminStoreError::new(
+                        AdminStoreErrorKind::Conflict,
+                        gateway_admin::ports::store::PLUGIN_ACCOUNT_REFERENCE,
+                        "private proxy association",
+                    ));
+                }
+                let index = stored
+                    .iter()
+                    .position(|record| record.id == command.id)
+                    .ok_or_else(missing)?;
+                if stored[index].revision != command.revision {
+                    return Err(AdminStoreError::new(
+                        AdminStoreErrorKind::Conflict,
+                        "proxy",
+                        "stale revision",
+                    ));
+                }
+                stored.remove(index);
+                Ok(config_revision)
+            })
+            .map(BatchResult::Completed)
+            .collect())
     }
     async fn record_test(
         &self,
@@ -450,6 +449,54 @@ impl ProxyStore for MemoryProxies {
         Ok(ProxyMutation {
             config_revision: record.revision,
             record: record.clone(),
+        })
+    }
+}
+
+impl MemoryProxies {
+    fn insert(
+        stored: &mut Vec<ProxyRecord>,
+        command: NewProxy,
+        config_revision: Revision,
+    ) -> AdminStoreResult<ProxyMutation> {
+        if stored
+            .iter()
+            .any(|record| record.proxy.expose_url() == command.proxy.expose_url())
+        {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::Conflict,
+                "proxy",
+                "duplicate",
+            ));
+        }
+        let mut record = ProxyRecord {
+            enabled: true,
+            auto_location: command.auto_location,
+            detected_location: None,
+            location: command.location,
+            id: if stored.is_empty() {
+                "proxy_test".to_owned()
+            } else {
+                format!("proxy_test_{}", stored.len() + 1)
+            },
+            name: command.name,
+            proxy: command.proxy,
+            revision: Revision::new(1).unwrap(),
+            account_count: 0,
+            last_test: None,
+            last_test_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        if let Some(result) = command.test {
+            record.detected_location = record.detected_location_after_test(&result);
+            record.last_test = Some(result);
+            record.last_test_at = Some(Utc::now());
+        }
+        stored.push(record.clone());
+        Ok(ProxyMutation {
+            config_revision,
+            record,
         })
     }
 }
@@ -1051,12 +1098,17 @@ async fn proxy_arrays_preserve_input_order_and_individual_failures() {
     let items = created["data"].as_array().unwrap();
     assert_eq!(items.len(), 5);
     assert_eq!(items[0]["data"]["record"]["name"], "First");
+    assert_eq!(items[0]["data"]["configRevision"], 2);
     assert_eq!(items[1]["status"], "failed");
     assert_eq!(items[1]["httpStatus"], 409);
     assert_eq!(items[1]["code"], 40901);
     assert_eq!(items[2]["httpStatus"], 400);
     assert_eq!(items[3]["httpStatus"], 400);
     assert_eq!(items[4]["data"]["record"]["name"], "Last");
+    assert_eq!(
+        items[4]["data"]["configRevision"],
+        items[0]["data"]["configRevision"]
+    );
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
     assert_eq!(listed["data"]["page"]["total"], 2);
 
@@ -1083,6 +1135,30 @@ async fn proxy_arrays_preserve_input_order_and_individual_failures() {
         "detected"
     );
     assert_eq!(items[3]["httpStatus"], 409);
+}
+
+#[tokio::test]
+async fn create_and_test_reports_probe_only_for_created_proxies() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let (status, response) = request(
+        &fixture,
+        "/api/admin/proxies/create?testAfterCreate=true",
+        Some(json!([
+            {"name":"First", "proxyUrl":"http://test-user:private-password@proxy.example:8080"},
+            {"name":"Bad", "proxyUrl":""},
+
+        ])),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = &response["data"];
+    assert_eq!(items[1]["status"], "failed");
+    let item = &items[0]["data"];
+    assert_eq!(item["test"]["status"], "succeeded");
+    assert_eq!(item["record"]["id"], item["test"]["data"]["id"]);
+    assert!(item["test"]["data"]["lastTest"]["success"].is_boolean());
 }
 
 #[tokio::test]
@@ -1127,14 +1203,21 @@ async fn proxy_delete_rejects_duplicates_and_keeps_conflicts_in_input_order() {
         "/api/admin/proxies/create",
         Some(json!([
             {"name":"Keep", "proxyUrl":"http://keep.example:8080"},
-            {"name":"Remove", "proxyUrl":"http://remove.example:8080"}
+            {"name":"Remove", "proxyUrl":"http://remove.example:8080"},
+            {"name":"Another", "proxyUrl":"http://another.example:8080"}
         ])),
         true,
     )
     .await;
     let keep = &created["data"][0]["data"]["record"]["id"];
     let remove = &created["data"][1]["data"]["record"]["id"];
+    let another = &created["data"][2]["data"]["record"]["id"];
     let delete = "/api/admin/proxies/delete";
+    let mut too_many = vec![json!({"id":remove,"revision":1})];
+    too_many.extend((0..100).map(|index| json!({"id":format!("other-{index}"),"revision":1})));
+    let (status, error) = request(&fixture, delete, Some(json!(too_many)), true).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["message"].as_str().unwrap().contains("100"));
     for path in ["/api/admin/proxies/test", delete] {
         for duplicate in [json!({"id":remove,"revision":2}), json!({"id":remove})] {
             let (status, _) = request(
@@ -1156,6 +1239,7 @@ async fn proxy_delete_rejects_duplicates_and_keeps_conflicts_in_input_order() {
             {"id":"invalid","revision":0},
             {"id":"","revision":1},
             [keep, 1],
+            {"id":another,"revision":1},
             {"id":"proxy_plugin","revision":1},
             {"id":remove,"revision":1}
         ])),
@@ -1164,16 +1248,50 @@ async fn proxy_delete_rejects_duplicates_and_keeps_conflicts_in_input_order() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let items = deleted["data"].as_array().unwrap();
-    assert_eq!(items.len(), 6);
+    assert_eq!(items.len(), 7);
     assert_eq!(items[0]["httpStatus"], 409);
     assert!(!items[0]["message"].as_str().unwrap().contains("插件"));
     for item in &items[1..4] {
         assert_eq!(item["httpStatus"], 400);
     }
-    assert_eq!(items[4]["httpStatus"], 409);
-    assert!(items[4]["message"].as_str().unwrap().contains("所属插件"));
-    assert!(!items[4].to_string().contains("private proxy association"));
-    assert_eq!(items[5]["status"], "succeeded");
+    assert_eq!(
+        items[4],
+        json!({"status":"succeeded","data":{"configRevision":3}})
+    );
+    assert_eq!(items[5]["httpStatus"], 409);
+    assert!(items[5]["message"].as_str().unwrap().contains("所属插件"));
+    assert!(!items[5].to_string().contains("private proxy association"));
+    assert_eq!(items[6], items[4]);
+    let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
+    assert_eq!(listed["data"]["page"]["total"], 1);
+    assert_eq!(&listed["data"]["items"][0]["id"], keep);
+}
+
+#[tokio::test]
+async fn proxy_delete_store_failure_returns_service_unavailable_without_partial_success() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let (_, created) = request(
+        &fixture,
+        "/api/admin/proxies/create",
+        Some(json!([{"name":"Keep", "proxyUrl":"http://keep.example:8080"}])),
+        true,
+    )
+    .await;
+    let keep = &created["data"][0]["data"]["record"]["id"];
+    let (status, response) = request(
+        &fixture,
+        "/api/admin/proxies/delete",
+        Some(json!([
+            {"id":keep, "revision":1},
+            {"id":"proxy_unavailable", "revision":1}
+        ])),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response["data"].is_null());
+    assert!(!response.to_string().contains("private store failure"));
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
     assert_eq!(listed["data"]["page"]["total"], 1);
     assert_eq!(&listed["data"]["items"][0]["id"], keep);

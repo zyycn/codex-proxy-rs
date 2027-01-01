@@ -149,7 +149,7 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
     const result = await action.run(async () => {
       const { pluginId, version, sha256 } = verified.artifact.metadata
       if (request instanceof File) {
-        return uploadPluginArtifact(request, sha256, { silent: true })
+        return uploadPluginArtifact(request, { sha256 }, { silent: true })
       }
       else {
         return installRemotePlugin({

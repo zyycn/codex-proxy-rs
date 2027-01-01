@@ -662,20 +662,6 @@ pub struct CredentialMutationResult {
     pub credential_revision: Option<Revision>,
 }
 
-/// 同一 Provider 管理范围内的 credential 批量删除
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CredentialDeletion {
-    pub context: MutationContext,
-    pub account_ids: Vec<ProviderAccountId>,
-}
-
-/// Credential 批量删除提交结果
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CredentialDeletionResult {
-    pub config_revision: Revision,
-    pub account_ids: Vec<ProviderAccountId>,
-}
-
 /// Provider-owned token 轮换命令
 pub struct RotateCredential {
     pub mutation: CredentialMutation,

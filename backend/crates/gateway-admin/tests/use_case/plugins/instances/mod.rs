@@ -583,11 +583,21 @@ impl PluginStore for LifecycleFixture {
 
     async fn delete_instance(
         &self,
-        _: &str,
-        _: Revision,
+        id: &str,
+        expected: Revision,
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
-        Err(admin_error(AdminStoreErrorKind::Unavailable))
+        let mut data = self.data.lock().unwrap();
+        assert_eq!(data.snapshot.config_revision, expected);
+        let idx = data
+            .snapshot
+            .instances
+            .iter()
+            .position(|i| i.id == id && !i.enabled)
+            .unwrap();
+        data.snapshot.instances.remove(idx);
+        data.snapshot.config_revision = revision(expected.get() + 1);
+        Ok(data.snapshot.config_revision)
     }
 
     async fn list_update_sources(&self) -> AdminStoreResult<Vec<PluginSourceBinding>> {
@@ -727,8 +737,22 @@ impl PluginStore for LifecycleFixture {
         Err(admin_error(AdminStoreErrorKind::Unavailable))
     }
 
-    async fn delete_artifact(&self, _: &str, _: &MutationContext) -> AdminStoreResult<Revision> {
-        Err(admin_error(AdminStoreErrorKind::Unavailable))
+    async fn delete_artifact(
+        &self,
+        digest: &str,
+        _: &MutationContext,
+    ) -> AdminStoreResult<Revision> {
+        let mut data = self.data.lock().unwrap();
+        assert!(
+            !data
+                .snapshot
+                .instances
+                .iter()
+                .any(|i| i.artifact_sha256 == digest)
+        );
+        data.artifacts.retain(|item| item.metadata.sha256 != digest);
+        data.snapshot.config_revision = revision(data.snapshot.config_revision.get() + 1);
+        Ok(data.snapshot.config_revision)
     }
 }
 

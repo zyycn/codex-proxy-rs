@@ -40,8 +40,7 @@ export function useProxies() {
   const formTestResult = shallowRef<OutboundProxyTest | null>(null)
   const saveAction = useAsyncAction()
   const { loading: saving } = saveAction
-  const testing = useIdSet<string>()
-  const testingIds = testing.ids
+  const testingIds = shallowRef(new Set<string>())
   const updating = useIdSet<string>()
   const updatingIds = updating.ids
   const showDisable = shallowRef(false)
@@ -77,36 +76,40 @@ export function useProxies() {
   }
 
   async function testSavedProxies(targets: OutboundProxyRecord[], options: RequestOptions = {}) {
-    if (targets.some(proxy => testing.has(proxy.id)))
+    if (targets.some(proxy => testingIds.value.has(proxy.id)))
       throw new ProxyTestBusyError(t('proxies.actions.testInProgress'))
-    for (const proxy of targets)
-      testing.add(proxy.id)
+    const commands = targets.map(({ id, revision }) => ({ id, revision, detectLocation: true }))
+    const revisions = new Map(commands.map(({ id, revision }) => [id, revision]))
+    testingIds.value = new Set([
+      ...testingIds.value,
+      ...revisions.keys(),
+    ])
     try {
-      const results = await testProxy(targets.map(proxy => ({ id: proxy.id, revision: proxy.revision, detectLocation: true })), options)
+      const results = await testProxy(commands, options)
+      const updated = new Map<string, OutboundProxyRecord>()
       for (const [index, result] of results.entries()) {
-        const target = targets[index]
-        if (result.status !== 'succeeded' || !target)
-          continue
-        const record = result.data
-        // 列表或编辑目标已换版本时，迟到的测试不能覆盖新配置
-        proxies.value = proxies.value.map(item => item.id === record.id && item.revision === target.revision
-          ? record
-          : item)
-        if (editing.value?.id === record.id && editing.value.revision === target.revision) {
-          editing.value = record
-          formTestResult.value = record.lastTest
-        }
+        if (result.status === 'succeeded' && result.data.id === commands[index]?.id)
+          updated.set(result.data.id, result.data)
+      }
+      // 一次合并整页结果，迟到的测试不能覆盖后来编辑的版本。
+      const currentResult = (row: OutboundProxyRecord) => row.revision === revisions.get(row.id)
+        ? updated.get(row.id)
+        : undefined
+      proxies.value = proxies.value.map(row => currentResult(row) ?? row)
+      const edited = editing.value && currentResult(editing.value)
+      if (edited) {
+        editing.value = edited
+        formTestResult.value = edited.lastTest
       }
       return results
     }
     finally {
-      for (const proxy of targets)
-        testing.remove(proxy.id)
+      testingIds.value = new Set([...testingIds.value].filter(id => !revisions.has(id)))
     }
   }
 
   async function checkProxy(proxy: OutboundProxyRecord) {
-    if (testing.has(proxy.id))
+    if (testingIds.value.has(proxy.id))
       return
     try {
       const result = proxyResultData((await testSavedProxies([proxy]))[0])
@@ -256,7 +259,7 @@ export function useProxies() {
   }
 
   async function setEnabled(proxy: OutboundProxyRecord, enabled: boolean) {
-    if (updating.has(proxy.id) || testing.has(proxy.id))
+    if (updating.has(proxy.id) || testingIds.value.has(proxy.id))
       return
     updating.add(proxy.id)
     try {

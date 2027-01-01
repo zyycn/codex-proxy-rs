@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     model::{
-        AdminError, MutationContext,
+        AdminError, BatchResult, MutationContext, Revision,
         account_groups::{
             AccountGroupAccountSummary, AccountGroupCapacity, AccountGroupListQuery,
             AccountGroupMemberFact, AccountGroupMutation, AccountGroupOptionsPage,
@@ -25,8 +25,8 @@ use crate::{
         },
     },
     ports::store::{
-        AccountGroupStore, AccountRuntimeStore, AdminStoreErrorKind, CLIENT_KEY_REFERENCE,
-        PLUGIN_ACCOUNT_REFERENCE, PLUGIN_OWNERSHIP,
+        AccountGroupStore, AccountRuntimeStore, AdminStoreError, AdminStoreErrorKind,
+        CLIENT_KEY_REFERENCE, PLUGIN_ACCOUNT_REFERENCE, PLUGIN_OWNERSHIP,
     },
 };
 
@@ -56,11 +56,11 @@ pub trait AccountGroupService: Send + Sync {
         context: &MutationContext,
         command: SetAccountGroupEnabled,
     ) -> Result<AccountGroupMutation, AdminError>;
-    async fn delete(
+    async fn delete_batch(
         &self,
         context: &MutationContext,
-        command: DeleteAccountGroup,
-    ) -> Result<AccountGroupMutation, AdminError>;
+        commands: Vec<DeleteAccountGroup>,
+    ) -> Result<Vec<BatchResult<Revision>>, AdminError>;
 }
 
 pub(crate) struct DefaultAccountGroupService {
@@ -218,23 +218,18 @@ impl AccountGroupService for DefaultAccountGroupService {
             .await
     }
 
-    async fn delete(
+    async fn delete_batch(
         &self,
         context: &MutationContext,
-        command: DeleteAccountGroup,
-    ) -> Result<AccountGroupMutation, AdminError> {
-        match self.store.delete_account_group(command, context).await {
-            Err(error) if error.kind() == AdminStoreErrorKind::Conflict => {
-                let message = match error.resource() {
-                    PLUGIN_OWNERSHIP => "分组由插件托管，仅在删除所属插件实例后解除托管",
-                    CLIENT_KEY_REFERENCE => "请先在 API 密钥中解除对该分组的引用",
-                    PLUGIN_ACCOUNT_REFERENCE => "请先在所属插件中将账号移出该分组",
-                    _ => "分组仍在使用，暂时无法删除",
-                };
-                Err(AdminError::conflict(message).with_source(error))
-            }
-            result => self.publish(result).await,
-        }
+        commands: Vec<DeleteAccountGroup>,
+    ) -> Result<Vec<BatchResult<Revision>>, AdminError> {
+        super::validate_delete_ids(commands.iter().map(|command| command.id.as_str()))?;
+        let results = self
+            .store
+            .delete_account_groups(commands, context)
+            .await
+            .map_err(|error| map_store_error(error, "account group"))?;
+        super::publish_deletions(self.snapshot.as_ref(), results, map_delete_error).await
     }
 }
 
@@ -300,4 +295,17 @@ fn project_group_runtime(
             }),
         };
     }
+}
+
+fn map_delete_error(error: AdminStoreError) -> AdminError {
+    if error.kind() != AdminStoreErrorKind::Conflict {
+        return map_store_error(error, "account group");
+    }
+    let message = match error.resource() {
+        PLUGIN_OWNERSHIP => "分组由插件托管，仅在删除所属插件实例后解除托管",
+        CLIENT_KEY_REFERENCE => "请先在 API 密钥中解除对该分组的引用",
+        PLUGIN_ACCOUNT_REFERENCE => "请先在所属插件中将账号移出该分组",
+        _ => "分组仍在使用，暂时无法删除",
+    };
+    AdminError::conflict(message).with_source(error)
 }

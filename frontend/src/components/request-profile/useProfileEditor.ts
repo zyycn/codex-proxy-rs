@@ -130,7 +130,7 @@ export function useProfileEditor<
     const requestId = optionsRequest.start()
     onCleanup(() => optionsRequest.invalidate())
     try {
-      const result = await getRequestProfileOptions<Options>(provider, { signal: optionsRequest.signal })
+      const result = await getRequestProfileOptions<Options>(provider, { signal: optionsRequest.signal, silent: true })
       if (optionsRequest.isCurrent(requestId))
         options.value = result
     }
@@ -149,7 +149,11 @@ export function useProfileEditor<
     const requestId = previewRequest.start()
     const timer = setTimeout(async () => {
       try {
-        const result = await previewRequestProfile<Preview | PassthroughProfilePreview>(provider, input.configuration, { signal: previewRequest.signal })
+        const result = await previewRequestProfile<Preview | PassthroughProfilePreview>(
+          provider,
+          { configuration: input.configuration },
+          { signal: previewRequest.signal, silent: true },
+        )
         if (previewRequest.isCurrent(requestId))
           previewResult.value = { input, data: result }
       }

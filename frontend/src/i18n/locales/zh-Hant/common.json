@@ -1,6 +1,7 @@
 {
   "common": {
     "errors": {
+      "deletionUnconfirmed": "部分刪除結果無法確認，請重新整理清單並確認後再選取",
       "canceled": "請求已取消",
       "timeout": "請求超時",
       "network": "無法連接到服務",
@@ -66,6 +67,7 @@
       "disable": "禁用"
     },
     "batch": {
+      "limitExceeded": "本次共 {count} 項，一次最多提交 {limit} 項",
       "actions": "批量操作",
       "selected": "已選 {count} 項",
       "edit": "編輯",

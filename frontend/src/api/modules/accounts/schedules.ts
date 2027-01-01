@@ -1,4 +1,5 @@
-import request from '../../request'
+import type { RequestOptions } from '../../request'
+import request, { requestOnce } from '../../request'
 
 export interface AccountDailyShift {
   id: string
@@ -65,20 +66,24 @@ export type ScheduleItem = (
   | ({ kind: 'group' } & ScheduleGroup)
 ) & { shifts: AccountDailyShift[] | null }
 
-export function queryAccountSchedules(query: SchedulePageQuery & { revision?: number, targets: AccountScheduleTargetChange[], clear: boolean }, signal?: AbortSignal) {
+export function queryAccountSchedules(data: SchedulePageQuery & { revision?: number, targets: AccountScheduleTargetChange[], clear: boolean }, options: RequestOptions = {}) {
   return request<{ revision: number, policy: AccountSchedulePolicy, groups?: ScheduleGroup[], summary?: ScheduleSummary, clock?: { validForMillis: number, unixMillis: number, minute: number }, items: ScheduleItem[], total: number }>({
     url: '/api/admin/accounts/schedules/query',
     method: 'POST',
-    data: query,
-    silent: true,
-    signal,
+    data,
+    ...options,
   })
 }
 
-export function updateAccountSchedules(revision: number, targets: AccountScheduleTargetChange[], policy?: AccountSchedulePolicy, clear = false) {
-  return request<number>({
+export function updateAccountSchedules(data: {
+  revision: number
+  targets: AccountScheduleTargetChange[]
+  policy?: AccountSchedulePolicy
+  clear: boolean
+}) {
+  return requestOnce<number>({
     url: '/api/admin/accounts/schedules/update',
     method: 'POST',
-    data: { revision, targets, policy, clear },
+    data,
   })
 }

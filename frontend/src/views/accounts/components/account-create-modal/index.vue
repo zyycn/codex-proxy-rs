@@ -24,7 +24,7 @@ const props = defineProps<{
   reload: () => Promise<unknown>
 }>()
 const emit = defineEmits<{
-  importTaskCreated: [task: AccountImportTask, reveal?: boolean]
+  importTaskCreated: [task: AccountImportTask]
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
@@ -42,7 +42,7 @@ const {
   clearCreate,
 } = useAccountOnboarding({
   reload: props.reload,
-  onImportTaskCreated: (task, reveal) => emit('importTaskCreated', task, reveal),
+  onImportTaskCreated: task => emit('importTaskCreated', task),
 })
 
 defineExpose({ open: openCreateAccount, reauthorize: openReauthorizeAccount })

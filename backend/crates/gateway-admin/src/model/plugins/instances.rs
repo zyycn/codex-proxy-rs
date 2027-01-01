@@ -235,3 +235,20 @@ pub struct PluginVersionPlan {
     pub bindings: Vec<PluginCapabilityBinding>,
     pub restored: bool,
 }
+
+/// 卸载确认时的实例快照，防止停用或删除后来替换的配置
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UninstallInstance {
+    pub id: String,
+    pub revision: Revision,
+    pub artifact_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UninstallPlugin {
+    pub plugin_id: String,
+    pub instances: Vec<UninstallInstance>,
+    pub artifacts: Vec<String>,
+}

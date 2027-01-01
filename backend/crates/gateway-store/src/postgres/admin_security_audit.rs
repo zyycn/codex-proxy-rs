@@ -231,6 +231,34 @@ pub(crate) async fn append_admin_audit_event_in_transaction(
     insert_admin_audit_events(&mut **transaction, &[event]).await
 }
 
+/// 批量变更与审计共用一个版本。没有成功项时撤销预占的配置版本。
+pub(crate) async fn commit_audited_batch(
+    mut transaction: Transaction<'_, Postgres>,
+    revision: Revision,
+    mut events: Vec<AdminAuditEvent>,
+) -> StoreResult<()> {
+    if events.is_empty() {
+        return transaction
+            .rollback()
+            .await
+            .map_err(|source| postgres_unavailable("rollback empty mutation", source));
+    }
+    let version = i64::try_from(revision.get()).map_err(|source| {
+        invalid("config revision exceeds PostgreSQL bigint").with_source(source)
+    })?;
+    for event in &mut events {
+        event.config_revision = Some(version);
+    }
+    // 单个代理可能关联任意数量的账号。每条审计占 11 个绑定参数，PostgreSQL 每条语句最多 65535 个。
+    for rows in events.chunks(65535 / 11) {
+        insert_admin_audit_events(&mut *transaction, rows).await?;
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|source| postgres_unavailable("commit batch mutation", source))
+}
+
 pub(super) async fn insert_admin_audit_events<'e>(
     executor: impl Executor<'e, Database = Postgres>,
     events: &[AdminAuditEvent],

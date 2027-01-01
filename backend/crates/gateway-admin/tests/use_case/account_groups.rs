@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use gateway_admin::{
     model::{
-        AdminErrorKind, MutationContext, PageSize, Revision,
+        AdminErrorKind, BatchResult, MutationContext, PageSize, Revision,
         account_groups::{
             AccountGroupAccountSummary, AccountGroupCapacity, AccountGroupColor,
             AccountGroupListQuery, AccountGroupMemberFact, AccountGroupMutation,
@@ -23,7 +23,7 @@ use gateway_admin::{
     },
     ports::store::{
         AccountGroupStore, AccountRuntimeStore, AdminStoreError, AdminStoreErrorKind,
-        AdminStoreResult, PLUGIN_ACCOUNT_REFERENCE,
+        AdminStoreResult, DeleteResults, PLUGIN_ACCOUNT_REFERENCE,
     },
 };
 use gateway_core::{
@@ -153,6 +153,7 @@ struct FakeGroupStore {
     missing_record: bool,
     published_revision: Option<Arc<std::sync::atomic::AtomicU64>>,
     requested_groups: Mutex<Vec<String>>,
+    delete_batches: Mutex<Vec<Vec<DeleteAccountGroup>>>,
     members: Option<Vec<AccountGroupMemberFact>>,
 }
 
@@ -276,16 +277,26 @@ impl AccountGroupStore for FakeGroupStore {
         })
     }
 
-    async fn delete_account_group(
+    async fn delete_account_groups(
         &self,
-        _: DeleteAccountGroup,
+        commands: Vec<DeleteAccountGroup>,
         _: &MutationContext,
-    ) -> AdminStoreResult<AccountGroupMutation> {
-        Err(AdminStoreError::new(
-            AdminStoreErrorKind::Conflict,
-            PLUGIN_ACCOUNT_REFERENCE,
-            "private membership",
-        ))
+    ) -> AdminStoreResult<DeleteResults> {
+        self.delete_batches.lock().unwrap().push(commands.clone());
+        Ok(commands
+            .into_iter()
+            .map(|command| {
+                BatchResult::Completed(if command.id.as_str() == GROUP_ID {
+                    Err(AdminStoreError::new(
+                        AdminStoreErrorKind::Conflict,
+                        PLUGIN_ACCOUNT_REFERENCE,
+                        "private membership",
+                    ))
+                } else {
+                    Ok(Revision::new(2).unwrap())
+                })
+            })
+            .collect())
     }
 }
 
@@ -297,19 +308,62 @@ async fn group_delete_conflict_preserves_the_group_without_publishing_or_naming_
         .snapshot(Arc::new(RecordingPublication(published.clone())))
         .build()
         .await;
-    let error = services
+    let results = services
         .account_groups()
-        .delete(
+        .delete_batch(
             &crate::backup::support::system_context(),
-            DeleteAccountGroup { id: group_id() },
+            vec![DeleteAccountGroup { id: group_id() }],
         )
         .await
-        .unwrap_err();
+        .unwrap();
+    let [BatchResult::Completed(Err(error))] = results.as_slice() else {
+        panic!("expected one rejected deletion");
+    };
     assert_eq!(error.kind(), AdminErrorKind::Conflict);
     assert!(error.message().contains("所属插件"));
     assert!(error.message().contains("移出该分组"));
     assert!(!error.message().contains("private membership"));
     assert_eq!(published.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn group_delete_submits_one_batch_and_publishes_the_shared_revision_despite_conflicts() {
+    let published = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let groups = Arc::new(FakeGroupStore::default());
+    let services = AdminHarness::new()
+        .account_groups(groups.clone())
+        .snapshot(Arc::new(RecordingPublication(published.clone())))
+        .build()
+        .await;
+    let commands = [
+        "grp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        GROUP_ID,
+        "grp_cccccccccccccccccccccccccccccccc",
+    ]
+    .map(|id| DeleteAccountGroup {
+        id: AccountGroupId::new(id).unwrap(),
+    })
+    .to_vec();
+    let results = services
+        .account_groups()
+        .delete_batch(&crate::backup::support::system_context(), commands.clone())
+        .await
+        .unwrap();
+    assert_eq!(groups.delete_batches.lock().unwrap().as_slice(), [commands]);
+    let [
+        BatchResult::Completed(Ok(first)),
+        BatchResult::Completed(Err(error)),
+        BatchResult::Completed(Ok(last)),
+    ] = results.as_slice()
+    else {
+        panic!("expected two deletions and one conflict");
+    };
+    assert_eq!(error.kind(), AdminErrorKind::Conflict);
+    assert_eq!(first, last);
+    assert_eq!(
+        published.load(std::sync::atomic::Ordering::SeqCst),
+        first.get()
+    );
 }
 
 #[derive(Default)]

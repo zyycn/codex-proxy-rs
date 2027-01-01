@@ -360,47 +360,22 @@ impl From<AccountUpdateResult> for UpdatedAccountData {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AccountDeletionRequest {
-    pub provider: String,
-    pub account_ids: Vec<String>,
+pub(super) struct AccountDeletionItem {
+    provider: String,
+    account_id: String,
 }
 
-impl AccountDeletionRequest {
-    pub fn validate(&self) -> Result<(), WireValidationError> {
-        parse_native_provider(&self.provider)?;
-        if self.account_ids.is_empty() || self.account_ids.len() > MAX_ACCOUNT_DELETE_BATCH {
-            return Err(WireValidationError::new("accountIds"));
-        }
-        let mut unique = BTreeSet::new();
-        for account_id in &self.account_ids {
-            require_account_id(account_id, "accountIds")?;
-            if !unique.insert(account_id.as_str()) {
-                return Err(WireValidationError::new("accountIds"));
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn into_command(
+impl AccountDeletionItem {
+    pub(super) fn into_item(
         self,
-        context: gateway_admin::model::MutationContext,
-    ) -> Result<(ProviderKind, CredentialDeletion), WireValidationError> {
-        self.validate()?;
+    ) -> Result<(ProviderKind, ProviderAccountId), WireValidationError> {
         let provider = parse_native_provider(&self.provider)?;
-        Ok((
-            provider,
-            CredentialDeletion {
-                context,
-                account_ids: self
-                    .account_ids
-                    .into_iter()
-                    .map(ProviderAccountId::new)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| WireValidationError::new("accountIds"))?,
-            },
-        ))
+        require_account_id(&self.account_id, "accountId")?;
+        let id = ProviderAccountId::new(self.account_id)
+            .map_err(|_| WireValidationError::new("accountId"))?;
+        Ok((provider, id))
     }
 }
 
@@ -453,27 +428,6 @@ impl From<CredentialMutationResult> for AccountMutationData {
     fn from(result: CredentialMutationResult) -> Self {
         Self {
             account_id: result.account_id.to_string(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountDeletionData {
-    pub deleted_count: usize,
-    pub account_ids: Vec<String>,
-}
-
-impl From<CredentialDeletionResult> for AccountDeletionData {
-    fn from(result: CredentialDeletionResult) -> Self {
-        let account_ids = result
-            .account_ids
-            .into_iter()
-            .map(|account_id| account_id.to_string())
-            .collect::<Vec<_>>();
-        Self {
-            deleted_count: account_ids.len(),
-            account_ids,
         }
     }
 }

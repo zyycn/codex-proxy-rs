@@ -55,14 +55,17 @@ const {
 const showAccounts = shallowRef(false)
 const inspected = shallowRef<OutboundProxyRecord | null>(null)
 const { selectedIds, selectedRowKeys } = useTableSelection()
+const table = useTemplateRef<TableInstance<OutboundProxyRecord>>('table')
+const selectedRows = () => table.value?.getSelectionRows() ?? []
 const { busy: batchTesting, start: testSelectedProxies } = useProxyBatchTesting({
+  selectedIds,
+  selectedRows,
   test: testSavedProxies,
   reload: () => loadProxies({ silent: true }),
 })
-const table = useTemplateRef<TableInstance<OutboundProxyRecord>>('table')
 const { showDelete, pendingDelete, linkedAccounts, deleting, requestDelete, confirmDelete } = useProxyDeletion({
   selectedIds,
-  selectedRows: () => table.value?.getSelectionRows() ?? [],
+  selectedRows,
   reload: () => loadProxies({ silent: true }),
 })
 const batchBusy = computed(() => batchTesting.value || deleting.value)
@@ -73,7 +76,7 @@ const proxyColumns = useProxyColumns(() => batchBusy.value)
 const targetTest = shallowRef<{ proxy: OutboundProxyRecord, selectedProxies: TargetTestProxy[] }>()
 
 function openTargetTest(proxy: OutboundProxyRecord) {
-  const byId = new Map(proxies.value.map(row => [row.id, row]))
+  const byId = new Map(selectedRows().map(row => [row.id, row]))
   const selectedProxies = selectedIds.value.has(proxy.id) && selectedIds.value.size > 1
     ? selectedRowKeys.value.map(id => byId.get(id) ?? { id, name: id })
     : []
@@ -101,7 +104,7 @@ watch(search, () => {
           </ZInput>
           <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 sm:ml-auto">
             <BatchActionMenu :count="selectedIds.size">
-              <ZMenuItem :disabled="batchDisabled" :loading="batchTesting" @click="testSelectedProxies(selectedRowKeys)">
+              <ZMenuItem :disabled="batchDisabled" :loading="batchTesting" @click="testSelectedProxies()">
                 <template #icon>
                   <Wifi class="size-3.5 text-z-text-quaternary" />
                 </template>

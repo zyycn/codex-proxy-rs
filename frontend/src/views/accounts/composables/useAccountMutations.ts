@@ -1,23 +1,26 @@
 import type { Ref } from 'vue'
 import type { Account, AccountUpstream } from '@/api'
-import type { RequestOptions } from '@/api/request'
-import { computed, ref, shallowReactive, watch } from 'vue'
+import { computed, shallowReactive } from 'vue'
 import {
   batchUpdateAccounts,
   deleteAccounts,
   exportAccounts,
   getAccountDetail,
   getAccountModelCatalog,
+  MAX_ACCOUNT_BATCH_DELETE,
   MAX_ACCOUNT_BATCH_UPDATE,
+  MAX_ACCOUNT_EXPORT,
   recoverAccount,
   refreshAccount,
   refreshAccountQuota,
 } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { useDeleteConfirmation } from '@/composables/useDeleteConfirmation'
 import { useDownload } from '@/composables/useDownload'
 import { useIdSet } from '@/composables/useIdSet'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
+import { checkBatchSelection } from '@/utils/batchSelection'
 import { errorMessage, withMinimumDuration } from '@/utils/operation'
 
 function accountUpstreamErrorMessage(reason: AccountUpstream['lastError']): string {
@@ -37,24 +40,17 @@ export function useAccountMutations(options: {
   accounts: Ref<Account[]>
   selectedIds: Ref<Set<string>>
   selectedAccountsById: ReadonlyMap<string, Account>
-  getSelectedAccounts: () => Account[]
   reload: () => Promise<unknown>
   refreshScheduling: (accountIds: string[], enabled: boolean) => Promise<boolean>
   replaceAccount: (account: Account) => Promise<boolean>
 }) {
   const loadAccounts = options.reload
   const { downloadJson } = useDownload()
-  const showDeleteModal = ref(false)
-  const showSingleDeleteModal = ref(false)
-  const pendingDeleteAccount = ref<Account | null>(null)
-  const deleteCount = ref(0)
   const recoveringAccounts = useIdSet<string>()
   const refreshingAccounts = useIdSet<string>()
   const refreshingQuotaAccounts = useIdSet<string>()
   const downloadingCatalogAccounts = useIdSet<string>()
   const togglingSchedulingAccountIds = shallowReactive(new Set<string>())
-  const deletingAccountAction = useAsyncAction()
-  const batchDeletingAction = useAsyncAction()
   const exportingAccountsAction = useAsyncAction()
   const recoveringAccountIds = recoveringAccounts.ids
   const refreshingAccountIds = refreshingAccounts.ids
@@ -63,13 +59,7 @@ export function useAccountMutations(options: {
   const schedulingSelected = computed(() =>
     [...togglingSchedulingAccountIds].some(id => options.selectedIds.value.has(id)),
   )
-  const deletingAccount = deletingAccountAction.loading
-  const batchDeleting = batchDeletingAction.loading
   const exportingAccounts = exportingAccountsAction.loading
-  watch([showDeleteModal, batchDeleting], ([open, busy]) => {
-    if (open && !busy)
-      deleteCount.value = options.selectedIds.value.size
-  })
   const exportDisabledReason = computed(() => {
     if (options.selectedIds.value.size === 0)
       return ''
@@ -90,64 +80,24 @@ export function useAccountMutations(options: {
     options.selectedIds.value = remaining
   }
 
-  function requestDeleteAccount(account: Account) {
-    pendingDeleteAccount.value = account
-    showSingleDeleteModal.value = true
-  }
-
-  async function handleDelete() {
-    const account = pendingDeleteAccount.value
-    if (deletingAccount.value || !account)
-      return
-
-    await deletingAccountAction.run(
-      async () => {
-        await deleteAccountBatch([account])
-        removeFromSelection([account.id])
-        showSingleDeleteModal.value = false
-        await loadAccounts()
-        ZNotification.success({
-          message: t('accounts.actions.deleted'),
-        })
-      },
-    )
-  }
-
-  async function handleBatchDelete() {
-    if (batchDeleting.value || options.selectedIds.value.size === 0)
-      return
-
-    let deletedCount = 0
-    await batchDeletingAction.run(
-      async () => {
-        const selected = options.getSelectedAccounts()
-        for (const accounts of accountDeletionGroups(selected)) {
-          await deleteAccountBatch(accounts, { silent: true })
-          deletedCount += accounts.length
-          removeFromSelection(accounts.map(account => account.id))
-        }
-        showDeleteModal.value = false
-        await loadAccounts()
-        ZNotification.success({
-          message: t('accounts.actions.deletedAccountDeletedAccounts', { count: deletedCount }),
-        })
-      },
-      {
-        errorText: false,
-        onError: (error) => {
-          void loadAccounts().catch(() => undefined)
-          ZNotification.error({
-            message: deletedCount > 0
-              ? t('accounts.actions.partialDeletion', {
-                  count: deletedCount,
-                  value: errorMessage(error, t('common.errors.operation')),
-                })
-              : errorMessage(error, t('accounts.actions.batchDeletionFailed')),
-          })
-        },
-      },
-    )
-  }
+  const deletion = useDeleteConfirmation<Account>({
+    selectedIds: options.selectedIds,
+    limit: MAX_ACCOUNT_BATCH_DELETE,
+    submit: (ids, single) => {
+      const items = ids.map((accountId) => {
+        const account = single ?? options.selectedAccountsById.get(accountId)
+        if (!account)
+          throw new Error(t('accounts.actions.staleAccount', { id: accountId }))
+        return { provider: account.provider, accountId }
+      })
+      return deleteAccounts(items, { silent: true })
+    },
+    reload: loadAccounts,
+    success: (count, single) => single
+      ? t('accounts.actions.deleted')
+      : t('accounts.actions.deletedAccountDeletedAccounts', { count }),
+    partial: (count, value) => t('accounts.actions.partialDeletion', { count, value }),
+  })
 
   async function handleExportAccounts() {
     if (exportingAccounts.value)
@@ -159,6 +109,8 @@ export function useAccountMutations(options: {
       })
       return
     }
+    if (!checkBatchSelection(selected.length, MAX_ACCOUNT_EXPORT))
+      return
     if (exportDisabledReason.value) {
       ZNotification.warning({ message: exportDisabledReason.value })
       return
@@ -315,50 +267,16 @@ export function useAccountMutations(options: {
     })
   }
 
-  async function deleteAccountBatch(accounts: Account[], options?: RequestOptions) {
-    const account = accounts[0]
-    if (!account)
-      return
-    const payload = {
-      provider: account.provider,
-      accountIds: accounts.map(account => account.id),
-    }
-    const result = await deleteAccounts(payload, options)
-    if (!result)
-      throw new Error(t('accounts.actions.deletionResultUnknown'))
-  }
-
-  function accountDeletionGroups(accounts: Account[]) {
-    const groups = new Map<string, Account[]>()
-    for (const account of accounts) {
-      const key = account.provider
-      const group = groups.get(key)
-      if (group)
-        group.push(account)
-      else
-        groups.set(key, [account])
-    }
-    return groups.values()
-  }
-
   return {
-    showDeleteModal,
-    showSingleDeleteModal,
-    pendingDeleteAccount,
-    deleteCount,
+    ...deletion,
     recoveringAccountIds,
     refreshingAccountIds,
     refreshingQuotaAccountIds,
     downloadingCatalogAccountIds,
     togglingSchedulingAccountIds,
     schedulingSelected,
-    deletingAccount,
-    batchDeleting,
     exportingAccounts,
     exportDisabledReason,
-    requestDeleteAccount,
-    handleDelete,
-    handleBatchDelete,
     handleExportAccounts,
     handleDownloadModelCatalog,
     handleRecover,

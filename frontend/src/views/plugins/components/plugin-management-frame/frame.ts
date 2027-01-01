@@ -7,7 +7,7 @@ import type {
 import { getThemeVarName, themeTokenNames } from '@codex-proxy/ui/theme'
 import { generate, parse, walk } from 'css-tree'
 import bridgeSource from 'virtual:plugin-bridge-source'
-import { getPluginManagementResource, PLUGIN_MANAGEMENT_TIMEOUT_MS } from '@/api'
+import { getPluginManagementResources, PLUGIN_MANAGEMENT_TIMEOUT_MS } from '@/api'
 import { API_TIMEOUT_MS } from '@/api/constants'
 
 import { t } from '@/i18n'
@@ -18,7 +18,6 @@ export * from './bridge-contract'
 const MAXIMUM_MANAGEMENT_RESOURCES = 128
 const MAXIMUM_MANAGEMENT_RESOURCE_BYTES = 1024 * 1024
 const MAXIMUM_MANAGEMENT_TOTAL_BYTES = 8 * 1024 * 1024
-const RESOURCE_CONCURRENCY = 4
 const PATH_SEGMENT = /^(?!\.{1,2}$)[\w.-]+$/u
 
 const FRAME_CSP = [
@@ -161,32 +160,25 @@ function validateView(view: PluginManagementView, page: PluginManagementPage) {
 
 async function loadResources(view: PluginManagementView, signal: AbortSignal) {
   const resources = new Map<string, LoadedResource>()
-  let cursor = 0
+  if (!view.resources.length)
+    return resources
+
+  const items = await getPluginManagementResources(view.target, view.resources.map(item => item.path), { signal, silent: true })
+  if (items.length !== view.resources.length)
+    throw new Error(t('plugins.frame.pageChanged'))
   let total = 0
-  const workers = Array.from(
-    {
-      length: Math.min(RESOURCE_CONCURRENCY, view.resources.length),
-    },
-    async () => {
-      while (cursor < view.resources.length) {
-        const descriptor = view.resources[cursor++]
-        if (!descriptor)
-          return
-        const response = await getPluginManagementResource(view.target, descriptor.path, { signal, silent: true })
-        if (response.status < 200 || response.status >= 300)
-          throw new Error(t('plugins.frame.pluginAssetReturnedHttp', { status: response.status }))
-        if (contentType(response.contentType) !== contentType(descriptor.contentType))
-          throw new Error(t('plugins.frame.resourceTypeMismatch', { path: descriptor.path }))
-        if (response.body.byteLength > MAXIMUM_MANAGEMENT_RESOURCE_BYTES)
-          throw new Error(t('plugins.frame.pluginAssetExceedsMib', { path: descriptor.path }))
-        total += response.body.byteLength
-        if (total > MAXIMUM_MANAGEMENT_TOTAL_BYTES)
-          throw new Error(t('plugins.frame.resourceSizeLimit'))
-        resources.set(descriptor.path, { descriptor, body: response.body })
-      }
-    },
-  )
-  await Promise.all(workers)
+  for (const [index, descriptor] of view.resources.entries()) {
+    const item = items[index]
+    if (!item || contentType(item.contentType) !== contentType(descriptor.contentType))
+      throw new Error(t('plugins.frame.resourceTypeMismatch', { path: descriptor.path }))
+    const body = Uint8Array.from(atob(item.body), char => char.charCodeAt(0)).buffer
+    if (body.byteLength > MAXIMUM_MANAGEMENT_RESOURCE_BYTES)
+      throw new Error(t('plugins.frame.pluginAssetExceedsMib', { path: descriptor.path }))
+    total += body.byteLength
+    if (total > MAXIMUM_MANAGEMENT_TOTAL_BYTES)
+      throw new Error(t('plugins.frame.resourceSizeLimit'))
+    resources.set(descriptor.path, { descriptor, body })
+  }
   return resources
 }
 

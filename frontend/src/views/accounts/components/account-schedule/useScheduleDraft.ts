@@ -136,7 +136,7 @@ export function useScheduleDraft() {
       revision,
       clear: cleared.value,
       targets: changes.value,
-    }, signal)
+    }, { signal, silent: true })
     signal?.throwIfAborted()
     if (!saved.value) {
       revision = snapshot.revision
@@ -193,7 +193,12 @@ export function useScheduleDraft() {
     return run(async () => {
       if (!policy.value || revision === undefined || !dirty.value)
         return
-      revision = await updateAccountSchedules(revision, changes.value, changedPolicy.value, cleared.value)
+      revision = await updateAccountSchedules({
+        revision,
+        targets: changes.value,
+        policy: changedPolicy.value,
+        clear: cleared.value,
+      })
       cleared.value = false
       saved.value = { shifts: shifts.value, policy: policy.value }
       pageVersion.value++

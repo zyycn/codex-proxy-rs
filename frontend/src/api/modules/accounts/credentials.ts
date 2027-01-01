@@ -1,6 +1,10 @@
 import type { RequestOptions } from '../../request'
 import type { AccountIdParam, AccountModelAccess, AccountRefreshResponse } from './types'
-import request from '../../request'
+import request, { requestOnce } from '../../request'
+
+export const MAX_ACCOUNT_EXPORT = 200
+export const MAX_ACCOUNT_IMPORT_ITEMS = 200
+export const MAX_ACCOUNT_IMPORT_BYTES = 4 * 1024 * 1024
 
 export interface AccountImportResponse {
   importedCount: number
@@ -101,7 +105,7 @@ interface AccountImportTaskListResponse {
 }
 
 export function exportAccounts(data: AccountExportParam) {
-  return request<AccountExportResponse>({
+  return requestOnce<AccountExportResponse>({
     url: '/api/admin/accounts/export',
     method: 'GET',
     params: data,
@@ -117,7 +121,7 @@ export function refreshAccount(data: AccountIdParam) {
 }
 
 export function importAccounts(data: AccountImportParam, options: RequestOptions = {}) {
-  return request<AccountImportResponse>({
+  return requestOnce<AccountImportResponse>({
     url: '/api/admin/accounts/import',
     method: 'POST',
     ...providerInputBody(data),
@@ -126,7 +130,7 @@ export function importAccounts(data: AccountImportParam, options: RequestOptions
 }
 
 export function createAccountImportTask(data: CreateAccountImportTaskParam) {
-  return request<AccountImportTask>({
+  return requestOnce<AccountImportTask>({
     url: '/api/admin/accounts/import-tasks',
     method: 'POST',
     ...providerInputBody(data),

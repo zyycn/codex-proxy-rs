@@ -37,9 +37,13 @@ pub(super) async fn configure_group(f: &Fixture) {
 #[tokio::test]
 async fn native_group_deletion_preserves_managed_groups_and_external_members() {
     use gateway_admin::{
-        model::account_groups::{DeleteAccountGroup, SetAccountGroupEnabled},
+        model::{
+            BatchResult,
+            account_groups::{DeleteAccountGroup, SetAccountGroupEnabled},
+        },
         ports::store::{
-            AccountGroupStore, AdminStoreErrorKind, PLUGIN_ACCOUNT_REFERENCE, PLUGIN_OWNERSHIP,
+            AccountGroupStore, AdminStoreErrorKind, CLIENT_KEY_REFERENCE, PLUGIN_ACCOUNT_REFERENCE,
+            PLUGIN_OWNERSHIP,
         },
     };
     use gateway_core::routing::AccountGroupId;
@@ -54,23 +58,26 @@ async fn native_group_deletion_preserves_managed_groups_and_external_members() {
         crate::postgres::observability_query_budget(),
     );
     let id = AccountGroupId::new(GROUP).unwrap();
-    let delete = DeleteAccountGroup { id: id.clone() };
     let ctx = context();
+    let delete = async || {
+        let results = groups
+            .delete_account_groups(vec![DeleteAccountGroup { id: id.clone() }], &ctx)
+            .await
+            .unwrap();
+        let [BatchResult::Completed(result)] = results.as_slice() else {
+            panic!("expected a single deletion result");
+        };
+        result.clone()
+    };
     // 同时存在 Key 引用时优先告知托管限制，解除 Key 引用不改变资源归属
-    let error = groups
-        .delete_account_group(delete.clone(), &ctx)
-        .await
-        .unwrap_err();
+    let error = delete().await.unwrap_err();
     assert_eq!(error.resource(), PLUGIN_OWNERSHIP);
     sqlx::query("delete from client_api_key_groups where account_group_id=$1")
         .bind(GROUP)
         .execute(&f.db.pool)
         .await
         .unwrap();
-    let error = groups
-        .delete_account_group(delete.clone(), &ctx)
-        .await
-        .unwrap_err();
+    let error = delete().await.unwrap_err();
     assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
     assert_eq!(error.resource(), PLUGIN_OWNERSHIP);
     sqlx::query("delete from plugin_account_group_resources where group_id=$1")
@@ -95,17 +102,36 @@ async fn native_group_deletion_preserves_managed_groups_and_external_members() {
         .unwrap()
         .value;
     let disabled = groups
-        .set_account_group_enabled(SetAccountGroupEnabled { id, enabled: false }, &ctx)
+        .set_account_group_enabled(
+            SetAccountGroupEnabled {
+                id: id.clone(),
+                enabled: false,
+            },
+            &ctx,
+        )
         .await
         .unwrap();
     let record = disabled.record.unwrap();
     assert!(!record.enabled);
     assert_eq!(record.member_count, 0);
     assert!(record.provider_counts.is_empty());
-    let error = groups
-        .delete_account_group(delete.clone(), &ctx)
+    // Key 和插件账号同时关联时，只提示优先级更高的 Key 引用
+    sqlx::query(
+        "insert into client_api_key_groups (client_api_key_id, account_group_id, created_at)
+         values ($1, $2, now())",
+    )
+    .bind(KEY)
+    .bind(GROUP)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(delete().await.unwrap_err().resource(), CLIENT_KEY_REFERENCE);
+    sqlx::query("delete from client_api_key_groups where account_group_id = $1")
+        .bind(GROUP)
+        .execute(&f.db.pool)
         .await
-        .unwrap_err();
+        .unwrap();
+    let error = delete().await.unwrap_err();
     assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
     assert_eq!(error.resource(), PLUGIN_ACCOUNT_REFERENCE);
     assert_eq!(
@@ -118,16 +144,9 @@ async fn native_group_deletion_preserves_managed_groups_and_external_members() {
         .change_provider_groups(&f.owner, membership(added.revision, vec![]), &ctx)
         .await
         .unwrap();
-    groups
-        .delete_account_group(delete.clone(), &ctx)
-        .await
-        .unwrap();
+    delete().await.unwrap();
     assert_eq!(
-        groups
-            .delete_account_group(delete, &ctx)
-            .await
-            .unwrap_err()
-            .kind(),
+        delete().await.unwrap_err().kind(),
         AdminStoreErrorKind::NotFound
     );
     f.db.close().await;

@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use gateway_admin::{
     model::{
-        MutationActor, MutationContext, PageSize,
+        BatchResult, MutationActor, MutationContext, PageSize,
         account_groups::{
             AccountGroupColor, AccountGroupListQuery, DeleteAccountGroup, NewAccountGroup,
         },
@@ -261,13 +261,16 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
 
     let revision_before_delete = current_revision(&database.pool).await;
     let audit_before_delete = audit_count(&database.pool).await;
-    let error = groups
-        .delete_account_group(
-            DeleteAccountGroup { id: mixed_group },
+    let results = groups
+        .delete_account_groups(
+            vec![DeleteAccountGroup { id: mixed_group }],
             &context("delete-referenced"),
         )
         .await
-        .expect_err("referenced group must not be deleted");
+        .unwrap();
+    let [BatchResult::Completed(Err(error))] = results.as_slice() else {
+        panic!("referenced group must not be deleted");
+    };
     assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
     assert_eq!(error.resource(), CLIENT_KEY_REFERENCE);
     assert_eq!(
@@ -276,6 +279,99 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
     );
     assert_eq!(audit_count(&database.pool).await, audit_before_delete);
 
+    database.close().await;
+}
+
+#[tokio::test]
+async fn group_deletion_preserves_input_order_and_commits_successes_with_their_audits_once() {
+    let Some(database) = TestDatabase::create("account_group_delete").await else {
+        return;
+    };
+    const OTHER: &str = "grp_00000000000000000000000000000003";
+    const MISSING: &str = "grp_00000000000000000000000000000004";
+    let groups =
+        PgAccountGroupRepository::new(database.pool.clone(), super::observability_query_budget());
+    for id in [MIXED_GROUP, EMPTY_GROUP, OTHER] {
+        groups
+            .create_account_group(
+                NewAccountGroup {
+                    id: group_id(id),
+                    name: id.to_owned(),
+                    description: None,
+                    color: group_color("#2563EBFF"),
+                    permissions: Default::default(),
+                    model_access: Default::default(),
+                    fast_mode: FastMode::Default,
+                },
+                &context("create-delete-group"),
+            )
+            .await
+            .unwrap();
+    }
+    PgAdminClientKeyStore::new(database.pool.clone())
+        .create_client_key(
+            new_key("key_group_delete", vec![group_id(MIXED_GROUP)]),
+            &context("reference-group"),
+        )
+        .await
+        .unwrap();
+    let commands = [OTHER, MIXED_GROUP, MISSING, EMPTY_GROUP]
+        .map(|id| DeleteAccountGroup { id: group_id(id) })
+        .to_vec();
+    let before = current_revision(&database.pool).await;
+    let audits_before = audit_count(&database.pool).await;
+
+    // 审计失败时整批回滚，下一次请求仍应能删除两个未被引用的分组
+    sqlx::query(
+        "alter table admin_audit_events add constraint reject_group_audit
+                 check (admin_request_id <> 'reject-group-delete')",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    groups
+        .delete_account_groups(commands.clone(), &context("reject-group-delete"))
+        .await
+        .expect_err("failed audit must roll back the batch");
+    assert_eq!(current_revision(&database.pool).await, before);
+    assert_eq!(audit_count(&database.pool).await, audits_before);
+
+    let results = groups
+        .delete_account_groups(commands, &context("delete-groups"))
+        .await
+        .unwrap();
+    let [
+        BatchResult::Completed(Ok(first)),
+        BatchResult::Completed(Err(blocked)),
+        BatchResult::Completed(Err(missing)),
+        BatchResult::Completed(Ok(last)),
+    ] = results.as_slice()
+    else {
+        panic!("expected both deletions, a key reference and a missing group");
+    };
+    assert_eq!(first, last);
+    assert_eq!(first.get(), before + 1);
+    assert_eq!(current_revision(&database.pool).await, first.get());
+    assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(blocked.resource(), CLIENT_KEY_REFERENCE);
+    assert_eq!(missing.kind(), AdminStoreErrorKind::NotFound);
+    let kept: Vec<String> = sqlx::query_scalar("select id from account_groups")
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, [MIXED_GROUP]);
+    let audited: Vec<String> = sqlx::query_scalar(
+        "select entity_ref from admin_audit_events
+         where admin_request_id = 'delete-groups' and action = 'delete'
+           and entity_kind = 'account_group' and config_revision = $1
+         order by entity_ref",
+    )
+    .bind(i64::try_from(first.get()).unwrap())
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, [EMPTY_GROUP, OTHER]);
+    assert_eq!(audit_count(&database.pool).await, audits_before + 2);
     database.close().await;
 }
 

@@ -58,8 +58,7 @@
       "defaultProtocolLabel": "Default protocol for addresses without one",
       "namePrefix": "Name prefix",
       "proxy": "Proxy",
-      "conflict": "Proxy already exists or its configuration conflicts, existing records were kept",
-      "stopped": "Remaining additions stopped"
+      "conflict": "Proxy already exists or its configuration conflicts, existing records were kept"
     },
     "batchTest": {
       "resultsTitle": "Batch results",
@@ -75,7 +74,6 @@
       "lineNumber": "Line {key}",
       "addedStatus": "Added",
       "connectionIsNormal": "The connection is normal",
-      "stopped": "Remaining tests stopped",
       "proxyMissing": "The selected proxy no longer exists, refresh the list",
       "batchTestCompletedConnected": "Batch test completed, connected: {succeeded}",
       "unsuccessful": "Unsuccessful: {count}",
@@ -117,8 +115,7 @@
       "affectedAccounts": "The outgoing route will change for {count} linked accounts",
       "pendingResultsHelp": "Pending entries may be saved, refresh and check before adding more",
       "saveAction": "Save",
-      "waitForCurrentOperationToEnd": "Finishing",
-      "stopSubsequentOperations": "Stop pending",
+      "stopWaiting": "Stop waiting",
       "testing": "Testing",
       "adding": "Adding",
       "editItemsNotAdded": "Edit remaining",
@@ -126,7 +123,7 @@
       "testAfterAdding": "Test after adding",
       "add": "Add ({count})",
       "addProxy": "Add proxy",
-      "stopHelp": "Stopping lets the current operation finish"
+      "stopHelp": "Stopping does not undo submitted changes. Refresh the list to check the results."
     },
     "region": {
       "connectionFailed": "Connection failed",

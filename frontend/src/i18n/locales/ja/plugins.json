@@ -341,7 +341,6 @@
       "invalidVersion": "プラグインページのバージョンが無効なため、再読み込みしてからもう一度お試しください",
       "resourceCountLimit": "プラグインページのリソース数が上限を超えています",
       "pageChanged": "プラグインページが変更されたため、再読み込みしてからもう一度お試しください",
-      "pluginAssetReturnedHttp": "プラグインのリソースが HTTP {status} を返しました",
       "resourceTypeMismatch": "プラグインのリソースの種類が登録内容と一致しません（{path}）",
       "pluginAssetExceedsMib": "プラグインのリソースが 1 MiB を超えています（{path}）",
       "resourceSizeLimit": "プラグインページのリソースの合計が 8 MiB を超えています",
@@ -487,14 +486,10 @@
     },
     "uninstall": {
       "waitForDrain": "{name} が無効で、処理中のリクエストがすべて完了したことを確認してから再試行してください",
-      "newConfiguration": "プラグイン設定が追加されたため、画面を閉じてアンインストールの対象を再確認してください",
-      "versionChanged": "「{name}」のバージョンが変わったため、アンインストールの対象を再確認してください",
-      "removingConfiguration": "設定「{name}」を無効にして削除しています",
-      "newVersion": "確認済みの項目を削除後も新たにインストールされたバージョンが残っているため、画面を閉じて残りの項目を確認してください",
+      "removing": "プラグインをアンインストールしています",
       "completed": "プラグインをアンインストールし、関連データと配布元の設定を削除しました",
       "incomplete": "アンインストールは未完了ですが、残りの処理を再試行できます"
     },
-    "deletingVersion": "バージョン {version} を削除しています",
     "switchedTo": "{version} に切り替えました",
     "versionSettingFailedToLoad": "バージョン設定の読み込みに失敗しました",
     "versionSwitchingFailed": "バージョンの切り替えに失敗しました",

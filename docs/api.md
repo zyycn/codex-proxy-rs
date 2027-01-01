@@ -1609,7 +1609,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号只启用调度；已启用账号强制清除本地错误/额度/cooldown 事实，不访问上游 |
 | `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, rpmLimit?, name?, notes?, modelAccess?, outboundProxyId?, connection? }` | 一次更新账号设置；`connection` 支持 Codex OAuth 的传输方式及 API Key 连接配置，见下文 |
 | `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled?, concurrencyLimit?, rpmLimit?, weight?, groupIds?, modelAccess?, outboundProxyId? }` | 一次事务更新 1 至 1000 个不同账号，仅修改提供的字段，至少提供一项修改 |
-| `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds }` | 批量删除 1–200 个账号 |
+| `POST` | `/api/admin/accounts/delete` | `[{ provider, accountId }]`，1–200 个不同账号 | 按平台首次出现的顺序分组，每个平台一次事务。首个失败的平台之后的组标记为 `skipped`，按原输入顺序返回[逐项结果](#批量添加测试与删除)，成功项为 `{ configRevision }` |
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游；Provider 未提供额度能力时返回空额度投影 |
 | `GET` | `/api/admin/accounts/quota-forecast` | `accountId` | 按需读取周/月容量预测、源窗口剩余估算与采样依据，不刷新上游额度 |
 | `POST` | `/api/admin/accounts/quota/refresh` | `{ accountId }` | 按账号来源刷新原生或互联额度，同时同步额度所属状态 |
@@ -1932,7 +1932,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 | `POST` | `/api/admin/proxies/probe` | `{ proxyUrl, useDeploymentProxy?, detectLocation? }` | 测试未保存的地址、部署默认出口或服务器直连出口，返回连通性及可选位置结果，不创建代理 |
 | `POST` | `/api/admin/proxies/test` | `[{ id, revision, detectLocation? }]` | 逐项结果数组，成功项的 `data` 为最新代理记录 |
 | `GET` / `POST` | `/api/admin/proxies/targets` | GET 读取；POST 用 `{ revision, targets: [{ name, url }] }` 替换 | 返回当前目标列表及其版本，版本冲突返回 409 |
-| `POST` | `/api/admin/proxies/targets/test` | `{ proxyId, targetName, revision }`，版本取自目标列表 | `{ proxyName, result }`，仅返回本次站点诊断 |
+| `POST` | `/api/admin/proxies/targets/test` | `{ proxyIds, targetName, revision }`，1–100 个不同代理，使用目标列表的版本 | 按输入顺序返回逐项结果，成功项为 `{ proxyName, result }`。目标版本冲突或容量不足时停止派发，保留已开始的结果 |
 | `POST` | `/api/admin/proxies/delete` | `[{ id, revision }]` | 逐项结果数组，成功项的 `data` 为 `{ configRevision }` |
 
 `probe` 的 `proxyUrl` 必填，空字符串默认测试服务器直连，同时传 `useDeploymentProxy: true` 则测试部署默认出口。指定代理地址时不能同时传 `useDeploymentProxy: true`；非空值须为合法代理 URL，`null`、省略或非法地址均拒绝。
@@ -1940,13 +1940,19 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 
 #### 批量添加、测试与删除
 
-添加、测试与删除统一接收 1–100 项数组，单条操作传一个元素，响应 `data` 按输入顺序返回等长数组。
+账号、分组、密钥和代理删除都使用对应的 `/delete` 接口。单条操作传一个元素的数组，批量操作一次提交完整数组。空数组、超出接口上限或 ID 重复时整批返回 4xx，不执行任何删除。
+代理添加、常规测试与删除统一接收 1–100 项数组。响应 `data` 按输入顺序返回等长数组。
 每项为 `{ status: "succeeded", data }`、`{ status: "failed", httpStatus, code, message, data: null }`
 或 `{ status: "skipped" }`。请求的 JSON 格式、数组形状或数量不合法，或同批测试、删除包含重复的代理 ID 时，返回 4xx，不执行任何项。
-通过请求校验后返回 HTTP 200，各项独立提交，单项字段格式、名称或位置校验失败、重复 URL、版本冲突等只影响当前项。
-遇到服务异常或结果不确定时停止派发后续项，已开始的测试等待结果，其余标记为 `skipped`。
-调用方不能自动重试整批；请求中断时先刷新核对已保存项。测试每批最多并发两条，与单条探测共用四条并发上限；
-调用方应按超时预算分组发送，请求中断不会回滚已提交项
+请求成功时返回 HTTP 200，调用方按每项的状态展示结果。请求中断后先刷新核对，禁止自动重试整批。
+
+- 分组删除、密钥删除、代理删除和代理添加各自在一次数据库事务中提交。成功项共享一个配置版本并分别记录审计。没有成功项时不推进配置版本，事务或审计写入失败时整批回滚。
+- 分组或代理被引用、代理版本不符等冲突只影响当前项。密钥删除在首个失败处停止，后续项为 `skipped`。账号删除按平台分别提交，前面已提交的平台不受后续失败影响。
+- 代理字段、名称或位置校验失败只影响当前项。已存在的 URL 返回冲突，同批重复的新 URL 只添加第一条有效记录。
+- 网络探测在事务外执行，每批最多并发两条，与单条探测共用四条并发上限。遇到服务异常时停止派发新探测，已开始的探测等待结果，其余标记为 `skipped`。停止等待不会撤销已提交的操作。
+
+代理添加默认只返回保存结果。使用查询参数 `testAfterCreate=true` 时，服务端在保存后对成功项执行出口测试，已自动定位的代理复用该次探测。
+成功项的 `data.test` 使用相同的逐项结果格式，测试成功时其中的 `data` 为更新后的代理记录。测试失败或跳过不改变保存结果，无须重复添加
 
 `record` 包含 `id`、`name`、`enabled`、`endpoint`、`hasAuthentication`、`revision`、`accountCount`、`location`、
 `autoLocation`、`detectedLocation`、`maxWebsocketConnections`、`lastTestAt`、
@@ -2019,7 +2025,7 @@ API 的 `autoLocation` 默认为 `false`；开启时使用已检测位置，测�
 
 #### 站点与出口测试
 
-站点测试目标在部署内共享，最多 32 项。名称去除首尾空白后唯一，长度为 1–100 个字符；地址为最多 2048 字节的 HTTPS URL，不含用户凭据或片段。测试只接受已保存的代理和目标名称，目标配置变化后重新读取列表。管理端可选择多条代理测试同一目标，同时发起最多两条请求，与出口探测共用后端并发额度
+站点测试目标在部署内共享，最多 32 项。名称去除首尾空白后唯一，长度为 1–100 个字符；地址为最多 2048 字节的 HTTPS URL，不含用户凭据或片段。测试只接受已保存的代理和目标名称，目标配置变化后重新读取列表。管理端一次提交所选代理和同一个目标。服务端每批最多并发两条探测，与出口探测共用并发额度
 
 站点测试发起 GET 并保留首个 HTTP 状态。收到响应时 `result` 包含 `kind: "http"`、`status`、`latencyMs` 和可空的 `exitIp`；只有成功的 `/cdn-cgi/trace` 响应才尝试读取 `ip=`。连接失败时返回 `kind: "failed"`、`latencyMs` 和 `message`。结果只在当次请求返回，代理的 `lastTest` 和检测位置仍由出口探测维护
 
@@ -2084,7 +2090,7 @@ OAuth 等待回调期间允许修改代理。提交时若代理已删除、停�
 并返回结果。批量 AT / RT 按非空输入顺序拆成单账号条目，因此可逐条统计；
 管理端上传的 OpenAI JSON 文件按 `accounts` 数组拆成单账号条目，每项保留该账号引用的代理，
 成功与失败分别记录；xAI、插件文档及直接调用导入 API 的多账号文档仍由 Provider 按自身语义处理。
-管理端按条目数和请求体大小分批创建任务，同一输入重试时复用各批的提交标识，已创建任务不会重复执行。
+管理端一次提交一个任务。条目数或请求体大小超限时整单拒绝，不创建任务。同一输入手动重试时复用提交标识，已创建任务不会重复执行。
 一个未拆分的文档可导入多个账号，条目成功数与入库账号数可能不同
 
 摘要字段为 `taskId`、`createdAt`、`finishedAt`（未结束为 null）、`stopRequested`、`total`、`counts`。
@@ -2695,7 +2701,7 @@ GET 和 POST 均返回 `enabled`、`leadMinutes`、`alsoOnExpiry`、`weeklyTrigg
 | `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive?, allowTranscription? }` | 更新分组信息和请求权限 |
 | `POST` | `/api/admin/account-groups/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/account-groups/disable` | `{ id }` | 禁用；已绑定 Key 保持受限，不回退到全部账号 |
-| `POST` | `/api/admin/account-groups/delete` | `{ id }` | 删除分组。被占用时返回 `409`，按插件托管、Key 引用、插件账号关联的顺序提示首个原因，不返回插件成员信息 |
+| `POST` | `/api/admin/account-groups/delete` | `string[]`，1–1,000 个不同 ID | 按[逐项结果](#批量添加测试与删除)返回，成功项为 `{ configRevision }`。引用冲突项的 `httpStatus` 为 409，按插件托管、Key 引用、插件账号关联的顺序提示首个原因，不返回插件成员信息。保留该组，继续处理其余组 |
 
 - **写入**　返回 `{ id, record, configRevision }`。删除或提交后展示数据暂不可用时 `record` 为 `null`，可重查列表
 - **列表**　两类均返回 `{ items, page, configRevision }`。完整项的 `memberCount` 和按平台汇总的 `providerCounts` 只统计内置账号，`clientKeyCount` 为关联密钥数。按账号列表 `groupId` 查内置成员。成员数为零不代表可以删除
@@ -2775,7 +2781,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 | `POST` | `/api/admin/client-keys/budget-alignment` | `id`、`accountId`、`windowKey`、`startsAt`、`endsAt`、`revision` | 按预览对齐本期并返回新版本 |
 | `POST` | `/api/admin/client-keys/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/client-keys/disable` | `{ id }` | 禁用 |
-| `POST` | `/api/admin/client-keys/delete` | `{ id }` | 删除密钥。插件托管或存在未到期的[任务绑定](../backend/crates/gateway-plugin/sdk/docs/providers.md#任务账号绑定)时返回 `409`。优先提示托管，未托管时提示等待释放或到期，不返回任务标识 |
+| `POST` | `/api/admin/client-keys/delete` | `string[]`，1–1,000 个不同 ID | 按[逐项结果](#批量添加测试与删除)返回，成功项为 `{ configRevision }`。插件托管或存在未到期的[任务绑定](../backend/crates/gateway-plugin/sdk/docs/providers.md#任务账号绑定)时该项 `httpStatus` 为 409，优先提示托管，不返回任务标识。遇到首个失败后停止，后续标记为 `skipped` |
 
 ### 密钥选择项
 
@@ -4466,6 +4472,7 @@ Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行
 | POST | `/api/admin/plugins/artifacts/verify` | 按远程来源只读解析并校验完整包，返回 `metadata` 与固定 `source`，不持久化或启动插件 |
 | POST | `/api/admin/plugins/artifacts/accept` | 严格请求 `{ "sha256": "<小写 SHA-256>" }`，确认信任已导入制品并完成安装 |
 | POST | `/api/admin/plugins/artifacts/delete` | 请求 `{ "sha256": "<小写 SHA-256>" }`，删除未被引用的制品 |
+| POST | `/api/admin/plugins/uninstall` | 请求 `{ pluginId, instances: [{ id, revision, artifactSha256 }], artifacts: [sha256] }`。仅支持可卸载的非内置插件。核对全部实例、在途调用及已安装版本后分步停用、删除。范围或版本变化返回 409，失败时先刷新，再确认剩余步骤 |
 | POST | `/api/admin/plugins/releases/query` | 查询指定 GitHub 仓库的最新稳定版或明确 tag |
 | POST | `/api/admin/plugins/updates/check` | 按插件已保存的来源和策略查询 Release，只读，不下载或切换实例 |
 | GET / POST | `/api/admin/plugins/source-credentials` | 列出公开授权范围，或创建独立下载凭据 |
@@ -4815,6 +4822,7 @@ CLI 插件也须在具体调用中选择当前 Key。管理员身份本身不提
 | --- | --- | --- |
 | 已注册方法 | `/api/admin/plugins/extensions/{target}/api/{path}` | 管理身份；插件原始响应，不套管理信封 |
 | GET | `/api/admin/plugins/extensions/{target}/resources/{path}` | 管理身份；已校验的静态字节 |
+| POST | `/api/admin/plugins/extensions/{target}/resources` | 管理身份。提交 1–128 个不同的资源路径组成的数组，按顺序返回 `[{ contentType, body }]`。正文为 Base64，单项原始字节最多 1 MiB，合计最多 8 MiB。只读取目标版本已声明的资源 |
 | POST | `/api/admin/plugins/extensions/{target}/models/responses?clientKeyId=<ID>` | 管理身份；原生 Responses JSON 或 SSE，不套管理信封 |
 | POST | `/api/admin/plugins/extensions/{target}/callback-tickets` | 管理身份；统一信封中的一次性回调票据 |
 | GET | `/plugins/resources/{target}/{path}` | 无须登录，但资源须声明公开且制品已被接受 |

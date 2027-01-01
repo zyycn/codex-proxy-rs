@@ -2850,6 +2850,7 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
 
 #[tokio::test]
 async fn authorization_import_rejects_a_saved_proxy_changed_during_oauth() {
+    use crate::postgres::proxies::create_proxy;
     use gateway_admin::{
         model::proxies::{NewProxy, ProxyTestResult, UpdateProxy},
         ports::proxy::ProxyStore,
@@ -2863,20 +2864,20 @@ async fn authorization_import_rejects_a_saved_proxy_changed_during_oauth() {
         request_id: "oauth-proxy".to_owned(),
     };
     let original = gateway_core::account::OutboundProxy::parse("http://127.0.0.1:8080").unwrap();
-    let saved = proxies
-        .create(
-            NewProxy {
-                auto_location: false,
-                test: None,
-                location: None,
-                name: "OAuth".to_owned(),
-                proxy: original.clone(),
-            },
-            &context,
-        )
-        .await
-        .unwrap()
-        .record;
+    let saved = create_proxy(
+        &proxies,
+        NewProxy {
+            auto_location: false,
+            test: None,
+            location: None,
+            name: "OAuth".to_owned(),
+            proxy: original.clone(),
+        },
+        &context,
+    )
+    .await
+    .unwrap()
+    .record;
     let success = ProxyTestResult {
         location: Default::default(),
         success: true,

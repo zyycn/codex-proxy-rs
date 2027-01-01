@@ -1,7 +1,10 @@
 //! 账号资源键幂等，管理事实与凭据按提交结果同步生效
 
 use super::{Fixture, context, create_account};
-use crate::postgres::provider_accounts::account;
+use crate::postgres::{
+    provider_accounts::account,
+    proxies::{create_proxy, delete_proxy},
+};
 use gateway_admin::{
     model::{
         PageSize,
@@ -108,20 +111,20 @@ async fn proxy_management_counts_builtin_accounts_and_preserves_plugin_bindings(
         return;
     };
     let proxies = PgProxyRepository::new(f.db.pool.clone());
-    let proxy = proxies
-        .create(
-            NewProxy {
-                name: "shared".into(),
-                proxy: OutboundProxy::parse("http://127.0.0.1:18080").unwrap(),
-                auto_location: false,
-                location: None,
-                test: None,
-            },
-            &context(),
-        )
-        .await
-        .unwrap()
-        .record;
+    let proxy = create_proxy(
+        &proxies,
+        NewProxy {
+            name: "shared".into(),
+            proxy: OutboundProxy::parse("http://127.0.0.1:18080").unwrap(),
+            auto_location: false,
+            location: None,
+            test: None,
+        },
+        &context(),
+    )
+    .await
+    .unwrap()
+    .record;
     let mut command = create_account("plugin");
     command.proxy_id = Some(proxy.id.clone());
     let bound = f
@@ -175,14 +178,12 @@ async fn proxy_management_counts_builtin_accounts_and_preserves_plugin_bindings(
         .record;
     assert_eq!(edited.account_count, 1);
     let unchanged = f.store.load_instances().await.unwrap().config_revision;
-    let stale = proxies
-        .delete(&proxy.id, proxy.revision, &context())
+    let stale = delete_proxy(&proxies, &proxy.id, proxy.revision, &context())
         .await
         .unwrap_err();
     assert_eq!(stale.kind(), AdminStoreErrorKind::Conflict);
     assert_ne!(stale.resource(), PLUGIN_ACCOUNT_REFERENCE);
-    let blocked = proxies
-        .delete(&proxy.id, edited.revision, &context())
+    let blocked = delete_proxy(&proxies, &proxy.id, edited.revision, &context())
         .await
         .unwrap_err();
     assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
@@ -206,8 +207,7 @@ async fn proxy_management_counts_builtin_accounts_and_preserves_plugin_bindings(
         .save_provider_account(&f.owner, detach, &context())
         .await
         .unwrap();
-    proxies
-        .delete(&proxy.id, edited.revision, &context())
+    delete_proxy(&proxies, &proxy.id, edited.revision, &context())
         .await
         .unwrap();
     f.db.close().await;

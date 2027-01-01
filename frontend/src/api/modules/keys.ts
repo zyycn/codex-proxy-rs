@@ -1,7 +1,10 @@
 import type { RequestOptions } from '../request'
+import type { BatchResult } from '../types/batch'
 import type { ProviderRequestProfile, ProviderRequestProfiles, ProviderRequestProfileUpdates } from '../types/request-profile'
 import type { AccountGroupRef } from './groups'
-import request from '../request'
+import request, { requestOnce } from '../request'
+
+export const MAX_API_KEY_BATCH_SIZE = 1000
 
 export type ApiKeyRoutingScope = 'all' | 'groups'
 export type ApiKeyBudgetPeriod = 'daily' | 'weekly' | 'all'
@@ -107,20 +110,20 @@ interface ApiKeyResetBudgetParam extends ApiKeyIdParam {
   period: ApiKeyBudgetPeriod
 }
 
-export function getApiKeys(data: ApiKeyListParams, options: RequestOptions = {}) {
+export function getApiKeys(params: ApiKeyListParams, options: RequestOptions = {}) {
   return request<ApiKeyListResponse>({
     url: '/api/admin/client-keys',
     method: 'GET',
-    params: data,
+    params,
     ...options,
   })
 }
 
-export function getApiKeyOptions(data: { groupId?: string, cursor?: string, limit?: number }, options: RequestOptions = {}) {
+export function getApiKeyOptions(params: { groupId?: string, cursor?: string, limit?: number }, options: RequestOptions = {}) {
   return request<{ items: ApiKeyOption[], nextCursor: string | null }>({
     url: '/api/admin/client-keys/options',
     method: 'GET',
-    params: data,
+    params,
     ...options,
   })
 }
@@ -141,7 +144,7 @@ export interface ApiKeyBatchChanges extends Partial<Omit<ApiKeyWriteParam, 'name
 }
 
 export function batchUpdateApiKeys(data: ApiKeyBatchChanges & { ids: string[] }) {
-  return request<{ updated: number, configRevision: number }>({
+  return requestOnce<{ updated: number, configRevision: number }>({
     url: '/api/admin/client-keys/batch-update',
     method: 'POST',
     data,
@@ -156,20 +159,21 @@ export function updateApiKey(data: ApiKeyUpdateParam) {
   })
 }
 
-export function revealApiKey(data: ApiKeyIdParam, options: RequestOptions = {}) {
+export function revealApiKey(params: ApiKeyIdParam, options: RequestOptions = {}) {
   return request<ApiKeyRevealResponse>({
     url: '/api/admin/client-keys/reveal',
     method: 'GET',
-    params: data,
+    params,
     ...options,
   })
 }
 
-export function deleteApiKey(data: ApiKeyIdParam) {
-  return request<ApiKeyMutationResponse>({
+export function deleteApiKeys(ids: string[], options: RequestOptions = {}) {
+  return requestOnce<BatchResult<{ configRevision: number }>[]>({
     url: '/api/admin/client-keys/delete',
     method: 'POST',
-    data,
+    data: ids,
+    ...options,
   })
 }
 
@@ -230,19 +234,19 @@ export interface KeyStatistics {
   modelCount: number
   series: { model: string | null, points: { date: string, value: string | null }[] }[]
 }
-export function getKeyStatistics(id: string, period: KeyStatisticsPeriod, metric: KeyUsageMetric, asOf: number | undefined, options: RequestOptions) {
+export function getKeyStatistics(params: { id: string, period: KeyStatisticsPeriod, metric: KeyUsageMetric, asOf?: number }, options: RequestOptions) {
   return request<KeyStatistics>({
     url: '/api/admin/client-keys/statistics',
     method: 'GET',
-    params: { id, period, metric, asOf },
+    params,
     ...options,
   })
 }
-export function getKeyModelTotals(id: string, period: KeyStatisticsPeriod, asOf: number, options: RequestOptions) {
+export function getKeyModelTotals(params: { id: string, period: KeyStatisticsPeriod, asOf: number }, options: RequestOptions) {
   return request<KeyModelRow[]>({
     url: '/api/admin/client-keys/statistics/models',
     method: 'GET',
-    params: { id, period, asOf },
+    params,
     ...options,
   })
 }
@@ -255,11 +259,11 @@ export interface BudgetReferenceAccount {
   provider: string
 }
 
-export function getBudgetReferenceAccounts(id: string, search: string, cursor: string | undefined, options: RequestOptions) {
+export function getBudgetReferenceAccounts(params: { id: string, search?: string, cursor?: string }, options: RequestOptions) {
   return request<{ items: BudgetReferenceAccount[], nextCursor: string | null }>({
     url: '/api/admin/client-keys/budget-reference-accounts',
     method: 'GET',
-    params: { id, search: search || undefined, cursor },
+    params,
     ...options,
   })
 }
@@ -279,11 +283,11 @@ export interface KeyAlignmentPreview {
   windows: KeyReferenceWindow[]
 }
 
-export function previewKeyAlignment(id: string, accountId: string, options: RequestOptions) {
+export function previewKeyAlignment(params: { id: string, accountId: string }, options: RequestOptions) {
   return request<KeyAlignmentPreview>({
     url: '/api/admin/client-keys/budget-alignment',
     method: 'GET',
-    params: { id, accountId },
+    params,
     ...options,
   })
 }

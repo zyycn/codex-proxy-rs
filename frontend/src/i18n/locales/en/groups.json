@@ -17,8 +17,7 @@
       "enabled": "Group enabled",
       "groupDeleted": "Group deleted",
       "deletedGroupDeletedGroups": "Deleted {count} group | Deleted {count} groups",
-      "partialDeletion": "Deleted {count} groups, the remaining groups were not deleted: {value}",
-      "batchDeletionFailed": "Batch deletion failed"
+      "partialDeletion": "Deleted {count} groups, the remaining groups were not deleted: {value}"
     },
     "filters": {
       "searchAccountGroup": "Search account group",

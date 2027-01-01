@@ -440,7 +440,6 @@
       "deleted": "Account deleted",
       "deletedAccountDeletedAccounts": "Deleted {count} account | Deleted {count} accounts",
       "partialDeletion": "Deleted {count} accounts, the remaining accounts were not deleted: {value}",
-      "batchDeletionFailed": "Batch deletion failed",
       "exportSelectionRequired": "Select at least one account to export",
       "exported": "Exported {count} account | Exported {count} accounts",
       "exportFailed": "Export failed",
@@ -454,8 +453,7 @@
       "refreshQuotaManually": "Refresh the quota manually",
       "resetRefreshFailed": "Quota reset succeeded, but the latest quota could not be loaded: {value}",
       "statusRestored": "Account status restored",
-      "staleAccount": "Account {id} is out of date, select it again",
-      "deletionResultUnknown": "Deletion result unknown. Check the account list"
+      "staleAccount": "Account {id} is out of date, select it again"
     },
     "usage": {
       "call": "Calls",
@@ -539,9 +537,7 @@
       "accountPlatformIsNotSupported": "Account platform is not supported",
       "apiKeyUnsupported": "This provider does not support API key accounts",
       "apiKeyAccountAdded": "API key account added",
-      "importTasksCreated": "Import tasks created: {submitted}",
       "importTaskCreated": "Import task created",
-      "partialSubmission": "Some import tasks were created, retry with the same input to submit the rest",
       "failedToStartAuthorization": "Failed to start authorization"
     },
     "importTasks": {
@@ -794,12 +790,11 @@
       "selectAccount": "Select account",
       "deleteDescription": "This account will be removed from scheduling, deletion cannot be undone",
       "batchDeleteDescription": "Delete the {count} selected account? This action cannot be undone | Delete the {count} selected accounts? This action cannot be undone",
-      "thisAccount": "This account",
       "delete": "Delete {value}?"
     },
     "import": {
       "jsonFormatIsIncorrect": "JSON format is incorrect",
-      "documentTooLarge": "An import document exceeds 4 MiB, split the file and try again",
+      "documentTooLarge": "The import exceeds 4 MiB. Reduce the amount of data and try again.",
       "batchImportFileMustBeCprMulti": "The batch import file must be a CPR multi-platform export file",
       "invalidProvider": "The import file contains an invalid provider document",
       "noAccounts": "The import file contains no importable account documents",

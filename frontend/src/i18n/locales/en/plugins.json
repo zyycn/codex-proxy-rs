@@ -341,7 +341,6 @@
       "invalidVersion": "Invalid plugin page version, refresh and try again",
       "resourceCountLimit": "Plugin page resource count exceeds the limit",
       "pageChanged": "Plugin page changed, refresh and try again",
-      "pluginAssetReturnedHttp": "Plugin asset returned HTTP {status}",
       "resourceTypeMismatch": "Plugin resource type differs from its registration: {path}",
       "pluginAssetExceedsMib": "Plugin asset exceeds 1 MiB: {path}",
       "resourceSizeLimit": "Plugin page resources exceed 8 MiB in total",
@@ -487,14 +486,10 @@
     },
     "uninstall": {
       "waitForDrain": "Make sure {name} is disabled and wait for active requests to finish before trying again",
-      "newConfiguration": "A new plugin configuration appeared, close this dialog and confirm the uninstall scope again",
-      "versionChanged": "“{name}” changed versions, confirm the uninstall scope again",
-      "removingConfiguration": "Disabling and deleting configuration: {name}",
-      "newVersion": "Confirmed items deleted, newly installed versions remain, close this dialog and confirm the remaining items",
+      "removing": "Uninstalling plugin",
       "completed": "Plugin uninstalled, related data and source settings removed",
       "incomplete": "Uninstall incomplete, retry the remaining steps"
     },
-    "deletingVersion": "Deleting version: {version}",
     "switchedTo": "Switched to {version}",
     "versionSettingFailedToLoad": "Version setting failed to load",
     "versionSwitchingFailed": "Version switching failed",

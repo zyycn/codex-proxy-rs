@@ -139,8 +139,10 @@ const {
 
 const {
   showDeleteModal,
-  showSingleDeleteModal,
-  pendingDeleteAccount,
+  pendingDelete,
+  confirmDelete,
+  requestDelete,
+  deleting,
   deleteCount,
   recoveringAccountIds,
   refreshingAccountIds,
@@ -148,13 +150,8 @@ const {
   downloadingCatalogAccountIds,
   togglingSchedulingAccountIds,
   schedulingSelected,
-  deletingAccount,
-  batchDeleting,
   exportingAccounts,
   exportDisabledReason,
-  requestDeleteAccount,
-  handleDelete,
-  handleBatchDelete,
   handleExportAccounts,
   handleDownloadModelCatalog,
   handleRecover,
@@ -166,7 +163,6 @@ const {
   accounts,
   selectedIds,
   selectedAccountsById,
-  getSelectedAccounts,
   reload: reloadAccountsAndGroups,
   refreshScheduling,
   replaceAccount,
@@ -193,13 +189,13 @@ const {
           :groups-loading="groupsLoading"
           :selected-count="selectedIds.size"
           :scheduling-selected="schedulingSelected"
-          :batch-deleting="batchDeleting"
+          :batch-deleting="deleting"
           :exporting-accounts="exportingAccounts"
           :export-disabled-reason="exportDisabledReason"
           :has-import-tasks="recentImportTasks.length > 0"
           :active-import-count="activeImportCount"
           @import-tasks="showImportTasks = true"
-          @delete-selected="showDeleteModal = true"
+          @delete-selected="requestDelete()"
           @export-selected="handleExportAccounts"
           @create="createModal?.open()"
           @edit-selected="batchAccounts = getSelectedAccounts()"
@@ -293,14 +289,14 @@ const {
             <template #actions="{ row }">
               <AccountTableActions
                 :account="row"
-                :deleting="deletingAccount"
+                :deleting="deleting"
                 :downloading-catalog="downloadingCatalogAccountIds.has(row.id)"
                 :recovering="recoveringAccountIds.has(row.id)"
                 :refreshing="refreshingAccountIds.has(row.id)"
                 :testing="connectionTest?.testingAccountId === row.id"
                 :toggling-scheduling="togglingSchedulingAccountIds.has(row.id)"
                 @edit="editingAccount = $event"
-                @delete="requestDeleteAccount"
+                @delete="requestDelete"
                 @download-model-catalog="handleDownloadModelCatalog"
                 @recover="handleRecover"
                 @refresh="handleRefresh"
@@ -383,29 +379,15 @@ const {
 
     <ZConfirmDialog
       v-model="showDeleteModal"
-      :title="t('common.actions.delete')"
+      :title="pendingDelete ? t('accounts.actions.deleteAccount') : t('common.actions.delete')"
       :description="t('accounts.page.deleteDescription')"
       destructive
       :confirm-text="t('common.actions.delete')"
-      :loading="batchDeleting"
-      @confirm="handleBatchDelete"
-    >
-      <p class="m-0">
-        {{ t('accounts.page.batchDeleteDescription', { count: deleteCount }) }}
-      </p>
-    </ZConfirmDialog>
-
-    <ZConfirmDialog
-      v-model="showSingleDeleteModal"
-      :title="t('accounts.actions.deleteAccount')"
-      :description="t('accounts.page.deleteDescription')"
-      destructive
-      :confirm-text="t('common.actions.delete')"
-      :loading="deletingAccount"
-      @confirm="handleDelete"
+      :loading="deleting"
+      @confirm="confirmDelete"
     >
       <p class="m-0 wrap-anywhere">
-        {{ t('accounts.page.delete', { value: pendingDeleteAccount ? accountIdentityLabel(pendingDeleteAccount) : t('accounts.page.thisAccount') }) }}
+        {{ pendingDelete ? t('accounts.page.delete', { value: accountIdentityLabel(pendingDelete) }) : t('accounts.page.batchDeleteDescription', { count: deleteCount }) }}
       </p>
     </ZConfirmDialog>
   </div>

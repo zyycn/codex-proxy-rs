@@ -37,7 +37,11 @@ async function load() {
     return
   const id = request.start()
   try {
-    const page = await getBudgetReferenceAccounts(props.keyId, search.value.trim(), cursor.value, { signal: request.signal, silent: true })
+    const page = await getBudgetReferenceAccounts({
+      id: props.keyId,
+      search: search.value.trim() || undefined,
+      cursor: cursor.value,
+    }, { signal: request.signal, silent: true })
     if (request.isCurrent(id)) {
       items.value = items.value.concat(page.items.map((account) => {
         const label = accountIdentityLabel(account)
