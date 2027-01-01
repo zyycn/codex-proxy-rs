@@ -69,17 +69,19 @@ fn check_failure(error: &BootstrapError) -> BootstrapError {
             backend: StoreBackend::PostgreSql,
             ..
         }) => 44,
-        BootstrapError::Store(StoreError::Unavailable {
-            backend: StoreBackend::Redis,
-            ..
-        }) => 45,
+        BootstrapError::Store(
+            store @ StoreError::Unavailable {
+                backend: StoreBackend::Redis,
+                ..
+            },
+        ) => store.redis_startup_code(),
         _ => 46,
     };
     BootstrapError::ClusterCheck(code)
 }
 
 /// 在任何写操作前确认角色与共享部署配置一致
-pub async fn run(role: Role) -> Result<(), BootstrapError> {
+fn configure(role: Role) -> Result<(GatewayConfig, Duration), BootstrapError> {
     if gateway_store::cluster_id()?.is_some() != (role != Role::All) {
         return Err(ConfigError::InvalidEnvironment("CPR_CLUSTER_ID").into());
     }
@@ -103,15 +105,21 @@ pub async fn run(role: Role) -> Result<(), BootstrapError> {
             .store
             .arm_empty_redis_recovery(value.to_str().ok_or_else(invalid)?)?;
     }
+    Ok((config, drain_duration))
+}
+
+pub async fn run(role: Role) -> Result<(), BootstrapError> {
+    let verify = std::env::var_os("CPR_VERIFY_CLUSTER").is_some();
+    let (config, drain_duration) = configure(role).map_err(|error| {
+        if verify {
+            BootstrapError::ClusterCheck(47)
+        } else {
+            error
+        }
+    })?;
     let environment = Environment::initialize(config.host, config.store, Mode::Server(role))
         .await
-        .map_err(|error| {
-            if verify.is_some() {
-                check_failure(&error)
-            } else {
-                error
-            }
-        })?;
+        .map_err(|error| if verify { check_failure(&error) } else { error })?;
     let mut providers = Providers::initialize(config.openai, &environment, Some(role)).await?;
     let Environment {
         host,

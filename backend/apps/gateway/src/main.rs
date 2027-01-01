@@ -25,6 +25,44 @@ fn main() -> ExitCode {
     }
 }
 
+/// 临时目录须为本实例独占，跨进程重启保留。后续进程只转述首轮结果。
+fn verify_once(role: codex_proxy_rs::bootstrap::Role) -> ExitCode {
+    use codex_proxy_rs::bootstrap::BootstrapError;
+    use std::io::Read;
+    let path = std::env::temp_dir().join("cpr-verify.once");
+    let mut receipt = match std::fs::File::create_new(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let mut bytes = [0; 2];
+            if path
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() == 1)
+                && std::fs::File::open(path)
+                    .and_then(|mut file| file.read(&mut bytes))
+                    .ok()
+                    == Some(1)
+                && matches!(bytes[0], 41..=48 | 50..=69)
+            {
+                return ExitCode::from(bytes[0] + 50);
+            }
+            return ExitCode::from(49);
+        }
+        Err(_) => return ExitCode::from(49),
+    };
+    let Ok(rt) = runtime() else {
+        return ExitCode::from(49);
+    };
+    let code = match rt.block_on(codex_proxy_rs::bootstrap::run(role)) {
+        Ok(()) => return ExitCode::SUCCESS,
+        Err(BootstrapError::ClusterCheck(code)) => code,
+        Err(_) => 48,
+    };
+    if receipt.write_all(&[code]).is_err() {
+        return ExitCode::from(49);
+    }
+    ExitCode::from(code)
+}
+
 fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
     ensure_rustls_provider();
     let mut arguments = gateway_host::system_update::startup_arguments()?;
@@ -54,17 +92,10 @@ fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
                 }
             };
             reject_extra_arguments(arguments)?;
-            let result = runtime()?.block_on(codex_proxy_rs::bootstrap::run(role));
             if std::env::var_os("CPR_VERIFY_CLUSTER").is_some() {
-                use codex_proxy_rs::bootstrap::BootstrapError;
-                return Ok(match result {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(BootstrapError::ClusterCheck(code)) => ExitCode::from(code),
-                    Err(BootstrapError::Config(_)) => ExitCode::from(47),
-                    Err(_) => ExitCode::from(48),
-                });
+                return Ok(verify_once(role));
             }
-            result?;
+            runtime()?.block_on(codex_proxy_rs::bootstrap::run(role))?;
             Ok(ExitCode::SUCCESS)
         }
         Some("migrate") => {

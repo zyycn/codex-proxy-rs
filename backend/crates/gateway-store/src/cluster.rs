@@ -6,6 +6,65 @@ use sqlx::PgPool;
 
 use crate::{StoreError, StoreResult, postgres_unavailable, redis_unavailable};
 
+impl StoreError {
+    /// 仅使用操作位置、驱动类型和协议错误码，不格式化错误详情。
+    #[must_use]
+    pub fn redis_startup_code(&self) -> u8 {
+        use redis::ErrorKind;
+        let Self::Unavailable {
+            message, source, ..
+        } = self
+        else {
+            return 45;
+        };
+        let offset = match message.as_str() {
+            "create Redis client" => return 50,
+            "connect Redis manager" => 50,
+            "read cluster marker" => 60,
+            _ => return 45,
+        };
+        let Some(err) = source
+            .as_ref()
+            .and_then(|e| e.downcast_ref::<redis::RedisError>())
+        else {
+            return 45;
+        };
+        // 建连超时可以覆盖解析、TCP 和认证；不根据字符串猜测具体一步。
+        let class = match err.code() {
+            Some("NOAUTH" | "WRONGPASS") => 4,
+            Some("NOPERM") => 5,
+            Some("WRONGTYPE") => 6,
+            _ if err.kind() == ErrorKind::AuthenticationFailed => 4,
+            _ if err.is_timeout() => 2,
+            _ if err.is_connection_refusal() => 3,
+            _ if err.is_connection_dropped() => 7,
+            _ => match err.kind() {
+                ErrorKind::InvalidClientConfig => 1,
+                ErrorKind::UnexpectedReturnType | ErrorKind::Parse => 6,
+                ErrorKind::Server(_) | ErrorKind::Extension => 8,
+                ErrorKind::Io => {
+                    use std::error::Error;
+                    if offset == 50
+                        && err
+                            .source()
+                            .and_then(|e| e.downcast_ref::<std::io::Error>())
+                            .is_some_and(|io| {
+                                io.kind() == std::io::ErrorKind::Other
+                                    && io.raw_os_error().is_none()
+                            })
+                    {
+                        // 系统名称解析失败也可能被折叠到此类，无法单凭此码断定 DNS 故障。
+                        return 60;
+                    }
+                    9
+                }
+                _ => return 45,
+            },
+        };
+        offset + class
+    }
+}
+
 const PREFIX: &str = "codex-proxy-rs";
 
 fn invalid(message: &'static str) -> StoreError {
