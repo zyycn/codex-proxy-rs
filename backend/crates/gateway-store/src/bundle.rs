@@ -159,7 +159,7 @@ async fn connect(
         &redis_connection,
         config.timezone,
         read_only,
-        config.recovery_deadline,
+        config.cluster_startup,
     )
     .await?;
     let redis_namespace = namespace.as_str();

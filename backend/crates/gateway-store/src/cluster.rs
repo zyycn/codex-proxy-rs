@@ -40,14 +40,28 @@ pub(crate) struct CoordinationMarker {
     pub(crate) generation: String,
 }
 
+enum MarkerState {
+    Same,
+    Missing,
+    Different,
+}
+
 impl CoordinationMarker {
-    pub(crate) async fn verify(&self, connection: &mut ConnectionManager) -> StoreResult<()> {
+    async fn check(&self, connection: &mut ConnectionManager) -> StoreResult<MarkerState> {
         let current = redis::cmd("GET")
             .arg(&self.key)
             .query_async::<Option<String>>(connection)
             .await
             .map_err(|err| redis_unavailable("read cluster marker", err))?;
-        if current.as_ref() != Some(&self.generation) {
+        Ok(match current {
+            None => MarkerState::Missing,
+            Some(value) if value == self.generation => MarkerState::Same,
+            Some(_) => MarkerState::Different,
+        })
+    }
+
+    pub(crate) async fn verify(&self, connection: &mut ConnectionManager) -> StoreResult<()> {
+        if !matches!(self.check(connection).await?, MarkerState::Same) {
             return Err(invalid(
                 "Redis coordination state is missing or belongs to another database",
             ));
@@ -56,7 +70,20 @@ impl CoordinationMarker {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ClusterStartup {
+    #[default]
+    Normal,
+    Verify,
+    Recover(u64),
+}
+
 impl crate::StoreConfig {
+    /// 已有集群核同成功前禁止注册和初始化
+    pub fn require_existing_cluster(&mut self) {
+        self.cluster_startup = ClusterStartup::Verify;
+    }
+
     /// 仅由隔离的首个 Gateway 显式开启，重启不能重复消费同一许可
     pub fn arm_empty_redis_recovery(&mut self, permit: &str) -> StoreResult<()> {
         let refused = || invalid("invalid or consumed empty Redis recovery permit");
@@ -72,7 +99,7 @@ impl crate::StoreConfig {
             return Err(refused());
         }
         std::fs::File::create_new("/run/cpr-recovery/used").map_err(|_| refused())?;
-        self.recovery_deadline = Some(deadline);
+        self.cluster_startup = ClusterStartup::Recover(deadline);
         Ok(())
     }
 }
@@ -91,10 +118,11 @@ pub(crate) async fn namespace(
     redis: &ConnectionManager,
     timezone: DeploymentTimeZone,
     read_only: bool,
-    recovery_deadline: Option<u64>,
+    startup: ClusterStartup,
 ) -> StoreResult<(String, Option<CoordinationMarker>)> {
-    if recovery_deadline.is_some() && (read_only || id.is_none()) {
-        return Err(invalid("recovery requires a clustered gateway"));
+    let guarded = startup != ClusterStartup::Normal;
+    if guarded && (read_only || id.is_none()) {
+        return Err(invalid("guarded startup requires a clustered gateway"));
     }
     let Some(id) = id else {
         if !read_only
@@ -112,7 +140,7 @@ pub(crate) async fn namespace(
         return Ok((PREFIX.to_owned(), None));
     };
     let prefix = format!("{PREFIX}-{id}");
-    if !read_only && recovery_deadline.is_none() {
+    if !read_only && !guarded {
         // 先固定代次，Redis 写入成功但数据库确认失败时可重试同一个值
         sqlx::query(
             "update runtime_settings set cluster_id = $1, cluster_timezone = $2,
@@ -125,7 +153,7 @@ pub(crate) async fn namespace(
         .await
         .map_err(|err| postgres_unavailable("register cluster", err))?;
     }
-    let mut tx = if recovery_deadline.is_some() {
+    let mut tx = if guarded {
         pool.begin_with("BEGIN READ ONLY").await
     } else {
         pool.begin().await
@@ -151,10 +179,10 @@ pub(crate) async fn namespace(
         generation,
     };
     // 只有第一次初始化协调标记需要串行化，已绑定的副本不占用配置行锁
-    if let Some(deadline) = recovery_deadline {
-        if !initialized {
-            return Err(invalid("recovery requires an initialized cluster"));
-        }
+    if guarded && !initialized {
+        return Err(invalid("guarded startup requires an initialized cluster"));
+    }
+    if let ClusterStartup::Recover(deadline) = startup {
         let restored = redis::cmd("EVAL")
             .arg(RESTORE_EMPTY)
             .arg(1)
@@ -192,7 +220,28 @@ pub(crate) async fn namespace(
                 .map_err(|err| postgres_unavailable("confirm cluster marker", err))?;
         }
     }
-    marker.verify(&mut connection).await?;
+    if startup == ClusterStartup::Verify {
+        match marker.check(&mut connection).await? {
+            MarkerState::Same => {}
+            MarkerState::Missing => {
+                return Err(StoreError::NotFound {
+                    entity: "coordination marker",
+                    id: "current".to_owned(),
+                    source: None,
+                });
+            }
+            MarkerState::Different => {
+                return Err(StoreError::Conflict {
+                    entity: "coordination marker",
+                    id: "current".to_owned(),
+                    kind: crate::ConflictKind::StaleRevision,
+                    source: None,
+                });
+            }
+        }
+    } else {
+        marker.verify(&mut connection).await?;
+    }
     tx.commit()
         .await
         .map_err(|err| postgres_unavailable("finish cluster check", err))?;

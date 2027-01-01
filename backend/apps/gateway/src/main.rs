@@ -54,7 +54,17 @@ fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
                 }
             };
             reject_extra_arguments(arguments)?;
-            runtime()?.block_on(codex_proxy_rs::bootstrap::run(role))?;
+            let result = runtime()?.block_on(codex_proxy_rs::bootstrap::run(role));
+            if std::env::var_os("CPR_VERIFY_CLUSTER").is_some() {
+                use codex_proxy_rs::bootstrap::BootstrapError;
+                return Ok(match result {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(BootstrapError::ClusterCheck(code)) => ExitCode::from(code),
+                    Err(BootstrapError::Config(_)) => ExitCode::from(47),
+                    Err(_) => ExitCode::from(48),
+                });
+            }
+            result?;
             Ok(ExitCode::SUCCESS)
         }
         Some("migrate") => {

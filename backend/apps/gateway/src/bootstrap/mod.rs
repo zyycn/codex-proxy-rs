@@ -13,6 +13,8 @@ pub use server::{Role, run};
 /// 组合根只保留包级错误分类，不展开内部实现或敏感配置
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
+    #[error("guarded gateway startup failed ({0})")]
+    ClusterCheck(u8),
     #[error("集群内部通道初始化失败")]
     SocketRelay(#[source] std::io::Error),
     #[error(transparent)]
