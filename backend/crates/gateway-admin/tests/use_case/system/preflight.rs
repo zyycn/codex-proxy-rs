@@ -1,4 +1,4 @@
-//! 插件参与系统升级与回滚的兼容性预检测试
+//! 系统升级、回滚和重启的数据库与插件兼容性检查
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -250,6 +250,16 @@ impl PluginStore for Fixture {
 
 struct PreflightingSystem {
     candidate: SystemUpdateCandidate,
+    migrations: &'static [u8],
+}
+
+impl PreflightingSystem {
+    fn new(candidate: SystemUpdateCandidate) -> Self {
+        Self {
+            candidate,
+            migrations: b"valid",
+        }
+    }
 }
 
 #[async_trait]
@@ -276,12 +286,14 @@ impl SystemOperations for PreflightingSystem {
         _: Option<gateway_admin::model::system::SystemUpdateChannel>,
         preflight: Arc<dyn SystemUpdatePreflight>,
     ) -> Result<SystemOperationAccepted, SystemOperationError> {
-        let revision = preflight.validate(self.candidate.clone()).await?;
-        preflight.confirm_revision(revision).await?;
+        let approval = preflight
+            .validate_update(&self.candidate, self.migrations)
+            .await?;
+        preflight.confirm_revision(approval.config_revision).await?;
         Ok(SystemOperationAccepted::Update {
             operation_id: "fixture".into(),
             deployment_mode: "fixture".into(),
-            message: "accepted".into(),
+            message: approval.notice.unwrap_or_else(|| "accepted".into()),
             target_version: self.candidate.target_version.clone(),
         })
     }
@@ -308,7 +320,7 @@ impl SystemOperations for PreflightingSystem {
         &self,
         preflight: Arc<dyn SystemUpdatePreflight>,
     ) -> Result<SystemOperationAccepted, SystemOperationError> {
-        let revision = preflight.validate_rollback(self.candidate.clone()).await?;
+        let revision = preflight.validate_rollback(&self.candidate).await?;
         preflight.confirm_revision(revision).await?;
         Ok(SystemOperationAccepted::Rollback {
             operation_id: "fixture".into(),
@@ -339,9 +351,7 @@ async fn system_update_accepts_compatible_enabled_plugins_at_the_same_revision()
     let fixture = Fixture::new(requirements("^1.0", "executor"), &[7]);
     let services = crate::use_case::AdminHarness::new()
         .plugins(fixture.clone(), fixture)
-        .system(Arc::new(PreflightingSystem {
-            candidate: candidate("executor"),
-        }))
+        .system(Arc::new(PreflightingSystem::new(candidate("executor"))))
         .build()
         .await;
 
@@ -353,13 +363,57 @@ async fn system_update_accepts_compatible_enabled_plugins_at_the_same_revision()
 }
 
 #[tokio::test]
+async fn update_reports_all_pending_repairs_in_migration_order() {
+    let fixture = Fixture::new(requirements("^1.0", "executor"), &[7]);
+    let services = crate::use_case::AdminHarness::new()
+        .plugins(fixture.clone(), fixture)
+        .system(Arc::new(PreflightingSystem {
+            candidate: candidate("executor"),
+            migrations: b"repairs",
+        }))
+        .build()
+        .await;
+    let result = services
+        .system()
+        .perform_update(Some("1.2.0".into()), None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(result, SystemOperationAccepted::Update { message, .. } if message.contains("0007、0009"))
+    );
+}
+
+#[tokio::test]
+async fn migration_conflicts_indicate_the_first_blocker_before_installation() {
+    for (migrations, blocker) in [
+        (b"history".as_slice(), "0007"),
+        (b"schema".as_slice(), "test_view"),
+    ] {
+        let fixture = Fixture::new(requirements("^1.0", "executor"), &[7]);
+        let services = crate::use_case::AdminHarness::new()
+            .plugins(fixture.clone(), fixture)
+            .system(Arc::new(PreflightingSystem {
+                candidate: candidate("executor"),
+                migrations,
+            }))
+            .build()
+            .await;
+        let error = services
+            .system()
+            .perform_update(Some("1.2.0".into()), None)
+            .await
+            .expect_err("database conflict");
+        assert_eq!(error.kind(), AdminErrorKind::Conflict);
+        assert!(error.message().contains(blocker));
+    }
+}
+
+#[tokio::test]
 async fn rollback_preserves_plugins_when_target_capability_is_missing() {
     let incompatible = Fixture::new(requirements("^1.0", "executor"), &[7]);
     let services = crate::use_case::AdminHarness::new()
         .plugins(incompatible.clone(), incompatible.clone())
-        .system(Arc::new(PreflightingSystem {
-            candidate: candidate("models"),
-        }))
+        .system(Arc::new(PreflightingSystem::new(candidate("models"))))
         .build()
         .await;
     services
@@ -377,9 +431,7 @@ async fn system_update_rejects_revision_changes_with_or_without_plugins() {
         Arc::get_mut(&mut fixture).unwrap().instances = instances;
         let services = crate::use_case::AdminHarness::new()
             .plugins(fixture.clone(), fixture)
-            .system(Arc::new(PreflightingSystem {
-                candidate: candidate("executor"),
-            }))
+            .system(Arc::new(PreflightingSystem::new(candidate("executor"))))
             .build()
             .await;
         let error = services
@@ -407,7 +459,7 @@ async fn system_update_accepts_new_plugin_contracts_for_empty_disabled_and_enabl
         candidate.release_manifest = serde_json::to_vec(&manifest).unwrap().into();
         let services = crate::use_case::AdminHarness::new()
             .plugins(fixture.clone(), fixture)
-            .system(Arc::new(PreflightingSystem { candidate }))
+            .system(Arc::new(PreflightingSystem::new(candidate)))
             .build()
             .await;
         services
@@ -441,7 +493,7 @@ async fn system_update_keeps_release_identity_validation_without_plugins() {
         candidate.release_manifest = serde_json::to_vec(&manifest).unwrap().into();
         let services = crate::use_case::AdminHarness::new()
             .plugins(fixture.clone(), fixture)
-            .system(Arc::new(PreflightingSystem { candidate }))
+            .system(Arc::new(PreflightingSystem::new(candidate)))
             .build()
             .await;
         assert!(
@@ -505,9 +557,7 @@ async fn incompatible_restart_requires_exact_confirmation_and_preserves_enabled_
     let fixture = Fixture::new(requirements("^1.0", "executor"), &[7]);
     let services = crate::use_case::AdminHarness::new()
         .plugins(fixture.clone(), fixture.clone())
-        .system(Arc::new(PreflightingSystem {
-            candidate: candidate("models"),
-        }))
+        .system(Arc::new(PreflightingSystem::new(candidate("models"))))
         .build()
         .await;
     let plan = services.system().restart_plan().await.unwrap();
@@ -548,9 +598,7 @@ async fn compatible_restart_does_not_change_plugin_configuration() {
     let fixture = Fixture::new(requirements("^1.0", "executor"), &[7]);
     let services = crate::use_case::AdminHarness::new()
         .plugins(fixture.clone(), fixture.clone())
-        .system(Arc::new(PreflightingSystem {
-            candidate: candidate("executor"),
-        }))
+        .system(Arc::new(PreflightingSystem::new(candidate("executor"))))
         .build()
         .await;
     assert!(
@@ -572,9 +620,7 @@ async fn changed_configuration_after_restart_check_requires_a_new_confirmation()
     let fixture = Fixture::new(requirements("^1.0", "executor"), &[7, 8]);
     let services = crate::use_case::AdminHarness::new()
         .plugins(fixture.clone(), fixture.clone())
-        .system(Arc::new(PreflightingSystem {
-            candidate: candidate("models"),
-        }))
+        .system(Arc::new(PreflightingSystem::new(candidate("models"))))
         .build()
         .await;
     let plan = services.system().restart_plan().await.unwrap();

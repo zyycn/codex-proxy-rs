@@ -1,69 +1,16 @@
-//! 迁移执行与多节点启动校验，滚动升级只允许一个显式声明的兼容批次
+//! 多节点启动只验证历史，滚动迁移只提交一个显式声明的兼容批次
 
 use sha2::{Digest, Sha256};
 use sqlx::{
     Connection, PgPool,
-    migrate::{Migrate, Migration, Migrator},
-    postgres::PgExecutor,
+    migrate::{Migrate, Migration},
 };
 
+use super::{Applied, checked_history, forward_migrations, invalid, repair};
 use crate::{
-    MigrationCheck, MigrationMode, POSTGRES_LOCK_TIMEOUT, POSTGRES_STATEMENT_TIMEOUT, StoreError,
-    StoreResult, postgres_unavailable,
+    MigrationCheck, POSTGRES_LOCK_TIMEOUT, POSTGRES_STATEMENT_TIMEOUT, StoreResult,
+    postgres_unavailable,
 };
-
-static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
-
-#[derive(sqlx::FromRow)]
-struct Applied {
-    version: i64,
-    description: String,
-    success: bool,
-    checksum: Vec<u8>,
-}
-
-fn invalid(message: impl Into<String>) -> StoreError {
-    StoreError::InvalidData {
-        source: None,
-        entity: "PostgreSQL migrations",
-        message: message.into(),
-    }
-}
-
-fn forward_migrations() -> Vec<&'static Migration> {
-    MIGRATOR
-        .iter()
-        .filter(|m| !m.migration_type.is_down_migration())
-        .collect()
-}
-
-/// 逐条核对共有的历史，启动和迁移分别判断缺失与多余记录
-async fn checked_history(
-    executor: impl PgExecutor<'_>,
-    expected: &[&Migration],
-) -> StoreResult<Vec<Applied>> {
-    let applied: Vec<Applied> = sqlx::query_as(
-        "SELECT version, description, success, checksum FROM _sqlx_migrations ORDER BY version",
-    )
-    .fetch_all(executor)
-    .await
-    .map_err(|source| {
-        postgres_unavailable("verify PostgreSQL migrations; run migrate first", source)
-    })?;
-    for (i, row) in applied.iter().enumerate() {
-        if !row.success
-            || expected
-                .get(i)
-                .is_some_and(|m| row.version != m.version || row.checksum != m.checksum.as_ref())
-        {
-            return Err(invalid(format!(
-                "migration {} is incomplete or incompatible with this build",
-                row.version
-            )));
-        }
-    }
-    Ok(applied)
-}
 
 // SQLx 的描述随新记录一起提交，旧程序可据此核对整批编号和校验和，不修改历史记录
 fn batch_marker<'a>(base: i64, entries: impl Iterator<Item = (i64, &'a [u8])>) -> String {
@@ -79,7 +26,7 @@ fn batch_marker<'a>(base: i64, entries: impl Iterator<Item = (i64, &'a [u8])>) -
     )
 }
 
-pub(super) async fn verify(pool: &PgPool) -> StoreResult<()> {
+pub(in crate::postgres) async fn verify(pool: &PgPool) -> StoreResult<()> {
     let expected = forward_migrations();
     let applied = checked_history(pool, &expected).await?;
     verify_startup(&expected, &applied)
@@ -162,20 +109,8 @@ pub(crate) async fn check(pool: &PgPool) -> StoreResult<MigrationCheck> {
     Ok(status)
 }
 
-pub(super) async fn apply(pool: &PgPool, mode: MigrationMode) -> StoreResult<()> {
-    if mode == MigrationMode::Full {
-        return MIGRATOR
-            .run(pool)
-            .await
-            .map_err(|e| postgres_unavailable("apply PostgreSQL migrations", e));
-    }
-
+pub(super) async fn apply(conn: &mut sqlx::PgConnection) -> StoreResult<()> {
     // 与全量迁移共用 SQLx 会话锁，校验、DDL 和整批记录在同一事务完成
-    let mut conn = pool
-        .acquire()
-        .await
-        .map_err(|e| postgres_unavailable("connect for rolling migration", e))?;
-    conn.close_on_drop();
     let mut tx = conn
         .begin()
         .await
@@ -216,7 +151,10 @@ fn rolling_batch(expected: &[&Migration], applied: &[Applied]) -> StoreResult<Ve
         .version;
     let declaration = format!("-- cpr:rolling-from={base}");
     for m in pending {
-        if m.no_tx || m.sql.as_str().lines().next() != Some(declaration.as_str()) {
+        if m.no_tx
+            || repair::registered(m.version).is_some()
+            || m.sql.as_str().lines().next() != Some(declaration.as_str())
+        {
             return Err(invalid(format!(
                 "migration {} does not support a rolling upgrade from {base}",
                 m.version

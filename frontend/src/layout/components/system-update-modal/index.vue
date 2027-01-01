@@ -88,6 +88,11 @@ const presentation = computed(() => resolveSystemUpdatePresentation({
   updateStreamError: updateStreamError.value,
 }))
 
+const statusBadgeClasses = computed(() => [
+  'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-z-sm font-heavy',
+  presentation.value.status.badge,
+])
+
 const updateLogRows = computed(() =>
   updateLogs.value.map(item => ({
     ...item,
@@ -270,10 +275,26 @@ watch(
               {{ t('systemUpdate.application') }}
             </p>
           </div>
-          <span
-            class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-z-sm font-heavy"
-            :class="presentation.status.badge"
-          >
+          <ZPopover v-if="presentation.status.error" :trigger="['hover', 'click']" placement="bottom-end" role="tooltip">
+            <template #reference="{ open: expanded }">
+              <button
+                type="button"
+                :aria-expanded="expanded"
+                class="cursor-pointer border-0 hover:bg-z-error-container-hover focus-visible:ring-2 focus-visible:ring-z-control-outline"
+                :class="statusBadgeClasses"
+              >
+                <component :is="presentation.status.icon" class="size-3.5" :class="presentation.status.iconClass" />
+                {{ presentation.status.label }}
+              </button>
+              <span role="alert" class="sr-only">{{ presentation.status.error }}</span>
+            </template>
+            <ZScrollbar class="w-max max-w-[min(26rem,calc(100vw-2rem))]" max-height="min(18rem, 60dvh)">
+              <p class="m-0 px-3 py-2 text-z-sm leading-relaxed whitespace-pre-wrap select-text wrap-anywhere text-z-text">
+                {{ presentation.status.error }}
+              </p>
+            </ZScrollbar>
+          </ZPopover>
+          <span v-else :class="statusBadgeClasses">
             <component
               :is="presentation.status.icon"
               class="size-3.5"
@@ -325,15 +346,8 @@ watch(
         <p v-if="updateInfo?.unsupportedReason" class="m-0 text-z-sm text-z-text-secondary">
           {{ updateInfo.unsupportedReason }}
         </p>
-        <p
-          v-if="updateError"
-          role="alert"
-          class="m-0 rounded-z bg-z-error-container px-3 py-2 text-z-sm leading-normal font-bold text-z-error-on-container"
-        >
-          {{ updateError }}
-        </p>
         <div
-          v-else-if="updateInfo?.warning"
+          v-if="!updateError && updateInfo?.warning"
           role="status"
           class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3 rounded-z bg-z-warning-container px-4 py-5 sm:grid-cols-[auto_minmax(0,1fr)_auto]"
         >

@@ -274,6 +274,7 @@ async fn connect(
             control_plane: postgres::PgControlPlaneRepository::new(pool.clone()),
         }),
         backup_ports(pool.clone(), &config, observability_query_budget.clone())?,
+        Arc::new(postgres::PgMigrationStore(pool.clone())),
         plugins.clone(),
         plugins.clone(),
         plugins,

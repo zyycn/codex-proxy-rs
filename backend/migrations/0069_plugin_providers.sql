@@ -113,20 +113,22 @@ alter table request_analytics_facts
     add column provider_instance_id uuid,
     add column provider_operation text;
 
--- 保持原视图列顺序，追加本次执行身份
+-- 0047 的 mr.* 按建视图时的物理列序展开，service_tier 的位置因建库路径而异
+-- 按现有视图顺序投影请求表字段，只在末尾追加执行身份，保留视图授权和依赖
+do $$
+declare
+    request_columns text;
+begin
+    select string_agg(format('mr.%I', v.attname), ', ' order by v.attnum)
+    into request_columns
+    from pg_catalog.pg_attribute v
+    join pg_catalog.pg_attribute m on m.attname = v.attname
+    where v.attrelid = 'model_request_observations'::regclass and v.attnum > 0 and not v.attisdropped
+      and m.attrelid = 'model_requests'::regclass and m.attnum > 0 and not m.attisdropped;
+
+    execute format($view$
 create or replace view model_request_observations as
-select mr.id, mr.client_api_key_ref, mr.operation, mr.client_transport, mr.requested_model_id,
-       mr.provider_kind, mr.upstream_model_id, mr.service_tier, mr.provider_account_ref,
-       mr.upstream_transport, mr.provider_observation_json, mr.attempt_count, mr.upstream_send_state,
-       mr.downstream_committed_at, mr.outcome, mr.client_status_code, mr.upstream_status_code,
-       mr.client_response_id, mr.upstream_request_id, mr.upstream_response_id, mr.error_kind,
-       mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens,
-       mr.reasoning_output_tokens, mr.image_input_tokens, mr.image_output_tokens, mr.total_tokens,
-       mr.image_generation_succeeded, mr.cost_source, mr.cost_amount, mr.cost_currency, mr.request_kind,
-       mr.image_generation_requested, mr.started_at, mr.recovery_lease_expires_at, mr.completed_at,
-       mr.error_details, mr.continuation_affinity_hash, mr.continuation_requested, mr.recovery_request_id,
-       mr.recovered_at, mr.recovery_attempt_count, mr.diagnostic_trace_json, mr.billing_snapshot_json,
-       mr.request_observation_json,
+select %s,
        coalesce(lease.lease_expires_at, mr.recovery_lease_expires_at) as effective_recovery_lease_expires_at,
        (mr.request_observation_json #>> '{request,configRevision}')::bigint as config_revision,
        (mr.request_observation_json #>> '{request,protocol}') as protocol,
@@ -199,7 +201,10 @@ cross join lateral (
          (mr.request_observation_json #>> '{scheduling,capacityUsedSlots}')::bigint as capacity_used_slots,
          (mr.request_observation_json #>> '{scheduling,capacityTotalSlots}')::bigint as capacity_total_slots,
          (mr.request_observation_json #>> '{timings,upstream,responseMs}')::bigint as upstream_response_ms
-) measured;
+) measured
+$view$, request_columns);
+end;
+$$;
 
 -- 来源、实例或操作单独修正也需刷新统计投影
 create or replace trigger request_analytics_update after update on model_requests

@@ -740,6 +740,23 @@ impl AdminAccountStorePorts {
     }
 }
 
+/// 在线安装只读取迁移元数据，只有目标版本的迁移进程可以执行修复
+#[async_trait]
+pub trait MigrationStore: Send + Sync {
+    async fn preflight(
+        &self,
+        release_sha256: &str,
+        manifest: &[u8],
+    ) -> AdminStoreResult<MigrationReadiness>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MigrationReadiness {
+    Ready { repairs: Vec<i64> },
+    HistoryConflict { version: i64 },
+    SchemaConflict { version: i64, object: String },
+}
+
 /// 管理用例所需能力的封闭集合
 ///
 /// 字段保持私有，每个 getter 只交出一种明确能力
@@ -755,6 +772,7 @@ pub struct AdminStorePorts {
     observability: Arc<dyn ObservabilityStore>,
     settings: Arc<dyn SettingsStore>,
     backup: BackupStorePorts,
+    migrations: Arc<dyn MigrationStore>,
     plugins: Arc<dyn super::plugins::PluginStore>,
     plugin_state: Arc<dyn super::plugins::PluginStateStore>,
     plugin_resources: Arc<dyn super::plugin_resources::PluginResourceStore>,
@@ -762,6 +780,10 @@ pub struct AdminStorePorts {
 }
 
 impl AdminStorePorts {
+    pub(crate) fn migrations(&self) -> Arc<dyn MigrationStore> {
+        self.migrations.clone()
+    }
+
     #[must_use]
     pub fn usage_data(&self) -> Arc<dyn super::usage_data::UsageDataStore> {
         self.usage_data.clone()
@@ -795,6 +817,7 @@ impl AdminStorePorts {
         observability: Arc<dyn ObservabilityStore>,
         settings: Arc<dyn SettingsStore>,
         backup: BackupStorePorts,
+        migrations: Arc<dyn MigrationStore>,
         plugins: Arc<dyn super::plugins::PluginStore>,
         plugin_state: Arc<dyn super::plugins::PluginStateStore>,
         plugin_resources: Arc<dyn super::plugin_resources::PluginResourceStore>,
@@ -810,6 +833,7 @@ impl AdminStorePorts {
             observability,
             settings,
             backup,
+            migrations,
             plugins,
             plugin_state,
             plugin_resources,

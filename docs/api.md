@@ -4394,6 +4394,7 @@ OpenAI Responses 的 `serviceTier` 与本地估价取最终出站 `service_tier`
 ### 安装与进度查询
 
 更新 POST 在本地校验目标版本、保存任务后返回 `202`，含 `operationId`、`targetVersion`、`deploymentMode` 和 `message`。后台负责复核 Release、下载、校验及替换文件。
+安装任务在 `preflight` 步骤执行[数据库只读检查](../backend/migrations/README.md#在线升级预检)。未通过时任务以 `failed` 结束，保留已安装文件与已有备份。命中可修复差异时，进度会按执行顺序列出所有命中的迁移编号，实际修复由目标程序启动时执行。
 通过 SSE 的 `operationId` 跟踪进度，或查询 `/update/status` 的 `operation`。`status` 取 `idle`、`running`、`succeeded` 或 `failed`。终态含 `finishedAt`，失败原因在 `error`，状态落盘后发送终态事件。
 断开连接不取消任务。响应丢失时先查询状态，重新打开更新页面可查看最近任务。
 更新和回滚均校验发行身份，在文件交换前后复核全局配置版本。失败或取消时成组恢复二进制、Web 和官方插件目录。插件兼容风险在重启前确认

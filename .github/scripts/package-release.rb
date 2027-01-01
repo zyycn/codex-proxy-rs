@@ -1,6 +1,7 @@
 require 'digest'
 require 'fileutils'
 require_relative 'release-metadata'
+require_relative 'migration-manifest'
 
 # 归档与镜像消费相同二进制和封口清单，不在打包时重新解释插件分发策略
 module ReleasePackage
@@ -35,6 +36,7 @@ module ReleasePackage
     raise 'Expected exactly one default application image in deploy/compose.yaml' unless compose.scan(default_image).length == 1
     File.write("#{release_dir}/compose.yaml", compose.sub(default_image, "${CPR_IMAGE:-#{image}:#{ENV.fetch('DOCKER_VERSION')}}"))
 
+    migrations = MigrationManifest.build(MANIFEST)
     platforms.each do |platform|
       raise "Unsupported archive format: #{platform['archive']}" unless platform['archive'] == 'tar.gz'
       name = "#{platform.fetch('os')}-#{platform.fetch('arch')}"
@@ -46,6 +48,7 @@ module ReleasePackage
       FileUtils.cp_r('dist/frontend/.', "#{root}/web/dist")
       FileUtils.cp(config, "#{root}/deploy")
       install_manifest("#{root}/plugins/official")
+      File.write("#{root}/migration-manifest.json", migrations)
       archive = File.join(release_dir, ReleaseMetadata.archive_name(ENV.fetch('VERSION'), platform))
       raise "Failed to create #{archive}" unless system('tar', '-czf', archive, '-C', File.dirname(root), APP_NAME)
     end

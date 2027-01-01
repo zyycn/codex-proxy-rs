@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::preflight::{ConfirmedPluginRestart, PluginSystemUpdatePreflight};
+use super::preflight::{AdminSystemUpdatePreflight, ConfirmedPluginRestart};
 use async_trait::async_trait;
 
 use crate::{
@@ -49,7 +49,7 @@ pub trait SystemService: Send + Sync {
 /// 保持 Host 能力窄边界的默认系统用例
 pub(crate) struct DefaultSystemService {
     operations: Arc<dyn SystemOperations>,
-    preflight: Arc<PluginSystemUpdatePreflight>,
+    preflight: Arc<AdminSystemUpdatePreflight>,
     relay_probe: Option<Arc<dyn RelayProbe>>,
     probe_slot: tokio::sync::Mutex<()>,
 }
@@ -58,7 +58,7 @@ impl DefaultSystemService {
     #[must_use]
     pub(crate) fn new(
         operations: Arc<dyn SystemOperations>,
-        preflight: Arc<PluginSystemUpdatePreflight>,
+        preflight: Arc<AdminSystemUpdatePreflight>,
         relay_probe: Option<Arc<dyn RelayProbe>>,
     ) -> Self {
         Self {

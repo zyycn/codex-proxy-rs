@@ -59,6 +59,7 @@ function resolveStatus(input: SystemUpdatePresentationInput) {
   if (input.updateError) {
     return {
       label: t('common.status.error'),
+      error: input.updateError,
       icon: XCircle,
       badge: 'bg-z-error-container text-z-error-on-container',
       iconClass: 'text-z-error',

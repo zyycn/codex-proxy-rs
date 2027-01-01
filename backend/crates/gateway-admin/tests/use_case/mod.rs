@@ -302,6 +302,7 @@ impl AdminHarness {
                 self.observability,
                 self.settings,
                 self.backup,
+                Arc::new(system::TestMigrations),
                 self.plugin_store,
                 Arc::new(plugins::TestPluginPorts),
                 Arc::new(plugins::TestPluginPorts),

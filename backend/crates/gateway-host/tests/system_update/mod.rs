@@ -28,8 +28,8 @@ use gateway_admin::model::{
     },
 };
 use gateway_admin::ports::system::{
-    SystemOperationError, SystemOperationErrorKind, SystemOperations, SystemUpdateCandidate,
-    SystemUpdatePreflight,
+    SystemOperationError, SystemOperationErrorKind, SystemOperations, SystemUpdateApproval,
+    SystemUpdateCandidate, SystemUpdatePreflight,
 };
 use gateway_core::lifecycle::CancellationToken;
 use gateway_host::system_update::{
@@ -87,10 +87,29 @@ impl gateway_admin::ports::system::SystemRestartPreflight for AllowingUpdatePref
 
 #[async_trait::async_trait]
 impl SystemUpdatePreflight for AllowingUpdatePreflight {
-    async fn validate(&self, _: SystemUpdateCandidate) -> Result<Revision, SystemOperationError> {
-        Revision::new(1).map_err(|_| {
-            SystemOperationError::new(SystemOperationErrorKind::Internal, "invalid test revision")
+    async fn validate_update(
+        &self,
+        _: &SystemUpdateCandidate,
+        manifest: &[u8],
+    ) -> Result<SystemUpdateApproval, SystemOperationError> {
+        if manifest == b"incompatible" {
+            return Err(SystemOperationError::new(
+                SystemOperationErrorKind::Conflict,
+                "数据库结构不匹配",
+            ));
+        }
+        assert_eq!(manifest, b"migrations");
+        Ok(SystemUpdateApproval {
+            config_revision: Revision::new(1).unwrap(),
+            notice: None,
         })
+    }
+
+    async fn validate_rollback(
+        &self,
+        _: &SystemUpdateCandidate,
+    ) -> Result<Revision, SystemOperationError> {
+        Ok(Revision::new(1).unwrap())
     }
 
     async fn confirm_revision(&self, _: Revision) -> Result<(), SystemOperationError> {
@@ -123,13 +142,25 @@ struct ChangingRevisionPreflight {
 
 #[async_trait::async_trait]
 impl SystemUpdatePreflight for ChangingRevisionPreflight {
-    async fn validate(
+    async fn validate_update(
         &self,
-        candidate: SystemUpdateCandidate,
-    ) -> Result<Revision, SystemOperationError> {
+        candidate: &SystemUpdateCandidate,
+        manifest: &[u8],
+    ) -> Result<SystemUpdateApproval, SystemOperationError> {
         assert_eq!(candidate.target_version, TARGET_VERSION);
         assert_eq!(candidate.release_manifest.as_ref(), b"new-manifest");
-        Ok(Revision::new(7).expect("revision"))
+        assert_eq!(manifest, b"migrations");
+        Ok(SystemUpdateApproval {
+            config_revision: Revision::new(7).unwrap(),
+            notice: None,
+        })
+    }
+
+    async fn validate_rollback(
+        &self,
+        _: &SystemUpdateCandidate,
+    ) -> Result<Revision, SystemOperationError> {
+        unreachable!()
     }
 
     async fn confirm_revision(&self, _: Revision) -> Result<(), SystemOperationError> {
@@ -150,9 +181,17 @@ struct ChangingRollbackRevisionPreflight {
 
 #[async_trait::async_trait]
 impl SystemUpdatePreflight for ChangingRollbackRevisionPreflight {
-    async fn validate(
+    async fn validate_update(
         &self,
-        candidate: SystemUpdateCandidate,
+        _: &SystemUpdateCandidate,
+        _: &[u8],
+    ) -> Result<SystemUpdateApproval, SystemOperationError> {
+        panic!("回滚不应执行向前升级预检")
+    }
+
+    async fn validate_rollback(
+        &self,
+        candidate: &SystemUpdateCandidate,
     ) -> Result<Revision, SystemOperationError> {
         assert_eq!(candidate.target_version, "1.0.0");
         assert_eq!(
@@ -181,9 +220,17 @@ struct BlockingRollbackPreflight {
 
 #[async_trait::async_trait]
 impl SystemUpdatePreflight for BlockingRollbackPreflight {
-    async fn validate(
+    async fn validate_update(
         &self,
-        candidate: SystemUpdateCandidate,
+        _: &SystemUpdateCandidate,
+        _: &[u8],
+    ) -> Result<SystemUpdateApproval, SystemOperationError> {
+        panic!("回滚不应执行向前升级预检")
+    }
+
+    async fn validate_rollback(
+        &self,
+        candidate: &SystemUpdateCandidate,
     ) -> Result<Revision, SystemOperationError> {
         assert_eq!(candidate.target_version, "1.0.0");
         assert_eq!(
@@ -416,6 +463,10 @@ enum ArchiveKind {
     Safe,
     UnsafePath(&'static str),
     MissingOfficialManifest,
+    MissingMigrations,
+    DuplicateMigrations,
+    MigrationSymlink,
+    IncompatibleDatabase,
     NestedOfficialAsset,
     OfficialSymlink,
 }
@@ -432,6 +483,26 @@ fn release_archive(kind: ArchiveKind) -> Vec<u8> {
     let mut tar = Builder::new(encoder);
     append_file(&mut tar, BINARY_NAME, b"new-binary", 0o755, false);
     append_file(&mut tar, "web/dist/index.html", b"new-web", 0o755, false);
+    if !matches!(kind, ArchiveKind::MissingMigrations) {
+        let manifest = if matches!(kind, ArchiveKind::IncompatibleDatabase) {
+            b"incompatible".as_slice()
+        } else {
+            b"migrations".as_slice()
+        };
+        append_file(
+            &mut tar,
+            "codex-proxy-rs/migration-manifest.json",
+            manifest,
+            0o644,
+            false,
+        );
+        if matches!(kind, ArchiveKind::DuplicateMigrations) {
+            append_file(&mut tar, "migration-manifest.json", manifest, 0o644, false);
+        }
+        if matches!(kind, ArchiveKind::MigrationSymlink) {
+            append_symlink(&mut tar, "migration-manifest.json", "other.json");
+        }
+    }
     if !matches!(kind, ArchiveKind::MissingOfficialManifest) {
         append_file(
             &mut tar,

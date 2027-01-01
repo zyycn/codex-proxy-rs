@@ -120,8 +120,9 @@ async fn initialize_inner(
     )
     .with_owner(store.instance_id.clone())
     .with_timezone(timezone);
-    let system_preflight = Arc::new(use_case::system::PluginSystemUpdatePreflight::new(
+    let system_preflight = Arc::new(use_case::system::AdminSystemUpdatePreflight::new(
         store.plugins(),
+        store.migrations(),
         plugin_inspector.clone(),
     ));
     let system = Arc::new(DefaultSystemService::new(

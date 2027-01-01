@@ -71,7 +71,8 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum --check --strict .frozen-sha256
-          for file in *.sql; do
+          shopt -s nullglob
+          for file in *.sql repairs/*.sql; do
             if ! awk '{print $2}' .frozen-sha256 | grep -Fxq "$file"; then
               echo "::error file=backend/migrations/$file::migration $file is not frozen; append its sha256 to backend/migrations/.frozen-sha256"
               exit 1

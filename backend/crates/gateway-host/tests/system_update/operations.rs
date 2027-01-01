@@ -1035,6 +1035,37 @@ async fn update_should_reject_release_archive_with_unsafe_path() {
 }
 
 #[tokio::test]
+async fn database_preflight_failure_preserves_installed_files_and_existing_backup() {
+    for kind in [
+        ArchiveKind::MissingMigrations,
+        ArchiveKind::DuplicateMigrations,
+        ArchiveKind::MigrationSymlink,
+        ArchiveKind::IncompatibleDatabase,
+    ] {
+        let server = MockServer::start().await;
+        let fixture = Fixture::new();
+        fs::write(fixture.backup(), b"existing-backup").unwrap();
+        fixture
+            .mount_release(&server, TARGET_VERSION, kind, ChecksumKind::Valid)
+            .await;
+        let status = complete_update(&fixture.service(&server), TARGET_VERSION).await;
+        assert_eq!(status.operation.status, SystemOperationStatus::Failed);
+        assert!(status.operation.error.unwrap().contains("数据库"));
+        assert!(!status.need_restart);
+        assert_eq!(fs::read(fixture.backup()).unwrap(), b"existing-backup");
+        assert_eq!(fs::read(fixture.executable()).unwrap(), b"old-binary");
+        assert_eq!(
+            fs::read(fixture.web().join("index.html")).unwrap(),
+            b"old-web"
+        );
+        assert_eq!(
+            fs::read(fixture.official().join("plugin-release-manifest.json")).unwrap(),
+            OLD_RELEASE_MANIFEST.as_bytes()
+        );
+    }
+}
+
+#[tokio::test]
 async fn update_should_require_a_flat_regular_official_plugin_bundle() {
     for archive_kind in [
         ArchiveKind::MissingOfficialManifest,
@@ -1216,10 +1247,11 @@ async fn update_should_preserve_readonly_staged_directory_permissions() {
 
     #[async_trait::async_trait]
     impl SystemUpdatePreflight for ReadonlyStagingPreflight {
-        async fn validate(
+        async fn validate_update(
             &self,
-            candidate: SystemUpdateCandidate,
-        ) -> Result<Revision, SystemOperationError> {
+            candidate: &SystemUpdateCandidate,
+            manifest: &[u8],
+        ) -> Result<SystemUpdateApproval, SystemOperationError> {
             let staging = fs::read_dir(&self.0)
                 .unwrap()
                 .next()
@@ -1237,7 +1269,16 @@ async fn update_should_preserve_readonly_staged_directory_permissions() {
             ] {
                 fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
             }
-            AllowingUpdatePreflight.validate(candidate).await
+            AllowingUpdatePreflight
+                .validate_update(candidate, manifest)
+                .await
+        }
+
+        async fn validate_rollback(
+            &self,
+            _: &SystemUpdateCandidate,
+        ) -> Result<Revision, SystemOperationError> {
+            unreachable!()
         }
 
         async fn confirm_revision(&self, _: Revision) -> Result<(), SystemOperationError> {

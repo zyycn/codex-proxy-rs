@@ -198,6 +198,7 @@ impl AdminTestFixture {
             unused,
             settings.clone(),
             gateway_admin::ports::backup::BackupStorePorts::disabled(),
+            Arc::new(UnusedSystem),
             plugin_ports.clone(),
             plugin_ports.clone(),
             plugin_ports.clone(),
@@ -2074,6 +2075,19 @@ impl AccountProbe for NoopProbe {
 }
 
 struct UnusedSystem;
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::store::MigrationStore for UnusedSystem {
+    async fn preflight(
+        &self,
+        _: &str,
+        _: &[u8],
+    ) -> gateway_admin::ports::store::AdminStoreResult<
+        gateway_admin::ports::store::MigrationReadiness,
+    > {
+        unreachable!()
+    }
+}
 
 #[async_trait]
 impl SystemOperations for UnusedSystem {

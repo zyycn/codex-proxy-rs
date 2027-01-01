@@ -1,4 +1,4 @@
-//! 系统升级与回滚前的插件兼容性检查及确认版本校验
+//! 在线升级的数据库预检、配置版本复核与重启前插件兼容性检查
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -11,10 +11,10 @@ use crate::{
     model::{AdminErrorKind, Revision},
     ports::{
         plugins::{PluginPackageInspector, PluginStore},
-        store::AdminStoreErrorKind,
+        store::{AdminStoreErrorKind, MigrationReadiness, MigrationStore},
         system::{
-            SystemOperationError, SystemOperationErrorKind, SystemUpdateCandidate,
-            SystemUpdatePreflight,
+            SystemOperationError, SystemOperationErrorKind, SystemUpdateApproval,
+            SystemUpdateCandidate, SystemUpdatePreflight,
         },
     },
 };
@@ -31,44 +31,101 @@ fn validated_release(
     Ok((version, manifest))
 }
 
-/// 只读取启用实例及其固定包体，检查目标宿主合同；不准备或执行插件
-pub(crate) struct PluginSystemUpdatePreflight {
-    store: Arc<dyn PluginStore>,
+/// 在安装前核对发行身份、数据库升级条件和配置版本，重启前单独检查插件合同
+pub(crate) struct AdminSystemUpdatePreflight {
+    plugins: Arc<dyn PluginStore>,
+    migrations: Arc<dyn MigrationStore>,
     inspector: Arc<dyn PluginPackageInspector>,
 }
 
-impl PluginSystemUpdatePreflight {
+impl AdminSystemUpdatePreflight {
     pub(crate) fn new(
-        store: Arc<dyn PluginStore>,
+        plugins: Arc<dyn PluginStore>,
+        migrations: Arc<dyn MigrationStore>,
         inspector: Arc<dyn PluginPackageInspector>,
     ) -> Self {
-        Self { store, inspector }
+        Self {
+            plugins,
+            migrations,
+            inspector,
+        }
     }
-}
 
-#[async_trait]
-impl SystemUpdatePreflight for PluginSystemUpdatePreflight {
-    async fn validate(
-        &self,
-        candidate: SystemUpdateCandidate,
-    ) -> Result<Revision, SystemOperationError> {
-        // 下载阶段只校验发行身份；插件兼容性在用户点击重启时检查并确认
-        validated_release(&candidate)?;
+    async fn config_revision(&self) -> Result<Revision, SystemOperationError> {
         Ok(self
-            .store
+            .plugins
             .load_instances()
             .await
             .map_err(map_store_error)?
             .config_revision)
     }
 
-    async fn confirm_revision(&self, expected: Revision) -> Result<(), SystemOperationError> {
-        let current = self
-            .store
-            .load_instances()
+    async fn release_revision(
+        &self,
+        candidate: &SystemUpdateCandidate,
+    ) -> Result<Revision, SystemOperationError> {
+        validated_release(candidate)?;
+        self.config_revision().await
+    }
+}
+
+fn release_digest(candidate: &SystemUpdateCandidate) -> String {
+    hex::encode(Sha256::digest(&candidate.release_manifest))
+}
+
+#[async_trait]
+impl SystemUpdatePreflight for AdminSystemUpdatePreflight {
+    async fn validate_update(
+        &self,
+        candidate: &SystemUpdateCandidate,
+        migration_manifest: &[u8],
+    ) -> Result<SystemUpdateApproval, SystemOperationError> {
+        let config_revision = self.release_revision(candidate).await?;
+        let status = self
+            .migrations
+            .preflight(&release_digest(candidate), migration_manifest)
             .await
-            .map_err(map_store_error)?
-            .config_revision;
+            .map_err(|error| {
+                let failure = if error.kind() == AdminStoreErrorKind::Invalid {
+                    invalid("更新包的数据库迁移清单无效，请更换发行包")
+                } else {
+                    internal("无法完成数据库升级检查，请检查数据库连接和权限后重试")
+                };
+                failure.with_source(error)
+            })?;
+        match status {
+            MigrationReadiness::Ready { repairs } => {
+                let notice = (!repairs.is_empty()).then(|| {
+                    let versions = repairs
+                        .iter()
+                        .map(|v| format!("{v:04}"))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    format!("目标版本将在启动时复核并修复迁移 {versions} 所需的数据库结构")
+                });
+                Ok(SystemUpdateApproval {
+                    config_revision,
+                    notice,
+                })
+            }
+            MigrationReadiness::HistoryConflict { version } => Err(conflict(format!(
+                "数据库迁移 {version:04} 的记录与目标版本不一致，已停止更新，请核对迁移记录和发行版本"
+            ))),
+            MigrationReadiness::SchemaConflict { version, object } => Err(conflict(format!(
+                "数据库对象 {object} 不符合迁移 {version:04} 的结构要求，已停止更新，请核对数据库结构或等待修复版本"
+            ))),
+        }
+    }
+
+    async fn validate_rollback(
+        &self,
+        candidate: &SystemUpdateCandidate,
+    ) -> Result<Revision, SystemOperationError> {
+        self.release_revision(candidate).await
+    }
+
+    async fn confirm_revision(&self, expected: Revision) -> Result<(), SystemOperationError> {
+        let current = self.config_revision().await?;
         if current != expected {
             return Err(conflict("插件配置已变化，请重新执行系统更新"));
         }
@@ -109,17 +166,19 @@ fn internal(message: impl Into<String>) -> SystemOperationError {
     SystemOperationError::new(SystemOperationErrorKind::Internal, message)
 }
 
-impl PluginSystemUpdatePreflight {
+impl AdminSystemUpdatePreflight {
     pub(crate) async fn plan(
         &self,
         candidate: Option<SystemUpdateCandidate>,
     ) -> Result<SystemRestartPlan, SystemOperationError> {
-        let snapshot = self.store.load_instances().await.map_err(map_store_error)?;
+        let snapshot = self
+            .plugins
+            .load_instances()
+            .await
+            .map_err(map_store_error)?;
         let mut plan = SystemRestartPlan {
             target_version: candidate.as_ref().map(|item| item.target_version.clone()),
-            release_manifest_sha256: candidate
-                .as_ref()
-                .map(|item| hex::encode(Sha256::digest(&item.release_manifest))),
+            release_manifest_sha256: candidate.as_ref().map(release_digest),
             config_revision: snapshot.config_revision.get(),
             incompatible_plugins: Vec::new(),
         };
@@ -135,7 +194,7 @@ impl PluginSystemUpdatePreflight {
                 reason.clone()
             } else {
                 let artifact = self
-                    .store
+                    .plugins
                     .load_artifact(&instance.artifact_sha256)
                     .await
                     .map_err(map_store_error)?;
@@ -187,7 +246,7 @@ impl PluginSystemUpdatePreflight {
 }
 
 pub(crate) struct ConfirmedPluginRestart {
-    pub preflight: Arc<PluginSystemUpdatePreflight>,
+    pub preflight: Arc<AdminSystemUpdatePreflight>,
     pub confirmation: Option<SystemRestartPlan>,
 }
 

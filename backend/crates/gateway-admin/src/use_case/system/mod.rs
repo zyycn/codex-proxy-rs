@@ -3,6 +3,6 @@
 mod preflight;
 mod service;
 
-pub(crate) use preflight::PluginSystemUpdatePreflight;
+pub(crate) use preflight::AdminSystemUpdatePreflight;
 pub(crate) use service::DefaultSystemService;
 pub use service::SystemService;

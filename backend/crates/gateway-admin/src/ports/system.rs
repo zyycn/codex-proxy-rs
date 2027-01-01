@@ -120,21 +120,26 @@ impl SystemOperationError {
 /// 每个订阅者独占的系统事件流
 pub type SystemUpdateEventStream = Pin<Box<dyn Stream<Item = SystemUpdateEvent> + Send + 'static>>;
 
-/// Admin 对启用实例和制品作兼容决策；Host 只负责候选下载、校验与文件交换
+/// 只有发行身份和数据库预检均通过后才允许交换文件
+pub struct SystemUpdateApproval {
+    pub config_revision: Revision,
+    pub notice: Option<String>,
+}
+
+/// Admin 校验发行身份和升级条件，Host 负责下载、解包和文件交换
 #[async_trait]
 pub trait SystemUpdatePreflight: Send + Sync {
-    async fn validate(
+    async fn validate_update(
         &self,
-        candidate: SystemUpdateCandidate,
-    ) -> Result<Revision, SystemOperationError>;
+        candidate: &SystemUpdateCandidate,
+        migration_manifest: &[u8],
+    ) -> Result<SystemUpdateApproval, SystemOperationError>;
 
-    /// 回滚与升级同样核对发行身份，兼容风险在重启前确认
+    /// 回滚只恢复已备份的发行文件，不应用向前迁移
     async fn validate_rollback(
         &self,
-        candidate: SystemUpdateCandidate,
-    ) -> Result<Revision, SystemOperationError> {
-        self.validate(candidate).await
-    }
+        candidate: &SystemUpdateCandidate,
+    ) -> Result<Revision, SystemOperationError>;
 
     /// 在文件交换临界点复核全局配置 CAS，不能用较早快照掩盖实例变更
     async fn confirm_revision(&self, expected: Revision) -> Result<(), SystemOperationError>;

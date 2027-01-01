@@ -275,22 +275,27 @@ impl ProcessSystemOperations {
         let extracted = extract_release(&archive_path, temp.path())?;
         self.events
             .success(Some(operation_id), Some("extract"), "更新包解压完成");
-        let release_manifest = read_release_manifest(&extracted.official_plugins_dir)?;
         let candidate = SystemUpdateCandidate {
             target_version: version.to_owned(),
-            release_manifest: release_manifest.clone(),
+            release_manifest: read_release_manifest(&extracted.official_plugins_dir)?,
         };
         self.events.info(
             Some(operation_id),
             Some("preflight"),
-            "正在校验目标发行信息",
+            "正在校验目标发行信息并只读检查数据库迁移记录和结构",
         );
-        let plugin_revision = preflight.validate(candidate).await?;
-        preflight.confirm_revision(plugin_revision).await?;
+        let approval = preflight
+            .validate_update(&candidate, &extracted.migration_manifest)
+            .await?;
+        if let Some(notice) = approval.notice {
+            self.events
+                .info(Some(operation_id), Some("preflight"), notice);
+        }
+        preflight.confirm_revision(approval.config_revision).await?;
         self.events.success(
             Some(operation_id),
             Some("preflight"),
-            "目标发行信息校验通过，插件兼容性将在重启前检查",
+            "发行信息和数据库预检通过，插件兼容性将在重启前检查",
         );
         self.events
             .info(Some(operation_id), Some("replace"), "正在替换应用文件");
@@ -301,10 +306,10 @@ impl ProcessSystemOperations {
         )?;
         let mut applied = AppliedReleaseGuard::new(&self.config, &self.diagnostics);
         let applied_manifest = read_release_manifest(&self.config.official_plugins_dir()?)?;
-        if applied_manifest.as_ref() != release_manifest.as_ref() {
+        if applied_manifest.as_ref() != candidate.release_manifest.as_ref() {
             return Err(applied.rollback(conflict("已应用的更新候选与预检候选不一致")));
         }
-        if let Err(error) = preflight.confirm_revision(plugin_revision).await {
+        if let Err(error) = preflight.confirm_revision(approval.config_revision).await {
             return Err(applied.rollback(error));
         }
         let files = ReleaseFiles::installed(&self.config)?;
@@ -466,15 +471,12 @@ impl SystemOperations for ProcessSystemOperations {
             .reconcile_installation()?
             .previous_version
             .ok_or_else(|| conflict("没有可用于回滚的上一版本"))?;
-        let release_manifest =
-            read_release_manifest(&rollback_official_plugins_dir(&self.config)?)?;
-        let plugin_revision = preflight
-            .validate_rollback(SystemUpdateCandidate {
-                target_version,
-                release_manifest: Arc::clone(&release_manifest),
-            })
-            .await?;
-        preflight.confirm_revision(plugin_revision).await?;
+        let candidate = SystemUpdateCandidate {
+            target_version,
+            release_manifest: read_release_manifest(&rollback_official_plugins_dir(&self.config)?)?,
+        };
+        let config_revision = preflight.validate_rollback(&candidate).await?;
+        preflight.confirm_revision(config_revision).await?;
         set_running(
             &self.config.update_state_file,
             &operation_id,
@@ -486,8 +488,8 @@ impl SystemOperations for ProcessSystemOperations {
             Ok(()) => {
                 let mut applied = AppliedReleaseGuard::new(&self.config, &self.diagnostics);
                 let result = match read_release_manifest(&self.config.official_plugins_dir()?) {
-                    Ok(manifest) if manifest.as_ref() == release_manifest.as_ref() => {
-                        preflight.confirm_revision(plugin_revision).await
+                    Ok(manifest) if manifest.as_ref() == candidate.release_manifest.as_ref() => {
+                        preflight.confirm_revision(config_revision).await
                     }
                     Ok(_) => Err(conflict("已应用的回滚候选与预检候选不一致")),
                     Err(error) => Err(error),
