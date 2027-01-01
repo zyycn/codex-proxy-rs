@@ -11,7 +11,7 @@ A self-hosted AI gateway and reverse proxy written in Rust
 
 Connect Codex CLI, Claude Code, Grok Build, and Antigravity to one gateway. Route requests across multiple accounts and set spending limits without sharing upstream credentials.
 
-[![CI](https://github.com/zyycn/codex-proxy-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/zyycn/codex-proxy-rs/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/zyycn/codex-proxy-rs/ci.yml?label=CI&logo=github&logoColor=white&style=flat-square)](https://github.com/zyycn/codex-proxy-rs/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/zyycn/codex-proxy-rs?display_name=tag&style=flat-square)](https://github.com/zyycn/codex-proxy-rs/releases)
 [![GHCR](https://img.shields.io/badge/GHCR-codex--proxy--rs-2496ED?logo=docker&logoColor=white&style=flat-square)](https://github.com/zyycn/codex-proxy-rs/pkgs/container/codex-proxy-rs)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
