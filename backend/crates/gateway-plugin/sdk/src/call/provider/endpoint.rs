@@ -191,6 +191,29 @@ impl EndpointBinding {
     }
 }
 
+/// 绑定成功后才交付的单帧 HTTP 响应。正文走事件的原始字节段，不写入元数据
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundResponse {
+    pub status: u16,
+    #[serde(with = "crate::http::pairs")]
+    pub headers: Vec<(String, Vec<u8>)>,
+    #[serde(skip)]
+    pub body: Vec<u8>,
+}
+
+impl BoundResponse {
+    fn validate(&self, binding: Option<&EndpointBinding>) -> Result<(), ExecutionEncodingError> {
+        if !matches!(binding, Some(EndpointBinding::Bind { .. }))
+            || !(200..=599).contains(&self.status)
+            || (matches!(self.status, 204 | 205 | 304) && !self.body.is_empty())
+        {
+            return Err(ExecutionEncodingError);
+        }
+        EndpointChunk::check_size(&self.body)
+    }
+}
+
 /// 端点响应流，可省略响应头，完成事件携带本次调用的结算事实
 #[derive(Clone, PartialEq, Eq)]
 pub enum EndpointEvent {
@@ -202,6 +225,8 @@ pub enum EndpointEvent {
     Complete {
         cost_usd: Option<String>,
         binding: Option<EndpointBinding>,
+        /// 仅用于 HTTP 任务创建，必须是本次调用的唯一事件
+        bound_response: Option<Box<BoundResponse>>,
         usage: Option<Usage>,
         /// 平台自行筛选的业务观测对象，不参与计价或任务绑定
         provider_data: Option<Box<serde_json::Value>>,
@@ -225,6 +250,8 @@ enum Metadata {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         binding: Option<EndpointBinding>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        bound_response: Option<Box<BoundResponse>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_data: Option<Box<serde_json::Value>>,
@@ -238,6 +265,7 @@ impl EndpointEvent {
         Self::Complete {
             cost_usd: None,
             binding: None,
+            bound_response: None,
             usage: None,
             provider_data: None,
         }
@@ -246,7 +274,7 @@ impl EndpointEvent {
     /// 将任务绑定到本次 schedule 调用选定的账号，替换已有的绑定操作
     ///
     /// # Errors
-    /// 仅完成事件可绑定，任务 ID 不能全为空白或含控制字符，有效期须为 1 到 u32::MAX 的整秒数
+    /// 仅未附带绑定响应的完成事件可绑定。任务 ID 不能全为空白或含控制字符，有效期须为 1 到 u32::MAX 的整秒数
     pub fn bind_account(
         self,
         task_id: impl Into<String>,
@@ -261,19 +289,55 @@ impl EndpointEvent {
         })
     }
 
+    /// 将 HTTP 响应随任务绑定一起提交。不要在此之前发送 Head 或 Chunk
+    ///
+    /// # Errors
+    /// 必须先调用 [Self::bind_account]，状态码与正文须符合 HTTP 及单帧限制
+    pub fn with_bound_response(
+        mut self,
+        status: u16,
+        headers: Vec<(String, Vec<u8>)>,
+        body: Vec<u8>,
+    ) -> Result<Self, ExecutionEncodingError> {
+        let Self::Complete {
+            binding,
+            bound_response,
+            ..
+        } = &mut self
+        else {
+            return Err(ExecutionEncodingError);
+        };
+        let response = BoundResponse {
+            status,
+            headers,
+            body,
+        };
+        response.validate(binding.as_ref())?;
+        *bound_response = Some(Box::new(response));
+        Ok(self)
+    }
+
     /// 请求释放本次 bound 调用使用的绑定，替换已有的绑定操作
     ///
     /// # Errors
-    /// 仅完成事件可释放绑定
+    /// 仅未附带绑定响应的完成事件可释放绑定
     pub fn release_binding(self) -> Result<Self, ExecutionEncodingError> {
         self.with_binding(EndpointBinding::Release)
     }
 
     fn with_binding(mut self, action: EndpointBinding) -> Result<Self, ExecutionEncodingError> {
-        let Self::Complete { binding, .. } = &mut self else {
+        let Self::Complete {
+            binding,
+            bound_response,
+            ..
+        } = &mut self
+        else {
             return Err(ExecutionEncodingError);
         };
         action.validate()?;
+        if bound_response.is_some() {
+            return Err(ExecutionEncodingError);
+        }
         *binding = Some(action);
         Ok(self)
     }
@@ -323,6 +387,7 @@ impl EndpointEvent {
             Self::Complete {
                 cost_usd,
                 binding,
+                mut bound_response,
                 usage,
                 provider_data,
             } => {
@@ -332,21 +397,28 @@ impl EndpointEvent {
                 if let Some(data) = &provider_data {
                     validate_provider_data(data)?;
                 }
+                let payload = if let Some(response) = &mut bound_response {
+                    response.validate(binding.as_ref())?;
+                    std::mem::take(&mut response.body)
+                } else {
+                    Vec::new()
+                };
                 (
                     Metadata::Complete {
                         cost_usd,
                         binding,
+                        bound_response,
                         usage,
                         provider_data,
                     },
-                    Vec::new(),
+                    payload,
                 )
             }
         };
         pack(EVENT_PREFIX, &metadata, [payload])
     }
 
-    /// 校验单个响应事件，响应头和完成事件不接受附加正文
+    /// 校验单个响应事件，只有正文分块和显式绑定响应可携带原始字节
     ///
     /// # Errors
     /// 封头、分段、大小、类型或文本编码无效时返回错误
@@ -362,14 +434,24 @@ impl EndpointEvent {
             Metadata::Complete {
                 cost_usd,
                 binding,
+                mut bound_response,
                 usage,
                 provider_data,
-            } if payload.is_empty() => Ok(Self::Complete {
-                cost_usd,
-                binding,
-                usage,
-                provider_data,
-            }),
+            } => {
+                if let Some(response) = &mut bound_response {
+                    response.body = payload.to_vec();
+                    response.validate(binding.as_ref())?;
+                } else if !payload.is_empty() {
+                    return Err(ExecutionEncodingError);
+                }
+                Ok(Self::Complete {
+                    cost_usd,
+                    binding,
+                    bound_response,
+                    usage,
+                    provider_data,
+                })
+            }
             _ => Err(ExecutionEncodingError),
         }
     }

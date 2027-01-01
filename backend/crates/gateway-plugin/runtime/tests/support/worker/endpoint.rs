@@ -65,8 +65,9 @@ impl Peer {
                 .unwrap_err();
             assert_eq!(json!(error.code), probe["expected_error_code"]);
         }
-        if let Some(status) = response["status"].as_u64() {
-            let headers = response["headers"]
+        let defer = response["defer"] == true;
+        let headers = || {
+            response["headers"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -76,18 +77,20 @@ impl Peer {
                         pair[1].as_str().unwrap().as_bytes().to_vec(),
                     )
                 })
-                .collect();
+                .collect()
+        };
+        if !defer && let Some(status) = response["status"].as_u64() {
             self.endpoint_event(
                 id,
                 &mut sequence,
                 EndpointEvent::Head {
                     status: u16::try_from(status).unwrap(),
-                    headers,
+                    headers: headers(),
                 },
             )
             .await;
         }
-        if let Some(text) = response["body"].as_str() {
+        if !defer && let Some(text) = response["body"].as_str() {
             self.endpoint_event(
                 id,
                 &mut sequence,
@@ -125,7 +128,8 @@ impl Peer {
             }
             std::process::exit(9);
         }
-        let complete = EndpointEvent::Complete {
+        let mut complete = EndpointEvent::Complete {
+            bound_response: None,
             cost_usd: response["cost_usd"].as_str().map(str::to_owned),
             binding: response
                 .get("binding")
@@ -135,7 +139,19 @@ impl Peer {
                 .get("usage")
                 .map(|usage| serde_json::from_value(usage.clone()).unwrap()),
         };
+        if defer {
+            complete = complete
+                .with_bound_response(
+                    u16::try_from(response["status"].as_u64().unwrap()).unwrap(),
+                    headers(),
+                    response["body"].as_str().unwrap().as_bytes().to_vec(),
+                )
+                .unwrap();
+        }
         self.endpoint_event(id, &mut sequence, complete).await;
+        if response["exit_after_complete"] == true {
+            std::process::exit(9);
+        }
         if response["after_complete"] == true {
             self.endpoint_event(
                 id,

@@ -30,6 +30,50 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
+async fn start_endpoint(
+    execution: &dyn gateway_core::engine::execution::ExecutionService,
+    key: &str,
+    path: &str,
+) -> gateway_core::engine::execution::StartedExecution {
+    use gateway_core::{
+        engine::execution::StartProviderExecution,
+        operation::{ProviderHttpRequest, RawHttpPayload},
+    };
+
+    assert!(execution.has_endpoint("POST", path, false));
+    let client = execution.authenticate(key).unwrap();
+    let matched = client
+        .snapshot()
+        .resolve_endpoint("POST", path, false, None)
+        .unwrap();
+    let provider = matched.provider.clone();
+    let request = ProviderHttpRequest::for_endpoint(
+        matched,
+        None,
+        vec![],
+        RawHttpPayload::new("provider-http", bytes::Bytes::from_static(b"document")).unwrap(),
+    )
+    .unwrap();
+    execution
+        .start_provider_endpoint(StartProviderExecution {
+            client,
+            provider,
+            upstream_model: None,
+            operation: Operation::ProviderHttp(request),
+            metadata: ExecutionRequestMetadata {
+                protocol: "provider-http".into(),
+                endpoint: path.into(),
+                transport: ClientTransport::HttpJson,
+                stream: false,
+                client_ip: None,
+                user_agent: None,
+                previous_response_id: None,
+            },
+        })
+        .await
+        .unwrap()
+}
+
 fn assert_plugin_record(
     record: &UsageRecord,
     instance_id: &str,
@@ -90,6 +134,15 @@ async fn published_platform_requires_group_access_and_uses_the_frozen_catalog() 
         .seed_client_key_budget("key_provider_group")
         .await;
     let mut config = crate::generation::provider_config(&server.uri());
+    let path = "/tasks";
+    config["provider_registration"]["endpoints"] = json!([{
+        "method":"POST","path":path,"operation":"task.create","account":"schedule",
+        "price":{"kind":"plugin","configuration":{}}
+    }]);
+    config["endpoint_results"] = json!({"task.create":{
+        "defer":true,"status":201,"body":"job","cost_usd":"0",
+        "binding":{"kind":"bind","task_id":"job","ttl_seconds":60}
+    }});
     config["upstream_callbacks"] = json!([{
         "method":"host.upstream.http.do",
         "params":{"method":"POST","path":"/generate","headers":[["authorization",STANDARD.encode("Bearer local-provider-token")]]},"body":"request"
@@ -171,6 +224,35 @@ async fn published_platform_requires_group_access_and_uses_the_frozen_catalog() 
         .unwrap();
     assert!(visible(allowed));
     assert!(!visible(unbound));
+    // 客户端看到任务 ID 的首批事件时，独立的数据库读取就应能找到原账号
+    let mut created = start_endpoint(execution.as_ref(), allowed, path).await;
+    let batch = created
+        .session
+        .next_event()
+        .await
+        .unwrap()
+        .unwrap()
+        .into_provider_events();
+    let binding = access
+        .endpoint_account(&owner, "key_provider_group", "job")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.account_id, account.account_id);
+    let event = batch.iter().find(|e| e.endpoint_head().is_some()).unwrap();
+    assert_eq!(event.endpoint_head().unwrap().0, 201);
+    assert_eq!(
+        event
+            .wire_event()
+            .unwrap()
+            .raw_http_body_bytes()
+            .unwrap()
+            .as_ref(),
+        b"job"
+    );
+    created.session.commit_downstream(Some(201)).await.unwrap();
+    assert!(created.session.next_event().await.unwrap().is_none());
+    created.session.detach_finalize().await;
     let request = |key: &str| StartExecution {
         client: execution.authenticate(key).unwrap(),
         public_model: model.clone(),
@@ -352,11 +434,6 @@ async fn assert_endpoint_history(
 
 #[tokio::test]
 async fn service_without_a_model_or_an_account_charges_the_bound_key_once() {
-    use gateway_core::{
-        engine::execution::StartProviderExecution,
-        operation::{ProviderHttpRequest, RawHttpPayload},
-    };
-
     let Some(mut environment) = Environment::create_command().await else {
         eprintln!("SKIP: plugin integration environment absent");
         return;
@@ -395,38 +472,7 @@ async fn service_without_a_model_or_an_account_charges_the_bound_key_once() {
         .remove(0);
     environment.store.start_command_line_writes().unwrap();
     let execution = core.execution_service();
-    assert!(execution.has_endpoint("POST", path, false));
-    let client = execution.authenticate(key).unwrap();
-    let matched = client
-        .snapshot()
-        .resolve_endpoint("POST", path, false, None)
-        .unwrap();
-    let provider = matched.provider.clone();
-    let request = ProviderHttpRequest::for_endpoint(
-        matched,
-        None,
-        vec![],
-        RawHttpPayload::new("provider-http", bytes::Bytes::from_static(b"document")).unwrap(),
-    )
-    .unwrap();
-    let mut started = execution
-        .start_provider_endpoint(StartProviderExecution {
-            client,
-            provider,
-            upstream_model: None,
-            operation: Operation::ProviderHttp(request),
-            metadata: ExecutionRequestMetadata {
-                protocol: "provider-http".into(),
-                endpoint: path.into(),
-                transport: ClientTransport::HttpJson,
-                stream: false,
-                client_ip: None,
-                user_agent: None,
-                previous_response_id: None,
-            },
-        })
-        .await
-        .unwrap();
+    let mut started = start_endpoint(execution.as_ref(), key, path).await;
     // 同一路径切到另一个操作，旧请求须继续使用开始时的插件实例与声明
     let mut next = instance.configuration;
     next["provider_registration"]["endpoints"][0]["operation"] = json!("content.redact");

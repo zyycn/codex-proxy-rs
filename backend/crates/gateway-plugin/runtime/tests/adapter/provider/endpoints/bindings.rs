@@ -137,3 +137,144 @@ async fn invalid_binding_actions_and_trailing_errors_leave_the_current_owner_int
     assert_eq!(fixture.calls().len(), 7);
     fixture.runtime.shutdown().await;
 }
+
+#[tokio::test]
+async fn creation_delivers_the_first_http_event_only_after_binding() {
+    let fixture = Fixture::new(
+        config(
+            json!([
+                {"method":"POST","path":"/tasks","operation":"tasks.create","account":"schedule"},
+                {"method":"GET","path":"/tasks/{id}","operation":"tasks.read","account":{"bound":{"parameter":"id"}}}
+            ]),
+            json!({
+                "tasks.create":{"status":201,"headers":[["location","/tasks/job"]],"body":"job",
+                    "defer":true,"binding":{"kind":"bind","task_id":"job","ttl_seconds":37}},
+                "tasks.read":{"body":"ready"}
+            }),
+        ),
+        1,
+    ).await;
+    let mut create = fixture
+        .start(Call::new("POST", "/tasks"), payload(b""))
+        .await
+        .unwrap();
+    let event = create.next().await.unwrap().unwrap();
+    assert_eq!(fixture.ports.binding_calls(), [Bind(37)]);
+    let (status, headers) = event.endpoint_head().unwrap();
+    assert_eq!(status, 201);
+    assert_eq!(headers[0].name(), "location");
+    assert_eq!(headers[0].value().as_ref(), b"/tasks/job");
+    assert_eq!(
+        event
+            .wire_event()
+            .unwrap()
+            .raw_http_body_bytes()
+            .unwrap()
+            .as_ref(),
+        b"job"
+    );
+    assert!(create.next().await.is_none());
+    drop(create);
+    finish(
+        fixture
+            .start(Call::new("GET", "/tasks/job"), payload(b""))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(fixture.ports.binding_calls(), [Bind(37), Lookup]);
+    fixture.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn bound_response_cannot_follow_a_chunk_or_complete_a_websocket() {
+    let reply = json!({
+        "defer":true, "status":201, "body":"job",
+        "binding":{"kind":"bind","task_id":"job","ttl_seconds":37}
+    });
+    let mut mixed = reply.clone();
+    mixed["echo"] = json!(true);
+    let fixture = Fixture::new(
+        config(
+            json!([
+                {"method":"POST","path":"/tasks","operation":"tasks.create","account":"schedule"},
+                {"method":"GET","path":"/socket","operation":"tasks.live","account":"schedule","websocket":true}
+            ]),
+            json!({"tasks.create":mixed,"tasks.live":reply}),
+        ),
+        1,
+    )
+    .await;
+    let mut socket = Call::new("GET", "/socket");
+    socket.websocket = true;
+    for call in [Call::new("POST", "/tasks"), socket] {
+        let websocket = call.websocket;
+        let body = if websocket {
+            payload(b"")
+        } else {
+            payload(b"prefix")
+        };
+        let mut stream = fixture.start(call, body).await.unwrap();
+        if !websocket {
+            let first = stream.next().await.unwrap().unwrap();
+            assert_eq!(first.endpoint_head().unwrap().0, 200);
+        }
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), ProviderErrorKind::Protocol);
+        assert!(error.retry_is_prohibited());
+    }
+    assert!(fixture.ports.binding_calls().is_empty());
+    assert_eq!(fixture.ports.active_leases(), 0);
+    fixture.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_binding_or_rpc_end_never_exposes_the_created_task() {
+    for failure in [
+        "write",
+        "after_complete",
+        "tail_error",
+        "exit_after_complete",
+    ] {
+        let mut response = json!({"status":201, "headers":[["location","/tasks/job"]],"body":"job",
+            "defer":true,"binding":{"kind":"bind","task_id":"job","ttl_seconds":37},"cost_usd":"0.125"});
+        response[failure] = json!(true);
+        let fixture = Fixture::new(
+            config(
+                json!([{"method":"POST","path":"/tasks","operation":"tasks.create","account":"schedule","price":{"kind":"plugin","configuration":{}}}]),
+                json!({"tasks.create":response}),
+            ),
+            1,
+        ).await;
+        if failure == "write" {
+            *fixture.ports.binding_failure.lock().unwrap() =
+                Some(super::AdminErrorKind::Unavailable);
+        }
+        let mut create = fixture
+            .start(Call::new("POST", "/tasks"), payload(b""))
+            .await
+            .unwrap();
+        let mut error = create.next().await.unwrap().unwrap_err();
+        assert!(error.retry_is_prohibited());
+        let events = error.take_atomic_client_events();
+        assert!(
+            events
+                .iter()
+                .all(|e| e.wire_event().is_none() && e.endpoint_head().is_none())
+        );
+        if failure != "exit_after_complete" {
+            assert!(matches!(
+                events.iter().flat_map(|e| e.canonical_facts()).next(),
+                Some(super::GatewayEvent::CalculatedCost(_))
+            ));
+        }
+        assert_eq!(
+            fixture.ports.binding_calls().len(),
+            usize::from(failure == "write")
+        );
+        drop(create);
+        assert_eq!(fixture.ports.binding_count(), 0);
+        assert_eq!(fixture.ports.active_leases(), 0);
+        fixture.runtime.shutdown().await;
+    }
+}

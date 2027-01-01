@@ -123,7 +123,7 @@
 
 ### 任务账号绑定
 
-创建任务的 `POST /v1/team/jobs` 使用 `"schedule"`。插件把任务 ID 写入响应正文供客户端保存，并用同一 ID 和有效期构造完成事件。下例绑定 24 小时
+创建任务的 `POST /v1/team/jobs` 使用 `"schedule"`。客户端拿到任务 ID 后需要立即查询或下载时，用 `with_bound_response` 把小型 HTTP 响应放进唯一的完成事件。下例将任务绑定 24 小时，绑定成功后返回 `201` 和任务 ID
 
 ```rust
 use std::time::Duration;
@@ -132,9 +132,20 @@ use gateway_plugin_sdk::call::{model::ExecutionEncodingError, provider::Endpoint
 fn created(task_id: &str) -> Result<EndpointEvent, ExecutionEncodingError> {
     EndpointEvent::complete()
         .bind_account(task_id, Duration::from_hours(24))?
-        .report_cost_usd("0.052")
+        .report_cost_usd("0.052")?
+        .with_bound_response(
+            201,
+            vec![("content-type".into(), b"text/plain; charset=utf-8".to_vec())],
+            task_id.as_bytes().to_vec(),
+        )
 }
 ```
+
+先调用 `bind_account`，再附加响应。不要另发 `Head` 或 `Chunk`。宿主确认 RPC 正常结束并写入绑定后，才一起交付状态码、响应头和正文。尾部故障、插件退出或绑定失败时，客户端收不到这份响应。上游已经创建的任务仍由插件管理，已取得的费用按正常规则结算
+
+自定义 RPC 客户端在 `Complete` 元数据中增加 `"bound_response":{"status":201,"headers":[]}`，正文放在同一帧的原始字节段。整个事件含封头、元数据和正文最多 8 MiB。状态码范围为 200～599，204、205、304 不带正文。此方式只支持 HTTP 创建绑定，不能用于 WebSocket 或释放绑定
+
+省略 `bound_response` 时按原有顺序交付各个分块，宿主不缓存整条流。已经发送给客户端的内容无法在绑定失败时撤回
 
 查询和删除端点使用 `{"bound":{"parameter":"task"}}`，例如 `GET /v1/team/jobs/{task}` 和 `DELETE /v1/team/jobs/{task}`。路径参数保留原始百分号编码。例如查询路径为 `/v1/team/jobs/a%2Fb` 时，创建时传给 `bind_account` 的任务 ID 也应为 `"a%2Fb"`。查询时省略绑定操作。确认任务已删除后，可用 `EndpointEvent::complete().release_binding()?` 释放本次调用使用的绑定，释放时不能指定任务 ID 或有效期
 
@@ -188,7 +199,7 @@ async fn serve(call: TypedCall<EndpointRequest>) -> Result<TypedReply<Empty>, Pl
 
 1. `Head { status, headers }` 可省略，若发送必须排在最前且只发一次。HTTP 默认 200，可设为 200～599。WebSocket 省略或填写 101
 2. `Chunk(EndpointChunk)` 可发多次。HTTP 使用 `Data(Vec<u8>)`，WebSocket 使用 `Text(String)` 或 `Binary(Vec<u8>)`。收发共用 `EndpointChunk::MAX_BYTES` 的单块净荷限制，较大的 HTTP 正文分块处理
-3. `Complete { cost_usd, binding, usage, provider_data }` 必须唯一且在最后。按[计价](#计价)上报费用或用量，可选填[任务账号绑定](#任务账号绑定)操作和[业务数据](#上报业务数据)
+3. `Complete { cost_usd, binding, bound_response, usage, provider_data }` 必须唯一且在最后。按[计价](#计价)上报费用或用量，可选填[任务账号绑定](#任务账号绑定)操作和[业务数据](#上报业务数据)
 
 自定义 RPC 客户端用 `EndpointRequest::encode(body)` 和 `EndpointRequest::decode(bytes)` 处理请求。`host.endpoints.read` 的请求和响应控制对象均为 `{}`，请求载荷为空。响应载荷有字节时用 `EndpointChunk::decode` 解码，编码后的空消息仍是 `Some(chunk)`。仅零字节载荷表示结束，对应 `None`。取消、超时、协议错误或插件退出时，宿主终止受影响的端点调用，不重放请求
 

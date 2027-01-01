@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 mod endpoint;
 pub use endpoint::{
-    EndpointBinding, EndpointChunk, EndpointCredential, EndpointEvent, EndpointRequest,
+    BoundResponse, EndpointBinding, EndpointChunk, EndpointCredential, EndpointEvent,
+    EndpointRequest,
 };
 
 use super::{

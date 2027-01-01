@@ -18,7 +18,10 @@ use gateway_core::{
 use gateway_plugin_sdk::{
     Stage,
     call::{
-        provider::{EndpointBinding, EndpointChunk, EndpointEvent, EndpointRequest, SERVE_METHOD},
+        provider::{
+            BoundResponse, EndpointBinding, EndpointChunk, EndpointEvent, EndpointRequest,
+            SERVE_METHOD,
+        },
         upstream_adapter::UpstreamTransport,
     },
 };
@@ -293,12 +296,8 @@ impl ActiveCall {
                 {
                     return Err(invalid(sent));
                 }
-                let headers = headers
-                    .into_iter()
-                    .map(|(name, value)| ProviderResponseHeader::new(name, value.into()))
-                    .collect();
                 ProviderEvent::canonical(GatewayEvent::Started(meta()))
-                    .with_endpoint_head(status, headers)
+                    .with_endpoint_head(status, response_headers(headers))
             }
             EndpointEvent::Chunk(chunk) => {
                 let wire = decode_chunk(chunk, self.websocket, sent)?;
@@ -312,6 +311,7 @@ impl ActiveCall {
                 usage,
                 cost_usd,
                 binding,
+                bound_response,
                 provider_data,
             } => {
                 let usage = usage.map(|usage| decode_usage(usage, sent)).transpose()?;
@@ -321,6 +321,7 @@ impl ActiveCall {
                     sent,
                     binding.as_ref(),
                     provider_data.as_deref(),
+                    bound_response,
                 )
                 .await?
             }
@@ -341,6 +342,7 @@ impl ActiveCall {
         sent: UpstreamSendState,
         binding: Option<&EndpointBinding>,
         provider_data: Option<&serde_json::Value>,
+        bound_response: Option<Box<BoundResponse>>,
     ) -> Result<ProviderEvent, ProviderError> {
         // 与标准模型操作共用观测边界，无法存储的附加数据不影响已取得的计量事实
         let observation = provider_data
@@ -362,6 +364,10 @@ impl ActiveCall {
         let terminal = async {
             if let Some(cost) = cost? {
                 facts.push(GatewayEvent::CalculatedCost(cost));
+            }
+            // 已经交付的流无法撤回，只有首条 HTTP 事件能选择绑定后交付
+            if bound_response.is_some() && (self.started || self.websocket) {
+                return Err(invalid(sent));
             }
             if self.read().await?.is_some() {
                 return Err(invalid(send_state(self.managed.as_deref())));
@@ -387,11 +393,15 @@ impl ActiveCall {
         facts.push(GatewayEvent::Completed(
             meta.with_finish_reason(FinishReason::Stop),
         ));
-        let mut facts = facts.into_iter();
-        let first = facts
-            .next()
-            .ok_or_else(|| invalid(send_state(self.managed.as_deref())))?;
-        let mut event = facts.fold(ProviderEvent::canonical(first), ProviderEvent::with_fact);
+        let mut event = if let Some(response) = bound_response {
+            let wire = decode_chunk(EndpointChunk::Data(response.body), false, sent)?;
+            ProviderEvent::canonical_with_wire(facts, wire)
+                .with_endpoint_head(response.status, response_headers(response.headers))
+        } else {
+            let mut facts = facts.into_iter();
+            let first = facts.next().ok_or_else(|| invalid(sent))?;
+            facts.fold(ProviderEvent::canonical(first), ProviderEvent::with_fact)
+        };
         if let Some(observation) = observation {
             event.attach_observation(observation);
         }
@@ -429,6 +439,13 @@ impl ActiveCall {
             result = update => result,
         }
     }
+}
+
+fn response_headers(headers: Vec<(String, Vec<u8>)>) -> Vec<ProviderResponseHeader> {
+    headers
+        .into_iter()
+        .map(|(name, value)| ProviderResponseHeader::new(name, value.into()))
+        .collect()
 }
 
 fn decode_chunk(

@@ -6,7 +6,10 @@ use gateway_core::metering::CalculatedCost;
 const PATH: &str = "/v1/tasks/42";
 
 #[derive(Default)]
-struct TaskProvider(AtomicUsize);
+struct TaskProvider {
+    calls: AtomicUsize,
+    fail_with_cost: bool,
+}
 
 #[async_trait]
 impl Provider for TaskProvider {
@@ -29,7 +32,7 @@ impl Provider for TaskProvider {
         request: ProviderRequest,
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let Operation::ProviderHttp(http) = request.operation() else {
             panic!("应收到声明的端点请求");
         };
@@ -54,10 +57,20 @@ impl Provider for TaskProvider {
         let response = ResponseMeta::new("resp_task", "");
         let head = ProviderEvent::canonical(GatewayEvent::Started(response.clone()))
             .with_endpoint_head(202, Vec::new());
-        let completed = ProviderEvent::canonical(GatewayEvent::CalculatedCost(
+        let cost = ProviderEvent::canonical(GatewayEvent::CalculatedCost(
             CalculatedCost::from_usd_ticks(known_charge().scaled()).unwrap(),
-        ))
-        .with_fact(GatewayEvent::Completed(response));
+        ));
+        if self.fail_with_cost {
+            let failure =
+                ProviderError::new(ProviderErrorKind::Unavailable, UpstreamSendState::Ambiguous)
+                    .with_atomic_client_events(vec![cost]);
+            return Ok(ProviderStream::new(
+                metadata,
+                futures::stream::iter([Err(failure)]),
+                (),
+            ));
+        }
+        let completed = cost.with_fact(GatewayEvent::Completed(response));
         Ok(ProviderStream::new(
             metadata,
             futures::stream::iter([Ok(head), Ok(completed)]),
@@ -157,7 +170,7 @@ fn accountless_endpoint_charges_the_authenticated_key_and_releases_admission_onc
             .unwrap();
         snapshots.publish(start_snapshot());
         assert!(!service.has_endpoint("DELETE", PATH, false));
-        assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
         let head = started.session.next_event().await.unwrap().unwrap();
         assert_eq!(
             head.commit_requirement(),
@@ -172,7 +185,7 @@ fn accountless_endpoint_charges_the_authenticated_key_and_releases_admission_onc
         assert!(started.session.is_finalized());
         started.session.detach_finalize().await;
         assert_cleanup_completed(&admissions, &budget, &started.request_id);
-        assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         assert_eq!(store.requested_models(), [None]);
         assert_eq!(store.upstream_models(), [None]);
         assert_identity(&store, "task.cancel");
@@ -181,6 +194,36 @@ fn accountless_endpoint_charges_the_authenticated_key_and_releases_admission_onc
                 .provider_account_ref
                 .is_none()
         );
+    });
+}
+
+#[test]
+fn endpoint_failure_with_only_a_charge_never_stages_an_empty_success() {
+    block_on(async {
+        let index = ExecutionExtensionIndex::default();
+        let provider = Arc::new(TaskProvider {
+            fail_with_cost: true,
+            ..Default::default()
+        });
+        let snapshots = RuntimeSnapshotHandle::new(tasks(&index, provider.clone()));
+        let admissions = Arc::new(Admissions::default());
+        let budget = Arc::new(Budget {
+            active: admissions.active.clone(),
+            ..Default::default()
+        });
+        let service = execution(snapshots, index, admissions.clone()).with_budget(budget.clone());
+        let mut started = service
+            .start_provider_endpoint(call(&service, "DELETE", PATH, None))
+            .await
+            .unwrap();
+        assert!(matches!(
+            started.session.next_event().await,
+            Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::Unavailable
+        ));
+        assert!(started.session.is_finalized());
+        started.session.detach_finalize().await;
+        assert_cleanup_completed(&admissions, &budget, &started.request_id);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     });
 }
 
@@ -213,7 +256,7 @@ fn accountless_endpoint_still_obeys_budget_and_pre_dispatch_cancellation() {
                 assert_eq!(charges.len(), 1);
                 assert_eq!(charges[0].amount_usd, Decimal::ZERO);
             }
-            assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
             assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
             assert!(!admissions.active.load(Ordering::SeqCst));
         }

@@ -128,6 +128,7 @@ fn response_preserves_duplicate_headers_binding_usage_and_explicit_zero_cost() {
     let result = EndpointEvent::Complete {
         cost_usd: None,
         binding: None,
+        bound_response: None,
         usage: Some(usage.clone()),
         provider_data: None,
     }
@@ -144,6 +145,7 @@ fn response_preserves_duplicate_headers_binding_usage_and_explicit_zero_cost() {
             task_id: "job-42".into(),
             ttl_seconds: 86_400,
         }),
+        bound_response: None,
         usage: Some(usage),
         provider_data: Some(Box::new(json!({"nested":[false, {"标签":"测试"}]}))),
     };
@@ -154,6 +156,7 @@ fn response_preserves_duplicate_headers_binding_usage_and_explicit_zero_cost() {
         let expected = EndpointEvent::Complete {
             cost_usd,
             binding: None,
+            bound_response: None,
             usage: None,
             provider_data: None,
         };
@@ -218,6 +221,7 @@ fn binding_requires_a_task_and_a_positive_whole_number_of_seconds_within_range()
                 .is_err()
         );
         let direct = EndpointEvent::Complete {
+            bound_response: None,
             binding: Some(EndpointBinding::Bind {
                 task_id: task_id.into(),
                 ttl_seconds,
@@ -331,4 +335,61 @@ fn input_and_response_share_the_same_exact_message_limit() {
     let oversized = EndpointChunk::Data(vec![0; maximum + 1]);
     assert!(oversized.clone().encode().is_err());
     assert!(EndpointEvent::Chunk(oversized).encode().is_err());
+}
+
+#[test]
+fn bound_response_requires_a_task_and_keeps_the_body_out_of_metadata() {
+    let bind = || {
+        EndpointEvent::complete()
+            .bind_account("job", Duration::from_secs(30))
+            .unwrap()
+    };
+    let body = vec![0, 10, 128, 255];
+    let reply = bind()
+        .with_bound_response(201, headers(), body.clone())
+        .unwrap()
+        .report_cost_usd("0.05")
+        .unwrap();
+    let encoded = reply.clone().encode().unwrap();
+    assert!(encoded.ends_with(&body));
+    assert!(EndpointEvent::decode(&encoded).unwrap() == reply);
+    assert!(
+        reply
+            .clone()
+            .bind_account("other", Duration::from_secs(30))
+            .is_err()
+    );
+    assert!(reply.release_binding().is_err());
+    for status in [101, 199, 204, 205, 304, 600] {
+        assert!(
+            bind()
+                .with_bound_response(status, vec![], body.clone())
+                .is_err()
+        );
+    }
+    assert!(
+        bind()
+            .with_bound_response(204, vec![], vec![])
+            .unwrap()
+            .encode()
+            .is_ok()
+    );
+    assert!(
+        bind()
+            .with_bound_response(201, vec![], vec![0; EndpointChunk::MAX_BYTES + 1])
+            .is_err()
+    );
+    for invalid in [
+        EndpointEvent::complete(),
+        EndpointEvent::complete().release_binding().unwrap(),
+    ] {
+        assert!(invalid.with_bound_response(201, vec![], vec![]).is_err());
+    }
+    let mut malformed = encoded;
+    let offset = malformed
+        .windows(3)
+        .position(|window| window == b"201")
+        .unwrap();
+    malformed[offset..offset + 3].copy_from_slice(b"204");
+    assert!(EndpointEvent::decode(&malformed).is_err());
 }

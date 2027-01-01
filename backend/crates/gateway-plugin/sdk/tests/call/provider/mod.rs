@@ -56,6 +56,7 @@ fn provider_data_shares_one_object_budget_and_preserves_existing_observation() {
         let direct = EndpointEvent::Complete {
             cost_usd: None,
             binding: None,
+            bound_response: None,
             usage: None,
             provider_data: Some(Box::new(invalid)),
         };

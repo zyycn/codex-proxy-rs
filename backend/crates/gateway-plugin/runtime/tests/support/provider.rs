@@ -76,6 +76,7 @@ pub struct ProviderPorts {
     pub account_reads: AtomicUsize,
     pub lease_batches: Mutex<Vec<usize>>,
     pub checks: Mutex<Vec<ProviderExecutionCheck>>,
+    pub binding_failure: Mutex<Option<AdminErrorKind>>,
     pub authorization_failure: Mutex<Option<AdminErrorKind>>,
     pub credential_reads: AtomicUsize,
     leases: BTreeMap<ProviderAccountId, Arc<AtomicU32>>,
@@ -121,6 +122,7 @@ impl ProviderPorts {
             account_reads: AtomicUsize::new(0),
             lease_batches: Mutex::default(),
             checks: Mutex::default(),
+            binding_failure: Mutex::default(),
             authorization_failure: Mutex::default(),
             credential_reads: AtomicUsize::new(0),
             leases,
@@ -189,6 +191,9 @@ impl PluginResourceAccess for ProviderPorts {
         let key = task_key(owner, key_id, task);
         let mut bindings = self.bindings.lock().unwrap();
         bindings.calls.push(BindingCall::Bind(ttl_seconds));
+        if let Some(kind) = *self.binding_failure.lock().unwrap() {
+            return Err(AdminError::new(kind, "binding failed"));
+        }
         if let Some(entry) = bindings
             .entries
             .get(&key)

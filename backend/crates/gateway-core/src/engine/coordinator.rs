@@ -1934,7 +1934,7 @@ where
         self.trace
             .attempt(self.attempts)
             .record_provider_failure(&error);
-        let atomic_client_events = error.take_atomic_client_events();
+        let mut atomic_client_events = error.take_atomic_client_events();
         // 失败随附的事实也属于当前 attempt，取消观测写入时仍须保留 usage 与费用
         // 回退仍可能交付该批事件，因此这里只借用观测，确认终态交付后再移除
         for event in &atomic_client_events {
@@ -1945,6 +1945,12 @@ where
                 self.observation.observe_identity(fact);
                 self.observation.observe_event(fact);
             }
+        }
+        // 动态端点只交付响应头和原始数据。失败附带的计量与观测已经入账，
+        // 单独交付它们会让 HTTP 在收到真正的错误前先提交空的 200。
+        if self.matched_endpoint().is_some() {
+            atomic_client_events
+                .retain(|event| event.endpoint_head().is_some() || event.wire_event().is_some());
         }
         let current = self.current.take().ok_or(EngineError::NoActiveAttempt)?;
         if self.request_observation.is_some() {
