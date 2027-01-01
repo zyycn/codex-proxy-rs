@@ -82,9 +82,9 @@ impl PolicyInvocation {
         if let Some(span) = span {
             let data = match &decision {
                 Ok(decision) => decision.summary(),
-                Err(()) => serde_json::json!({"decision": "invalid"}),
+                Err(()) => trace::Decision::Invalid,
             };
-            span.decision(data);
+            span.decision(&data);
         }
         decision
     }

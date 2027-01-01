@@ -120,9 +120,10 @@ impl Admin {
         instance: &Value,
         configuration: Value,
         order: usize,
+        stage: &str,
     ) -> Result<()> {
         let mut bindings = instance["bindings"].clone();
-        ensure!(bindings[0]["stage"] == "http", "缺少默认 HTTP 绑定");
+        ensure!(bindings[0]["stage"] == stage, "缺少默认 {stage} 绑定");
         bindings[0]["order"] = json!(order);
         self.data(self.post("plugins/instances/update").json(&json!({
             "id":instance["id"],"instance":{

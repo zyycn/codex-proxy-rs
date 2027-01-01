@@ -146,7 +146,7 @@ pub(super) async fn invoke(
             }) => "respond",
             Err(_) => "invalid",
         };
-        span.decision(serde_json::json!({"decision": decision}));
+        span.middleware(decision);
     }
     let completion = completion?;
     let body: Box<dyn MiddlewareBody> = match completion.body {

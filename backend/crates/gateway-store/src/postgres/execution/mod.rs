@@ -4,7 +4,7 @@ use crate::core_store_error;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -197,6 +197,29 @@ fn validate_timings(timings: &ModelRequestTimings) -> StoreResult<()> {
     Ok(())
 }
 
+/// 只接受 Core 已编码的有界 JSON 对象，SQLx 直接复用原文
+#[derive(Debug, Clone)]
+pub struct DiagnosticTrace(Box<RawValue>);
+
+impl DiagnosticTrace {
+    fn parse(text: String) -> StoreResult<Self> {
+        if text.len() > MAX_TRACE_SNAPSHOT_BYTES || !text.trim_ascii_start().starts_with('{') {
+            return Err(invalid(
+                "diagnostic trace must be a JSON object within the snapshot size limit",
+            ));
+        }
+        RawValue::from_string(text)
+            .map(Self)
+            .map_err(|source| invalid("invalid diagnostic trace").with_source(source))
+    }
+}
+
+impl PartialEq for DiagnosticTrace {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelRequestFinalization {
     pub provider: Option<ProviderExecutionIdentity>,
@@ -219,7 +242,7 @@ pub struct ModelRequestFinalization {
     pub websocket_pool: Option<String>,
     pub service_tier: Option<String>,
     pub provider_metadata_json: Option<Value>,
-    pub diagnostic_trace_json: Option<Value>,
+    pub diagnostic_trace_json: Option<DiagnosticTrace>,
     pub error_kind: Option<String>,
     pub provider_error_code: Option<String>,
     pub error_message: Option<String>,
@@ -289,13 +312,6 @@ impl ModelRequestFinalization {
             .is_some_and(|metadata| !metadata.is_object())
         {
             return Err(invalid("provider observation must be a JSON object"));
-        }
-        if self.diagnostic_trace_json.as_ref().is_some_and(|trace| {
-            !trace.is_object() || trace.to_string().len() > MAX_TRACE_SNAPSHOT_BYTES
-        }) {
-            return Err(invalid(
-                "diagnostic trace must be a JSON object within the snapshot size limit",
-            ));
         }
         validate_optional_stable_reason(
             self.continuation_unavailable_reason.as_deref(),
@@ -810,7 +826,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(finalization.service_tier)
         .bind(finalization.provider_metadata_json.map(sqlx::types::Json))
         .bind(finalization.error_details)
-        .bind(finalization.diagnostic_trace_json.map(sqlx::types::Json))
+        .bind(finalization.diagnostic_trace_json.map(|trace| sqlx::types::Json(trace.0)))
         .bind(finalization.billing_snapshot_json.map(sqlx::types::Json))
         .bind(observation)
         .bind(REQUEST_RECOVERY_WINDOW.as_secs_f64())
@@ -1239,12 +1255,9 @@ impl ExecutionStore for PgExecutionStore {
                 provider_metadata_json,
                 diagnostic_trace_json: finalization
                     .diagnostic_trace_json
-                    .as_deref()
-                    .map(serde_json::from_str)
+                    .map(DiagnosticTrace::parse)
                     .transpose()
-                    .map_err(|source| {
-                        CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source)
-                    })?,
+                    .map_err(core_store_error)?,
                 error_kind,
                 provider_error_code: finalization.provider_error_code,
                 error_message,

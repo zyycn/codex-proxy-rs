@@ -1927,6 +1927,10 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
     trace.record("request.started", json!({"operation": "generate"}));
     // trace 的 index 是预备阶段关联，不证明已经拿到账号、建流或实际发送
     let preparation = trace.attempt(1);
+    let invocation = preparation
+        .record_span("plugin.call", &json!({"stage": "scheduling"}))
+        .unwrap();
+    invocation.record("plugin.decision", &json!({"decision": "delegate"}));
     preparation.record(
         "attempt.started",
         json!({"provider": "openai", "model": "coding", "pinnedAccount": null}),
@@ -1959,7 +1963,7 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
         websocket_pool: None,
         service_tier: None,
         provider_metadata_json: None,
-        diagnostic_trace_json: trace.snapshot().map(|value| value.to_string()),
+        diagnostic_trace_json: trace.snapshot_json(),
         error: Some(GatewayError::new(
             GatewayErrorKind::NoAvailableProvider,
             "no available provider",
@@ -2193,6 +2197,8 @@ async fn zero_attempt_finalization_rejects_sent_or_missing_attempt_facts_atomica
     }
     for invalid_trace in [
         "not JSON".to_owned(),
+        "{".to_owned(),
+        "{}{}".to_owned(),
         "[]".to_owned(),
         json!({"data": "x".repeat(MAX_TRACE_SNAPSHOT_BYTES)}).to_string(),
     ] {

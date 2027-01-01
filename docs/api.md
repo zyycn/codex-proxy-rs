@@ -4213,7 +4213,7 @@ OpenAI 从当前响应的 `responsesapi.websocket_timing.timing_metrics` 读取�
 
 - 路由、调度和重试调用可带 `policy.decision`，取值为 `unhandled`、`route`、`reject`、`pick`、`delegate`、`stop`、`retry` 或 `invalid`。可选的 `excluded`、`delayed`、`scored` 分别为排除、延后和评分数量
 - 请求和尝试中间件的 `middleware` 记录正文处置，`pass_through` 为透传、`map_stream` 为转换下游流、`respond` 为自定义流、`empty` 为空响应。出站准备完成记作 `prepared`，响应校验失败记作 `invalid`
-- 流式调用的 `stream` 按同一 `spanId` 关联，`outcome` 表示流终态，`durationUs` 从首结果计至流结束，`responseBytes` 只计消费者已取得的完整流事件字节。未记录终态时省略
+- 流式调用的 `stream` 来自该调用已记录的流终态，`outcome` 表示流终态，`durationUs` 从首结果计至流结束，`responseBytes` 只计消费者已取得的完整流事件字节。未记录终态时省略
 
 #### 诊断包与事件
 
@@ -4231,6 +4231,8 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 `attempt.failed.data.recovery` 保存 Provider 的重放安全性和恢复意图；`retry.decided` 保存当时
 实际参与决策的门槛、剩余预算和发送状态，`retry.policy` 保存宿主及插件策略的停止事实。
 已有的 `provider.precommit.released` 数据保留释放原因、预取字节数与等待时间，不等同于下游已提交
+
+诊断快照中每次插件调用对应一条 `plugin.call`。已记录的 `plugin.decision` 与 `plugin.stream` 位于该条目的 `phases[]`，各自保留 `sequence`、`elapsedMs`、`stage` 和 `data`，沿用首事件的调用 ID、尝试和交换边界。跨调用还原顺序时按各阶段的 `sequence` 排列。`count` 含首事件和后续阶段，`lastSequence` 与 `lastElapsedMs` 指向最近阶段。各阶段均占事件数及字节预算，随首事件一起淘汰
 
 Trace v3 为路由、账号选择、失败、重试、响应边界及终态事实预留独立的 64 KiB 预算，
 普通事件另有 64 KiB 预算，总事件数最多 128。包含元数据的完整 JSON 快照最多 128 KiB，

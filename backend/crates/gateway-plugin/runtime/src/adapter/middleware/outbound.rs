@@ -99,9 +99,11 @@ pub(super) async fn invoke(
                 .map_err(|_| invocation.downstream_error.invalid_response())
         });
     if let Some(span) = span {
-        span.decision(
-            serde_json::json!({"decision": if prepared.is_ok() { "prepared" } else { "invalid" }}),
-        );
+        span.middleware(if prepared.is_ok() {
+            "prepared"
+        } else {
+            "invalid"
+        });
     }
     prepared
 }

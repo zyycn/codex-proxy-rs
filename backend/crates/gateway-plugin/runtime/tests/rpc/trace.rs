@@ -133,19 +133,22 @@ async fn trace_separates_cancel_timeout_and_stream_terminal_outcomes() {
             "cancelled",
             "timeout",
             "streaming",
-            "ok",
             "streaming",
-            "timeout",
-            "streaming",
-            "cancelled"
+            "streaming"
         ]
     );
-    for pair in events[2..].as_chunks::<2>().0 {
-        assert_eq!(pair[0]["stage"], "plugin.call");
-        assert_eq!(pair[1]["stage"], "plugin.stream");
-        assert_eq!(pair[0]["data"]["spanId"], pair[1]["data"]["spanId"]);
+    assert_eq!(snapshot["totalEvents"], 8);
+    assert!(events.iter().all(|event| event["stage"] == "plugin.call"));
+    for (event, terminal) in events[2..].iter().zip(["ok", "timeout", "cancelled"]) {
+        let phases = event["phases"].as_array().unwrap();
+        assert_eq!(phases.len(), 1);
+        assert_eq!(phases[0]["stage"], "plugin.stream");
+        assert_eq!(phases[0]["data"]["outcome"], terminal);
+        assert_eq!(phases[0]["sequence"], event["lastSequence"]);
+        assert_eq!(phases[0]["elapsedMs"], event["lastElapsedMs"]);
+        assert!(phases[0]["data"].get("spanId").is_none());
     }
-    assert_eq!(events[3]["data"]["responseBytes"], 8192);
-    assert_eq!(events[5]["data"]["responseBytes"], 0);
+    assert_eq!(events[2]["phases"][0]["data"]["responseBytes"], 8192);
+    assert_eq!(events[3]["phases"][0]["data"]["responseBytes"], 0);
     session.shutdown(Duration::from_secs(1)).await;
 }

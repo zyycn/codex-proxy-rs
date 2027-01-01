@@ -1,4 +1,4 @@
-//! 基准自带的 HTTP 透传进程，打包和处理请求使用同一份作者清单
+//! 基准自带的 HTTP 与模型请求透传进程，打包和处理请求使用同一份作者清单
 
 mod telemetry;
 
@@ -7,16 +7,24 @@ use std::{env, future::pending, path::Path, time::Duration};
 use anyhow::{Context, Result};
 use gateway_plugin_sdk::{
     CallBudgets, Capability, MANIFEST_VERSION, Stage,
-    client::{HttpCall, PluginBuilder, PluginSession, SessionConfig},
+    client::{HttpCall, PluginBuilder, PluginSession, RequestCall, SessionConfig},
 };
 use serde_json::{Value, json};
 use telemetry::{Counters, Meter};
 
 fn author(name: &str) -> Value {
-    let path = if name == "miss" {
-        "/unused"
+    let version = Capability::Middleware.contract_versions()[0];
+    let middleware = if name.starts_with("trace-") {
+        json!({"version":version,"stages":["request"],"inputFormats":["openai"],
+            "outputFormats":["openai"],"omitBodyAt":["request"]})
     } else {
-        "/v1/responses"
+        let path = if name == "miss" {
+            "/unused"
+        } else {
+            "/v1/responses"
+        };
+        json!({"version":version,"stages":["http"],"inputFormats":["http"],
+            "outputFormats":["http"],"httpPaths":[path]})
     };
     json!({
         "manifestVersion":MANIFEST_VERSION, "publisher":"bench", "name":name,
@@ -24,10 +32,7 @@ fn author(name: &str) -> Value {
         "description":"HTTP middleware benchmark", "license":"Apache-2.0",
         "engines":{"codex-proxy-rs":">=3.72.0-0, <4.0.0"},
         "runtime":"trustedProcess","main":"bin/middleware",
-        "contributes":{"middleware":{
-            "version":Capability::Middleware.contract_versions()[0],
-            "stages":["http"],"inputFormats":["http"],"outputFormats":["http"],"httpPaths":[path]
-        }},
+        "contributes":{"middleware":middleware},
         "configurationSchema":{"type":"object","properties":{
             "directory":{"type":"string"},"hang":{"type":"boolean"},"epoch":{"type":"integer"}
         },"required":["directory"],"additionalProperties":false}
@@ -58,17 +63,24 @@ async fn main() -> Result<()> {
         .context("插件身份无效")?;
     let hang = config["hang"] == true;
     let calls = counters.clone();
-    let plugin = PluginBuilder::from_json(&serde_json::to_vec(&author(name))?)?
-        .middleware(move |call: HttpCall| {
-            let guard = calls.enter();
-            guard.run(async move {
+    let builder = PluginBuilder::from_json(&serde_json::to_vec(&author(name))?)?;
+    let plugin = if name.starts_with("trace-") {
+        builder.middleware(move |call: RequestCall| {
+            calls
+                .enter()
+                .run(async move { call.next.run(call.request).await })
+        })?
+    } else {
+        builder.middleware(move |call: HttpCall| {
+            calls.enter().run(async move {
                 if hang {
                     return pending().await;
                 }
                 call.next.run(call.request).await
             })
         })?
-        .build()?;
+    }
+    .build()?;
     if hang {
         session.set_call_budgets(CallBudgets::from([(Stage::Http, 100)]))?;
     }

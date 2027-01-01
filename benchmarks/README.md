@@ -47,7 +47,7 @@ benchmarks/
 │   │   ├── websocket.rs    握手与多轮会话
 │   │   ├── provider.rs     插件回显、任务创建与下载
 │   │   ├── stability.rs    混合负载、取消、断连与重放核验
-│   │   ├── middleware/     自带 HTTP 中间件及管道计数
+│   │   ├── middleware/     自带 HTTP 与模型请求中间件及管道计数
 │   │   ├── stdio/          独立 Cargo bench 目标，测量插件管道
 │   │   └── database/       独立 Cargo bench 目标，调用 Store
 │   ├── datasets/database/  可重复造数的 SQL
@@ -112,6 +112,14 @@ Core、数据库和插件管道基准各有独立入口。中间件测试程序�
 4. **检查资源**。请求层在起止及运行期间约每 5 秒采样网关 RSS 与文件描述符。需要 `ps`，Linux 读 `/proc`，macOS 使用 `lsof`。缺失值为空。报告反映采样峰值，需结合时间序列和多轮排空结果判断增长原因。
 
 排空后按请求 ID 核对每笔金额，同时由驱动计算 `expected_min` 和 `expected_max`，防止只比两张表而遗漏两边都缺少的记录。管理查询不计费，示例任务一次操作含两笔请求，示例 WebSocket 每个连接对应一笔。主动中止可能发生在准入前或准入后，此时只能校验记录数范围。两边金额同时出错仍需用已知报价的计费回归测试发现。
+
+### 请求记录占用
+
+网关排空后从隔离库读取 `totals.storage_bytes`，含预热。中间件矩阵每项独立建库，分别统计。
+
+- `model_requests` 是整张请求表的分配字节数，已含主表索引 `indexes` 和大字段表及其索引 `toast`。尝试事件 `ops_events` 和费用账本 `charge_events` 单列
+- `*_per_request` 按全部请求取各列 `pg_column_size` 的平均值，空值按零计。覆盖诊断、请求观测、上游观测和计费快照。列大小已反映数据库压缩，与整表占用有重叠
+- 用 `model_requests / totals.requests` 估算同类请求的平均空间。空库固定开销、页内空闲和更新产生的旧行会影响结果。比较时固定请求量和场景，不计 WAL、日志和备份
 
 ## 隔离与清理
 

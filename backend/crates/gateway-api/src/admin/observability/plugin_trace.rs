@@ -1,7 +1,5 @@
 //! 管理端请求详情只投影宿主记录的插件调用及同一请求的选号事实
 
-use std::collections::HashMap;
-
 use gateway_core::account::RotationStrategy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -201,25 +199,6 @@ fn selection(data: &Value) -> Option<Selection> {
 
 pub(super) fn project(trace: &Value) -> Option<PluginTraceView> {
     let events = trace.get("events")?.as_array()?;
-    let mut decisions = HashMap::new();
-    let mut streams = HashMap::new();
-    // 同一实例可以并发执行多次，流终态与策略只按宿主调用 ID 关联
-    for event in events {
-        let data = &event["data"];
-        let Some(id) = data.get("spanId").and_then(Value::as_str) else {
-            continue;
-        };
-        match event["stage"].as_str() {
-            Some("plugin.decision") => {
-                decisions.insert(id, data);
-            }
-            Some("plugin.stream") => {
-                streams.insert(id, data);
-            }
-            _ => {}
-        }
-    }
-
     let entries = events
         .iter()
         .filter_map(|event| {
@@ -234,27 +213,26 @@ pub(super) fn project(trace: &Value) -> Option<PluginTraceView> {
                     {
                         return None;
                     }
-                    if matches!(
-                        call.stage,
-                        Stage::Routing | Stage::Scheduling | Stage::Retry
-                    ) {
-                        call.policy = decisions
-                            .get(call.span_id.as_str())
-                            .and_then(|data| Policy::deserialize(*data).ok());
-                    }
-                    if matches!(
-                        call.stage,
-                        Stage::Request | Stage::Attempt | Stage::Outbound
-                    ) {
-                        call.middleware = decisions.get(call.span_id.as_str()).and_then(|data| {
-                            MiddlewareDecision::deserialize(&data["decision"]).ok()
-                        });
-                    }
-                    if matches!(call.outcome, Outcome::Streaming) {
-                        call.stream = streams
-                            .get(call.span_id.as_str())
-                            .and_then(|data| Stream::deserialize(*data).ok())
-                            .filter(|stream| !matches!(stream.outcome, Outcome::Streaming));
+                    for phase in event["phases"].as_array().into_iter().flatten() {
+                        let facts = &phase["data"];
+                        match phase["stage"].as_str() {
+                            Some("plugin.decision") => match call.stage {
+                                Stage::Routing | Stage::Scheduling | Stage::Retry => {
+                                    call.policy = Policy::deserialize(facts).ok();
+                                }
+                                Stage::Request | Stage::Attempt | Stage::Outbound => {
+                                    call.middleware =
+                                        MiddlewareDecision::deserialize(&facts["decision"]).ok();
+                                }
+                                _ => {}
+                            },
+                            Some("plugin.stream") if matches!(call.outcome, Outcome::Streaming) => {
+                                call.stream = Stream::deserialize(facts)
+                                    .ok()
+                                    .filter(|stream| !matches!(stream.outcome, Outcome::Streaming));
+                            }
+                            _ => {}
+                        }
                     }
                     Detail::Call(call)
                 }

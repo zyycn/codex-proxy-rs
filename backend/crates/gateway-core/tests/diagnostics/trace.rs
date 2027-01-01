@@ -814,3 +814,87 @@ impl Visit for LogFields<'_> {
         write!(self.0, "{}={value:?} ", field.name()).unwrap();
     }
 }
+
+#[test]
+fn interleaved_phases_remain_with_their_call_and_keep_the_global_clock() {
+    let trace = TraceContext::new("req_spans");
+    let first = trace
+        .attempt(1)
+        .record_span("call", &json!({"id":"one"}))
+        .unwrap();
+    let second = trace
+        .attempt(2)
+        .record_span("call", &json!({"id":"two"}))
+        .unwrap();
+    second.record("decision", &json!({"result":"pass"}));
+    let before = trace.snapshot_json().unwrap();
+    first.record("decision", &json!({"result":"retry"}));
+    second.record("terminal", &json!({"result":"ok"}));
+    let snapshot = trace.snapshot().unwrap();
+    assert_eq!(snapshot["totalEvents"], 5);
+    assert_eq!(snapshot["stageCounts"]["decision"], 2);
+    let events = snapshot["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["attemptIndex"], 1);
+    assert_eq!(events[0]["phases"][0]["sequence"], 4);
+    assert_eq!(events[0]["phases"][0]["data"]["result"], "retry");
+    assert_eq!(events[1]["phases"][0]["sequence"], 3);
+    assert_eq!(events[1]["phases"][1]["sequence"], 5);
+    assert_eq!(events[1]["lastSequence"], 5);
+    assert_eq!(events[1]["count"], 3);
+    assert!(!before.contains("terminal"));
+    assert!(TraceContext::default().record_span("call", &()).is_none());
+}
+
+#[test]
+fn trace_evicts_whole_calls_and_counts_late_phases_without_recreating_them() {
+    let trace = TraceContext::new("req_pressure");
+    trace.record("attempt.started", json!({}));
+    for _ in 0..8 {
+        trace.record("sample", json!({}));
+    }
+    let span = trace.record_span("call", &json!({"id":"evicted"})).unwrap();
+    span.record("decision", &json!({}));
+    for _ in 0..160 {
+        trace.record("sample", json!({}));
+    }
+    span.record("terminal", &json!({}));
+    let snapshot = trace.snapshot().unwrap();
+    assert_eq!(snapshot["stageCounts"]["terminal"], 1);
+    let events = snapshot["events"].as_array().unwrap();
+    assert_eq!(events[0]["stage"], "attempt.started");
+    assert!(
+        events
+            .iter()
+            .all(|event| event["stage"] != "call" && event.get("phases").is_none())
+    );
+    assert_eq!(
+        events.len() as u64 + snapshot["droppedEvents"].as_u64().unwrap(),
+        snapshot["totalEvents"]
+    );
+    assert!(trace.snapshot_json().unwrap().len() <= MAX_TRACE_SNAPSHOT_BYTES);
+}
+
+#[test]
+fn compact_phases_still_consume_the_event_and_byte_budgets() {
+    for data in [json!({}), json!({"sample": "x".repeat(3900)})] {
+        let trace = TraceContext::new("phase_budget");
+        trace.record("attempt.started", json!({}));
+        let span = trace.record_span("call", &json!({})).unwrap();
+        let times = if data.get("sample").is_some() {
+            20
+        } else {
+            128
+        };
+        for _ in 0..times {
+            span.record("phase", &data);
+        }
+        let snapshot = trace.snapshot().unwrap();
+        assert_eq!(snapshot["events"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["events"][0]["stage"], "attempt.started");
+        assert_eq!(snapshot["stageCounts"]["phase"], times);
+        assert_eq!(snapshot["totalEvents"], times + 2);
+        assert_eq!(snapshot["droppedEvents"], times + 1);
+        assert_eq!(snapshot["droppedEvidenceEvents"], 0);
+    }
+}

@@ -4,6 +4,7 @@ mod execution;
 mod ports;
 mod pricing;
 mod snapshot;
+mod trace;
 
 use std::{env, hint::black_box, sync::Arc, time::Instant};
 
@@ -110,6 +111,7 @@ fn run(bench: &mut impl Measure, data: Dataset) {
     let execute = || block_on(execution::execute(&service, operation.clone()));
     execute();
     memory.verify();
+    trace::measure(bench);
     bench.measure("key_authentication", 1, || {
         block_on(execution::authenticate(&service))
     });
@@ -138,6 +140,7 @@ fn run(bench: &mut impl Measure, data: Dataset) {
     });
     bench.measure("core_execution", 1, execute);
     memory.verify();
+    trace::measure(bench);
 }
 
 fn main() -> Result<(), &'static str> {

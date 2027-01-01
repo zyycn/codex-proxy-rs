@@ -46,21 +46,22 @@ async fn only_matching_routers_emit_correlated_typed_decisions() {
     }
     let snapshot = trace.snapshot().unwrap();
     let events = snapshot["events"].as_array().unwrap();
-    assert_eq!(events.len(), 6);
+    assert_eq!(events.len(), 3);
+    assert_eq!(snapshot["totalEvents"], 6);
     let mut spans = BTreeSet::new();
-    for (pair, (id, decision)) in events.as_chunks::<2>().0.iter().zip([
+    for (event, (id, decision)) in events.iter().zip([
         ("first", "unhandled"),
         ("second", "route"),
         ("other", "invalid"),
     ]) {
-        assert_eq!(pair[0]["stage"], "plugin.call");
-        assert_eq!(pair[0]["data"]["stage"], "routing");
-        assert_eq!(pair[0]["data"]["instanceId"], id);
-        assert!(pair[0]["data"]["requestBytes"].as_u64().unwrap() > 0);
-        assert!(spans.insert(pair[0]["data"]["spanId"].as_str().unwrap()));
-        assert_eq!(pair[1]["stage"], "plugin.decision");
-        assert_eq!(pair[1]["data"]["spanId"], pair[0]["data"]["spanId"]);
-        assert_eq!(pair[1]["data"]["decision"], decision);
+        assert_eq!(event["stage"], "plugin.call");
+        assert_eq!(event["data"]["stage"], "routing");
+        assert_eq!(event["data"]["instanceId"], id);
+        assert!(event["data"]["requestBytes"].as_u64().unwrap() > 0);
+        assert!(spans.insert(event["data"]["spanId"].as_str().unwrap()));
+        assert_eq!(event["phases"][0]["stage"], "plugin.decision");
+        assert_eq!(event["phases"][0]["sequence"], event["lastSequence"]);
+        assert_eq!(event["phases"][0]["data"]["decision"], decision);
     }
     for secret in [
         "private-model",
@@ -131,16 +132,17 @@ async fn request_middleware_distinguishes_forwarding_from_a_mapped_stream() {
         body.close().await;
         let snapshot = trace.snapshot().unwrap();
         let events = snapshot["events"].as_array().unwrap();
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 1);
         assert_eq!(events[0]["data"]["outcome"], "streaming");
         assert!(events[0]["data"]["callbacks"].as_u64().unwrap() >= 1);
-        assert_eq!(events[1]["data"]["decision"], decision);
-        assert_eq!(events[2]["data"]["outcome"], "ok");
-        assert!(
-            events
-                .iter()
-                .all(|e| e["data"]["spanId"] == events[0]["data"]["spanId"])
-        );
+        let phases = events[0]["phases"].as_array().unwrap();
+        assert_eq!(phases.len(), 2);
+        assert_eq!(phases[0]["stage"], "plugin.decision");
+        assert_eq!(phases[0]["data"]["decision"], decision);
+        assert_eq!(phases[1]["stage"], "plugin.stream");
+        assert_eq!(phases[1]["data"]["outcome"], "ok");
+        assert_eq!(events[0]["count"], 3);
+        assert_eq!(snapshot.to_string().matches("spanId").count(), 1);
         assert!(!snapshot.to_string().contains("Bearer private"));
         runtime.shutdown().await;
     }

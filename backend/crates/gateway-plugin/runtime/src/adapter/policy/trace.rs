@@ -3,28 +3,46 @@
 use gateway_core::engine::policy::{
     AccountScheduleDecision, AccountScheduleRule, ModelRouteDecision, RetryDecision,
 };
-use serde_json::{Value, json};
+use serde::Serialize;
+
+#[derive(Serialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub(super) enum Decision {
+    Unhandled,
+    Route,
+    Reject,
+    Pick,
+    Delegate,
+    #[serde(rename = "delegate")]
+    Schedule {
+        excluded: u64,
+        delayed: u64,
+        scored: u64,
+    },
+    Stop,
+    Retry,
+    Invalid,
+}
 
 pub(super) trait DecisionSummary {
-    fn summary(&self) -> Value;
+    fn summary(&self) -> Decision;
 }
 
 impl DecisionSummary for ModelRouteDecision {
-    fn summary(&self) -> Value {
-        let decision = match self {
-            Self::Unhandled => "unhandled",
-            Self::Route { .. } => "route",
-            Self::Reject => "reject",
-        };
-        json!({"decision": decision})
+    fn summary(&self) -> Decision {
+        match self {
+            Self::Unhandled => Decision::Unhandled,
+            Self::Route { .. } => Decision::Route,
+            Self::Reject => Decision::Reject,
+        }
     }
 }
 
 impl DecisionSummary for AccountScheduleDecision {
-    fn summary(&self) -> Value {
+    fn summary(&self) -> Decision {
         match self {
-            Self::Reject => json!({"decision": "reject"}),
-            Self::Pick(_) => json!({"decision": "pick"}),
+            Self::Reject => Decision::Reject,
+            Self::Pick(_) => Decision::Pick,
             Self::Delegate { rules } => {
                 let (mut excluded, mut delayed, mut scored) = (0_u64, 0_u64, 0_u64);
                 for rule in rules {
@@ -34,19 +52,22 @@ impl DecisionSummary for AccountScheduleDecision {
                         AccountScheduleRule::Score { .. } => scored += 1,
                     }
                 }
-                json!({"decision": "delegate", "excluded": excluded, "delayed": delayed, "scored": scored})
+                Decision::Schedule {
+                    excluded,
+                    delayed,
+                    scored,
+                }
             }
         }
     }
 }
 
 impl DecisionSummary for RetryDecision {
-    fn summary(&self) -> Value {
-        let decision = match self {
-            Self::Delegate => "delegate",
-            Self::Stop => "stop",
-            Self::Retry => "retry",
-        };
-        json!({"decision": decision})
+    fn summary(&self) -> Decision {
+        match self {
+            Self::Delegate => Decision::Delegate,
+            Self::Stop => Decision::Stop,
+            Self::Retry => Decision::Retry,
+        }
     }
 }

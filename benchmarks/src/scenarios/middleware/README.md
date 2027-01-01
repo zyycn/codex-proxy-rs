@@ -6,11 +6,12 @@
 "$bench" middleware
 "$bench" middleware --cases baseline,one,five,ten --requests 500 --warmup 20 --concurrency 8
 "$bench" middleware --cases large,sse100,timeout,reload --update-seconds 30
+"$bench" middleware --cases baseline,trace-one,trace-ten --requests 1000 --warmup 30 --concurrency 4
 ```
 
 每项使用独立 PostgreSQL、Redis、网关和回环上游。启动器创建一次性账号和 Key，通过管理接口上传本地包、核对默认实例并按需启用。请求驱动经 `POST /v1/responses` 访问网关，沿用[协议、重放及账本校验](../README.md)。可用 `--gateway-bin` 指定兼容的本机网关
 
-[测试程序](main.rs)使用仓内 SDK 和 CLI 构建当前平台的 release 包。按[完整信任](../../../../docs/plugins.md#完整信任)在临时宿主运行，程序拥有与宿主相同的系统权限。只使用基准自带代码，不接受 `--plugin`。各层用相同程序、不同插件 ID 和显式顺序，绑定 HTTP 阶段，正常请求只调用一次 `next`，不读取正文、不改写报文
+[测试程序](main.rs)使用仓内 SDK 和 CLI 构建当前平台的 release 包。按[完整信任](../../../../docs/plugins.md#完整信任)在临时宿主运行，程序拥有与宿主相同的系统权限。只使用基准自带代码，不接受 `--plugin`。各层用相同程序、不同插件 ID 和显式顺序，按场景绑定 HTTP 或模型请求阶段，正常请求只调用一次 `next`，不读取正文、不改写报文
 
 ## 负载与判定
 
@@ -22,6 +23,7 @@
 | `disabled` | 安装后保留缺采样目录的默认停用实例，调用数为零 |
 | `unmatched` | 启用一层，仅匹配 `/unused`，调用数为零 |
 | `one,five,ten` | 1、5、10 层，实测调用总数等于发包数乘层数 |
+| `trace-one,trace-ten` | 1 或 10 层模型请求透传，声明 `omitBodyAt: ["request"]`，覆盖请求内的调用、决定、流终态和最终快照。校验处理器调用总数 |
 | `large` | 一层，`input` 文本恰为 8 MiB，回环端核对长度、填充及请求标识。最多预热 1 次、测量 16 次、并发 4 |
 | `sse100` | 一层，不预热，100 客户端各发一次，首正文分片至少延迟 1 秒。校验逐帧顺序、内容和终态，上游同时在途峰值必须达到 100 |
 | `timeout` | 一层，不预热。处理器挂起，HTTP 预算 100 ms。只有收到 502 和 `middleware_error` 才计成功。核对挂起处理器全部析构、上游及账本零请求 |
@@ -31,6 +33,7 @@
 
 `report.md` 汇总吞吐、延迟、首帧、管道字节、网关 RSS 及回收。按 `report.json` 的 `request.results[].dataset` 定位矩阵项，`settings` 和 `fixture` 记录实际驱动与上游参数。每项分别保留 `warmups`、`resources`、`upstream`、`totals` 和 `problems`，账本含预热
 
+- `totals.trace_bytes` 是排空后每条有诊断快照记录的平均 JSON 文本字节数（含预热），无快照时为空。数据库按 `jsonb::text` 输出，口径与宿主紧凑编码预算、压缩后磁盘占用不同
 - `middleware.calls/completed/cancelled` 来自 SDK 处理器入口、正常返回和返回前析构。超时项的延迟是客户端收到预期错误的耗时
 - `received_bytes/sent_bytes` 从 SDK 侧统计实际 stdin/stdout 字节。每会话每 20 ms 输出计数快照，结束时补写。按预热后差值汇总，更新时包含新会话握手。采样有额外开销
 - `updates` 为负载期确认的配置发布次数。`drain_ms` 从驱动返回起算，包含查询开销，最多等待 5 秒核对旧版本及当前会话调用、回调和流归零。单次取消确认耗时见 [stdio](../stdio/README.md)

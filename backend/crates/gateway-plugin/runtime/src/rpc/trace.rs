@@ -5,9 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gateway_core::diagnostics::TraceContext;
+use gateway_core::diagnostics::{TraceContext, TraceSpan};
 use gateway_plugin_sdk::{ErrorCode, Handshake, Stage};
-use serde_json::json;
+use serde::Serialize;
 
 use super::RpcError;
 
@@ -99,20 +99,51 @@ fn outcome(error: &RpcError) -> &'static str {
 }
 
 /// 诊断标识只在宿主内使用，不复用 RPC 编号或资源句柄
-pub(crate) struct Span {
-    trace: TraceContext,
-    id: uuid::Uuid,
-}
+pub(crate) struct Span(TraceSpan);
 
 impl Span {
-    pub(crate) fn decision(&self, mut data: serde_json::Value) {
-        data["spanId"] = self.id.to_string().into();
-        self.trace.record("plugin.decision", data);
+    pub(crate) fn decision(&self, data: &impl Serialize) {
+        self.0.record("plugin.decision", data);
+    }
+
+    pub(crate) fn middleware(&self, decision: &'static str) {
+        #[derive(Serialize)]
+        struct Decision {
+            decision: &'static str,
+        }
+        self.decision(&Decision { decision });
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CallEvent<'a> {
+    span_id: &'a str,
+    plugin_id: &'a str,
+    instance_id: &'a str,
+    version: &'a str,
+    generation: u64,
+    stage: Stage,
+    outcome: &'static str,
+    duration_us: u64,
+    queue_us: u64,
+    callbacks: u64,
+    callback_us: u64,
+    next_us: u64,
+    request_bytes: usize,
+    response_bytes: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamEvent {
+    duration_us: u64,
+    response_bytes: u64,
+    outcome: &'static str,
+}
+
 pub(super) struct CallTrace<'a> {
-    span: Option<Span>,
+    trace: Option<TraceContext>,
     handshake: &'a Handshake,
     version: &'a str,
     stage: Stage,
@@ -130,10 +161,7 @@ impl<'a> CallTrace<'a> {
         stage: Stage,
     ) -> Option<Self> {
         trace.is_enabled().then(|| Self {
-            span: Some(Span {
-                trace,
-                id: uuid::Uuid::new_v4(),
-            }),
+            trace: Some(trace),
             handshake,
             version,
             stage,
@@ -157,7 +185,7 @@ impl<'a> CallTrace<'a> {
         result: Result<usize, &RpcError>,
         streaming: bool,
     ) -> Option<Span> {
-        let span = self.span.take()?;
+        let trace = self.trace.take()?;
         let (count, callbacks, next, duration) = self.meter.update(|state, now| {
             (
                 state.count,
@@ -167,32 +195,34 @@ impl<'a> CallTrace<'a> {
             )
         });
         let status = result.map_or_else(outcome, |_| if streaming { "streaming" } else { "ok" });
-        span.trace.record(
-            "plugin.call",
-            json!({
-                "spanId": span.id.to_string(),
-                "pluginId": self.handshake.plugin_id,
-                "instanceId": self.handshake.instance_id,
-                "version": self.version,
-                "generation": self.handshake.generation,
-                "stage": self.stage,
-                "outcome": status,
-                "durationUs": duration.as_micros() as u64,
-                "queueUs": self.queued.unwrap_or(duration).as_micros() as u64,
-                "callbacks": count,
-                "callbackUs": callbacks.as_micros() as u64,
-                "nextUs": next.as_micros() as u64,
-                "requestBytes": self.request_bytes,
-                "responseBytes": result.unwrap_or_default(),
-            }),
-        );
-        Some(span)
+        let mut id = uuid::Uuid::encode_buffer();
+        trace
+            .record_span(
+                "plugin.call",
+                &CallEvent {
+                    span_id: uuid::Uuid::new_v4().hyphenated().encode_lower(&mut id),
+                    plugin_id: &self.handshake.plugin_id,
+                    instance_id: &self.handshake.instance_id,
+                    version: self.version,
+                    generation: self.handshake.generation,
+                    stage: self.stage,
+                    outcome: status,
+                    duration_us: duration.as_micros() as u64,
+                    queue_us: self.queued.unwrap_or(duration).as_micros() as u64,
+                    callbacks: count,
+                    callback_us: callbacks.as_micros() as u64,
+                    next_us: next.as_micros() as u64,
+                    request_bytes: self.request_bytes,
+                    response_bytes: result.unwrap_or_default(),
+                },
+            )
+            .map(Span)
     }
 }
 
 impl Drop for CallTrace<'_> {
     fn drop(&mut self) {
-        if self.span.is_some() {
+        if self.trace.is_some() {
             self.finish(Err(&RpcError::Cancelled), false);
         }
     }
@@ -223,14 +253,13 @@ impl StreamTrace {
     }
 
     pub(in crate::rpc) fn finish(self, error: Option<&RpcError>) {
-        self.span.trace.record(
+        self.span.0.record(
             "plugin.stream",
-            json!({
-                "spanId": self.span.id.to_string(),
-                "durationUs": self.started.elapsed().as_micros() as u64,
-                "responseBytes": self.bytes,
-                "outcome": error.map_or("ok", outcome),
-            }),
+            &StreamEvent {
+                duration_us: self.started.elapsed().as_micros() as u64,
+                response_bytes: self.bytes,
+                outcome: error.map_or("ok", outcome),
+            },
         );
     }
 }

@@ -43,6 +43,8 @@ pub(super) enum Case {
     One,
     Five,
     Ten,
+    TraceOne,
+    TraceTen,
     Large,
     Sse100,
     Timeout,
@@ -72,14 +74,23 @@ impl Case {
         match self {
             Self::Baseline => 0,
             Self::Five => 5,
-            Self::Ten => 10,
+            Self::Ten | Self::TraceTen => 10,
             _ => 1,
+        }
+    }
+
+    fn stage(self) -> &'static str {
+        match self {
+            Self::TraceOne | Self::TraceTen => "request",
+            _ => "http",
         }
     }
 
     fn name(self, layer: usize) -> String {
         if self == Self::Unmatched {
             "miss".to_owned()
+        } else if self.stage() == "request" {
+            format!("trace-{layer}")
         } else {
             format!("layer-{layer}")
         }
@@ -136,6 +147,7 @@ impl Fixture<'_> {
                     "directory":self.directory,"hang":self.case == Case::Timeout,"epoch":epoch
                 }),
                 order,
+                self.case.stage(),
             )
             .await
     }

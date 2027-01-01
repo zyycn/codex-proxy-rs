@@ -399,7 +399,7 @@ async fn request_detail(fixture: &crate::admin::AdminTestFixture) -> serde_json:
 }
 
 #[tokio::test]
-async fn usage_detail_joins_plugin_facts_by_span_without_exposing_trace_payloads() {
+async fn usage_detail_projects_nested_call_phases_without_exposing_trace_payloads() {
     use crate::admin::AdminTestFixture;
     use gateway_admin::model::observability::UsageDetail;
 
@@ -423,25 +423,34 @@ async fn usage_detail_joins_plugin_facts_by_span_without_exposing_trace_payloads
             "stage":stage, "data":data,
         })
     };
+    let mut scheduled = event(1, "plugin.call", call(scheduling, "scheduling", "ok"));
+    scheduled["phases"] = json!([
+        {"sequence":3,"elapsedMs":6,"stage":"plugin.decision","data":{"decision":"delegate",
+            "excluded":2,"delayed":0,"scored":3,"reason":"private"}},
+        {"sequence":8,"elapsedMs":16,"stage":"plugin.stream","data":{"outcome":"ok","durationUs":8,"responseBytes":42}}
+    ]);
+    let mut streamed = event(2, "plugin.call", call(streaming, "upstream", "streaming"));
+    streamed["phases"] = json!([
+        {"sequence":6,"elapsedMs":12,"stage":"plugin.stream","data":{"outcome":"timeout",
+            "durationUs":950,"responseBytes":420,"message":"private"}},
+        {"sequence":10,"elapsedMs":20,"stage":"plugin.decision","data":{"decision":"pick"}}
+    ]);
+    let mut pending = event(12, "plugin.call", call(middleware, "request", "streaming"));
+    pending["phases"] = json!([
+        {"sequence":13,"elapsedMs":26,"stage":"plugin.decision","data":{"decision":"pass_through"}}
+    ]);
     let trace = json!({"droppedEvents":1, "turnHash":"private", "events":[
-        event(1, "plugin.call", call(scheduling,"scheduling","ok")),
-        event(2, "plugin.call", call(streaming,"upstream","streaming")),
-        event(3, "plugin.decision", json!({"spanId":scheduling,"decision":"delegate",
-            "excluded":2,"delayed":0,"scored":3,"reason":"private"})),
+        scheduled, streamed,
         event(4, "account.selection", json!({"strategy":"smart","selectedAccountId":"acct_one",
             "candidateCount":5,"preferredResult":"OverriddenByPolicy",
             "candidates":[{"accountId":"private"},{"accountId":"acct_one","smartScore":0.8}]})),
         event(5, "account.selected", json!({"provider":"openai","accountId":"acct_one",
             "transport":"http_sse","selectionMs":4})),
-        event(6, "plugin.stream", json!({"spanId":streaming,"outcome":"timeout",
-            "durationUs":950,"responseBytes":420,"message":"private"})),
         event(7, "plugin.call", call(scheduling,"retry","private")),
         event(8, "plugin.call", call(streaming,"private","ok")),
         event(9, "plugin.call", call("private","routing","ok")),
-        event(10, "plugin.decision", json!({"spanId":streaming,"decision":"pick"})),
         event(11, "other", json!({"message":"private"})),
-        event(12, "plugin.call", call(middleware,"request","streaming")),
-        event(13, "plugin.decision", json!({"spanId":middleware,"decision":"pass_through"})),
+        pending,
         event(14, "upstream.selected", json!({"provider":"plugin","transport":"http"})),
     ]});
     fixture.usage_detail.lock().unwrap().replace(UsageDetail {
@@ -468,6 +477,7 @@ async fn usage_detail_joins_plugin_facts_by_span_without_exposing_trace_payloads
     assert_eq!(entries.len(), 6);
     assert_eq!(entries[4]["middleware"], "pass_through");
     assert!(entries[4].get("policy").is_none());
+    assert!(entries[4].get("stream").is_none());
     assert_eq!(entries[5]["provider"], "plugin");
     assert!(entries[5]["accountId"].is_null());
     assert_eq!(

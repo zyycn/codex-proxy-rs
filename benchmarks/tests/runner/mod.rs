@@ -60,7 +60,7 @@ fn middleware_matrix_checks_real_gateway_calls_and_reclamation() {
         serde_json::from_slice(&fs::read(output.join("report.json")).unwrap()).unwrap();
     assert!(status.success());
     let rows = data["request"]["results"].as_array().unwrap();
-    assert_eq!(rows.len(), 10);
+    assert_eq!(rows.len(), 12);
     let case = |name: &str| rows.iter().find(|r| r["dataset"] == name).unwrap();
     for (name, count) in [
         ("baseline", 0),
@@ -69,9 +69,21 @@ fn middleware_matrix_checks_real_gateway_calls_and_reclamation() {
         ("one", 4),
         ("five", 20),
         ("ten", 40),
+        ("trace-one", 4),
+        ("trace-ten", 40),
     ] {
         assert_eq!(case(name)["middleware"]["calls"], count);
         assert_eq!(case(name)["totals"]["requests"], 5);
+    }
+    for case_name in ["baseline", "trace-one", "trace-ten"] {
+        let totals = &case(case_name)["totals"];
+        let storage = &totals["storage_bytes"];
+        assert!(totals["trace_bytes"].as_u64().unwrap() > 0);
+        assert!(storage["trace_per_request"].as_u64().unwrap() > 0);
+        let total = storage["model_requests"].as_u64().unwrap();
+        let indexes = storage["indexes"].as_u64().unwrap();
+        let toast = storage["toast"].as_u64().unwrap();
+        assert!(indexes > 0 && total >= indexes + toast);
     }
     assert_eq!(case("large")["fixture"]["large_input"], true);
     assert_eq!(case("sse100")["upstream"]["peak_active"], 100);
