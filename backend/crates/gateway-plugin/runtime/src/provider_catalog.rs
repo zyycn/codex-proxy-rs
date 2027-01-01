@@ -6,9 +6,6 @@ use gateway_plugin_sdk::call::provider::{ProviderModel, ProviderPrice};
 use std::collections::BTreeSet;
 
 pub(crate) fn validate_models(models: &[ProviderModel]) -> Result<(), AdminError> {
-    if models.len() > 256 {
-        return Err(AdminError::invalid("单个 Provider 最多发布 256 个模型"));
-    }
     let mut ids = BTreeSet::new();
     let mut upstream = BTreeSet::new();
     for model in models {

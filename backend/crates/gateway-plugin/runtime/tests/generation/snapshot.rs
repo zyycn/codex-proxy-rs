@@ -70,6 +70,37 @@ async fn provider_reuses_its_process_but_freezes_new_accounts_and_catalog_per_re
 }
 
 #[tokio::test]
+async fn provider_publishes_a_large_catalog_with_a_common_account_pool() {
+    let (_cache, store, runtime, _ports) =
+        super::setup_provider(super::provider_config("https://example.invalid")).await;
+    let models = (0..1000)
+        .map(|index| json!({
+            "id":format!("model-{index}"), "upstream_model":format!("vendor-{index}"),
+            "account_ids":[], "definition":{"features":[],"presentation":{},"operations":["generate"]}
+        }))
+        .collect::<Vec<_>>();
+    let accounts = (0..100)
+        .map(|index| format!("acct_{index}"))
+        .collect::<Vec<_>>();
+    let candidate = store.snapshot.lock().unwrap().clone();
+    {
+        let mut persisted = store.snapshot.lock().unwrap();
+        let data = &mut persisted.instances[0].configuration;
+        data["provider_account_ids"] = json!(accounts);
+        data["provider_catalog"] = json!({"revision":1, "models":models});
+    }
+    let active = PluginPreparation::prepare(&runtime, candidate)
+        .await
+        .unwrap();
+    assert_eq!(active.models().len(), 1000);
+    assert_eq!(active.providers()[0].models.len(), 1000);
+    for model in active.models() {
+        assert_eq!(model.accounts.len(), 100);
+        assert!(model.accounts.iter().any(|id| id.as_str() == "acct_99"));
+    }
+}
+
+#[tokio::test]
 async fn provider_rejects_duplicate_id_and_keeps_same_named_models_of_other_instances_separate() {
     let (_cache, store, runtime, _ports) =
         super::setup_provider(super::provider_config("https://example.invalid")).await;

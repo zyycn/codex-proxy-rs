@@ -9,7 +9,7 @@ use gateway_core::engine::probe::AccountProbeTarget;
 use gateway_core::engine::upstream_adapter::{UpstreamAdapterPlan, UpstreamAdapterSelection};
 use gateway_core::operation::Feature;
 use gateway_core::routing::{
-    ContributedModel, ContributedModelAlias,
+    ContributedModel, ContributedModelAlias, ModelCatalogFilter,
     extensions::{ExtensionSetId, ExtensionSetLease, ExtensionSetReference},
 };
 use gateway_protocol::request::Daybreak;
@@ -4346,8 +4346,13 @@ fn client_catalog_limits_live_features_to_published_routes_and_native_accounts_b
         )
         .with_execution_extensions(extensions.clone());
         let client = service.authenticate("sk_start_test").unwrap();
-        let entries =
-            block_on(service.client_model_catalog(&client, "openai", "0.154.0", None)).unwrap();
+        let entries = block_on(service.client_model_catalog(
+            &client,
+            ModelCatalogFilter::Generation("openai"),
+            "0.154.0",
+            None,
+        ))
+        .unwrap();
         assert_eq!(entries.len(), 2);
         for entry in entries {
             let gateway_core::routing::PublicModelDescriptor::Native {
@@ -4383,7 +4388,7 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
             protocol: "openai".into(),
             id: PublicModelId::new(id).unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
-            accounts: [ProviderAccountId::new(account).unwrap()].into(),
+            accounts: Arc::new([ProviderAccountId::new(account).unwrap()].into()),
             capabilities: ModelCapabilities::new([OperationKind::Generate].into(), None),
             presentation: gateway_core::routing::ModelPresentation::new(
                 Some(format!("Plugin {id}")),
@@ -4424,7 +4429,12 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
             Arc::new(crate::RecordingDiagnostics::default()),
         );
         let client = service.authenticate("sk_start_test").expect("authenticate");
-        let result = block_on(service.client_model_catalog(&client, "openai", "0.154.0", None));
+        let result = block_on(service.client_model_catalog(
+            &client,
+            ModelCatalogFilter::Generation("openai"),
+            "0.154.0",
+            None,
+        ));
         if matches!(provider, CatalogProvider::Unavailable) {
             assert!(
                 result.is_err(),
@@ -4516,7 +4526,7 @@ fn client_catalog_prefers_scoped_profiles_in_provider_order() {
             .into(),
             id: PublicModelId::new(id).unwrap(),
             provider: kind.clone(),
-            accounts: [ProviderAccountId::new(account).unwrap()].into(),
+            accounts: Arc::new([ProviderAccountId::new(account).unwrap()].into()),
             capabilities: capabilities.clone(),
             presentation: presentation("Plugin", id).with_agent_tools(true, true),
         });
@@ -4552,8 +4562,13 @@ fn client_catalog_prefers_scoped_profiles_in_provider_order() {
             Arc::new(crate::RecordingDiagnostics::default()),
         );
         let client = service.authenticate("sk_start_test").unwrap();
-        let models =
-            block_on(service.client_model_catalog(&client, "openai", "0.154.0", None)).unwrap();
+        let models = block_on(service.client_model_catalog(
+            &client,
+            ModelCatalogFilter::Generation("openai"),
+            "0.154.0",
+            None,
+        ))
+        .unwrap();
         let profiles = models
             .iter()
             .map(|entry| {

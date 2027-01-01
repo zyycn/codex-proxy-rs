@@ -143,7 +143,7 @@ fn published(
     upstream: &str,
     executor: Option<Arc<Executor>>,
 ) -> RuntimeSnapshot {
-    published_by(index, "example", upstream, executor)
+    published_by(index, "example", upstream, executor, |_| {})
 }
 
 fn published_by(
@@ -151,6 +151,7 @@ fn published_by(
     instance: &str,
     upstream: &str,
     executor: Option<Arc<Executor>>,
+    configure: impl FnOnce(&mut ContributedModel),
 ) -> RuntimeSnapshot {
     let (id, plans) = registration(index, upstream, executor.map(|e| e as Arc<dyn Provider>));
     let native = ProviderKind::new("openai").unwrap();
@@ -181,16 +182,17 @@ fn published_by(
         .settings()
         .clone()
         .with_model_mappings([("alias".to_owned(), MODEL.to_owned())].into());
-    let model = ContributedModel {
+    let mut model = ContributedModel {
         owner: instance.into(),
         protocol: "openai".into(),
         id: PublicModelId::new(MODEL).unwrap(),
         provider: plugin.clone(),
-        accounts: [account].into(),
+        accounts: Arc::new([account].into()),
         capabilities: ModelCapabilities::new([OperationKind::Generate].into(), None)
             .with_endpoint_operations(["render".into()]),
         presentation: Default::default(),
     };
+    configure(&mut model);
     let platform = ContributedProvider {
         owner: model.owner.clone(),
         plugin_id: "plugin-example".into(),
@@ -278,6 +280,7 @@ fn prepared_request_keeps_its_executor_and_model_across_publication_and_does_not
             "replacement",
             "chat-v2",
             Some(new.clone()),
+            |_| {},
         ));
         let mut started = service
             .start_prepared(
@@ -454,6 +457,72 @@ fn router_can_target_an_authorized_platform_by_model_or_explicit_provider() {
 }
 
 #[test]
+fn protocol_catalog_and_generation_agree_without_hiding_custom_endpoint_models() {
+    block_on(async {
+        use ModelCatalogFilter::{Generation, Protocol};
+        for (filter, operation, listed) in [
+            (Generation("anthropic"), Some(OperationKind::Generate), true),
+            (Generation("anthropic"), None, false),
+            (Generation("openai"), None, false),
+            (Protocol("openai"), None, true),
+            (Protocol("genai"), Some(OperationKind::CountTokens), true),
+            (Protocol("vendor"), None, true),
+            (Generation("vendor"), None, false),
+        ] {
+            let protocol = filter.protocol();
+            let index = ExecutionExtensionIndex::default();
+            let snapshot = published_by(
+                &index,
+                "example",
+                "chat-v1",
+                Some(Arc::default()),
+                |model| {
+                    model.protocol = protocol.into();
+                    model.capabilities =
+                        ModelCapabilities::new(operation.into_iter().collect(), None)
+                            .with_endpoint_operations(["render".into()]);
+                },
+            );
+            let service = execution(RuntimeSnapshotHandle::new(snapshot), index, Arc::default());
+            let client = service
+                .authenticate("sk_start_test")
+                .unwrap()
+                .with_provider_denial(Some((
+                    ProviderKind::new("openai").unwrap(),
+                    GatewayError::new(GatewayErrorKind::PolicyDenied, "Native provider denied"),
+                )));
+            let catalog = service
+                .client_model_catalog(&client, filter, "", None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(gateway_core::routing::PublicModelDescriptor::into_model)
+                .collect::<Vec<_>>();
+            let all = service.public_models(&client);
+            let generate = Operation::Generate(GenerateRequest::from_protocol_payload(
+                ProtocolPayload::json_object(protocol, Default::default()).unwrap(),
+            ));
+            let view = client.snapshot();
+            let scope = client.catalog_scope();
+            let generated = view.public_models_for_operation(&scope, &generate);
+            for name in ["alias", MODEL] {
+                let id = PublicModelId::new(name).unwrap();
+                assert_eq!(catalog.contains(&id), listed, "{protocol} {name}");
+                assert_eq!(
+                    generated.contains(&id),
+                    operation == Some(OperationKind::Generate)
+                );
+                assert!(all.contains(&id));
+                assert!(
+                    view.resolve_endpoint("POST", "/v1/render", false, Some(name))
+                        .is_ok()
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn catalog_and_routing_reject_missing_executor_and_cross_platform_rewrites() {
     block_on(async {
         for enabled in [true, false] {
@@ -481,7 +550,12 @@ fn catalog_and_routing_reject_missing_executor_and_cross_platform_rewrites() {
             let client = service.authenticate("sk_start_test").unwrap();
             let models = service.public_models(&client);
             let catalog = service
-                .client_model_catalog(&client, "openai", "0.154.0", None)
+                .client_model_catalog(
+                    &client,
+                    ModelCatalogFilter::Generation("openai"),
+                    "0.154.0",
+                    None,
+                )
                 .await
                 .unwrap()
                 .into_iter()

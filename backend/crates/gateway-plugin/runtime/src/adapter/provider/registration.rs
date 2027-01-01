@@ -160,6 +160,7 @@ impl RegisteredProvider {
             .into_iter()
             .map(ProviderAccountId::new)
             .collect::<Result<BTreeSet<_>, _>>()
+            .map(Arc::new)
             .map_err(|_| AdminError::invalid("Provider 账号标识无效"))?;
         if self
             .registration
@@ -182,7 +183,7 @@ impl RegisteredProvider {
             let upstream = UpstreamModelId::new(model.upstream_model.clone())
                 .map_err(|_| AdminError::invalid("Provider 上游模型名无效"))?;
             let accounts = if model.account_ids.is_empty() {
-                owned.clone()
+                Arc::clone(&owned)
             } else {
                 model
                     .account_ids
@@ -195,7 +196,8 @@ impl RegisteredProvider {
                                 AdminError::invalid("Provider 模型引用了不属于当前实例的账号")
                             })
                     })
-                    .collect::<Result<_, _>>()?
+                    .collect::<Result<BTreeSet<_>, _>>()
+                    .map(Arc::new)?
             };
             targets.insert(id.clone(), upstream);
             models.push(ContributedModel {

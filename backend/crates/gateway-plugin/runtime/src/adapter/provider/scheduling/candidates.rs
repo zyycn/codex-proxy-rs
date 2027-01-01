@@ -145,7 +145,7 @@ impl<'a> Scheduler<'a> {
             return Err(reject(Kind::SessionPolicyRestricted));
         }
         let mut targets = BTreeMap::new();
-        let mut proxies = BTreeMap::<String, OutboundProxy>::new();
+        let mut proxies = BTreeMap::<String, Option<OutboundProxy>>::new();
         let mut accounts = Vec::new();
         let now = SystemTime::now();
         for fact in facts {
@@ -162,9 +162,11 @@ impl<'a> Scheduler<'a> {
                                 .callbacks
                                 .resolve_provider_proxy(id)
                                 .await
-                                .map_err(|_| reject(Kind::ProviderInfrastructureUnavailable))?,
+                                .map_err(resource_error)?,
                         ),
                     };
+                    // 已绑定的代理不可用时只排除关联账号，不允许改用默认出口
+                    let Some(proxy) = proxy else { continue };
                     Some(proxy.clone())
                 }
             };

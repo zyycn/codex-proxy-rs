@@ -15,9 +15,10 @@ pub use crate::identity::{ProviderKind, PublicModelId, UpstreamModelId};
 pub use crate::operation::{EndpointAccount, EndpointMatch, ProviderEndpoint};
 pub use catalog::{
     AccountModelMetadata, AgentModelListing, ContributedModel, ContributedModelAlias,
-    ContributedProvider, ExecutableModelMetadata, ModelMetadataSource, ProviderCatalogGeneration,
-    ProviderCatalogPort, ProviderCatalogUnavailable, ProviderModelCapabilities,
-    ProviderModelContent, ProviderModelDescriptor, PublicModelDescriptor, ReasoningModelVariant,
+    ContributedProvider, ExecutableModelMetadata, ModelCatalogFilter, ModelMetadataSource,
+    ProviderCatalogGeneration, ProviderCatalogPort, ProviderCatalogUnavailable,
+    ProviderModelCapabilities, ProviderModelContent, ProviderModelDescriptor,
+    PublicModelDescriptor, ReasoningModelVariant,
 };
 pub use endpoints::{EndpointRegistry, RegisteredEndpoints};
 pub use registry::{

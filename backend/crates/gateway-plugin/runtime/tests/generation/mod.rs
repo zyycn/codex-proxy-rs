@@ -37,6 +37,8 @@ use std::{
 
 use crate::support::{contribution, provider::ProviderPorts, store::Store};
 
+pub(crate) use data::single_proxy_resolution;
+
 async fn setup() -> (tempfile::TempDir, Arc<Store>, PluginRuntime) {
     setup_with_contributions(Contributions::new()).await
 }

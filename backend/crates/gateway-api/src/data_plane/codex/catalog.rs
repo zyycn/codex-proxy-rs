@@ -12,7 +12,7 @@ use axum::{
 use gateway_core::{
     engine::execution::AuthenticatedClient,
     operation::Feature,
-    routing::{PublicModelDescriptor, PublicModelProfile},
+    routing::{ModelCatalogFilter, PublicModelDescriptor, PublicModelProfile},
 };
 use gateway_protocol::request::Daybreak;
 use serde_json::{Map, Value, json};
@@ -43,7 +43,7 @@ pub(crate) async fn model_catalog(
         .execution()
         .client_model_catalog(
             client,
-            gateway_protocol::openai::OPENAI_PROTOCOL,
+            ModelCatalogFilter::Generation(gateway_protocol::openai::OPENAI_PROTOCOL),
             version,
             context.as_ref().and_then(|ctx| ctx.extensions.peer_route()),
         )

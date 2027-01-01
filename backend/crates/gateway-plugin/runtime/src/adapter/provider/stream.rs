@@ -318,6 +318,7 @@ impl ActiveCall {
                 self.complete(
                     usage,
                     cost_usd.as_deref(),
+                    sent,
                     binding.as_ref(),
                     provider_data.as_deref(),
                 )
@@ -337,6 +338,7 @@ impl ActiveCall {
         &mut self,
         usage: Option<Usage>,
         cost_usd: Option<&str>,
+        sent: UpstreamSendState,
         binding: Option<&EndpointBinding>,
         provider_data: Option<&serde_json::Value>,
     ) -> Result<ProviderEvent, ProviderError> {
@@ -352,7 +354,7 @@ impl ActiveCall {
         let mut facts = Vec::new();
         let cost = self
             .pricing
-            .calculate(cost_usd, usage.as_ref().unwrap_or(&Usage::new()));
+            .calculate(cost_usd, usage.as_ref().unwrap_or(&Usage::new()), sent);
         if let Some(usage) = usage {
             facts.push(GatewayEvent::Usage(usage));
         }

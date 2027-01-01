@@ -55,16 +55,12 @@ impl Pricing {
         &self,
         cost_usd: Option<&str>,
         usage: &Usage,
+        sent: UpstreamSendState,
     ) -> Result<Option<CalculatedCost>, ProviderError> {
         if let Some(tokens) = &self.tokens {
             return Ok(tokens.calculate(usage));
         }
-        reported_cost(
-            self.price.as_ref(),
-            self.multiplier_bps,
-            cost_usd,
-            UpstreamSendState::Ambiguous,
-        )
+        reported_cost(self.price.as_ref(), self.multiplier_bps, cost_usd, sent)
     }
 
     fn resolve(

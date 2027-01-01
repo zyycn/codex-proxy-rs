@@ -18,8 +18,8 @@ use crate::{
     operation::Operation,
     policy::{ClientApiKeyId, ClientPolicy},
     routing::{
-        ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId, RuntimeSnapshot,
-        UpstreamModelId, request_settings::RequestSettings,
+        ModelCatalogFilter, ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId,
+        RuntimeSnapshot, UpstreamModelId, request_settings::RequestSettings,
     },
 };
 use futures::future::BoxFuture;
@@ -423,11 +423,11 @@ pub trait ExecutionService: Send + Sync {
         Box::pin(async { Err(ClientAuthenticationError::InvalidKey) })
     }
     fn public_models(&self, client: &AuthenticatedClient) -> Vec<PublicModelId>;
-    /// 按请求的生成协议聚合当前 Key 可用的客户端模型目录
+    /// 按入口声明的协议和能力要求聚合当前 Key 可用的模型目录
     fn client_model_catalog<'a>(
         &'a self,
         _client: &'a AuthenticatedClient,
-        _protocol: &'a str,
+        _filter: ModelCatalogFilter<'a>,
         _client_version: &'a str,
         _peer_route: Option<&'a http::HeaderValue>,
     ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {

@@ -8,7 +8,9 @@ use axum::{
 };
 use gateway_core::{
     engine::execution::AuthenticatedClient,
-    routing::{ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId},
+    routing::{
+        ModelCatalogFilter, ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId,
+    },
 };
 use gateway_protocol::anthropic::ANTHROPIC_PROTOCOL;
 use serde::Deserialize;
@@ -175,7 +177,7 @@ async fn messages_models(
         .execution()
         .client_model_catalog(
             client,
-            ANTHROPIC_PROTOCOL,
+            ModelCatalogFilter::Generation(ANTHROPIC_PROTOCOL),
             "",
             context.as_ref().and_then(|ctx| ctx.extensions.peer_route()),
         )

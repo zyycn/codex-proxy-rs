@@ -6,6 +6,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use bytes::Bytes;
 use futures::{StreamExt as _, stream};
+use gateway_admin::model::AdminErrorKind;
 use gateway_core::{
     account::ProviderAccountId,
     engine::provider::{ProviderRequest, ProviderStream},
@@ -525,29 +526,71 @@ async fn trailing_chunk_keeps_the_charge_but_rejects_completion_and_binding() {
 }
 
 #[tokio::test]
-async fn revocation_before_first_poll_keeps_endpoint_credentials_and_upload_in_host() {
-    let config = config(
-        json!([{"method":"POST","path":"/files","operation":"files.upload","account":"schedule"}]),
-        json!({"files.upload":{"echo":true}}),
-    );
-    let fixture = Fixture::new(config, 1).await;
-    let body = payload(b"").with_upload(Box::pin(stream::poll_fn(|_| {
-        panic!("revoked upload was read")
-    })));
-    let mut result = fixture
-        .start(Call::new("POST", "/files"), body)
-        .await
-        .unwrap();
-    assert_eq!(fixture.ports.active_leases(), 1);
-    assert_eq!(fixture.ports.credential_reads.load(Ordering::SeqCst), 1);
-    fixture.ports.revoked.store(true, Ordering::SeqCst);
-    let error = result.next().await.unwrap().unwrap_err();
-    assert_eq!(error.kind(), ProviderErrorKind::PermissionDenied);
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-    assert_eq!(fixture.ports.checks.lock().unwrap().len(), 2);
-    assert_eq!(fixture.ports.active_leases(), 0);
-    assert!(!fixture.marker.exists());
-    fixture.runtime.shutdown().await;
+async fn failed_authorization_before_first_poll_keeps_endpoint_credentials_and_upload_in_host() {
+    for (failure, expected) in [
+        (
+            AdminErrorKind::Conflict,
+            ProviderErrorKind::PermissionDenied,
+        ),
+        (
+            AdminErrorKind::Unavailable,
+            ProviderErrorKind::ProviderInfrastructureUnavailable,
+        ),
+    ] {
+        let config = config(
+            json!([{"method":"POST","path":"/files","operation":"files.upload","account":"schedule"}]),
+            json!({"files.upload":{"echo":true}}),
+        );
+        let fixture = Fixture::new(config, 1).await;
+        let body = payload(b"").with_upload(Box::pin(stream::poll_fn(|_| {
+            panic!("revoked upload was read")
+        })));
+        let mut result = fixture
+            .start(Call::new("POST", "/files"), body)
+            .await
+            .unwrap();
+        assert_eq!(fixture.ports.active_leases(), 1);
+        assert_eq!(fixture.ports.credential_reads.load(Ordering::SeqCst), 1);
+        *fixture.ports.authorization_failure.lock().unwrap() = Some(failure);
+        let error = result.next().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), expected);
+        assert!(error.retry_is_prohibited());
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert_eq!(fixture.ports.checks.lock().unwrap().len(), 2);
+        assert_eq!(fixture.ports.active_leases(), 0);
+        assert!(!fixture.marker.exists());
+        fixture.runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn missing_endpoint_price_report_preserves_the_observed_send_state() {
+    for (managed, expected) in [
+        (true, UpstreamSendState::NotSent),
+        (false, UpstreamSendState::Ambiguous),
+    ] {
+        let mut config = config(
+            json!([{"method":"POST","path":"/files","operation":"files.upload","account":"schedule","price":{"kind":"plugin","configuration":{}}}]),
+            json!({"files.upload":{}}),
+        );
+        if managed {
+            config["provider_registration"]["upstream"] = provider_config("https://unused.invalid")
+                ["provider_registration"]["upstream"]
+                .clone();
+        }
+        let fixture = Fixture::new(config, 1).await;
+        let mut result = fixture
+            .start(Call::new("POST", "/files"), payload(b""))
+            .await
+            .unwrap();
+        let error = result.next().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), ProviderErrorKind::Protocol);
+        assert_eq!(error.send_state(), expected);
+        assert!(error.retry_is_prohibited());
+        assert_eq!(fixture.calls().len(), 1);
+        assert_eq!(fixture.ports.active_leases(), 0);
+        fixture.runtime.shutdown().await;
+    }
 }
 
 #[tokio::test]

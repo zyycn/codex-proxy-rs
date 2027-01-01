@@ -3,7 +3,10 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use gateway_admin::{
-    model::{AdminError, plugin_provider as domain, plugin_resources::PluginResourceOwner},
+    model::{
+        AdminError, AdminErrorKind, plugin_provider as domain,
+        plugin_resources::PluginResourceOwner,
+    },
     ports::plugin_resources::PluginResourceAccess,
 };
 use gateway_core::account::OutboundProxy;
@@ -71,8 +74,19 @@ impl PluginCallbacks {
     pub(crate) async fn resolve_provider_proxy(
         &self,
         id: &str,
-    ) -> Result<OutboundProxy, PluginFault> {
-        self.proxies.resolve(id).await
+    ) -> Result<Option<OutboundProxy>, AdminError> {
+        match self.proxies.resolve(id).await {
+            Ok(proxy) => Ok(Some(proxy)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    AdminErrorKind::Invalid | AdminErrorKind::NotFound
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) async fn provider_call(

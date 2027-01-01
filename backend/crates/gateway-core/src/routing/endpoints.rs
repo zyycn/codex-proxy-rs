@@ -40,6 +40,7 @@ impl Route {
         if !super::valid_provider_id(provider.as_str())
             || !valid_path(&endpoint.path)
             || http::Method::from_bytes(endpoint.method.as_bytes()).is_err()
+            || (endpoint.websocket && endpoint.method != http::Method::GET.as_str())
             || endpoint.operation.trim().is_empty()
             || endpoint.operation.len() > 128
             || endpoint.operation.chars().any(char::is_control)

@@ -15,8 +15,8 @@ use gateway_core::engine::execution::{
 };
 use gateway_core::error::{GatewayError, GatewayErrorKind};
 use gateway_core::routing::{
-    ModelPresentation, ModelServiceTier, ProviderCatalogUnavailable, PublicModelDescriptor,
-    PublicModelId, PublicModelProfile,
+    ModelCatalogFilter, ModelPresentation, ModelServiceTier, ProviderCatalogUnavailable,
+    PublicModelDescriptor, PublicModelId, PublicModelProfile,
 };
 use tower::ServiceExt;
 
@@ -219,11 +219,14 @@ impl ExecutionService for ModelsExecution {
     fn client_model_catalog<'a>(
         &'a self,
         _client: &'a AuthenticatedClient,
-        protocol: &'a str,
+        filter: ModelCatalogFilter<'a>,
         version: &'a str,
         _peer_route: Option<&'a axum::http::HeaderValue>,
     ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {
         Box::pin(async move {
+            let ModelCatalogFilter::Generation(protocol) = filter else {
+                panic!("expected generation catalog")
+            };
             if protocol == gateway_protocol::anthropic::ANTHROPIC_PROTOCOL {
                 return Ok(["model-a", "model-b"]
                     .into_iter()

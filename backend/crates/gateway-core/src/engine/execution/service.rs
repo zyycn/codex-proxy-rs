@@ -66,9 +66,9 @@ use crate::{
     policy::{ClientApiKeyId, ClientPolicy},
     provider_ports::{ProviderSessionAffinityPort, ProviderStoreErrorKind},
     routing::{
-        DirectAccountModel, FrozenAccountScope, ProviderCatalogUnavailable, ProviderModelContent,
-        PublicModelDescriptor, PublicModelId, RoutingContext, RuntimeSnapshot, UpstreamModelId,
-        request_settings::RequestSettings,
+        DirectAccountModel, FrozenAccountScope, ModelCatalogFilter, ProviderCatalogUnavailable,
+        ProviderModelContent, PublicModelDescriptor, PublicModelId, RoutingContext,
+        RuntimeSnapshot, UpstreamModelId, request_settings::RequestSettings,
     },
     runtime::{RuntimeSnapshotHandle, RuntimeSnapshotPublisher},
 };
@@ -1841,11 +1841,12 @@ impl ExecutionService for DefaultExecutionService {
     fn client_model_catalog<'a>(
         &'a self,
         client: &'a AuthenticatedClient,
-        protocol: &'a str,
+        filter: ModelCatalogFilter<'a>,
         client_version: &'a str,
         peer_route: Option<&'a http::HeaderValue>,
     ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {
         Box::pin(async move {
+            let protocol = filter.protocol();
             let (scope, providers) = self.catalog_providers(client);
             let scope = &scope;
             let adapters = providers
@@ -1877,7 +1878,7 @@ impl ExecutionService for DefaultExecutionService {
                     for profile in
                         client
                             .snapshot
-                            .profiles_for_provider_scope(kind, scope, Some(protocol))
+                            .profiles_for_provider_scope(kind, scope, Some(filter))
                     {
                         if seen.insert(profile.model().clone()) {
                             result.push(PublicModelDescriptor::Adapted(profile));
@@ -2122,7 +2123,12 @@ impl NestedModelExecutionPort for DefaultExecutionService {
             let cancelled = cancellation.cancelled().fuse();
             let timeout = Delay::new(DIAGNOSTIC_TIMEOUT).fuse();
             let catalog = self
-                .client_model_catalog(&client, &protocol, &client_version, None)
+                .client_model_catalog(
+                    &client,
+                    ModelCatalogFilter::Protocol(&protocol),
+                    &client_version,
+                    None,
+                )
                 .fuse();
             pin_mut!(cancelled, timeout, catalog);
             let models = select_biased! {

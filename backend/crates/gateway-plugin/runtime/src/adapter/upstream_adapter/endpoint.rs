@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use super::{
     PluginUpstreamAdapter,
-    failure::{fault_error, invalid},
+    failure::{authorization_error, fault_error, invalid},
 };
 
 /// 从本次租约取得的身份和定价，不得进入诊断或调用追踪
@@ -227,15 +227,18 @@ pub(in crate::adapter) async fn authorize_provider_execution(
             UpstreamSendState::NotSent,
         ));
     }
-    let access = callbacks
-        .provider_access()
-        .map_err(|error| fault_error(error, UpstreamSendState::NotSent))?;
+    let access = callbacks.provider_access().map_err(|_| {
+        ProviderError::new(
+            ProviderErrorKind::ProviderInfrastructureUnavailable,
+            UpstreamSendState::NotSent,
+        )
+    })?;
     let authorize = access.authorize_provider_execution(callbacks.provider_owner(), check);
     tokio::select! {
         biased;
         () = context.cancellation().cancelled() => return Err(ProviderError::new(ProviderErrorKind::Cancelled, UpstreamSendState::NotSent)),
         () = context.deadline().wait() => return Err(ProviderError::new(ProviderErrorKind::Timeout, UpstreamSendState::NotSent)),
-        result = authorize => result.map_err(|_| ProviderError::new(ProviderErrorKind::PermissionDenied, UpstreamSendState::NotSent))?,
+        result = authorize => result.map_err(authorization_error)?,
     }
     Ok(())
 }

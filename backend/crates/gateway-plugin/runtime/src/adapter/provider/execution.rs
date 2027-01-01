@@ -84,7 +84,7 @@ impl Provider for PluginProvider {
                 Ok(
                     ProviderModelCapabilities::new(upstream, model.capabilities.clone())
                         .with_presentation(model.presentation.clone())
-                        .with_catalog_accounts(model.accounts.clone()),
+                        .with_shared_catalog_accounts(Arc::clone(&model.accounts)),
                 )
             })
             .collect()

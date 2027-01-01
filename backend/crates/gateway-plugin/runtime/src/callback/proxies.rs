@@ -32,15 +32,15 @@ impl PluginProxyPortSlot {
             .map_err(|_| AdminError::conflict("插件代理端口已经绑定"))
     }
 
-    fn access(&self) -> Result<Arc<dyn PluginProxyAccess>, PluginFault> {
+    fn access(&self) -> Result<Arc<dyn PluginProxyAccess>, AdminError> {
         self.access
             .get()
             .and_then(Weak::upgrade)
-            .ok_or_else(|| map_admin_error(AdminError::unavailable("插件代理服务暂不可用")))
+            .ok_or_else(|| AdminError::unavailable("插件代理服务暂不可用"))
     }
 
-    pub(super) async fn resolve(&self, id: &str) -> Result<OutboundProxy, PluginFault> {
-        self.access()?.resolve(id).await.map_err(map_admin_error)
+    pub(super) async fn resolve(&self, id: &str) -> Result<OutboundProxy, AdminError> {
+        self.access()?.resolve(id).await
     }
 
     pub(super) async fn list(
@@ -54,7 +54,8 @@ impl PluginProxyPortSlot {
         let request: wire::ProxyListRequest =
             serde_json::from_slice(payload).map_err(|_| invalid())?;
         let page = self
-            .access()?
+            .access()
+            .map_err(map_admin_error)?
             .list(ProxyListQuery {
                 page: request.page,
                 page_size: PageSize::new(request.page_size).map_err(|_| invalid())?,

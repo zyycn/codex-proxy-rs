@@ -8,7 +8,7 @@ use gateway_plugin_sdk::{ErrorCode, PluginFault, SendState, call::host as wire};
 use serde::de::DeserializeOwned;
 
 use crate::RpcReply;
-use crate::callback::{CallResources, HttpStream, denied, invalid};
+use crate::callback::{CallResources, HttpStream, admin::map_admin_error, denied, invalid};
 
 crate::callback::dispatch::methods! {
     Do => wire::HTTP_DO,
@@ -72,7 +72,11 @@ impl HttpCallbacks<'_> {
     ) -> Result<RpcReply, PluginFault> {
         let request: wire::ProxyHttpRequest = decode(params)?;
         let maximum_body_bytes = self.body_limit(&payload)?;
-        let proxy = self.proxies.resolve(&request.proxy_id).await?;
+        let proxy = self
+            .proxies
+            .resolve(&request.proxy_id)
+            .await
+            .map_err(map_admin_error)?;
         self.send(
             HttpRequest {
                 method: request.request.method,

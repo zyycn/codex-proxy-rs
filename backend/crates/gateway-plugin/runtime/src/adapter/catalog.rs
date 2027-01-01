@@ -1,5 +1,7 @@
 //! 编译并校验随实例发布的插件模型目录
 
+use std::{collections::BTreeSet, sync::Arc};
+
 use gateway_admin::model::{AdminError, plugins::instances::PluginInstance};
 use gateway_core::{
     account::ProviderAccountId,
@@ -81,7 +83,8 @@ pub(crate) async fn prepare(
                         ProviderAccountId::new(id.clone())
                             .map_err(|_| AdminError::invalid("适配模型账号无效"))
                     })
-                    .collect::<Result<_, _>>()?,
+                    .collect::<Result<BTreeSet<_>, _>>()
+                    .map(Arc::new)?,
                 capabilities: capabilities(
                     [OperationKind::Generate],
                     &model.features,

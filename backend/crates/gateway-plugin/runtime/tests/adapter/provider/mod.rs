@@ -10,6 +10,7 @@ use std::{
 };
 
 use futures::StreamExt as _;
+use gateway_admin::model::{AdminError, AdminErrorKind};
 use gateway_core::{
     account::{AccountSelectionPolicy, ProviderAccountId, RotationStrategy},
     engine::{
@@ -42,7 +43,7 @@ use wiremock::{
 };
 
 use crate::{
-    generation::{provider_config, setup_provider, setup_provider_pool},
+    generation::{provider_config, setup_provider, setup_provider_pool, single_proxy_resolution},
     support::provider::{ACCOUNT_ID, GROUP_ID},
 };
 
@@ -211,6 +212,47 @@ fn config(base_url: &str) -> Value {
 }
 
 #[tokio::test]
+async fn model_capabilities_share_the_instance_pool_and_respect_explicit_accounts() {
+    let mut config = provider_config("https://example.invalid");
+    let models = config["provider_registration"]["models"]
+        .as_array_mut()
+        .unwrap();
+    for (id, accounts) in [("shared", json!([])), ("limited", json!([ACCOUNT_ID]))] {
+        let mut model = models[0].clone();
+        model["id"] = json!(id);
+        model["upstream_model"] = json!(id);
+        model["account_ids"] = accounts;
+        models.push(model);
+    }
+    let (_cache, _store, runtime, _ports) = setup_provider_pool(config, 2).await;
+    let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
+        .await
+        .unwrap();
+    let provider = runtime
+        .execution_registry()
+        .provider(&generation, &ProviderKind::new("p-team-a").unwrap())
+        .unwrap();
+    let catalog = provider.query_model_capabilities().await.unwrap();
+    let accounts = |name: &str| {
+        catalog
+            .iter()
+            .find(|model| model.upstream_model().as_str() == name)
+            .unwrap()
+            .catalog_accounts()
+            .unwrap()
+    };
+    let pool = accounts("chat-v2");
+    assert_eq!(pool.len(), 2);
+    assert!(std::ptr::eq(pool, accounts("shared")));
+    assert!(
+        accounts("limited")
+            .iter()
+            .map(ProviderAccountId::as_str)
+            .eq([ACCOUNT_ID])
+    );
+}
+
+#[tokio::test]
 async fn unpolled_stream_releases_the_only_lease_without_a_business_call() {
     let server = MockServer::start().await;
     let marker = tempfile::tempdir().unwrap();
@@ -298,6 +340,7 @@ async fn ineligible_or_revoked_account_never_exposes_credentials_or_leaks_capaci
         "unavailable",
         "foreign_group",
         "revoked",
+        "authorization_unavailable",
     ] {
         let server = MockServer::start().await;
         let (_cache, _store, runtime, ports) = setup_provider(config(&server.uri())).await;
@@ -308,22 +351,79 @@ async fn ineligible_or_revoked_account_never_exposes_credentials_or_leaks_capaci
                 "expired" => account.expires_at_ms = Some(1),
                 "unavailable" => account.unavailable_until_ms = Some(i64::MAX),
                 "foreign_group" => account.group_ids.clear(),
-                "revoked" => ports.revoked.store(true, Ordering::SeqCst),
+                "revoked" => {
+                    *ports.authorization_failure.lock().unwrap() = Some(AdminErrorKind::Conflict)
+                }
+                "authorization_unavailable" => {
+                    *ports.authorization_failure.lock().unwrap() = Some(AdminErrorKind::Unavailable)
+                }
                 _ => unreachable!(),
             }
         }
         let Err(error) = execute(&runtime).await else {
             panic!("unexpected admission for {case}")
         };
+        let expected = match case {
+            "revoked" => ProviderErrorKind::PermissionDenied,
+            "authorization_unavailable" => ProviderErrorKind::ProviderInfrastructureUnavailable,
+            _ => ProviderErrorKind::NoEligibleAccount,
+        };
+        assert_eq!(error.kind(), expected, "{case}");
         assert_eq!(error.send_state(), UpstreamSendState::NotSent);
         assert!(error.retry_is_prohibited());
         assert_eq!(
             ports.checks.lock().unwrap().len(),
-            usize::from(case == "revoked")
+            usize::from(matches!(case, "revoked" | "authorization_unavailable"))
         );
         assert_eq!(ports.credential_reads.load(Ordering::SeqCst), 0);
         assert_eq!(ports.active_leases(), 0);
         assert!(server.received_requests().await.unwrap().is_empty());
+        runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_disabled_proxy_excludes_only_its_accounts_and_never_uses_the_default_exit() {
+    for (error, size, expected) in [
+        (AdminErrorKind::Invalid, 3, None),
+        (AdminErrorKind::NotFound, 3, None),
+        (
+            AdminErrorKind::Invalid,
+            1,
+            Some(ProviderErrorKind::NoEligibleAccount),
+        ),
+        (
+            AdminErrorKind::Unavailable,
+            3,
+            Some(ProviderErrorKind::ProviderInfrastructureUnavailable),
+        ),
+    ] {
+        let (_cache, _store, runtime, ports) =
+            setup_provider_pool(config("https://unused.invalid"), size).await;
+        let proxies = single_proxy_resolution(Err(AdminError::new(error, "proxy unavailable")));
+        runtime.bind_proxy_ports(&proxies).unwrap();
+        for account in ports.accounts.lock().unwrap().iter_mut().take(2) {
+            account.proxy_id = Some("proxy_login".into());
+        }
+        match execute(&runtime).await {
+            Ok(stream) => {
+                assert_eq!(expected, None);
+                assert_eq!(stream.metadata().account_id().unwrap().as_str(), "acct_003");
+                assert_eq!(ports.lease_batches.lock().unwrap().as_slice(), [1]);
+                assert_eq!(ports.checks.lock().unwrap()[0].account_id, "acct_003");
+            }
+            Err(error) => {
+                assert_eq!(Some(error.kind()), expected);
+                assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+                assert!(error.retry_is_prohibited());
+                assert!(ports.checks.lock().unwrap().is_empty());
+            }
+        }
+        assert_eq!(
+            ports.credential_reads.load(Ordering::SeqCst),
+            usize::from(expected.is_none())
+        );
+        assert_eq!(ports.active_leases(), 0);
         runtime.shutdown().await;
     }
 }
@@ -550,24 +650,36 @@ async fn plugin_receives_selected_credentials_and_prices_local_execution_without
 }
 
 #[tokio::test]
-async fn revocation_before_first_poll_blocks_credential_delivery_to_the_worker() {
-    let records = tempfile::tempdir().unwrap();
-    let marker = records.path().join("call");
-    let mut config = local_config();
-    config["upstream_marker"] = json!(marker);
-    let (_cache, _store, runtime, ports) = setup_provider(config).await;
-    ports.accounts.lock().unwrap()[0].authentication_kind = "custom-session".into();
-    let mut stream = execute(&runtime).await.unwrap();
-    assert_eq!(ports.active_leases(), 1);
-    assert_eq!(ports.credential_reads.load(Ordering::SeqCst), 1);
-    ports.revoked.store(true, Ordering::SeqCst);
-    let error = stream.next().await.unwrap().unwrap_err();
-    assert_eq!(error.kind(), ProviderErrorKind::PermissionDenied);
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-    assert_eq!(ports.checks.lock().unwrap().len(), 2);
-    assert_eq!(ports.active_leases(), 0);
-    runtime.shutdown().await;
-    assert!(!marker.exists());
+async fn failed_authorization_before_first_poll_blocks_credential_delivery_to_the_worker() {
+    for (failure, expected) in [
+        (
+            AdminErrorKind::Conflict,
+            ProviderErrorKind::PermissionDenied,
+        ),
+        (
+            AdminErrorKind::Unavailable,
+            ProviderErrorKind::ProviderInfrastructureUnavailable,
+        ),
+    ] {
+        let records = tempfile::tempdir().unwrap();
+        let marker = records.path().join("call");
+        let mut config = local_config();
+        config["upstream_marker"] = json!(marker);
+        let (_cache, _store, runtime, ports) = setup_provider(config).await;
+        ports.accounts.lock().unwrap()[0].authentication_kind = "custom-session".into();
+        let mut stream = execute(&runtime).await.unwrap();
+        assert_eq!(ports.active_leases(), 1);
+        assert_eq!(ports.credential_reads.load(Ordering::SeqCst), 1);
+        *ports.authorization_failure.lock().unwrap() = Some(failure);
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), expected);
+        assert!(error.retry_is_prohibited());
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert_eq!(ports.checks.lock().unwrap().len(), 2);
+        assert_eq!(ports.active_leases(), 0);
+        runtime.shutdown().await;
+        assert!(!marker.exists());
+    }
 }
 
 #[tokio::test]

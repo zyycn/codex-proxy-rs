@@ -1,6 +1,7 @@
 //! 快照编译与客户端读取需要的 Provider 目录合同，不暴露执行或账号选择能力
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 
@@ -77,7 +78,7 @@ pub struct ContributedModel {
     pub protocol: String,
     pub id: PublicModelId,
     pub provider: ProviderKind,
-    pub accounts: BTreeSet<ProviderAccountId>,
+    pub accounts: Arc<BTreeSet<ProviderAccountId>>,
     pub capabilities: ModelCapabilities,
     pub presentation: ModelPresentation,
 }
@@ -101,6 +102,22 @@ pub struct ProviderModelDescriptor {
 pub enum ProviderModelContent {
     Native(RawJsonPayload),
     Adapted(ModelPresentation),
+}
+
+/// 客户端入口指定目录用途，同一协议下可以同时提供生成与自定义操作
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelCatalogFilter<'a> {
+    Protocol(&'a str),
+    Generation(&'a str),
+}
+
+impl<'a> ModelCatalogFilter<'a> {
+    #[must_use]
+    pub const fn protocol(self) -> &'a str {
+        match self {
+            Self::Protocol(protocol) | Self::Generation(protocol) => protocol,
+        }
+    }
 }
 
 /// 对外目录按条目保留原生正文或使用通用画像适配
@@ -157,7 +174,7 @@ pub struct ProviderModelCapabilities {
     upstream_model: UpstreamModelId,
     capabilities: ModelCapabilities,
     presentation: Option<ModelPresentation>,
-    catalog_accounts: Option<BTreeSet<ProviderAccountId>>,
+    pub(super) catalog_accounts: Option<Arc<BTreeSet<ProviderAccountId>>>,
 }
 
 impl ProviderModelCapabilities {
@@ -179,15 +196,24 @@ impl ProviderModelCapabilities {
 
     /// 声明发现此模型的账号；仅用于目录可见性，不作为推理能力白名单
     #[must_use]
-    pub fn with_catalog_accounts(mut self, accounts: BTreeSet<ProviderAccountId>) -> Self {
+    pub fn with_catalog_accounts(self, accounts: BTreeSet<ProviderAccountId>) -> Self {
+        self.with_shared_catalog_accounts(Arc::new(accounts))
+    }
+
+    /// 同一发布代次的多个模型可以共用一份目录来源
+    #[must_use]
+    pub fn with_shared_catalog_accounts(
+        mut self,
+        accounts: Arc<BTreeSet<ProviderAccountId>>,
+    ) -> Self {
         self.catalog_accounts = Some(accounts);
         self
     }
 
     /// 未提供账号来源的 Provider 沿用 Provider 级目录；空集合表示无可展示来源
     #[must_use]
-    pub const fn catalog_accounts(&self) -> Option<&BTreeSet<ProviderAccountId>> {
-        self.catalog_accounts.as_ref()
+    pub fn catalog_accounts(&self) -> Option<&BTreeSet<ProviderAccountId>> {
+        self.catalog_accounts.as_deref()
     }
 
     #[must_use]

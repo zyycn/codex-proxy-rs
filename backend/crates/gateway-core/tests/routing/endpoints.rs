@@ -124,6 +124,29 @@ fn plan(
 }
 
 #[test]
+fn websocket_registration_requires_get_without_restricting_http_methods() {
+    let route = |method: &str, websocket| ProviderEndpoint {
+        method: method.to_owned(),
+        websocket,
+        ..endpoint("/events", None, EndpointAccount::None)
+    };
+    let registry = EndpointRegistry::new([
+        (provider("a"), route("GET", true)),
+        (provider("a"), route("POST", false)),
+        (provider("a"), route("SUBSCRIBE", false)),
+    ])
+    .unwrap();
+    assert!(registry.contains("GET", "/events", true));
+    for method in ["POST", "SUBSCRIBE"] {
+        assert!(registry.contains(method, "/events", false));
+        assert!(matches!(
+            EndpointRegistry::new([(provider("a"), route(method, true))]),
+            Err(RoutingError::InvalidIdentifier)
+        ));
+    }
+}
+
+#[test]
 fn malformed_and_overlapping_templates_do_not_compete_by_registration_order() {
     let entry = |path| endpoint(path, None, EndpointAccount::None);
     for path in [

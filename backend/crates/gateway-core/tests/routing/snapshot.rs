@@ -687,7 +687,7 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
             protocol: "genai".into(),
             id: base.clone(),
             provider,
-            accounts: BTreeSet::from([other.clone()]),
+            accounts: Arc::new(BTreeSet::from([other.clone()])),
             capabilities: caps(),
             presentation: ModelPresentation::new(None, None),
         }])),
@@ -823,7 +823,7 @@ fn same_name_native_and_adapted_sources_keep_account_capabilities_separate() {
         protocol: "openai".into(),
         id: id.clone(),
         provider: ProviderKind::new("alpha").unwrap(),
-        accounts: [b.clone()].into(),
+        accounts: Arc::new([b.clone()].into()),
         capabilities: super::capabilities(),
         presentation: ModelPresentation::new(Some("Adapted".into()), None),
     };
@@ -946,7 +946,7 @@ fn same_name_native_and_adapted_sources_keep_account_capabilities_separate() {
             .allows(&ProviderAccountId::new("acct_a").unwrap())
     );
     assert!(!plan.candidates()[0].account_scope().allows(&b));
-    contribution.accounts = [ProviderAccountId::new("acct_c").unwrap()].into();
+    contribution.accounts = Arc::new([ProviderAccountId::new("acct_c").unwrap()].into());
     let denied = snapshot.with_extensions(Some(ExtensionSetReference::new(
         ExtensionSetId::new("denied".into()).unwrap(),
         Arc::new(ModelLease(vec![contribution])),
@@ -981,8 +981,9 @@ fn native_model_without_presentation_cannot_borrow_an_unauthorized_plugin_profil
             protocol: "openai".into(),
             id: PublicModelId::new("gpt-5.5").unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
-            accounts: [gateway_core::account::ProviderAccountId::new("acct_private").unwrap()]
-                .into(),
+            accounts: Arc::new(
+                [gateway_core::account::ProviderAccountId::new("acct_private").unwrap()].into(),
+            ),
             capabilities: super::capabilities(),
             presentation: ModelPresentation::new(Some("Private model".into()), None),
         }])),
@@ -1012,7 +1013,7 @@ fn adapted_models_limit_visibility_and_routing_to_capable_authorized_accounts() 
         protocol: "openai".into(),
         id: id.clone(),
         provider,
-        accounts: [account.clone()].into(),
+        accounts: Arc::new([account.clone()].into()),
         capabilities: super::capabilities(),
         presentation: ModelPresentation::new(Some("Adapted".into()), None),
     };
@@ -1164,7 +1165,7 @@ pub(super) fn platform_snapshot() -> gateway_core::routing::RuntimeSnapshot {
             owner: name.into(),
             provider,
             id,
-            accounts: [account].into(),
+            accounts: Arc::new([account].into()),
             capabilities: super::capabilities(),
             protocol: "openai".into(),
             presentation: ModelPresentation::new(Some(name.into()), None),
@@ -2114,7 +2115,7 @@ fn group_model_access_requires_a_common_group_for_account_and_mapped_model() {
             protocol: "openai".into(),
             id: adapted.clone(),
             provider: ProviderKind::new("alpha").unwrap(),
-            accounts: [a].into(),
+            accounts: Arc::new([a].into()),
             capabilities: super::capabilities(),
             presentation: ModelPresentation::new(Some("Adapter".into()), None),
         }])),
@@ -3826,9 +3827,11 @@ fn direct_reviewer_model_freezes_only_authorized_native_catalog_accounts() {
             protocol: "openai".into(),
             id: PublicModelId::new(TARGET).unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
-            accounts: ["acct_oauth", "acct_unpublished"]
-                .map(|id| ProviderAccountId::new(id).unwrap())
-                .into(),
+            accounts: Arc::new(
+                ["acct_oauth", "acct_unpublished"]
+                    .map(|id| ProviderAccountId::new(id).unwrap())
+                    .into(),
+            ),
             capabilities: super::capabilities(),
             presentation: ModelPresentation::new(Some("Review".into()), None),
         }])),

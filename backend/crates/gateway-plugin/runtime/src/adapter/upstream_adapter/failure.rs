@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::RpcError;
+use gateway_admin::model::{AdminError, AdminErrorKind};
 use gateway_core::{
     error::{
         ClientVisibleUpstreamError, OpaqueUpstreamValue, ProviderDiagnostic, ProviderError,
@@ -14,6 +15,21 @@ use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::upstream_adapter::{UpstreamFailure, UpstreamFailureKind},
 };
+
+pub(in crate::adapter) fn authorization_error(error: AdminError) -> ProviderError {
+    // 授权复核通过版本冲突报告撤权，服务故障不能解释为客户端无权访问
+    let kind = match error.kind() {
+        AdminErrorKind::Unauthorized
+        | AdminErrorKind::Forbidden
+        | AdminErrorKind::Conflict
+        | AdminErrorKind::NotFound
+        | AdminErrorKind::Invalid => ProviderErrorKind::PermissionDenied,
+        _ => ProviderErrorKind::ProviderInfrastructureUnavailable,
+    };
+    ProviderError::new(kind, UpstreamSendState::NotSent)
+        .with_retry_prohibited()
+        .with_source(error)
+}
 
 pub(in crate::adapter) fn rpc_error(error: RpcError, sent: UpstreamSendState) -> ProviderError {
     let (code, message) = error.diagnostic();

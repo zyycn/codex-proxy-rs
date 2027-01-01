@@ -18,9 +18,10 @@ use crate::validation::RoutingError;
 
 use super::{
     AccountGroupId, ClientRoutingScope, ConfigRevision, DirectAccountModel, FrozenAccountScope,
-    ModelCapabilities, ProviderCandidate, ProviderCatalogGeneration, ProviderCatalogPort,
-    ProviderKind, ProviderModel, ProviderOrigin, PublicModelId, RoutingContext,
-    RoutingGroupSnapshot, RoutingPlan, RuntimeAccount, RuntimeAccountDirectory, UpstreamModelId,
+    ModelCapabilities, ModelCatalogFilter, ProviderCandidate, ProviderCatalogGeneration,
+    ProviderCatalogPort, ProviderKind, ProviderModel, ProviderOrigin, PublicModelId,
+    RoutingContext, RoutingGroupSnapshot, RoutingPlan, RuntimeAccount, RuntimeAccountDirectory,
+    UpstreamModelId,
 };
 
 const MAXIMUM_SNAPSHOT_STABILITY_ATTEMPTS: usize = 4;
@@ -56,7 +57,7 @@ impl<'a> ModelTarget<'a> {
 }
 
 type ModelCatalogAccounts =
-    BTreeMap<ProviderKind, Arc<BTreeMap<String, BTreeSet<ProviderAccountId>>>>;
+    BTreeMap<ProviderKind, Arc<BTreeMap<String, Arc<BTreeSet<ProviderAccountId>>>>>;
 
 /// Store 读取到的一个启用 Client API Key 策略事实
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -530,18 +531,19 @@ async fn compile_runtime_snapshot(
         }
         let mut sources = BTreeMap::new();
         provider_models.extend(models.into_iter().map(|model| {
-            if let Some(accounts) = model.catalog_accounts() {
-                sources.insert(model.upstream_model().as_str().to_owned(), accounts.clone());
-            }
             let compiled = ProviderModel::new(
                 provider.clone(),
                 model.upstream_model().clone(),
                 model.capabilities().clone(),
             );
-            match model.presentation().cloned() {
+            let compiled = match model.presentation().cloned() {
                 Some(presentation) => compiled.with_presentation(presentation),
                 None => compiled,
+            };
+            if let Some(accounts) = model.catalog_accounts {
+                sources.insert(compiled.upstream_model().as_str().to_owned(), accounts);
             }
+            compiled
         }));
         if !sources.is_empty() {
             catalog_accounts.insert(provider.clone(), Arc::new(sources));
@@ -1388,14 +1390,15 @@ impl RuntimeSnapshot {
         &self,
         provider: &ProviderKind,
         scope: &FrozenAccountScope,
-        protocol: Option<&str>,
+        filter: Option<ModelCatalogFilter<'_>>,
     ) -> Vec<super::PublicModelProfile> {
         if matches!(
             self.registry().origin(provider),
             Some(ProviderOrigin::Plugin { .. })
         ) {
-            return self.plugin_profiles(provider, Some(scope), protocol);
+            return self.plugin_profiles(provider, Some(scope), filter);
         }
+        let protocol = filter.map(ModelCatalogFilter::protocol);
         let mut profiles = self.public_model_profiles_for_provider(provider);
         profiles.retain(|profile| {
             self.native_catalog_model_allowed_for_scope(provider, profile.model(), scope)
@@ -1457,8 +1460,10 @@ impl RuntimeSnapshot {
         &self,
         provider: &ProviderKind,
         scope: Option<&FrozenAccountScope>,
-        protocol: Option<&str>,
+        filter: Option<ModelCatalogFilter<'_>>,
     ) -> Vec<super::PublicModelProfile> {
+        let protocol = filter.map(ModelCatalogFilter::protocol);
+        let generation_catalog = matches!(filter, Some(ModelCatalogFilter::Generation(_)));
         self.public_models_for_provider(provider)
             .into_iter()
             .filter_map(|id| {
@@ -1467,6 +1472,10 @@ impl RuntimeSnapshot {
                 };
                 let source = model.sources().find(|source| {
                     protocol.is_none_or(|protocol| source.protocol == protocol)
+                        && (!generation_catalog
+                            || source
+                                .capabilities
+                                .supports_generation_protocol(&source.protocol))
                         && scope.is_none_or(|scope| self.contributed_model_allowed(source, scope))
                 })?;
                 let presentation = source.presentation.clone();
@@ -2177,7 +2186,8 @@ impl RuntimeSnapshot {
                     if native.is_some() {
                         // 这些账号实际由适配器执行，不能借用同名原生模型的能力
                         let mut restricted = candidate_scope.as_ref().clone();
-                        for account in contributions.iter().flat_map(|model| &model.accounts) {
+                        for account in contributions.iter().flat_map(|model| model.accounts.iter())
+                        {
                             if !capable_accounts.contains(account) {
                                 restricted = restricted.excluding_account(account.clone());
                             }

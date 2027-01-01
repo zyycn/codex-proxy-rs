@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use gateway_admin::{
     model::{
-        AdminError, MutationContext,
+        AdminError, AdminErrorKind, MutationContext,
         account_groups::CreateAccountGroup,
         plugin_provider::{
             ChangeProviderGroups, DeleteProviderAccount, EndpointAccountBinding, ProviderAccount,
@@ -76,7 +76,7 @@ pub struct ProviderPorts {
     pub account_reads: AtomicUsize,
     pub lease_batches: Mutex<Vec<usize>>,
     pub checks: Mutex<Vec<ProviderExecutionCheck>>,
-    pub revoked: AtomicBool,
+    pub authorization_failure: Mutex<Option<AdminErrorKind>>,
     pub credential_reads: AtomicUsize,
     leases: BTreeMap<ProviderAccountId, Arc<AtomicU32>>,
     cooldowns: Mutex<BTreeMap<ProviderAccountId, ProviderCooldown>>,
@@ -121,7 +121,7 @@ impl ProviderPorts {
             account_reads: AtomicUsize::new(0),
             lease_batches: Mutex::default(),
             checks: Mutex::default(),
-            revoked: AtomicBool::new(false),
+            authorization_failure: Mutex::default(),
             credential_reads: AtomicUsize::new(0),
             leases,
             cooldowns: Mutex::default(),
@@ -303,13 +303,15 @@ impl PluginResourceAccess for ProviderPorts {
     ) -> Result<(), AdminError> {
         assert!(self.account_ids(owner).await.contains(&check.account_id));
         self.checks.lock().unwrap().push(check.clone());
+        if let Some(kind) = *self.authorization_failure.lock().unwrap() {
+            return Err(AdminError::new(kind, "provider authorization failed"));
+        }
         let accounts = self.accounts.lock().unwrap();
         let account = accounts
             .iter()
             .find(|account| account.account_id == check.account_id)
             .ok_or_else(|| AdminError::conflict("provider account missing"))?;
-        if self.revoked.load(Ordering::SeqCst)
-            || !account.enabled
+        if !account.enabled
             || check.account_revision != account.revision
             || check.credential_revision != account.credential_revision
             || check.proxy_id != account.proxy_id

@@ -35,6 +35,7 @@ use secrecy::SecretString;
 use sha2::{Digest, Sha256};
 
 use super::{PluginProvider, reject};
+use crate::adapter::upstream_adapter::failure::authorization_error;
 
 pub(super) struct Selected {
     pub(super) account: ProviderAccount,
@@ -117,7 +118,7 @@ impl PluginProvider {
             access: self
                 .callbacks
                 .provider_access()
-                .map_err(|_| reject(Kind::Unavailable))?,
+                .map_err(|_| reject(Kind::ProviderInfrastructureUnavailable))?,
         };
         schedule(input, adapter).await.map_err(schedule_error)
     }
@@ -167,7 +168,7 @@ impl<'a> ScheduleAdapter for Scheduler<'a> {
         self.access
             .authorize_provider_execution(owner, &check)
             .await
-            .map_err(resource_error)?;
+            .map_err(authorization_error)?;
         let credential = self
             .access
             .provider_credential(
