@@ -45,6 +45,12 @@ use crate::model::{
     settings::{AdminApiKey, AdminApiKeyMutation, ReplaceRuntimeSettings, RuntimeSettings},
 };
 
+/// 删除受阻时仅向管理用例传递引用类别，不带插件实例、账号或任务标识
+pub const CLIENT_KEY_REFERENCE: &str = "client key reference";
+pub const PLUGIN_OWNERSHIP: &str = "plugin ownership";
+pub const PLUGIN_ACCOUNT_REFERENCE: &str = "plugin account reference";
+pub const PLUGIN_TASK_BINDING: &str = "plugin task binding";
+
 /// 管理端可判定的持久化失败类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminStoreErrorKind {

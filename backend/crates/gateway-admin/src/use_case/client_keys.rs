@@ -27,6 +27,7 @@ use crate::{
     },
     ports::store::{
         AdminStoreError, AdminStoreErrorKind, BatchClientKeyProfileMerger, ClientKeyStore,
+        PLUGIN_OWNERSHIP, PLUGIN_TASK_BINDING,
     },
 };
 
@@ -476,7 +477,12 @@ impl ClientKeyService for DefaultClientKeyService {
             .await
             .map_err(|error| {
                 if error.kind() == AdminStoreErrorKind::Conflict {
-                    AdminError::conflict("API Key 仍在使用，暂时无法删除").with_source(error)
+                    let message = match error.resource() {
+                        PLUGIN_OWNERSHIP => "API Key 由插件托管，仅在删除所属插件实例后解除托管",
+                        PLUGIN_TASK_BINDING => "API Key 仍有任务绑定，请等待插件释放绑定或绑定到期",
+                        _ => "API Key 仍在使用，暂时无法删除",
+                    };
+                    AdminError::conflict(message).with_source(error)
                 } else {
                     map_store_error(error, "client API key")
                 }

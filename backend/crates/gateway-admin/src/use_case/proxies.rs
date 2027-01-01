@@ -22,8 +22,11 @@ use crate::{
     },
     ports::{
         provider::ProviderAdminRegistry,
-        proxy::{PROXY_REFERENCE, PluginProxyAccess, ProbeRoute, ProxyProbe, ProxyStore},
-        store::AdminStoreErrorKind,
+        proxy::{
+            PROXY_ARTIFACT, PROXY_BUSY, PROXY_REFERENCE, PROXY_UPDATE_SOURCE, PluginProxyAccess,
+            ProbeRoute, ProxyProbe, ProxyStore,
+        },
+        store::{AdminStoreErrorKind, PLUGIN_ACCOUNT_REFERENCE},
     },
 };
 
@@ -455,13 +458,20 @@ impl ProxiesService for DefaultProxiesService {
                 .delete(&command.id, command.revision, context)
                 .await
                 .map_err(|error| {
-                    if error.kind() == AdminStoreErrorKind::Conflict
-                        && error.resource() == PROXY_REFERENCE
-                    {
-                        AdminError::conflict("代理仍在使用，暂时无法删除").with_source(error)
-                    } else {
-                        map_store_error(error, "proxy")
+                    if error.kind() != AdminStoreErrorKind::Conflict {
+                        return map_store_error(error, "proxy");
                     }
+                    let message = match error.resource() {
+                        PROXY_BUSY => "代理正被占用，请等待账号导入或代理操作结束后重试",
+                        PLUGIN_ACCOUNT_REFERENCE => "请先在所属插件中解除账号与该代理的绑定",
+                        PROXY_UPDATE_SOURCE => "请先在插件更新来源中更换或移除该代理",
+                        PROXY_ARTIFACT => {
+                            "已安装的插件版本仍引用该代理，删除相关版本后才会解除该引用"
+                        }
+                        PROXY_REFERENCE => "代理仍在使用，暂时无法删除",
+                        _ => return map_store_error(error, "proxy"),
+                    };
+                    AdminError::conflict(message).with_source(error)
                 })
         })
         .await;

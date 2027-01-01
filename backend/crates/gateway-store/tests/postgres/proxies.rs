@@ -7,7 +7,7 @@ use gateway_admin::{
         proxies::*,
     },
     ports::{
-        proxy::ProxyStore,
+        proxy::{PROXY_BUSY, ProxyStore},
         store::{AccountStore, AdminStoreErrorKind},
     },
 };
@@ -932,12 +932,12 @@ async fn import_reservation_blocks_proxy_mutations_until_rotated_credentials_are
             .await
             .is_err()
     );
-    assert!(
-        other_process
-            .delete(&saved.id, saved.revision, &context)
-            .await
-            .is_err()
-    );
+    let busy = other_process
+        .delete(&saved.id, saved.revision, &context)
+        .await
+        .unwrap_err();
+    assert_eq!(busy.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(busy.resource(), PROXY_BUSY);
     assert!(
         other_process
             .record_test(

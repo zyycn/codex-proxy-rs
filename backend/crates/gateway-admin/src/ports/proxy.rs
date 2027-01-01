@@ -20,7 +20,10 @@ pub trait PluginProxyAccess: Send + Sync {
     async fn resolve(&self, id: &str) -> Result<OutboundProxy, AdminError>;
 }
 
-/// 删除代理时用此资源标识区分引用占用与普通版本冲突
+/// 删除代理时区分临时占用、不同来源的引用和普通版本冲突
+pub const PROXY_BUSY: &str = "proxy busy";
+pub const PROXY_UPDATE_SOURCE: &str = "plugin update source";
+pub const PROXY_ARTIFACT: &str = "plugin artifact";
 pub const PROXY_REFERENCE: &str = "proxy reference";
 
 #[async_trait]

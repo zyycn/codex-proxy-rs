@@ -17,7 +17,10 @@ use gateway_admin::{
         },
         observability::DecimalAmount,
     },
-    ports::store::{AccountGroupStore, AdminStoreError, AdminStoreResult},
+    ports::store::{
+        AccountGroupStore, AdminStoreError, AdminStoreResult, CLIENT_KEY_REFERENCE,
+        PLUGIN_ACCOUNT_REFERENCE, PLUGIN_OWNERSHIP,
+    },
 };
 use gateway_core::{
     account::{AccountStatusFacts, FastMode},
@@ -445,43 +448,36 @@ impl AccountGroupStore for PgAccountGroupRepository {
         let revision = self
             .mutate(audit, |transaction| {
                 Box::pin(async move {
-                    let result = sqlx::query(
-                        "delete from account_groups g
-                         where g.id = $1
-                           and not exists (
-                             select 1 from client_api_key_groups k where k.account_group_id = g.id
-                           )
-                           and not exists (
-                             select 1 from plugin_account_group_resources r where r.group_id = g.id
-                           )
-                           and not exists (
-                             select 1 from account_group_accounts m
-                             join provider_accounts a on a.id = m.provider_account_id
-                             where m.account_group_id = g.id and a.plugin_instance_id is not null
-                           )",
+                    // 删除条件和冲突原因取自同一快照，避免失败后重查遇到引用变更
+                    let blocked = sqlx::query_as::<_, (bool, bool, bool)>(
+                        "with refs as materialized (
+                           select exists (select 1 from plugin_account_group_resources where group_id = $1) as managed,
+                                  exists (select 1 from client_api_key_groups where account_group_id = $1) as has_keys,
+                                  exists (
+                                      select 1 from account_group_accounts m
+                                      join provider_accounts a on a.id = m.provider_account_id
+                                      where m.account_group_id = $1 and a.plugin_instance_id is not null
+                                  ) as has_accounts
+                         ), deleted as (
+                           delete from account_groups using refs
+                           where id = $1 and not managed and not has_keys and not has_accounts
+                           returning 1
+                         )
+                         select managed, has_keys, has_accounts from refs
+                         where not exists (select 1 from deleted)",
                     )
                     .bind(command.id.as_str())
-                    .execute(&mut **transaction)
+                    .fetch_optional(&mut **transaction)
                     .await
                     .map_err(|source| unavailable("delete account group", source))?;
-                    if result.rows_affected() == 1 {
-                        return Ok(());
-                    }
-                    let exists = sqlx::query_scalar::<_, bool>(
-                        "select exists(select 1 from account_groups where id = $1)",
-                    )
-                    .bind(command.id.as_str())
-                    .fetch_one(&mut **transaction)
-                    .await
-                    .map_err(|source| unavailable("check account group delete conflict", source))?;
-                    if exists {
-                        Err(conflict(
-                            command.id.as_str(),
-                            ConflictKind::InvalidTransition,
-                        ))
-                    } else {
-                        Err(not_found_store(command.id.as_str()))
-                    }
+                    let reference = match blocked {
+                        None => return Ok(()),
+                        Some((true, _, _)) => PLUGIN_OWNERSHIP,
+                        Some((_, true, _)) => CLIENT_KEY_REFERENCE,
+                        Some((_, _, true)) => PLUGIN_ACCOUNT_REFERENCE,
+                        Some((false, false, false)) => return Err(not_found_store(command.id.as_str())),
+                    };
+                    Err(conflict(command.id.as_str(), ConflictKind::ReferencedBy(reference)))
                 })
             })
             .await?;

@@ -1966,7 +1966,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 若账号已不再绑定请求中的代理，则返回 409
 
 删除时传入各代理的 `revision`。每个代理的删除与账号解绑在同一事务内完成。删除成功后，关联的内置账号清除代理绑定与连接地址，保留其余设置，新请求使用部署默认出口。
-版本冲突、账号导入占用或插件来源、插件包、插件账号仍在引用时，该项返回 `httpStatus: 409`，代理与账号绑定保持不变，其余项继续执行。即使 `accountCount` 为零也要先解除依赖。资源占用提示不列出插件账号
+版本冲突、账号导入占用或插件来源、插件包、插件账号仍在引用时，该项返回 `httpStatus: 409`，代理与账号绑定保持不变，其余项继续执行。即使 `accountCount` 为零也要先[解除依赖](plugins.md#独立-provider)。提示区分当前阻断原因，不列出插件账号
 
 #### 连接上限与启停
 
@@ -2693,7 +2693,7 @@ GET 和 POST 均返回 `enabled`、`leadMinutes`、`alsoOnExpiry`、`weeklyTrigg
 | `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive?, allowTranscription? }` | 更新分组信息和请求权限 |
 | `POST` | `/api/admin/account-groups/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/account-groups/disable` | `{ id }` | 禁用；已绑定 Key 保持受限，不回退到全部账号 |
-| `POST` | `/api/admin/account-groups/delete` | `{ id }` | 删除分组。仍被 Key 引用、由插件管理或含插件账号时返回 `409` |
+| `POST` | `/api/admin/account-groups/delete` | `{ id }` | 删除分组。被占用时返回 `409`，按插件托管、Key 引用、插件账号关联的顺序提示首个原因，不返回插件成员信息 |
 
 - **写入**　返回 `{ id, record, configRevision }`。删除或提交后展示数据暂不可用时 `record` 为 `null`，可重查列表
 - **列表**　两类均返回 `{ items, page, configRevision }`。完整项的 `memberCount` 和按平台汇总的 `providerCounts` 只统计内置账号，`clientKeyCount` 为关联密钥数。按账号列表 `groupId` 查内置成员。成员数为零不代表可以删除
@@ -2773,7 +2773,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 | `POST` | `/api/admin/client-keys/budget-alignment` | `id`、`accountId`、`windowKey`、`startsAt`、`endsAt`、`revision` | 按预览对齐本期并返回新版本 |
 | `POST` | `/api/admin/client-keys/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/client-keys/disable` | `{ id }` | 禁用 |
-| `POST` | `/api/admin/client-keys/delete` | `{ id }` | 删除密钥。由插件管理或仍有未到期的[任务绑定](../backend/crates/gateway-plugin/sdk/docs/providers.md#任务账号绑定)时返回 `409` |
+| `POST` | `/api/admin/client-keys/delete` | `{ id }` | 删除密钥。插件托管或存在未到期的[任务绑定](../backend/crates/gateway-plugin/sdk/docs/providers.md#任务账号绑定)时返回 `409`。优先提示托管，未托管时提示等待释放或到期，不返回任务标识 |
 
 ### 密钥选择项
 

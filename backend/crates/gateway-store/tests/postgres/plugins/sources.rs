@@ -10,7 +10,7 @@ use gateway_admin::{
     },
     ports::{
         plugins::PluginStore,
-        proxy::{PROXY_REFERENCE, ProxyStore},
+        proxy::{PROXY_ARTIFACT, PROXY_UPDATE_SOURCE, ProxyStore},
         store::AdminStoreErrorKind,
     },
 };
@@ -338,14 +338,16 @@ async fn source_proxy_is_revision_fenced_and_referenced_until_the_artifact_is_de
         panic!("stale proxy revision must reject the artifact")
     };
     assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
-    assert_eq!(
-        proxies
-            .delete(&updated.id, updated.revision, &context())
-            .await
-            .unwrap_err()
-            .kind(),
-        AdminStoreErrorKind::Conflict
-    );
+    let blocked = proxies
+        .delete(&updated.id, updated.revision, &context())
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
+    // 同时占用时，数据库可以先报告任一外键
+    assert!(matches!(
+        blocked.resource(),
+        PROXY_ARTIFACT | PROXY_UPDATE_SOURCE
+    ));
     let after: serde_json::Value = sqlx::query_scalar(
         "select to_jsonb(a) from provider_accounts a where id = 'acct_plugin_proxy'",
     )
@@ -367,26 +369,44 @@ async fn source_proxy_is_revision_fenced_and_referenced_until_the_artifact_is_de
             .unwrap(),
         audit_count
     );
-    plugins
-        .change_update_source(
-            PluginSourceBinding {
-                plugin_id: "test.example".into(),
-                source: PluginUpdateSource::Upload,
-                policy: PluginUpdatePolicy::Manual {},
-                outbound_proxy_id: None,
+    let update_proxy = proxies
+        .create(
+            NewProxy {
+                name: "Updates".into(),
+                proxy: OutboundProxy::parse("http://127.0.0.1:18082").unwrap(),
+                auto_location: false,
+                location: None,
+                test: None,
             },
             &context(),
         )
         .await
+        .unwrap()
+        .record;
+    let mut binding = plugins.list_update_sources().await.unwrap().remove(0);
+    binding.outbound_proxy_id = Some(update_proxy.id.clone());
+    plugins
+        .change_update_source(binding, &context())
+        .await
         .unwrap();
+    let blocked = proxies
+        .delete(&update_proxy.id, update_proxy.revision, &context())
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(blocked.resource(), PROXY_UPDATE_SOURCE);
     let blocked = proxies
         .delete(&updated.id, updated.revision, &context())
         .await
         .expect_err("历史制品仍引用该代理时不得删除");
     assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
-    assert_eq!(blocked.resource(), PROXY_REFERENCE);
+    assert_eq!(blocked.resource(), PROXY_ARTIFACT);
     plugins
         .delete_artifact(&installed.artifact.metadata.sha256, &context())
+        .await
+        .unwrap();
+    proxies
+        .delete(&update_proxy.id, update_proxy.revision, &context())
         .await
         .unwrap();
     proxies

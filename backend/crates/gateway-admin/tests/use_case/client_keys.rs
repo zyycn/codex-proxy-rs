@@ -20,7 +20,9 @@ use gateway_admin::{
         },
     },
     ports::provider::{ProviderAdmin, ProviderAdminRegistry},
-    ports::store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult, ClientKeyStore},
+    ports::store::{
+        AdminStoreError, AdminStoreErrorKind, AdminStoreResult, ClientKeyStore, PLUGIN_OWNERSHIP,
+    },
 };
 
 #[derive(Default)]
@@ -209,7 +211,7 @@ impl ClientKeyStore for TestClientKeyStore {
     ) -> AdminStoreResult<Revision> {
         Err(AdminStoreError::new(
             AdminStoreErrorKind::Conflict,
-            "client key",
+            PLUGIN_OWNERSHIP,
             "private binding",
         ))
     }
@@ -232,7 +234,9 @@ async fn key_delete_conflict_reports_occupancy_without_disclosing_dependencies()
         .await
         .unwrap_err();
     assert_eq!(error.kind(), AdminErrorKind::Conflict);
-    assert_eq!(error.message(), "API Key 仍在使用，暂时无法删除");
+    assert!(error.message().contains("插件托管"));
+    assert!(error.message().contains("所属插件实例"));
+    assert!(!error.message().contains("private binding"));
 }
 
 #[tokio::test]

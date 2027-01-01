@@ -11,8 +11,11 @@ use gateway_admin::{
         proxies::*,
     },
     ports::{
-        proxy::{PROXY_REFERENCE, ProxyImportGuard, ProxyImportReservation, ProxyStore},
-        store::{AdminStoreError, AdminStoreResult},
+        proxy::{
+            PROXY_ARTIFACT, PROXY_BUSY, PROXY_REFERENCE, PROXY_UPDATE_SOURCE, ProxyImportGuard,
+            ProxyImportReservation, ProxyStore,
+        },
+        store::{AdminStoreError, AdminStoreResult, PLUGIN_ACCOUNT_REFERENCE},
     },
 };
 use gateway_core::{
@@ -88,6 +91,30 @@ fn conflict(id: &str) -> StoreError {
         kind: ConflictKind::InvalidTransition,
     }
 }
+
+fn delete_error(id: &str, error: sqlx::Error) -> StoreError {
+    // PostgreSQL 18 为 RESTRICT 返回不同于普通外键违规的错误码
+    let Some(db) = error
+        .as_database_error()
+        .filter(|db| db.is_foreign_key_violation() || db.code().as_deref() == Some("23001"))
+    else {
+        return unavailable(error);
+    };
+    let reference = match db.constraint() {
+        // 代理已加行锁，所有内置账号均已在同一事务内解绑
+        Some("provider_accounts_outbound_proxy_id_fkey") => PLUGIN_ACCOUNT_REFERENCE,
+        Some("plugin_update_sources_outbound_proxy_id_fkey") => PROXY_UPDATE_SOURCE,
+        Some("plugin_artifacts_outbound_proxy_id_fkey") => PROXY_ARTIFACT,
+        _ => PROXY_REFERENCE,
+    };
+    StoreError::Conflict {
+        source: Some(error.into()),
+        entity: ENTITY,
+        id: id.to_owned(),
+        kind: ConflictKind::ReferencedBy(reference),
+    }
+}
+
 fn invalid() -> StoreError {
     StoreError::InvalidData {
         source: None,
@@ -900,7 +927,7 @@ impl ProxyStore for PgProxyRepository {
             .map_err(|source| store_error(unavailable(source)))?;
         exclude_active_imports(&mut transaction, id)
             .await
-            .map_err(store_error)?;
+            .map_err(|error| admin_store_error(PROXY_BUSY, error))?;
         let config_revision = bump_config_revision_in_transaction(&mut transaction)
             .await
             .map_err(store_error)?;
@@ -948,19 +975,18 @@ impl ProxyStore for PgProxyRepository {
             .bind(id)
             .bind(i64::try_from(revision.get()).map_err(|_| store_error(invalid()))?)
             .execute(&mut *transaction)
-            .await
-            .map_err(|error| {
-                // PostgreSQL 18 为 RESTRICT 返回不同于普通外键违规的错误码
-                if error.as_database_error().is_some_and(|db| {
-                    db.is_foreign_key_violation() || db.code().as_deref() == Some("23001")
-                }) {
-                    admin_store_error(PROXY_REFERENCE, conflict(id).with_source(error))
-                } else {
-                    store_error(unavailable(error))
-                }
-            })?;
-        if result.rows_affected() != 1 {
-            return Err(store_error(conflict(id)));
+            .await;
+        let failure = match result {
+            Ok(deleted) if deleted.rows_affected() == 1 => None,
+            Ok(_) => Some(conflict(id)),
+            Err(error) => Some(delete_error(id, error)),
+        };
+        if let Some(error) = failure {
+            // 先撤销内置账号解绑、版本推进和审计，再允许调用方按提示处理引用
+            return Err(store_error(match transaction.rollback().await {
+                Ok(()) => error,
+                Err(cleanup) => error.with_cleanup(cleanup),
+            }));
         }
         audit(
             &mut transaction,

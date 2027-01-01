@@ -9,7 +9,7 @@ use gateway_api::admin::account_groups;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use super::{AdminTestFixture, AdminTestState, PRIMARY_GROUP_ID};
+use super::{AdminTestFixture, AdminTestState, PRIMARY_GROUP_ID, SECONDARY_GROUP_ID};
 
 const SESSION_COOKIE: &str = "cpr_session=valid-session";
 
@@ -235,7 +235,7 @@ async fn enable_and_disable_routes_should_set_explicit_group_state() {
 #[tokio::test]
 async fn delete_route_should_return_deleted_id_without_a_live_record() {
     let fixture = authenticated_fixture().await;
-    let response = request(
+    let blocked = request(
         router(&fixture),
         Method::POST,
         "/api/admin/account-groups/delete",
@@ -243,10 +243,22 @@ async fn delete_route_should_return_deleted_id_without_a_live_record() {
         true,
     )
     .await;
+    assert_eq!(blocked.status(), StatusCode::CONFLICT);
+    let error = response_json(blocked).await;
+    assert!(error["message"].as_str().unwrap().contains("API 密钥"));
+    assert!(!error.to_string().contains("private key association"));
 
+    let response = request(
+        router(&fixture),
+        Method::POST,
+        "/api/admin/account-groups/delete",
+        Some(json!({ "id": SECONDARY_GROUP_ID })),
+        true,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
     let value = response_json(response).await;
-    assert_eq!(value["data"]["id"], PRIMARY_GROUP_ID);
+    assert_eq!(value["data"]["id"], SECONDARY_GROUP_ID);
     assert!(value["data"]["record"].is_null());
 }
 

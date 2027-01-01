@@ -11,7 +11,7 @@ use gateway_admin::{
         client_keys::NewClientKey,
         client_keys::UpdateClientKey,
     },
-    ports::store::{AccountGroupStore, AdminStoreErrorKind, ClientKeyStore},
+    ports::store::{AccountGroupStore, AdminStoreErrorKind, CLIENT_KEY_REFERENCE, ClientKeyStore},
 };
 use gateway_core::{
     account::{FastMode, GroupPermissions},
@@ -269,6 +269,7 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
         .await
         .expect_err("referenced group must not be deleted");
     assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(error.resource(), CLIENT_KEY_REFERENCE);
     assert_eq!(
         current_revision(&database.pool).await,
         revision_before_delete

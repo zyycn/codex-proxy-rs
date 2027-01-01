@@ -131,6 +131,39 @@ async fn reset_budget_route_requires_admin_and_maps_missing_keys() {
 }
 
 #[tokio::test]
+async fn key_deletion_reports_task_bindings_only_to_admins() {
+    use crate::support::{json_request, key_fixture, response_json};
+    use axum::http::{Method, StatusCode, header};
+    use tower::ServiceExt as _;
+
+    let fixture = key_fixture().await;
+    fixture.auth.insert_session("valid-admin");
+    let app = crate::data_plane::api_router_with_admin(fixture.services);
+    for authenticated in [false, true] {
+        let mut request = json_request(
+            Method::POST,
+            "/api/admin/client-keys/delete",
+            json!({"id": "key-42"}),
+        );
+        if authenticated {
+            request
+                .headers_mut()
+                .insert(header::COOKIE, "cpr_session=valid-admin".parse().unwrap());
+        }
+        let response = app.clone().oneshot(request).await.unwrap();
+        if !authenticated {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let error = response_json(response).await;
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("任务绑定") && message.contains("到期"));
+        assert!(!error.to_string().contains("private task binding"));
+    }
+}
+
+#[tokio::test]
 async fn budget_reset_allows_admin_but_rejects_key_sessions_without_changing_usage() {
     use crate::support::{RAW_KEY, json_request, key_fixture, response_json};
     use axum::http::{Method, StatusCode, header};

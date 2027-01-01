@@ -1011,6 +1011,17 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         _: &MutationContext,
     ) -> AdminStoreResult<AccountGroupMutation> {
         let mut state = self.state.lock().expect("account groups");
+        if state
+            .groups
+            .get(&command.id)
+            .is_some_and(|group| group.client_key_count > 0)
+        {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::Conflict,
+                gateway_admin::ports::store::CLIENT_KEY_REFERENCE,
+                "private key association",
+            ));
+        }
         if state.groups.remove(&command.id).is_none() {
             return Err(not_found("account group"));
         }
@@ -1244,9 +1255,16 @@ impl ClientKeyStore for MemoryClientKeyStore {
 
     async fn delete_client_key(
         &self,
-        _: DeleteClientKey,
+        command: DeleteClientKey,
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
+        if command.id.as_str() == "key-42" {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::Conflict,
+                gateway_admin::ports::store::PLUGIN_TASK_BINDING,
+                "private task binding",
+            ));
+        }
         Err(unavailable("client key delete"))
     }
 }

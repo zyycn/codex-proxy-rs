@@ -15,6 +15,7 @@ pub enum ConflictKind {
     StaleRevision,
     DuplicateName,
     InvalidTransition,
+    ReferencedBy(&'static str),
 }
 
 /// Store adapter 的稳定错误边界
@@ -110,6 +111,13 @@ impl StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 pub(crate) fn admin_store_error(resource: &'static str, error: StoreError) -> AdminStoreError {
+    let resource = match &error {
+        StoreError::Conflict {
+            kind: ConflictKind::ReferencedBy(reference),
+            ..
+        } => *reference,
+        _ => resource,
+    };
     AdminStoreError::new(error.admin_kind(), resource, "store operation failed").with_source(error)
 }
 

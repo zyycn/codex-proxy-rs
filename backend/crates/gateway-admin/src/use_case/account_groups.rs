@@ -24,7 +24,10 @@ use crate::{
             NewAccountGroup, SetAccountGroupEnabled, UpdateAccountGroup,
         },
     },
-    ports::store::{AccountGroupStore, AccountRuntimeStore, AdminStoreErrorKind},
+    ports::store::{
+        AccountGroupStore, AccountRuntimeStore, AdminStoreErrorKind, CLIENT_KEY_REFERENCE,
+        PLUGIN_ACCOUNT_REFERENCE, PLUGIN_OWNERSHIP,
+    },
 };
 
 use super::{map_store_error, publish_committed};
@@ -222,7 +225,13 @@ impl AccountGroupService for DefaultAccountGroupService {
     ) -> Result<AccountGroupMutation, AdminError> {
         match self.store.delete_account_group(command, context).await {
             Err(error) if error.kind() == AdminStoreErrorKind::Conflict => {
-                Err(AdminError::conflict("分组仍在使用，暂时无法删除").with_source(error))
+                let message = match error.resource() {
+                    PLUGIN_OWNERSHIP => "分组由插件托管，仅在删除所属插件实例后解除托管",
+                    CLIENT_KEY_REFERENCE => "请先在 API 密钥中解除对该分组的引用",
+                    PLUGIN_ACCOUNT_REFERENCE => "请先在所属插件中将账号移出该分组",
+                    _ => "分组仍在使用，暂时无法删除",
+                };
+                Err(AdminError::conflict(message).with_source(error))
             }
             result => self.publish(result).await,
         }

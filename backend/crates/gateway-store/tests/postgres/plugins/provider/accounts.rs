@@ -11,8 +11,8 @@ use gateway_admin::{
     ports::{
         plugin_resources::PluginResourceStore,
         plugins::PluginStore,
-        proxy::{PROXY_REFERENCE, ProxyStore},
-        store::AdminStoreErrorKind,
+        proxy::ProxyStore,
+        store::{AdminStoreErrorKind, PLUGIN_ACCOUNT_REFERENCE},
     },
 };
 use gateway_core::account::OutboundProxy;
@@ -180,13 +180,13 @@ async fn proxy_management_counts_builtin_accounts_and_preserves_plugin_bindings(
         .await
         .unwrap_err();
     assert_eq!(stale.kind(), AdminStoreErrorKind::Conflict);
-    assert_ne!(stale.resource(), PROXY_REFERENCE);
+    assert_ne!(stale.resource(), PLUGIN_ACCOUNT_REFERENCE);
     let blocked = proxies
         .delete(&proxy.id, edited.revision, &context())
         .await
         .unwrap_err();
     assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
-    assert_eq!(blocked.resource(), PROXY_REFERENCE);
+    assert_eq!(blocked.resource(), PLUGIN_ACCOUNT_REFERENCE);
     assert_eq!(
         f.store.load_instances().await.unwrap().config_revision,
         unchanged

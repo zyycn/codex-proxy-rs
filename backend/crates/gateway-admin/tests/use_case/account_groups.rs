@@ -23,7 +23,7 @@ use gateway_admin::{
     },
     ports::store::{
         AccountGroupStore, AccountRuntimeStore, AdminStoreError, AdminStoreErrorKind,
-        AdminStoreResult,
+        AdminStoreResult, PLUGIN_ACCOUNT_REFERENCE,
     },
 };
 use gateway_core::{
@@ -283,7 +283,7 @@ impl AccountGroupStore for FakeGroupStore {
     ) -> AdminStoreResult<AccountGroupMutation> {
         Err(AdminStoreError::new(
             AdminStoreErrorKind::Conflict,
-            "account group",
+            PLUGIN_ACCOUNT_REFERENCE,
             "private membership",
         ))
     }
@@ -306,7 +306,9 @@ async fn group_delete_conflict_preserves_the_group_without_publishing_or_naming_
         .await
         .unwrap_err();
     assert_eq!(error.kind(), AdminErrorKind::Conflict);
-    assert_eq!(error.message(), "分组仍在使用，暂时无法删除");
+    assert!(error.message().contains("所属插件"));
+    assert!(error.message().contains("移出该分组"));
+    assert!(!error.message().contains("private membership"));
     assert_eq!(published.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 

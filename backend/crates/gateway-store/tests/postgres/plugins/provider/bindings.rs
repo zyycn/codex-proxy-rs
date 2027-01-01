@@ -380,7 +380,10 @@ async fn commit_when_blocking(
 
 #[tokio::test]
 async fn native_key_deletion_protects_ownership_and_concurrent_task_bindings_until_expiry() {
-    use gateway_admin::{model::client_keys::DeleteClientKey, ports::store::ClientKeyStore};
+    use gateway_admin::{
+        model::client_keys::DeleteClientKey,
+        ports::store::{ClientKeyStore, PLUGIN_OWNERSHIP, PLUGIN_TASK_BINDING},
+    };
     use gateway_core::policy::ClientApiKeyId;
     use gateway_store::postgres::PgAdminClientKeyStore;
 
@@ -410,10 +413,9 @@ async fn native_key_deletion_protects_ownership_and_concurrent_task_bindings_unt
     .execute(&f.db.pool)
     .await
     .unwrap();
-    assert_eq!(
-        delete().await.unwrap_err().kind(),
-        AdminStoreErrorKind::Conflict
-    );
+    let error = delete().await.unwrap_err();
+    assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(error.resource(), PLUGIN_OWNERSHIP);
     sqlx::query("delete from plugin_client_api_key_resources where key_id=$1")
         .bind(KEY)
         .execute(&f.db.pool)
@@ -440,7 +442,9 @@ async fn native_key_deletion_protects_ownership_and_concurrent_task_bindings_unt
         .await
         .unwrap();
         let (result, ()) = tokio::join!(delete(), commit_when_blocking(&f, blocker, pending));
-        assert_eq!(result.unwrap_err().kind(), AdminStoreErrorKind::Conflict);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
+        assert_eq!(error.resource(), PLUGIN_TASK_BINDING);
         assert_eq!(
             f.store.load_instances().await.unwrap().config_revision,
             revision

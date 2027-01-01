@@ -400,6 +400,13 @@ impl ProxyStore for MemoryProxies {
         revision: Revision,
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
+        if id == "proxy_plugin" {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::Conflict,
+                gateway_admin::ports::store::PLUGIN_ACCOUNT_REFERENCE,
+                "private proxy association",
+            ));
+        }
         let mut stored = self.0.lock().unwrap();
         let index = stored
             .iter()
@@ -1149,6 +1156,7 @@ async fn proxy_delete_rejects_duplicates_and_keeps_conflicts_in_input_order() {
             {"id":"invalid","revision":0},
             {"id":"","revision":1},
             [keep, 1],
+            {"id":"proxy_plugin","revision":1},
             {"id":remove,"revision":1}
         ])),
         true,
@@ -1156,12 +1164,16 @@ async fn proxy_delete_rejects_duplicates_and_keeps_conflicts_in_input_order() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let items = deleted["data"].as_array().unwrap();
-    assert_eq!(items.len(), 5);
+    assert_eq!(items.len(), 6);
     assert_eq!(items[0]["httpStatus"], 409);
+    assert!(!items[0]["message"].as_str().unwrap().contains("插件"));
     for item in &items[1..4] {
         assert_eq!(item["httpStatus"], 400);
     }
-    assert_eq!(items[4]["status"], "succeeded");
+    assert_eq!(items[4]["httpStatus"], 409);
+    assert!(items[4]["message"].as_str().unwrap().contains("所属插件"));
+    assert!(!items[4].to_string().contains("private proxy association"));
+    assert_eq!(items[5]["status"], "succeeded");
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
     assert_eq!(listed["data"]["page"]["total"], 1);
     assert_eq!(&listed["data"]["items"][0]["id"], keep);

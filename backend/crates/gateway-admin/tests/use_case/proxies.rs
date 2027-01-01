@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use gateway_admin::{
     model::{MutationContext, Revision, proxies::*},
     ports::{
-        proxy::{PROXY_REFERENCE, ProbeRoute, ProxyProbe, ProxyStore},
+        proxy::{PROXY_ARTIFACT, ProbeRoute, ProxyProbe, ProxyStore},
         store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
     },
 };
@@ -121,7 +121,7 @@ impl ProxyStore for TestProxies {
         if id == "plugin_bound" {
             return Err(AdminStoreError::new(
                 AdminStoreErrorKind::Conflict,
-                PROXY_REFERENCE,
+                PROXY_ARTIFACT,
                 "private conflict detail",
             ));
         }
@@ -612,8 +612,8 @@ async fn batch_delete_publishes_committed_changes_once_and_stops_on_store_failur
         conflict.kind(),
         gateway_admin::model::AdminErrorKind::Conflict
     );
-    assert!(conflict.message().contains("仍在使用"));
-    assert!(!conflict.message().contains("插件"));
+    assert!(conflict.message().contains("已安装的插件版本"));
+    assert!(!conflict.message().contains("更新来源"));
     assert!(!conflict.message().contains("private conflict detail"));
     assert!(
         matches!(&results[2], ProxyBatchResult::Completed(Ok(revision)) if revision.get() == 2)

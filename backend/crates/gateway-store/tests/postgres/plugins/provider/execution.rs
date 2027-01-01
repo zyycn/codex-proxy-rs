@@ -38,7 +38,9 @@ pub(super) async fn configure_group(f: &Fixture) {
 async fn native_group_deletion_preserves_managed_groups_and_external_members() {
     use gateway_admin::{
         model::account_groups::{DeleteAccountGroup, SetAccountGroupEnabled},
-        ports::store::{AccountGroupStore, AdminStoreErrorKind},
+        ports::store::{
+            AccountGroupStore, AdminStoreErrorKind, PLUGIN_ACCOUNT_REFERENCE, PLUGIN_OWNERSHIP,
+        },
     };
     use gateway_core::routing::AccountGroupId;
     use gateway_store::postgres::PgAccountGroupRepository;
@@ -54,7 +56,12 @@ async fn native_group_deletion_preserves_managed_groups_and_external_members() {
     let id = AccountGroupId::new(GROUP).unwrap();
     let delete = DeleteAccountGroup { id: id.clone() };
     let ctx = context();
-    // 去掉 Key 引用，分别验证资源归属和账号成员两种独立保护条件
+    // 同时存在 Key 引用时优先告知托管限制，解除 Key 引用不改变资源归属
+    let error = groups
+        .delete_account_group(delete.clone(), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(error.resource(), PLUGIN_OWNERSHIP);
     sqlx::query("delete from client_api_key_groups where account_group_id=$1")
         .bind(GROUP)
         .execute(&f.db.pool)
@@ -65,6 +72,7 @@ async fn native_group_deletion_preserves_managed_groups_and_external_members() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(error.resource(), PLUGIN_OWNERSHIP);
     sqlx::query("delete from plugin_account_group_resources where group_id=$1")
         .bind(GROUP)
         .execute(&f.db.pool)
@@ -99,6 +107,7 @@ async fn native_group_deletion_preserves_managed_groups_and_external_members() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(error.resource(), PLUGIN_ACCOUNT_REFERENCE);
     assert_eq!(
         f.store.load_instances().await.unwrap().config_revision,
         disabled.config_revision
@@ -109,7 +118,18 @@ async fn native_group_deletion_preserves_managed_groups_and_external_members() {
         .change_provider_groups(&f.owner, membership(added.revision, vec![]), &ctx)
         .await
         .unwrap();
-    groups.delete_account_group(delete, &ctx).await.unwrap();
+    groups
+        .delete_account_group(delete.clone(), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        groups
+            .delete_account_group(delete, &ctx)
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::NotFound
+    );
     f.db.close().await;
 }
 

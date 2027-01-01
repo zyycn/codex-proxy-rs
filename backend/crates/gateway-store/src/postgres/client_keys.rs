@@ -27,7 +27,10 @@ use gateway_admin::{
         },
         settings::{validate_request_profile_count, validate_request_profiles},
     },
-    ports::store::{AdminStoreResult, BatchClientKeyProfileMerger, ClientKeyStore},
+    ports::store::{
+        AdminStoreResult, BatchClientKeyProfileMerger, ClientKeyStore, PLUGIN_OWNERSHIP,
+        PLUGIN_TASK_BINDING,
+    },
 };
 use gateway_core::{
     account::OpaqueProviderData,
@@ -1447,25 +1450,35 @@ pub(crate) async fn delete_client_api_key_in_transaction(
         .map_err(|source| postgres_unavailable("lock client API key for deletion", source))?;
     require_single_key(locked.is_some(), id)?;
     // 复用过期行不会更换 Key，必须在锁定该行后再判断有效期
-    let result = sqlx::query(
+    let blocked = sqlx::query_scalar::<_, bool>(
         "with tasks as materialized (
            select expires_at from plugin_endpoint_accounts
            where client_api_key_id = $1 for update
+         ), ownership as materialized (
+           select exists (select 1 from plugin_client_api_key_resources where key_id = $1) as managed
+         ), deleted as (
+           delete from client_api_keys where id = $1
+             and not (select managed from ownership)
+             and not exists (select 1 from tasks where expires_at > statement_timestamp())
+           returning 1
          )
-         delete from client_api_keys where id = $1
-           and not exists (select 1 from plugin_client_api_key_resources where key_id = $1)
-           and not exists (select 1 from tasks where expires_at > statement_timestamp())",
+         select managed from ownership where not exists (select 1 from deleted)",
     )
     .bind(id)
-    .execute(&mut **transaction)
+    .fetch_optional(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("delete client API key in transaction", source))?;
-    if result.rows_affected() == 0 {
+    if let Some(managed) = blocked {
+        // Key 已在本事务内锁定，除插件托管外只有有效任务绑定会阻止删除
         return Err(StoreError::Conflict {
             source: None,
             entity: ENTITY,
             id: id.to_owned(),
-            kind: crate::ConflictKind::InvalidTransition,
+            kind: crate::ConflictKind::ReferencedBy(if managed {
+                PLUGIN_OWNERSHIP
+            } else {
+                PLUGIN_TASK_BINDING
+            }),
         });
     }
     Ok(())
