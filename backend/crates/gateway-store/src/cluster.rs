@@ -56,13 +56,46 @@ impl CoordinationMarker {
     }
 }
 
+impl crate::StoreConfig {
+    /// 仅由隔离的首个 Gateway 显式开启，重启不能重复消费同一许可
+    pub fn arm_empty_redis_recovery(&mut self, permit: &str) -> StoreResult<()> {
+        let refused = || invalid("invalid or consumed empty Redis recovery permit");
+        let (id, deadline) = permit.split_once('/').ok_or_else(refused)?;
+        let deadline = deadline.parse::<u64>().map_err(|_| refused())?;
+        let now = std::time::UNIX_EPOCH
+            .elapsed()
+            .map_err(|_| refused())?
+            .as_secs();
+        if cluster_id()?.as_deref() != Some(id)
+            || !(1..=900).contains(&deadline.saturating_sub(now))
+        {
+            return Err(refused());
+        }
+        std::fs::File::create_new("/run/cpr-recovery/used").map_err(|_| refused())?;
+        self.recovery_deadline = Some(deadline);
+        Ok(())
+    }
+}
+
+// 服务端同一原子操作内复核时限与整库空置，拒绝局部缺失和已有代次
+const RESTORE_EMPTY: &str = r"
+local remaining = tonumber(ARGV[2]) - tonumber(redis.call('TIME')[1])
+if remaining <= 0 or remaining > 900 or redis.call('DBSIZE') ~= 0 then return 0 end
+if redis.call('SET', KEYS[1], ARGV[1], 'NX') then return 1 end
+return 0
+";
+
 pub(crate) async fn namespace(
     id: Option<&str>,
     pool: &PgPool,
     redis: &ConnectionManager,
     timezone: DeploymentTimeZone,
     read_only: bool,
+    recovery_deadline: Option<u64>,
 ) -> StoreResult<(String, Option<CoordinationMarker>)> {
+    if recovery_deadline.is_some() && (read_only || id.is_none()) {
+        return Err(invalid("recovery requires a clustered gateway"));
+    }
     let Some(id) = id else {
         if !read_only
             && sqlx::query_scalar::<_, bool>(
@@ -79,7 +112,7 @@ pub(crate) async fn namespace(
         return Ok((PREFIX.to_owned(), None));
     };
     let prefix = format!("{PREFIX}-{id}");
-    if !read_only {
+    if !read_only && recovery_deadline.is_none() {
         // 先固定代次，Redis 写入成功但数据库确认失败时可重试同一个值
         sqlx::query(
             "update runtime_settings set cluster_id = $1, cluster_timezone = $2,
@@ -92,10 +125,12 @@ pub(crate) async fn namespace(
         .await
         .map_err(|err| postgres_unavailable("register cluster", err))?;
     }
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|err| postgres_unavailable("begin cluster check", err))?;
+    let mut tx = if recovery_deadline.is_some() {
+        pool.begin_with("BEGIN READ ONLY").await
+    } else {
+        pool.begin().await
+    }
+    .map_err(|err| postgres_unavailable("begin cluster check", err))?;
     let (bound, zone, generation, initialized): (String, String, String, bool) =
         sqlx::query_as(
             "select cluster_id, cluster_timezone, coordination_generation::text, coordination_initialized
@@ -116,7 +151,25 @@ pub(crate) async fn namespace(
         generation,
     };
     // 只有第一次初始化协调标记需要串行化，已绑定的副本不占用配置行锁
-    if !initialized && !read_only {
+    if let Some(deadline) = recovery_deadline {
+        if !initialized {
+            return Err(invalid("recovery requires an initialized cluster"));
+        }
+        let restored = redis::cmd("EVAL")
+            .arg(RESTORE_EMPTY)
+            .arg(1)
+            .arg(&marker.key)
+            .arg(&marker.generation)
+            .arg(deadline)
+            .query_async::<i64>(&mut connection)
+            .await
+            .map_err(|_| invalid("unknown Redis recovery result; verify before restarting"))?;
+        if restored != 1 {
+            return Err(invalid(
+                "Redis recovery refused; verify target and deadline",
+            ));
+        }
+    } else if !initialized && !read_only {
         let initializing = sqlx::query(
             "select 1 from runtime_settings where id = 1 and not coordination_initialized
                 and coordination_generation::text = $1 for update",

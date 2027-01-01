@@ -56,7 +56,16 @@ pub async fn run(role: Role) -> Result<(), BootstrapError> {
         return Err(ConfigError::InvalidEnvironment("CPR_CLUSTER_ID").into());
     }
     let drain_duration = role.drain_duration()?;
-    let config = gateway_host::load_config::<GatewayConfig>()?;
+    let mut config = gateway_host::load_config::<GatewayConfig>()?;
+    if let Some(value) = std::env::var_os("CPR_RECOVER_EMPTY_REDIS") {
+        let invalid = || ConfigError::InvalidEnvironment("CPR_RECOVER_EMPTY_REDIS");
+        if role != Role::Gateway {
+            return Err(invalid().into());
+        }
+        config
+            .store
+            .arm_empty_redis_recovery(value.to_str().ok_or_else(invalid)?)?;
+    }
     let environment =
         Environment::initialize(config.host, config.store, Mode::Server(role)).await?;
     let mut providers = Providers::initialize(config.openai, &environment, Some(role)).await?;

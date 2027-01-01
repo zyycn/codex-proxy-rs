@@ -21,6 +21,8 @@ pub(crate) const POSTGRES_HEALTH_RETRY_DELAY: Duration = Duration::from_millis(5
 #[derive(Clone, Deserialize)]
 pub struct StoreConfig {
     #[serde(skip)]
+    pub(crate) recovery_deadline: Option<u64>,
+    #[serde(skip)]
     pub(crate) timezone: gateway_core::time::DeploymentTimeZone,
     pub(crate) database: StoreConnectionConfig,
     pub(crate) redis: StoreConnectionConfig,
