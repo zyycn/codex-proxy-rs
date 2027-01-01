@@ -870,10 +870,7 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 2. 从目标 Release 下载部署附件并校验摘要。对照同版 `config.example.yaml` 将所需配置合入现有 `config.yaml`，保留凭据和 Compose 自定义项
 3. Compose 使用同一 Release 的 `compose.yaml`，其中固定了镜像版本。使用二进制归档时，将 `api.asset_directory` 指向归档内的 `../web/dist`。如果设置了 `host.system_update.web_dist_dir`，应指向同一静态资源目录
 
-涉及以下迁移时请[停流升级](cluster.md#升级与回滚)
-
-- [0069](../backend/migrations/0069_plugin_providers.sql) 重建 `model_requests` 的检查约束并校验已有记录。请求明细量大时，请预留扫描时间
-- [0070](../backend/migrations/0070_provider_execution_identity.sql) 从新请求开始记录平台来源、实例和业务操作。迁移不扫描或回填历史请求，也不触发统计重建。旧记录按原保留期清理，按实例或业务操作筛选时不命中。升级前已合并的统计可能包含当时的插件用量，随对应记录到期逐步扣减
+升级到 [0069](../backend/migrations/0069_plugin_providers.sql) 时请[停流升级](cluster.md#升级与回滚)。迁移会检查已有账号并为插件账号建立索引。平台来源、实例和业务操作从新请求开始记录，迁移不扫描或回填历史请求，也不触发统计重建。旧记录按原保留期清理，按实例或业务操作筛选时不命中
 
 若库中有 OpenAI SIWC 账号，升级时会将账号、分组关系和账号排班移入 `retired_openai_siwc_accounts`。归档和备份含凭据，须按生产库权限保护。分组及 Key 绑定保留。若需继续使用，请重新授权 Codex OAuth 账号并加入对应分组
 
