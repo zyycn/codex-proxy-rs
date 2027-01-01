@@ -55,6 +55,7 @@ pub(crate) struct MemoryPorts {
             ),
         >,
     >,
+    pub(crate) outbound_blocked: std::sync::atomic::AtomicBool,
     pub(crate) background_refresh: std::sync::atomic::AtomicBool,
     pub(crate) reject_next_claim: std::sync::atomic::AtomicBool,
     pub(crate) claims: AtomicUsize,
@@ -249,6 +250,7 @@ impl Fixture {
             .collect();
         let store = Arc::new(MemoryPorts {
             bindings: Mutex::new(BTreeMap::new()),
+            outbound_blocked: Default::default(),
             background_refresh: true.into(),
             reject_next_claim: Default::default(),
             claims: AtomicUsize::new(0),

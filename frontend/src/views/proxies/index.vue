@@ -7,6 +7,7 @@ import { ZButton, ZCard, ZConfirmDialog, ZInput, ZMenuItem, ZPageHeader, ZPagina
 import { LockKeyhole, Plus, Search, Trash2, Users, Wifi } from '@lucide/vue'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { proxyDisabledPolicies } from '@/api'
 import BatchActionMenu from '@/components/BatchActionMenu.vue'
 import { useTableSelection } from '@/composables/useTableSelection'
 import ProxyAccountsModal from './components/proxy-accounts-modal/index.vue'
@@ -38,7 +39,7 @@ const {
   updatingIds,
   showDisable,
   pendingDisable,
-  blockFallbackWhenDisabled,
+  disabledPolicy,
   disabling,
   toggleEnabled,
   confirmDisable,
@@ -151,7 +152,7 @@ watch(search, () => {
                   </button>
                 </template>
                 <div class="max-w-[min(20rem,calc(100vw-2rem))] px-3 py-2 text-z">
-                  <ProxyDisablePolicy :blocked="row.blockFallbackWhenDisabled" />
+                  <ProxyDisablePolicy :policy="row.disabledPolicy" />
                 </div>
               </ZPopover>
             </template>
@@ -240,13 +241,13 @@ watch(search, () => {
       <p class="m-0 mb-4 text-z-text-secondary">
         {{ t('proxies.page.boundAccounts', { count: pendingDisable?.accountCount }) }}
       </p>
-      <ZRadioGroup v-model="blockFallbackWhenDisabled" :disabled="disabling" :aria-label="t('proxies.page.disablePolicy')" class="grid! w-full gap-y-1!">
+      <ZRadioGroup v-model="disabledPolicy" :disabled="disabling" :aria-label="t('proxies.page.disablePolicy')" class="grid! w-full gap-y-1!">
         <ZRadio
-          v-for="blocked in [false, true]" :key="String(blocked)" :value="blocked"
+          v-for="policy in proxyDisabledPolicies" :key="policy" :value="policy"
           class="w-full items-start! rounded-z px-3 py-2.5 [&_.z-radio\_\_indicator]:mt-[calc(0.5lh-0.5rem)]"
-          :class="blockFallbackWhenDisabled === blocked ? 'bg-z-option-card-selected text-z-primary-text' : 'text-z-text hover:bg-z-option-card-hover'"
+          :class="disabledPolicy === policy ? 'bg-z-option-card-selected text-z-primary-text' : 'text-z-text hover:bg-z-option-card-hover'"
         >
-          <ProxyDisablePolicy :blocked="blocked" />
+          <ProxyDisablePolicy :policy="policy" />
         </ZRadio>
       </ZRadioGroup>
     </ZConfirmDialog>

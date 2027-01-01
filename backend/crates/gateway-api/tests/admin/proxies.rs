@@ -173,9 +173,22 @@ async fn proxy_enabled_updates_preserve_connection_and_omitted_state() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["data"][0]["data"]["record"]["enabled"], true);
     assert_eq!(
-        created["data"][0]["data"]["record"]["blockFallbackWhenDisabled"],
-        false
+        created["data"][0]["data"]["record"]["disabledPolicy"],
+        "deployment_default"
     );
+    for (policy, expected) in [
+        (json!("unknown"), StatusCode::UNPROCESSABLE_ENTITY),
+        (json!(true), StatusCode::BAD_REQUEST),
+    ] {
+        let invalid =
+            json!({"id":"proxy_test", "revision":1, "name":"Office", "disabledPolicy":policy});
+        assert_eq!(
+            request(&fixture, "/api/admin/proxies/update", Some(invalid), true)
+                .await
+                .0,
+            expected
+        );
+    }
     for (revision, enabled, expected) in [
         (1, Some(false), false),
         (2, None, false),
@@ -184,7 +197,11 @@ async fn proxy_enabled_updates_preserve_connection_and_omitted_state() {
     ] {
         let mut body = json!({"id":"proxy_test", "revision":revision, "name":"Office"});
         if revision == 1 || revision == 4 {
-            body["blockFallbackWhenDisabled"] = json!(revision == 1);
+            body["disabledPolicy"] = json!(if revision == 1 {
+                "pause_requests"
+            } else {
+                "deployment_default"
+            });
         }
         if let Some(enabled) = enabled {
             body["enabled"] = json!(enabled);
@@ -200,12 +217,20 @@ async fn proxy_enabled_updates_preserve_connection_and_omitted_state() {
         let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
         assert_eq!(listed["data"]["items"][0]["enabled"], expected);
         assert_eq!(
-            listed["data"]["items"][0]["blockFallbackWhenDisabled"],
-            revision != 4
+            listed["data"]["items"][0]["disabledPolicy"],
+            if revision != 4 {
+                "pause_requests"
+            } else {
+                "deployment_default"
+            }
         );
         assert_eq!(
-            changed["data"]["record"]["blockFallbackWhenDisabled"],
-            revision != 4
+            changed["data"]["record"]["disabledPolicy"],
+            if revision != 4 {
+                "pause_requests"
+            } else {
+                "deployment_default"
+            }
         );
     }
 }
@@ -342,7 +367,7 @@ impl ProxyStore for MemoryProxies {
             ));
         }
         let mut record = ProxyRecord {
-            block_fallback_when_disabled: false,
+            disabled_policy: Default::default(),
             enabled: true,
             auto_location: command.auto_location,
             detected_location: None,
@@ -383,8 +408,8 @@ impl ProxyStore for MemoryProxies {
             .find(|record| record.id == command.id)
             .ok_or_else(missing)?;
         record.name = command.name;
-        if let Some(block) = command.block_fallback_when_disabled {
-            record.block_fallback_when_disabled = block;
+        if let Some(policy) = command.disabled_policy {
+            record.disabled_policy = policy;
         }
         if let Some(enabled) = command.enabled {
             record.enabled = enabled;

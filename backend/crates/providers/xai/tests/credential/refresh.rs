@@ -576,6 +576,19 @@ async fn set_token_deadlines(
 }
 
 #[tokio::test]
+async fn paused_proxy_blocks_queued_refresh_before_exchange() {
+    let input = due_input("blocked-refresh");
+    let id = input.account_id.clone();
+    let (store, _, _, service) = fixture(input, [], true).await;
+    *store.stale_credential.lock().unwrap() = Some(id.clone());
+    let outcomes = service.refresh_due().await.unwrap();
+    assert!(matches!(
+        outcomes.as_slice(),
+        [GrokCredentialRefreshOutcome::Stale { account_id }] if account_id == &id
+    ));
+}
+
+#[tokio::test]
 async fn scheduled_refresh_rotates_tokens_without_enabling_scheduling() {
     let input = due_input("disabled-refresh");
     let id = input.account_id.clone();
@@ -805,6 +818,19 @@ async fn manual_refresh_returns_prepared_rotation_without_writing_store() {
 }
 
 #[tokio::test]
+async fn manual_refresh_rechecks_outbound_credential_before_exchange() {
+    let input = due_input("manual-stale-before-exchange");
+    let id = input.account_id.clone();
+    let (store, _, _, service) = fixture(input, [], true).await;
+    let current = store.load_current_credential(&id).await.unwrap();
+    force_due(&store, &id).await;
+    assert!(matches!(
+        service.prepare_manual_refresh(current).await,
+        Err(GrokCredentialRefreshError::Repository(_))
+    ));
+}
+
+#[tokio::test]
 async fn manual_refresh_preserves_snapshot_revision_as_the_final_cas_fence() {
     let input = due_input("manual-stale");
     let id = input.account_id.clone();
@@ -818,13 +844,13 @@ async fn manual_refresh_preserves_snapshot_revision_as_the_final_cas_fence() {
         .load_current_credential(&id)
         .await
         .expect("load current credential");
-    force_due(&store, &id).await;
-
     let prepared = service
         .prepare_manual_refresh(current)
         .await
         .expect("prepare from current snapshot");
     let (_, credential, _guard) = prepared.into_parts();
+    // 交换成功后至写入之前，仍需通过最终版本检查
+    force_due(&store, &id).await;
 
     assert!(matches!(
         store

@@ -405,7 +405,11 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
         proxy = proxies
             .update(
                 UpdateProxy {
-                    block_fallback_when_disabled: Some(change == "blocked"),
+                    disabled_policy: Some(if change == "blocked" {
+                        gateway_admin::model::proxies::ProxyDisabledPolicy::PauseRequests
+                    } else {
+                        gateway_admin::model::proxies::ProxyDisabledPolicy::DeploymentDefault
+                    }),
                     id: proxy.id.clone(),
                     revision: proxy.revision,
                     name: proxy.name.clone(),

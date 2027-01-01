@@ -344,7 +344,7 @@ macro_rules! account_projection {
     ($location:literal, $extra:expr, $suffix:literal) => {
         concat!(
             "select coalesce(p.enabled, true) as outbound_proxy_enabled,
-                    coalesce(not p.enabled and p.block_fallback_when_disabled, false) as outbound_proxy_blocked,
+                    coalesce(not p.enabled and p.disabled_policy = 'pause_requests', false) as outbound_proxy_blocked,
                     coalesce(p.max_websocket_connections, 0) as outbound_proxy_max_websocket_connections,
                     p.auto_location, ",
             $location,
@@ -393,7 +393,7 @@ macro_rules! account_select {
 // 后台任务也会读取手动停用的账号，代理限制须独立于账号启停并在分页前应用
 pub(super) const CORE_ACCOUNT_LIST: &str = core_account_select!(
     "",
-    "where (p.enabled or p.block_fallback_when_disabled is not true)"
+    "where (p.enabled or p.disabled_policy is distinct from 'pause_requests')"
 );
 pub(super) const CORE_ACCOUNT_BY_ID: &str = core_account_select!("", "where a.id = $1");
 pub(super) const CORE_CREDENTIAL_BY_ID: &str =
@@ -452,7 +452,7 @@ pub(super) const ACCOUNT_SELECT_BY_IDS: &str = account_select!(
 pub(super) const REFRESH_CANDIDATES_SELECT: &str = core_account_select!(
     ", a.provider_credentials_json",
     "where a.provider_kind = $1
-       and (p.enabled or p.block_fallback_when_disabled is not true)
+       and (p.enabled or p.disabled_policy is distinct from 'pause_requests')
        and a.has_refresh_token
        and a.credential_state in ('unknown', 'ready')
        and a.access_token_expires_at is not null

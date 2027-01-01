@@ -84,6 +84,7 @@ impl StorePause {
 
 #[derive(Default)]
 pub(crate) struct MemoryAccountStore {
+    pub(crate) outbound_blocked: AtomicBool,
     pub(crate) peer_discovered: AtomicBool,
     accounts: Mutex<BTreeMap<ProviderAccountId, StoredAccount>>,
     warmup_states: Mutex<BTreeMap<ProviderAccountId, gateway_core::account::QuotaWarmupState>>,
@@ -627,6 +628,18 @@ impl ProviderAccountStore for MemoryAccountStore {
         account: &ProviderAccountId,
         expected_revision: CredentialRevision,
     ) -> Result<LoadedCredential, StoreError> {
+        if self.outbound_blocked.load(Ordering::SeqCst) {
+            return Err(store_error(StoreErrorKind::Conflict));
+        }
+        self.load_local_credential(account, Some(expected_revision))
+            .await
+    }
+
+    async fn load_local_credential(
+        &self,
+        account: &ProviderAccountId,
+        expected_revision: Option<CredentialRevision>,
+    ) -> Result<LoadedCredential, StoreError> {
         let count = self.credential_loads.fetch_add(1, Ordering::SeqCst) + 1;
         let hook = self
             .credential_load_hook
@@ -638,7 +651,7 @@ impl ProviderAccountStore for MemoryAccountStore {
             hook(self, account, count).await?;
         }
         let loaded = self.load_current_credential(account).await?;
-        if loaded.account.revision() != expected_revision {
+        if expected_revision.is_some_and(|expected| loaded.account.revision() != expected) {
             return Err(store_error(StoreErrorKind::Conflict));
         }
         Ok(loaded)

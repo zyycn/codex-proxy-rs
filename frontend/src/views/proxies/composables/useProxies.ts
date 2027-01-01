@@ -1,4 +1,4 @@
-import type { OutboundProxyRecord, OutboundProxyTest } from '@/api'
+import type { OutboundProxyRecord, OutboundProxyTest, ProxyDisabledPolicy } from '@/api'
 import type { RequestOptions } from '@/api/request'
 import { computed, onMounted, reactive, shallowRef, watch } from 'vue'
 import { createProxy, getProxies, probeProxy, testProxy, updateProxy } from '@/api'
@@ -45,7 +45,7 @@ export function useProxies() {
   const updating = useIdSet<string>()
   const updatingIds = updating.ids
   const showDisable = shallowRef(false)
-  const blockFallbackWhenDisabled = shallowRef(false)
+  const disabledPolicy = shallowRef<ProxyDisabledPolicy>('deployment_default')
   const pendingDisable = shallowRef<OutboundProxyRecord | null>(null)
   const disabling = computed(() => pendingDisable.value !== null && updating.has(pendingDisable.value.id))
   const formTestAction = useAsyncAction()
@@ -266,7 +266,7 @@ export function useProxies() {
         revision: proxy.revision,
         name: proxy.name,
         enabled,
-        blockFallbackWhenDisabled: enabled ? undefined : blockFallbackWhenDisabled.value,
+        disabledPolicy: enabled ? undefined : disabledPolicy.value,
       })
       showDisable.value = false
       ZNotification.success({
@@ -288,7 +288,7 @@ export function useProxies() {
 
   function toggleEnabled(proxy: OutboundProxyRecord) {
     if (proxy.enabled) {
-      blockFallbackWhenDisabled.value = proxy.blockFallbackWhenDisabled
+      disabledPolicy.value = proxy.disabledPolicy
       pendingDisable.value = proxy
       showDisable.value = true
     }
@@ -336,7 +336,7 @@ export function useProxies() {
     updatingIds,
     showDisable,
     pendingDisable,
-    blockFallbackWhenDisabled,
+    disabledPolicy,
     disabling,
     toggleEnabled,
     confirmDisable,

@@ -1928,7 +1928,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 | `GET` | `/api/admin/proxies/accounts` | `proxyId`、`page`、`pageSize`（1-200）、`search`（账号名称或邮箱） | `{ items, page }` |
 | `POST` | `/api/admin/proxies/accounts/remove` | `{ proxyId, accountIds }`，兼容 `{ proxyId, accountId }` | `{ configRevision }` |
 | `POST` | `/api/admin/proxies/create` | `[{ name, proxyUrl, location?, autoLocation?, maxWebsocketConnections? }]` | 逐项结果数组，成功项的 `data` 为 `{ record, configRevision }` |
-| `POST` | `/api/admin/proxies/update` | `{ id, revision, name, enabled?, blockFallbackWhenDisabled?, proxyUrl?, location?, autoLocation?, maxWebsocketConnections? }` | `{ record, configRevision }` |
+| `POST` | `/api/admin/proxies/update` | `{ id, revision, name, enabled?, disabledPolicy?, proxyUrl?, location?, autoLocation?, maxWebsocketConnections? }` | `{ record, configRevision }` |
 | `POST` | `/api/admin/proxies/probe` | `{ proxyUrl, useDeploymentProxy?, detectLocation? }` | 测试未保存的地址、部署默认出口或服务器直连出口，返回连通性及可选位置结果，不创建代理 |
 | `POST` | `/api/admin/proxies/test` | `[{ id, revision, detectLocation? }]` | 逐项结果数组，成功项的 `data` 为最新代理记录 |
 | `GET` / `POST` | `/api/admin/proxies/targets` | GET 读取；POST 用 `{ revision, targets: [{ name, url }] }` 替换 | 返回当前目标列表及其版本，版本冲突返回 409 |
@@ -1948,7 +1948,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 调用方不能自动重试整批；请求中断时先刷新核对已保存项。测试每批最多并发两条，与单条探测共用四条并发上限；
 调用方应按超时预算分组发送，请求中断不会回滚已提交项
 
-`record` 包含 `id`、`name`、`enabled`、`blockFallbackWhenDisabled`、`endpoint`、`hasAuthentication`、`revision`、`accountCount`、`location`、
+`record` 包含 `id`、`name`、`enabled`、`disabledPolicy`、`endpoint`、`hasAuthentication`、`revision`、`accountCount`、`location`、
 `autoLocation`、`detectedLocation`、`maxWebsocketConnections`、`lastTestAt`、
 `lastTest: { success, latencyMs, exitIp, exitIpv4, exitIpv6, message, location }`、`createdAt`、`updatedAt`。
 未测试时 `lastTestAt` / `lastTest` 为 `null`。连通性失败返回 HTTP 200 和 `lastTest.success=false`；
@@ -1980,11 +1980,11 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 更新省略 `proxyUrl` 保留认证；连接配置改变时清除测试结果并更新所有绑定账号。
 测试结果只在请求中的版本仍匹配时保存
 
-代理默认启用。更新 `enabled: false` 保留配置、测试结果和账号绑定，停用位置覆盖。各代理独立保存 `blockFallbackWhenDisabled`，
+代理默认启用。更新 `enabled: false` 保留配置、测试结果和账号绑定，停用位置覆盖。各代理独立保存 `disabledPolicy`，
 可与 `enabled` 一次更新。两字段省略或传 `null` 均保留原值。管理页确认禁用时显示列表中的 `accountCount`，仅统计关联的内置账号
 
-- `false`（默认）时，关联的内置账号在新请求中使用部署默认出口
-- `true` 时，禁用期间关联的内置账号不参与调度，不发起凭据刷新、额度查询、模型刷新等上游请求。手动发起这些刷新返回 409，仍可读取本地配置
+- `deployment_default`（默认）时，关联的内置账号在新请求中使用部署默认出口
+- `pause_requests` 时，禁用期间关联的内置账号不参与调度，不发起凭据刷新、额度查询、模型刷新等上游请求。手动发起这些刷新返回 409，仍可读取本地配置
 - 重新启用后恢复原出口及位置规则，不修改账号自身的启停、凭据和额度限制。独立平台始终跳过绑定已禁用代理的账号
 
 禁用代理仍可执行连接测试，但不能以 ID 选择用于账号绑定、新的账号授权、导入或插件下载

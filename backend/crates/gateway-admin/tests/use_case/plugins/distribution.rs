@@ -567,7 +567,7 @@ fn preview_fixture() -> Fixture {
 fn source_proxy() -> ProxyRecord {
     let now = chrono::Utc::now();
     ProxyRecord {
-        block_fallback_when_disabled: false,
+        disabled_policy: Default::default(),
         enabled: true,
         auto_location: false,
         detected_location: None,

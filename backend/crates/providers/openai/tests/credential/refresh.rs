@@ -1226,6 +1226,36 @@ impl TokenRefresher for PausedRefresher {
 }
 
 #[tokio::test]
+async fn paused_proxy_allows_in_flight_cookie_feedback_but_blocks_new_requests() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_cookie_paused_proxy";
+    seed_refreshable_account(&store, id, SystemTime::now(), None).await;
+    let sent = store.account(id).unwrap();
+    let selector = super::contract::selector(
+        &store,
+        Arc::new(crate::support::TestLeaseCoordinator::default()),
+    );
+    store.outbound_blocked.store(true, Ordering::SeqCst);
+    assert!(store.repository().load_complete_data(&sent).await.is_err());
+    let origin = url::Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+    let headers = vec!["oai-did=returned; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()];
+    let result = selector
+        .capture_response_cookies(&sent, None, &origin, &headers)
+        .await
+        .unwrap();
+    assert!(result.credential_revision.is_some());
+    store.outbound_blocked.store(false, Ordering::SeqCst);
+    let current = store.account(id).unwrap();
+    let data = store
+        .repository()
+        .load_complete_data(&current)
+        .await
+        .unwrap();
+    let oauth = data.oauth().unwrap();
+    assert_eq!(oauth.cookies[0].value, "returned");
+}
+
+#[tokio::test]
 async fn cookie_feedback_during_token_exchange_cannot_discard_rotated_tokens() {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_cookie_refresh";

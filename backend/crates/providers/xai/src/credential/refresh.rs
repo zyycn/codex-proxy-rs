@@ -466,6 +466,7 @@ impl GrokCredentialRefreshService {
                 return Err(GrokCredentialRefreshError::LeaseBusy);
             }
         };
+        let loaded = self.repository.load(&account_id, expected_revision).await?;
         let tokens = self
             .refresher
             .refresh_with_proxy(&loaded.refresh_token, loaded.account.outbound_proxy())
@@ -655,12 +656,21 @@ impl GrokCredentialRefreshService {
             }
         };
 
+        // 候选可能已排队，取锁后按当前代理策略复核，避免从旧出口发起交换
+        let current = match self
+            .repository
+            .load(&account_id, credential.credential_revision)
+            .await
+        {
+            Ok(current) => current,
+            Err(error) if stale_repository_error(&error) => {
+                return Ok(GrokCredentialRefreshOutcome::Stale { account_id });
+            }
+            Err(error) => return Err(error.into()),
+        };
         match self
             .refresher
-            .refresh_with_proxy(
-                &credential.refresh_token,
-                credential.outbound_proxy.as_ref(),
-            )
+            .refresh_with_proxy(&current.refresh_token, current.account.outbound_proxy())
             .await
         {
             Ok(tokens) => self.persist_success(credential, tokens).await,

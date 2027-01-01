@@ -544,7 +544,11 @@ impl ProviderAccountStore for MemoryPorts {
         expected_revision: CredentialRevision,
     ) -> Result<LoadedCredential, StoreError> {
         let loaded = self.load_current_credential(account).await?;
-        assert_eq!(loaded.account.revision(), expected_revision);
+        if self.outbound_blocked.load(Ordering::SeqCst)
+            || loaded.account.revision() != expected_revision
+        {
+            return Err(StoreError::new(StoreErrorKind::Conflict));
+        }
         Ok(loaded)
     }
     async fn load_current_credential(

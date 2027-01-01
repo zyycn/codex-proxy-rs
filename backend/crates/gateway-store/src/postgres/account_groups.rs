@@ -241,7 +241,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
             .collect::<Vec<_>>();
         let rows = sqlx::query(
             "select coalesce(proxy.enabled, true) as outbound_proxy_enabled,
-                    coalesce(not proxy.enabled and proxy.block_fallback_when_disabled, false) as outbound_proxy_blocked,
+                    coalesce(not proxy.enabled and proxy.disabled_policy = 'pause_requests', false) as outbound_proxy_blocked,
                     coalesce(proxy.max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, proxy.auto_location, proxy.detected_location_json, proxy.location_country, proxy.location_region, proxy.location_city, proxy.location_timezone, membership.account_group_id,
                     account.id, account.provider_kind, account.name, account.notes, account.email,
                     account.upstream_user_id, account.upstream_account_id, account.plan_type,

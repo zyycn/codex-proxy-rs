@@ -47,7 +47,7 @@ const DIRECTORY_CTES: &str = "
 with account_statuses as (
   select a.id, a.provider_kind, a.name, a.email, a.upstream_account_id, a.created_at, a.access_token_expires_at,
          case
-           when not a.enabled or (not p.enabled and p.block_fallback_when_disabled) then 'disabled'
+           when not a.enabled or (not p.enabled and p.disabled_policy = 'pause_requests') then 'disabled'
            when a.credential_state <> 'ready'
              or a.access_token_expires_at <= $2 then 'error'
            when a.quota_access_state = 'exhausted'
@@ -183,7 +183,7 @@ pub(crate) async fn load_admin_account_page(
             where id = 1
          )
          select coalesce(p.enabled, true) as outbound_proxy_enabled,
-                coalesce(not p.enabled and p.block_fallback_when_disabled, false) as outbound_proxy_blocked,
+                coalesce(not p.enabled and p.disabled_policy = 'pause_requests', false) as outbound_proxy_blocked,
                 coalesce(p.max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, p.auto_location, p.detected_location_json, p.location_country, p.location_region, p.location_city, p.location_timezone, a.outbound_proxy_id, a.outbound_proxy_url, a.id, a.provider_kind, a.name, a.notes, a.platform_icon as platform_icon, a.email, a.upstream_user_id,
                 p.name as proxy_name, p.last_test_success, p.last_test_ipv4, p.last_test_ipv6,
                 p.last_location_detection_json->>'status' as location_status,

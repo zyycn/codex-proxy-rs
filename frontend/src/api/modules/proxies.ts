@@ -21,10 +21,13 @@ export interface OutboundProxyTest {
   message: string
 }
 
+export const proxyDisabledPolicies = ['deployment_default', 'pause_requests'] as const
+export type ProxyDisabledPolicy = typeof proxyDisabledPolicies[number]
+
 export interface OutboundProxyRecord {
   maxWebsocketConnections: number
   enabled: boolean
-  blockFallbackWhenDisabled: boolean
+  disabledPolicy: ProxyDisabledPolicy
   autoLocation: boolean
   detectedLocation: DetectedProxyLocation | null
   location: RequestLocation | null
@@ -98,7 +101,7 @@ interface ProxyIdParam {
 interface ProxyUpdateParam extends ProxyIdParam {
   name: string
   enabled?: boolean
-  blockFallbackWhenDisabled?: boolean
+  disabledPolicy?: ProxyDisabledPolicy
   maxWebsocketConnections?: number
   proxyUrl?: string
   autoLocation?: boolean

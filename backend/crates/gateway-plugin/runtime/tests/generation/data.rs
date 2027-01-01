@@ -592,7 +592,7 @@ async fn proxy_http_resolves_each_send_and_directory_only_exposes_selection_fact
             page: 2,
             page_size: 1,
             items: vec![ProxyRecord {
-                block_fallback_when_disabled: false,
+                disabled_policy: Default::default(),
                 id: "proxy_login".into(),
                 name: "Login".into(),
                 enabled: false,

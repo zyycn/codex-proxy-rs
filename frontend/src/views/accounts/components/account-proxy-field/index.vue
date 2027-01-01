@@ -75,7 +75,7 @@ const selection = computed({
 })
 const selectedOption = computed(() => options.value.find(option => option.value === selection.value))
 const selectedProxy = computed(() => selectedOption.value?.proxy)
-const requestsBlocked = computed(() => selectedProxy.value?.enabled === false && selectedProxy.value.blockFallbackWhenDisabled)
+const requestsBlocked = computed(() => selectedProxy.value?.enabled === false && selectedProxy.value.disabledPolicy === 'pause_requests')
 // 目录刷新只禁用测试入口，不改变目标，避免清除版本冲突提示
 const testTarget = computed(() => {
   if (props.disabled || requestsBlocked.value)

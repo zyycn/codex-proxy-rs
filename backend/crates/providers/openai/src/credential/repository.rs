@@ -241,6 +241,9 @@ impl CodexCredentialRepository {
             .store
             .load_credential(account.id(), account.revision())
             .await?;
+        if loaded.account.outbound_proxy() != account.outbound_proxy() {
+            return Err(CredentialRepositoryError::RevisionConflict(None));
+        }
         CodexCredentialCodec::decode_complete(&loaded.credential).map_err(Into::into)
     }
 
@@ -248,7 +251,12 @@ impl CodexCredentialRepository {
         &self,
         account: &'a ProviderAccount,
     ) -> Result<CookieDataUpdate<'a>, CredentialRepositoryError> {
-        let data = self.load_complete_data(account).await?;
+        // 已发出请求的响应只回写本地会话，仍须校验发送时的凭据版本
+        let loaded = self
+            .store
+            .load_local_credential(account.id(), Some(account.revision()))
+            .await?;
+        let data = CodexCredentialCodec::decode_complete(&loaded.credential)?;
         Ok(CookieDataUpdate { account, data })
     }
 

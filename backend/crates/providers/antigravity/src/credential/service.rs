@@ -254,14 +254,13 @@ impl CredentialService {
             ProviderRefreshLeaseRequest::new(account.id().clone(), account.revision()),
         ))
         .await?;
-        // 租约可在初次读取之后才可用，发送会轮换 RT 的请求之前再次核实 revision
-        if self
-            .accounts
-            .get_account(account.id())
-            .await
-            .map_err(|e| error(Kind::Unavailable).with_source(e))?
-            .is_none_or(|a| a.revision() != account.revision())
-        {
+        // 排队期间禁用或切换代理不会推进凭据版本，取锁后重新核对出站资格与出口
+        let latest = self.validate_current(
+            self.accounts
+                .load_credential(account.id(), account.revision())
+                .await,
+        )?;
+        if latest.account.outbound_proxy() != account.outbound_proxy() {
             return Err(error(Kind::Conflict));
         }
         Ok(RefreshGuards {

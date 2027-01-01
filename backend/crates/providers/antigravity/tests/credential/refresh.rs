@@ -20,6 +20,22 @@ fn attach_registration(
 }
 
 #[tokio::test]
+async fn paused_proxy_blocks_queued_refresh_without_changing_revision() {
+    let (server, credentials, store) = fixture().await;
+    let loaded = attach_registration(&store, &credentials.oauth.registration());
+    store
+        .outbound_blocked
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(credentials.refresh_due(&loaded).await.is_err());
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert_eq!(store.active_leases(), 0);
+    assert_eq!(
+        store.primary().loaded.lock().unwrap().account.revision(),
+        loaded.account.revision()
+    );
+}
+
+#[tokio::test]
 async fn cancelling_the_request_during_exchange_still_commits_the_rotated_token() {
     let (server, credentials, store) = fixture().await;
     let credentials = Arc::new(credentials);

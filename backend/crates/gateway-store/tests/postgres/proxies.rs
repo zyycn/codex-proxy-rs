@@ -98,7 +98,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
     saved = proxies
         .update(
             UpdateProxy {
-                block_fallback_when_disabled: None,
+                disabled_policy: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -120,7 +120,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
     saved = proxies
         .update(
             UpdateProxy {
-                block_fallback_when_disabled: None,
+                disabled_policy: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -151,7 +151,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
         proxies
             .update(
                 UpdateProxy {
-                    block_fallback_when_disabled: None,
+                    disabled_policy: None,
                     max_websocket_connections: None,
                     enabled: None,
                     auto_location: None,
@@ -171,7 +171,7 @@ async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
     proxies
         .update(
             UpdateProxy {
-                block_fallback_when_disabled: None,
+                disabled_policy: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -272,7 +272,7 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
         saved = proxies
             .update(
                 UpdateProxy {
-                    block_fallback_when_disabled: None,
+                    disabled_policy: None,
                     max_websocket_connections: None,
                     enabled: Some(enabled),
                     auto_location: None,
@@ -348,7 +348,7 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
             proxies
                 .update(
                     UpdateProxy {
-                        block_fallback_when_disabled: None,
+                        disabled_policy: None,
                         max_websocket_connections: None,
                         enabled: Some(!enabled),
                         auto_location: None,
@@ -453,7 +453,10 @@ async fn blocking_disabled_proxy_excludes_bound_accounts_without_mutating_them()
         .await
         .unwrap()
         .record;
-    assert!(!saved.block_fallback_when_disabled);
+    assert_eq!(
+        saved.disabled_policy,
+        ProxyDisabledPolicy::DeploymentDefault
+    );
     for id in ["acct_active", "acct_disabled", "acct_unbound"] {
         let mut seed = account(id, id);
         seed.enabled = id != "acct_disabled";
@@ -478,9 +481,9 @@ async fn blocking_disabled_proxy_excludes_bound_accounts_without_mutating_them()
             .unwrap();
     // 修改已禁用代理的策略也应立即生效，重新启用时保留选择
     for (enabled, policy) in [
-        (false, Some(true)),
-        (false, Some(false)),
-        (false, Some(true)),
+        (false, Some(ProxyDisabledPolicy::PauseRequests)),
+        (false, Some(ProxyDisabledPolicy::DeploymentDefault)),
+        (false, Some(ProxyDisabledPolicy::PauseRequests)),
         (true, None),
     ] {
         saved = proxies
@@ -490,7 +493,7 @@ async fn blocking_disabled_proxy_excludes_bound_accounts_without_mutating_them()
                     name: saved.name.clone(),
                     revision: saved.revision,
                     enabled: Some(enabled),
-                    block_fallback_when_disabled: policy,
+                    disabled_policy: policy,
                     max_websocket_connections: None,
                     auto_location: None,
                     test: None,
@@ -503,8 +506,11 @@ async fn blocking_disabled_proxy_excludes_bound_accounts_without_mutating_them()
             .unwrap()
             .record;
         assert_eq!(saved.account_count, 2);
-        assert_eq!(saved.block_fallback_when_disabled, policy.unwrap_or(true));
-        let blocked = !enabled && saved.block_fallback_when_disabled;
+        assert_eq!(
+            saved.disabled_policy,
+            policy.unwrap_or(ProxyDisabledPolicy::PauseRequests)
+        );
+        let blocked = !enabled && saved.disabled_policy == ProxyDisabledPolicy::PauseRequests;
         let configured = admin
             .credential_details(&kind, &active)
             .await
@@ -1073,7 +1079,7 @@ async fn stale_proxy_mutations_release_locks_before_next_update() {
             .unwrap();
         let stale_writer = PgProxyRepository::new(rejected_pool.clone());
         let command = |revision| UpdateProxy {
-            block_fallback_when_disabled: None,
+            disabled_policy: None,
             max_websocket_connections: None,
             enabled: None,
             id: saved.id.clone(),
@@ -1153,7 +1159,7 @@ async fn import_reservation_blocks_proxy_mutations_until_rotated_credentials_are
         .unwrap();
     let reservation = store.reserve_import(&saved.id).await.unwrap();
     let replacement = UpdateProxy {
-        block_fallback_when_disabled: None,
+        disabled_policy: None,
         max_websocket_connections: None,
         enabled: None,
         auto_location: None,
@@ -1353,7 +1359,7 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
     let renamed = store
         .update(
             UpdateProxy {
-                block_fallback_when_disabled: None,
+                disabled_policy: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -1376,7 +1382,7 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
     let edited = store
         .update(
             UpdateProxy {
-                block_fallback_when_disabled: None,
+                disabled_policy: None,
                 max_websocket_connections: None,
                 enabled: None,
                 auto_location: None,
@@ -1676,7 +1682,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
     saved = proxies
         .update(
             UpdateProxy {
-                block_fallback_when_disabled: None,
+                disabled_policy: None,
                 max_websocket_connections: None,
                 enabled: None,
                 id: saved.id.clone(),
@@ -1697,7 +1703,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
     saved = proxies
         .update(
             UpdateProxy {
-                block_fallback_when_disabled: None,
+                disabled_policy: None,
                 max_websocket_connections: None,
                 enabled: None,
                 id: saved.id.clone(),
@@ -1726,7 +1732,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
     saved = proxies
         .update(
             UpdateProxy {
-                block_fallback_when_disabled: None,
+                disabled_policy: None,
                 max_websocket_connections: None,
                 enabled: None,
                 id: saved.id.clone(),
@@ -1792,7 +1798,7 @@ async fn proxy_websocket_capacity_is_shared_by_bound_accounts_and_updates_withou
         saved = proxies
             .update(
                 UpdateProxy {
-                    block_fallback_when_disabled: None,
+                    disabled_policy: None,
                     max_websocket_connections: change,
                     enabled: None,
                     auto_location: None,

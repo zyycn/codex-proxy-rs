@@ -117,9 +117,18 @@ pub struct ProxyTestResult {
     pub message: String,
 }
 
+/// 禁用期间关联的内置账号如何处理新请求，启用期间保留上次选择
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyDisabledPolicy {
+    #[default]
+    DeploymentDefault,
+    PauseRequests,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProxyRecord {
-    pub block_fallback_when_disabled: bool,
+    pub disabled_policy: ProxyDisabledPolicy,
     pub enabled: bool,
     pub auto_location: bool,
     pub detected_location: Option<DetectedProxyLocation>,
@@ -155,7 +164,7 @@ pub struct NewProxy {
 
 #[derive(Debug, Clone)]
 pub struct UpdateProxy {
-    pub block_fallback_when_disabled: Option<bool>,
+    pub disabled_policy: Option<ProxyDisabledPolicy>,
     /// 省略保留配置，零值取消限制
     pub max_websocket_connections: Option<u32>,
     pub enabled: Option<bool>,
