@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, process::Stdio};
 
 use config::Plan;
-pub(crate) use config::{Compare, Core, Database, Quick, Request};
+pub(crate) use config::{Compare, Core, Database, Quick, Request, StdioBench};
 
 async fn measure(target: &str, p: &Plan) -> Result<Value> {
     let mut cargo = build::cargo(build::benchmarks(), "bench");
@@ -24,7 +24,12 @@ async fn measure(target: &str, p: &Plan) -> Result<Value> {
             .arg(p.iterations.to_string());
         Some(pg)
     } else {
-        cargo.args(["--size", &p.size, "--iterations", &p.iterations.to_string()]);
+        cargo.arg("--iterations").arg(p.iterations.to_string());
+        if target == "stdio" {
+            cargo.arg("--concurrency").arg(p.concurrency.to_string());
+        } else {
+            cargo.arg("--size").arg(&p.size);
+        }
         None
     };
     let result = cargo.stderr(Stdio::inherit()).output().await?;
@@ -81,7 +86,7 @@ pub(crate) async fn run(command: Command) -> Result<()> {
         "logical_cpus":std::thread::available_parallelism()?.get(),
         "rust":"1.99.1"
     });
-    if matches!(suite, "quick" | "core" | "database") {
+    if matches!(suite, "quick" | "core" | "database" | "stdio") {
         data["backend_revision"] = json!(build::backend_revision().await?);
     }
     if matches!(suite, "quick" | "core") {
@@ -89,6 +94,9 @@ pub(crate) async fn run(command: Command) -> Result<()> {
     }
     if matches!(suite, "quick" | "database") {
         data["database"] = measure("database", &plan).await?;
+    }
+    if suite == "stdio" {
+        data["stdio"] = measure("stdio", &plan).await?;
     }
     let work = tempfile::tempdir()?;
     if let Command::Compare(c) = &command {

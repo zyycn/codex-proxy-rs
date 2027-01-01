@@ -29,6 +29,18 @@ pub(crate) struct Core {
 }
 
 #[derive(Args)]
+pub(crate) struct StdioBench {
+    #[command(flatten)]
+    common: Output,
+    /// 各组轮数，1 至 1000，默认 10
+    #[arg(long)]
+    iterations: Option<u32>,
+    /// 请求并发，2 至 16，默认 4。流式组固定为 100 路
+    #[arg(long)]
+    concurrency: Option<u32>,
+}
+
+#[derive(Args)]
 pub(crate) struct Database {
     #[command(flatten)]
     common: Output,
@@ -177,6 +189,12 @@ impl Plan {
                 None,
                 &d.common,
             ),
+            Command::Stdio(s) => (
+                "stdio",
+                include_str!("../../profiles/stdio.toml"),
+                None,
+                &s.common,
+            ),
             Command::Request(r) => (
                 "request",
                 include_str!("../../profiles/request.toml"),
@@ -202,6 +220,15 @@ impl Plan {
         let mut p: Self = toml::from_str(custom.as_deref().unwrap_or(source))?;
         let mut selected = custom.is_some();
         match command {
+            Command::Stdio(s) => {
+                p.iterations = s.iterations.unwrap_or(p.iterations);
+                p.concurrency = s.concurrency.unwrap_or(p.concurrency);
+                ensure!(
+                    (1..=1000).contains(&p.iterations),
+                    "stdio 轮数应为 1 至 1000"
+                );
+                ensure!((2..=16).contains(&p.concurrency), "stdio 并发应为 2 至 16");
+            }
             Command::Database(d) => {
                 if let Some(rows) = d.rows {
                     p.rows = rows;
@@ -277,7 +304,7 @@ impl Plan {
         if matches!(name, "database" | "quick" | "core") {
             ensure!((1..=100_000).contains(&p.iterations), "无效的迭代次数");
         }
-        if !matches!(name, "database" | "core") {
+        if setup.is_some() {
             ensure!(
                 !p.scenarios.is_empty() && (1..=10_000).contains(&p.concurrency),
                 "需要有效场景及并发数"

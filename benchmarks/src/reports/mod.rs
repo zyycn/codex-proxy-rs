@@ -40,7 +40,7 @@ pub(super) fn save(path: &Path, data: &Value) -> Result<()> {
         data["logical_cpus"]
     );
     if let Some(source) = data["backend_revision"].as_str() {
-        writeln!(md, "\n进程内测量使用的后端源码 `{source}`。")?;
+        writeln!(md, "\n测量使用的后端源码 `{source}`。")?;
     }
     if let Some(gateway) = data["gateway"].as_str() {
         writeln!(md, "\n请求测量使用的网关 `{gateway}`。")?;
@@ -48,6 +48,7 @@ pub(super) fn save(path: &Path, data: &Value) -> Result<()> {
     for (layer, title) in [
         ("core", "Core"),
         ("database", "数据存储"),
+        ("stdio", "插件 stdio"),
         ("request", "请求链路"),
     ] {
         if let Some(rows) = data[layer]["results"].as_array() {
@@ -77,6 +78,32 @@ pub(super) fn save(path: &Path, data: &Value) -> Result<()> {
                     format_metric(&r["first_frame_p95_ms"]),
                     format_metric(&r["bytes_per_op"])
                 )?;
+            }
+            if layer == "stdio" {
+                stdio_waits(&mut md, &data[layer], rows)?;
+                for row in rows {
+                    match row["scenario"].as_str() {
+                        Some("mixed_small") => writeln!(
+                            md,
+                            "\n混合负载下的小请求 P99 为纯小请求的 {} 倍，样本 {} 个。",
+                            format_metric(&row["p99_ratio"]),
+                            row["samples"]
+                        )?,
+                        Some("cancel_ack") => writeln!(
+                            md,
+                            "\n插件已确认 {} 次取消。表中延迟从取消入队算到宿主收到确认。",
+                            row["acknowledged"]
+                        )?,
+                        Some("streams") => writeln!(
+                            md,
+                            "\n{} 路并发流首帧 P99 为 {} ms，结束后剩余 {} 路。",
+                            row["active_streams"],
+                            format_metric(&row["first_frame_p99_ms"]),
+                            row["remaining_streams"]
+                        )?,
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -148,5 +175,29 @@ pub(super) fn save(path: &Path, data: &Value) -> Result<()> {
     fs::write(path.join("report.json"), serde_json::to_vec_pretty(data)?)?;
     fs::write(path.join("report.md"), md)?;
     println!("{}", path.display());
+    Ok(())
+}
+
+fn stdio_waits(md: &mut String, data: &Value, rows: &[Value]) -> std::fmt::Result {
+    match data["call_chunk_bytes"].as_u64() {
+        Some(0) => writeln!(md, "\nCall 分片已关闭。")?,
+        Some(bytes) => writeln!(md, "\nCall 分片协商上限为 {bytes} 字节。")?,
+        None => writeln!(md, "\nCall 分片协商结果未知。")?,
+    }
+    writeln!(
+        md,
+        "\n| 场景 | 数据集 | 顺序锁等待 P99 μs | 额度等待 P99 μs | 排队至首写 P99 μs |\n|---|---|---:|---:|---:|"
+    )?;
+    for row in rows.iter().filter(|r| r.get("queue_p99_us").is_some()) {
+        writeln!(
+            md,
+            "| {} | {} | {} | {} | {} |",
+            row["scenario"].as_str().unwrap_or("—"),
+            row["dataset"].as_str().unwrap_or("—"),
+            format_metric(&row["order_wait_p99_us"]),
+            format_metric(&row["budget_wait_p99_us"]),
+            format_metric(&row["queue_p99_us"]),
+        )?;
+    }
     Ok(())
 }

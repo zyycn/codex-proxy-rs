@@ -16,6 +16,10 @@ fn invalid_scenarios_and_load_parameters_are_rejected() {
         ),
         (["soak", "--duration", "0s"], "请设置正请求数"),
         (["database", "--rows", "999"], "数据库规模"),
+        (["stdio", "--iterations", "0"], "stdio 轮数"),
+        (["stdio", "--iterations", "1001"], "stdio 轮数"),
+        (["stdio", "--concurrency", "1"], "stdio 并发"),
+        (["stdio", "--concurrency", "17"], "stdio 并发"),
         (["core", "--size", "huge"], "无效的 Core 规模"),
     ] {
         rejects(cli().args(args), message);

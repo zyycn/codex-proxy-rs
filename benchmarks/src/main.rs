@@ -26,6 +26,8 @@ enum Command {
     Core(runner::Core),
     /// 为本轮创建隔离 PostgreSQL 并测量 Store 接口
     Database(runner::Database),
+    /// 在独立 SDK 子进程上测量单会话 stdio 传输、首帧与取消确认
+    Stdio(runner::StdioBench),
     /// 请求链路，可通过 --plugin 加入样例插件
     Request(runner::Request),
     /// 按持续时间运行并采样网关资源

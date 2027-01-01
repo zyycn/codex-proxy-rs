@@ -51,16 +51,30 @@ name = "database"
 path = "src/scenarios/database/main.rs"
 harness = false
 
+[[bench]]
+name = "stdio"
+path = "src/scenarios/stdio/main.rs"
+harness = false
+
 [dev-dependencies]
 allocation-counter = "0.8.1"
 async-trait = "0.1.89"
 bytes = "1"
 chrono = "0.4"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+flate2 = "1.1.9"
 gateway-admin = { path = "../backend/crates/gateway-admin" }
 gateway-core = { path = "../backend/crates/gateway-core" }
+gateway-host = { path = "../backend/crates/gateway-host" }
+gateway-plugin-runtime = { path = "../backend/crates/gateway-plugin/runtime" }
+gateway-plugin-sdk = { path = "../backend/crates/gateway-plugin/sdk", features = ["io"] }
 gateway-store = { path = "../backend/crates/gateway-store" }
+hex = "0.4.3"
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
+tar = "0.4.44"
+tokio = { version = "1.52.3", features = ["io-std"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry"] }
 url = "2"
 
 [profile.release]
