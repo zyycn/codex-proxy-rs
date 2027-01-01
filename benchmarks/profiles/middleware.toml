@@ -1,0 +1,4 @@
+scenarios = ["http"]
+requests = 100
+warmup = 5
+concurrency = 4

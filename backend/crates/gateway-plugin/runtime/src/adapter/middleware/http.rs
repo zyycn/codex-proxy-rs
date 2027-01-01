@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bytes::{Buf, Bytes};
 use futures::stream;
 use gateway_core::{engine::middleware::MiddlewareError, engine::middleware::http as core};
 use gateway_plugin_sdk::{
@@ -37,18 +38,15 @@ pub(super) async fn invoke(
         .callbacks
         .bind_invocation(
             &call,
-            context
-                .plan
-                .clone()
-                .map(|plan| crate::callback::InvocationContext {
-                    request_id: context.request_id.clone(),
-                    call_id: context.call_id.clone(),
-                    cancellation: context.cancellation.clone(),
-                    plan: Some(plan),
-                    extensions: context.extensions.clone(),
-                    effects: None,
-                }),
-            context.extensions.clone(),
+            context.plan.map(|plan| crate::callback::InvocationContext {
+                request_id: context.request_id.clone(),
+                call_id: context.call_id.clone(),
+                cancellation: context.cancellation.clone(),
+                plan: Some(plan),
+                extensions: context.extensions.clone(),
+                effects: None,
+            }),
+            context.extensions,
             invocation.clone(),
         )
         .map_err(|_| MiddlewareError::Fault)?;
@@ -108,7 +106,11 @@ pub(super) async fn invoke(
             };
             let Some(chunk) = chunk else { return Ok(None); };
             let frame = match chunk.split_first() {
-                Some((0, data)) => Frame::data(bytes::Bytes::copy_from_slice(data)),
+                Some((0, _)) => {
+                    let mut data = Bytes::from(chunk);
+                    data.advance(1);
+                    Frame::data(data)
+                }
                 Some((1, data)) => Frame::trailers(headers(serde_json::from_slice(data).map_err(|_| MiddlewareError::InvalidState)?).map_err(|_| MiddlewareError::InvalidState)?),
                 _ => return Err(Box::new(MiddlewareError::InvalidState) as _),
             };

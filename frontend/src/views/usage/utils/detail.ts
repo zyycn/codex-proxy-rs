@@ -39,5 +39,7 @@ export function attemptOutcomeClass(outcome: string) {
     return 'text-z-success-text'
   if (outcome === 'failed')
     return 'text-z-error-text'
+  if (outcome === 'incomplete')
+    return 'text-z-warning-text'
   return 'text-z-text-secondary'
 }

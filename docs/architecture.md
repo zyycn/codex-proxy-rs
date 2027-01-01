@@ -1082,6 +1082,15 @@ Store 按生命周期原子更新所属分组，保留其他阶段的事实；�
 `timings.upstream` 和 `timings.local`，缺失保持未知。原始错误、Provider metadata、费用快照及
 诊断轨迹仍按各自合同独立保存
 
+#### 插件调用追踪
+
+1. 有扩展的模型请求在请求中间件前创建 `TraceContext`，由 `ExtensionCallScope` 显式传递。每次尝试继承同一时间线与自己的尝试序号。嵌套模型请求保留递归边界，另起时间线。无扩展时沿用协调器的创建时机
+2. [Runtime](../backend/crates/gateway-plugin/runtime/src/rpc/trace.rs) 记录 `plugin.call` 首结果与 `plugin.stream` 消费终态。每次调用新生成的 `spanId` 只用于关联诊断。执行准入、并发回调区间和其中的 `next` 等待分别记录，不能用总耗时相加推断链路开销
+3. 策略及中间件适配器校验返回值后记录 `plugin.decision`，只保存固定的决定类别和规则数。Core 负责候选、最终账号或无账号上游、重试许可和实际尝试。插件提名与宿主最终执行目标分开记录
+4. 记录沿用有界请求轨迹和 `request_trace` 日志。只有模型请求终结时已经记录的事件进入快照。模型会话外的入口调用、执行前拒绝和异步观察的迟到结果可按各自请求 ID 检索日志，交付路径不等待观察器。管理端[使用记录详情](api.md#插件调用与宿主选号)仅投影白名单字段，淘汰或缺失的事实不补猜
+
+插件调用的二进制段与整个进程的资源开销口径不同。查看加载层数、管道传输、RSS、处理器分配与排空成本时，运行[中间件基准矩阵](../benchmarks/src/scenarios/middleware/README.md)
+
 请求行记录执行时的平台来源 `provider_origin`、插件实例 `provider_instance_id` 和业务操作 `provider_operation`，统计事实按该归属投影。停用、升级或删除实例不改写历史归属。按实例或业务操作查询只匹配有对应身份的记录
 
 独立平台可在标准模型或自定义端点的完成事件中[上报业务数据](../backend/crates/gateway-plugin/sdk/docs/providers.md#上报业务数据)，两者共用 `provider_observation_json`。插件筛选并解释业务数据，宿主接收按 UTF-8 紧凑编码后不超过 32 KiB 的 JSON 对象。未提供时留空。对象中的业务字段不决定平台身份、费用或任务归属

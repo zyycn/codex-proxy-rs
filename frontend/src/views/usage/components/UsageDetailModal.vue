@@ -67,7 +67,7 @@ defineExpose({ open })
     @close="cancel"
     @closed="positions.clear()"
   >
-    <ZScrollbar ref="body" class="-mr-2 pr-2 sm:-mr-3 sm:pr-3" :height="options.length ? 'min(42rem, 100dvh)' : undefined">
+    <ZScrollbar ref="body" class="-mr-2 pr-2 sm:-mr-3 sm:pr-3" height="min(42rem, 100dvh)">
       <div class="grid min-w-0">
         <div v-if="replay?.verified" ref="overview" class="min-w-0 pb-4">
           <UsageReplayDiagnosis :replay="replay" />

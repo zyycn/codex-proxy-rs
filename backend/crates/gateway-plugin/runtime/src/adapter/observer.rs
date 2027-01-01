@@ -1,7 +1,6 @@
 //! 编译插件观察订阅，投影请求事实并调度有界事件通知
 
 use std::{
-    borrow::Cow,
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
@@ -51,30 +50,47 @@ pub(crate) struct ObserverEntry {
 
 impl ObserverEntry {
     fn matches_completed(&self, observation: &RequestObservation) -> bool {
-        self.completed
-            .as_ref()
-            .is_some_and(|scope| scope.matches_observation(observation))
+        self.completed.as_ref().is_some_and(|scope| {
+            !observation.suppresses_plugin(&self.instance_id)
+                && scope.matches_observation(observation)
+        })
     }
+}
 
-    async fn observe(&self, event: &Event, payload: Bytes, extensions: ExtensionCallScope) {
-        let request_id = event.request_id();
-        let mut context = self
+async fn observe(
+    entries: &[ObserverEntry],
+    matched: impl Iterator<Item = usize>,
+    event: &Event,
+    mut payload: Bytes,
+    extensions: &ExtensionCallScope,
+) {
+    let request_id = event.request_id();
+    let Ok(mut params) = serde_json::to_value(event) else {
+        tracing::warn!(request_id, "插件观察事件编码失败");
+        return;
+    };
+    let request = crate::adapter::request_context(extensions.request());
+    let mut matched = matched.peekable();
+    while let Some(index) = matched.next() {
+        let entry = &entries[index];
+        let mut context = entry
             .session
-            .context(Stage::Observation, self.session.budget(Stage::Observation));
-        context.request = crate::adapter::request_context(extensions.request());
+            .context(Stage::Observation, entry.session.budget(Stage::Observation));
+        context.request = request.clone();
         context.request_id = Some(request_id.to_owned());
-        let Ok(_scope) = self.callbacks.prepare_extensions(&context, extensions) else {
-            return;
+        let Ok(_scope) = entry
+            .callbacks
+            .prepare_extensions(&context, extensions.clone())
+        else {
+            continue;
         };
-        let Ok(params) = serde_json::to_value(event) else {
-            tracing::warn!(
-                plugin_id = self.plugin_id,
-                request_id,
-                "插件观察事件编码失败"
-            );
-            return;
+        // RPC 独占参数，单订阅或最后一项直接接收本批投影
+        let (params, payload) = if matched.peek().is_some() {
+            (params.clone(), payload.clone())
+        } else {
+            (params.take(), std::mem::take(&mut payload))
         };
-        if let Err(error) = self
+        if let Err(error) = entry
             .session
             .call(
                 gateway_plugin_sdk::client::methods::OBSERVE.name(),
@@ -84,7 +100,7 @@ impl ObserverEntry {
             )
             .await
         {
-            tracing::warn!(plugin_id = self.plugin_id, instance_id = self.instance_id, request_id, %error, "插件观察失败")
+            tracing::warn!(plugin_id = entry.plugin_id, instance_id = entry.instance_id, request_id, %error, "插件观察失败")
         }
     }
 }
@@ -146,6 +162,7 @@ impl CompiledBindings {
 
 pub(crate) struct PluginObserverPlan {
     entries: Arc<[ObserverEntry]>,
+    websocket_indexes: Box<[usize]>,
     slots: Arc<Semaphore>,
     websocket_worker_slots: Arc<Semaphore>,
     websocket_payload_slots: Arc<Semaphore>,
@@ -159,7 +176,8 @@ struct QueuedWebSocketObservation {
     event: Event,
     extensions: ExtensionCallScope,
     payload: Bytes,
-    entry_indexes: Vec<usize>,
+    first: usize,
+    remaining: Vec<usize>,
     _payload_slot: OwnedSemaphorePermit,
 }
 
@@ -179,7 +197,13 @@ impl PluginObserverPlan {
                 &right.instance_id,
             ))
         });
+        let websocket_indexes = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| entry.websocket.as_ref().map(|_| index))
+            .collect();
         Some(Arc::new(Self {
+            websocket_indexes,
             entries: entries.into(),
             slots: Arc::new(Semaphore::new(maximum_calls)),
             websocket_worker_slots: Arc::new(Semaphore::new(maximum_calls)),
@@ -230,21 +254,17 @@ impl RequestObserverPlan for PluginObserverPlan {
         generation: &ExtensionSetReference,
         observation: WebSocketResponseObservation<'_>,
     ) {
-        let entry_indexes = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                (!observation.suppresses_plugin(&entry.instance_id))
-                    .then_some(entry)
-                    .and_then(|entry| entry.websocket.as_ref())
+        let mut matched = self.websocket_indexes.iter().copied().filter(|&index| {
+            let entry = &self.entries[index];
+            !observation.suppresses_plugin(&entry.instance_id)
+                && entry
+                    .websocket
+                    .as_ref()
                     .is_some_and(|scope| scope.matches_websocket_observation(&observation))
-                    .then_some(index)
-            })
-            .collect::<Vec<_>>();
-        if entry_indexes.is_empty() {
+        });
+        let Some(first) = matched.next() else {
             return;
-        }
+        };
         let payload = match websocket_payload(observation.wire(), self.maximum_observer_queue_bytes)
         {
             Ok(payload) => payload,
@@ -258,11 +278,12 @@ impl RequestObserverPlan for PluginObserverPlan {
                 return;
             }
         };
+        let payload_bytes = payload.len();
         let record_drop = |reason| {
-            self.record_websocket_drop(generation, &observation, reason, Some(payload.len()));
+            self.record_websocket_drop(generation, &observation, reason, Some(payload_bytes));
         };
-        let payload_permits = match u32::try_from(payload.len().max(1)) {
-            Ok(bytes) if payload.len() <= self.maximum_observer_queue_bytes => bytes,
+        let payload_permits = match u32::try_from(payload_bytes.max(1)) {
+            Ok(bytes) if payload_bytes <= self.maximum_observer_queue_bytes => bytes,
             _ => {
                 record_drop("payload_too_large");
                 return;
@@ -301,23 +322,27 @@ impl RequestObserverPlan for PluginObserverPlan {
         slot.send(QueuedWebSocketObservation {
             event: Event::WebSocketResponse(Box::new(wire_websocket_response(
                 &observation,
-                !payload.is_empty(),
+                payload_bytes != 0,
             ))),
             extensions: observation.extension_scope().clone(),
-            payload: Bytes::from(payload.into_owned()),
-            entry_indexes,
+            payload: payload.into_bytes(),
+            first,
+            remaining: matched.collect(),
             _payload_slot: payload_slot,
         });
     }
 
     fn dispatch(&self, generation: ExtensionSetReference, observation: RequestObservation) {
-        self.close_websocket_queue(observation.request_id().as_str());
-        if !self.entries.iter().any(|entry| {
-            !observation.suppresses_plugin(&entry.instance_id)
-                && entry.matches_completed(&observation)
-        }) {
-            return;
+        if !self.websocket_indexes.is_empty() {
+            self.close_websocket_queue(observation.request_id().as_str());
         }
+        let Some(first) = self
+            .entries
+            .iter()
+            .position(|entry| entry.matches_completed(&observation))
+        else {
+            return;
+        };
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             tracing::warn!(
                 request_id = observation.request_id().as_str(),
@@ -337,17 +362,17 @@ impl RequestObserverPlan for PluginObserverPlan {
             let _generation = generation;
             let _slot = slot;
             let event = Event::RequestCompleted(Box::new(wire_observation(&observation)));
-            for entry in entries.iter() {
-                if observation.suppresses_plugin(&entry.instance_id) {
-                    continue;
-                }
-                if !entry.matches_completed(&observation) {
-                    continue;
-                }
-                entry
-                    .observe(&event, Bytes::new(), observation.extension_scope().clone())
-                    .await;
-            }
+            let remaining = (first + 1..entries.len())
+                .filter(|&index| entries[index].matches_completed(&observation));
+            let matched = std::iter::once(first).chain(remaining);
+            observe(
+                &entries,
+                matched,
+                &event,
+                Bytes::new(),
+                observation.extension_scope(),
+            )
+            .await;
         });
     }
 }
@@ -394,15 +419,15 @@ async fn dispatch_websocket_queue(
     let _worker_slot = worker_slot;
     while let Some(queued) = receiver.recv().await {
         // 所有订阅共享同一份正文，整批完成后再归还队列字节额度
-        for &index in &queued.entry_indexes {
-            entries[index]
-                .observe(
-                    &queued.event,
-                    queued.payload.clone(),
-                    queued.extensions.clone(),
-                )
-                .await;
-        }
+        let matched = std::iter::once(queued.first).chain(queued.remaining);
+        observe(
+            &entries,
+            matched,
+            &queued.event,
+            queued.payload,
+            &queued.extensions,
+        )
+        .await;
     }
 }
 
@@ -431,20 +456,42 @@ fn wire_websocket_response(
     }
 }
 
+enum WebSocketPayload<'a> {
+    Text(&'a str),
+    Bytes(Bytes),
+}
+
+impl WebSocketPayload<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Bytes(bytes) => bytes.len(),
+        }
+    }
+
+    fn into_bytes(self) -> Bytes {
+        match self {
+            Self::Text(text) => Bytes::copy_from_slice(text.as_bytes()),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
+}
+
 fn websocket_payload(
     wire: &ProtocolWireEvent,
     maximum_bytes: usize,
-) -> serde_json::Result<Cow<'_, [u8]>> {
+) -> serde_json::Result<WebSocketPayload<'_>> {
     if let Some(raw) = wire.raw_websocket_message() {
-        return Ok(Cow::Borrowed(raw.as_bytes()));
+        return Ok(WebSocketPayload::Text(raw));
     }
     if let Some(raw) = wire.raw_json_body() {
-        return Ok(Cow::Borrowed(raw));
+        return Ok(WebSocketPayload::Bytes(raw.clone()));
     }
     if wire.has_json_data() {
-        return crate::bounded_json::write(wire.data(), maximum_bytes, Vec::new()).map(Cow::Owned);
+        let bytes = crate::bounded_json::write(wire.data(), maximum_bytes, Vec::new())?;
+        return Ok(WebSocketPayload::Bytes(Bytes::from(bytes)));
     }
-    Ok(Cow::Borrowed(&[]))
+    Ok(WebSocketPayload::Bytes(Bytes::new()))
 }
 
 fn wire_observation(observation: &RequestObservation) -> RequestCompleted {

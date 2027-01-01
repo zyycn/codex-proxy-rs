@@ -12,14 +12,14 @@ use sha2::{Digest, Sha256};
 
 use super::secret;
 
-pub(super) struct Admin<'a> {
+pub(crate) struct Admin {
     client: Client,
-    url: &'a str,
-    pub(super) cookie: String,
+    url: String,
+    pub(crate) cookie: String,
 }
 
-impl<'a> Admin<'a> {
-    pub(super) async fn login(client: Client, url: &'a str, password: &str) -> Result<Self> {
+impl Admin {
+    pub(super) async fn login(client: Client, url: &str, password: &str) -> Result<Self> {
         let login = client
             .post(format!("{url}/api/auth/login"))
             .header(ORIGIN, url)
@@ -37,7 +37,7 @@ impl<'a> Admin<'a> {
         ensure!(!cookie.is_empty(), "测试会话未创建");
         Ok(Self {
             client,
-            url,
+            url: url.to_owned(),
             cookie,
         })
     }
@@ -54,7 +54,7 @@ impl<'a> Admin<'a> {
 
     async fn response(&self, request: RequestBuilder) -> Result<Value> {
         let reply = request
-            .header(ORIGIN, self.url)
+            .header(ORIGIN, &self.url)
             .header(COOKIE, &self.cookie)
             .send()
             .await?
@@ -105,7 +105,37 @@ impl<'a> Admin<'a> {
             .to_owned())
     }
 
-    async fn plugin(&self, path: &Path, upstream: &str, groups: &[String]) -> Result<()> {
+    pub(crate) async fn instances(&self) -> Result<Vec<Value>> {
+        let list = self
+            .data(
+                self.client
+                    .get(format!("{}/api/admin/plugins/instances", self.url)),
+            )
+            .await?;
+        Ok(serde_json::from_value(list)?)
+    }
+
+    pub(crate) async fn update(
+        &self,
+        instance: &Value,
+        configuration: Value,
+        order: usize,
+    ) -> Result<()> {
+        let mut bindings = instance["bindings"].clone();
+        ensure!(bindings[0]["stage"] == "http", "缺少默认 HTTP 绑定");
+        bindings[0]["order"] = json!(order);
+        self.data(self.post("plugins/instances/update").json(&json!({
+            "id":instance["id"],"instance":{
+                "name":instance["name"],"artifactSha256":instance["artifactSha256"],
+                "expectedRevision":instance["revision"],"configuration":configuration,
+                "enabled":true,"bindings":bindings
+            }
+        })))
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn upload(&self, path: &Path) -> Result<String> {
         let package = fs::read(path)?;
         use std::fmt::Write;
         let mut hash = String::with_capacity(64);
@@ -118,6 +148,11 @@ impl<'a> Admin<'a> {
                 .body(package),
         )
         .await?;
+        Ok(hash)
+    }
+
+    async fn plugin(&self, path: &Path, upstream: &str, groups: &[String]) -> Result<()> {
+        let hash = self.upload(path).await?;
         let instance = self
             .data(self.post("plugins/instances").json(&json!({
                 "name":"Loopback","enabled":true,"artifactSha256":hash,"bindings":[],

@@ -91,7 +91,7 @@ async fn call(
     context.request = crate::adapter::request_context(extensions.request());
     context.request_id = Some(request.request_id.clone());
     context.attempt_id = Some(format!("{}:{}", request.request_id, request.attempt_index));
-    let decision = invocation
+    invocation
         .decide(
             methods::RETRY_DECISION,
             DecisionCall {
@@ -102,11 +102,13 @@ async fn call(
                 params: serde_json::to_value(request).map_err(|_| ())?,
                 payload: bytes::Bytes::new(),
             },
+            |decision| {
+                Ok(match decision {
+                    WireDecision::Delegate => RetryDecision::Delegate,
+                    WireDecision::Stop => RetryDecision::Stop,
+                    WireDecision::Retry => RetryDecision::Retry,
+                })
+            },
         )
-        .await?;
-    match decision {
-        WireDecision::Delegate => Ok(RetryDecision::Delegate),
-        WireDecision::Stop => Ok(RetryDecision::Stop),
-        WireDecision::Retry => Ok(RetryDecision::Retry),
-    }
+        .await
 }

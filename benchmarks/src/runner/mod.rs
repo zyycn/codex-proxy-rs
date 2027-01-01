@@ -2,7 +2,9 @@
 
 mod build;
 mod config;
+mod middleware;
 mod request;
+pub(crate) use middleware::Middleware;
 
 use crate::{Command, environment::Container, reports};
 use anyhow::{Context, Result, ensure};
@@ -86,7 +88,10 @@ pub(crate) async fn run(command: Command) -> Result<()> {
         "logical_cpus":std::thread::available_parallelism()?.get(),
         "rust":"1.99.1"
     });
-    if matches!(suite, "quick" | "core" | "database" | "stdio") {
+    if matches!(
+        suite,
+        "quick" | "core" | "database" | "stdio" | "middleware"
+    ) {
         data["backend_revision"] = json!(build::backend_revision().await?);
     }
     if matches!(suite, "quick" | "core") {
@@ -109,7 +114,11 @@ pub(crate) async fn run(command: Command) -> Result<()> {
             build::gateway(work.path(), "WORKTREE", "current").await?
         };
         data["gateway"] = json!(version);
-        data["request"] = request::run(&binary, &plan, setup).await?;
+        data["request"] = if let Command::Middleware(args) = &command {
+            middleware::run(args, &binary, &plan, work.path()).await?
+        } else {
+            request::run(&binary, &plan, setup).await?
+        };
         data["passed"] = data["request"]["passed"].clone();
     }
     reports::save(&path, &data)?;

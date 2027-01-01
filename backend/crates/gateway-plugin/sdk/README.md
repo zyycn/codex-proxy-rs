@@ -10,7 +10,7 @@ Rust 插件只需依赖 `gateway-plugin-sdk`。SDK `0.1.0` 处于实验阶段，
 | 接入独立平台 | [注册 Provider](docs/providers.md#注册平台) · [自定义端点](docs/providers.md#自定义端点) · [管理账号和目录](docs/providers.md#管理账号和目录) · [执行请求](docs/providers.md#执行请求) |
 | 处理并发与通信 | [并发与期限](#并发与期限) · [声明调用预算](#声明调用预算) · [帧与会话](#帧与会话) |
 | 打包与部署 | [CLI 打包](../../../apps/plugin-cli/README.md#打包) → [安装并启用](../../../../docs/plugins.md#安装) → [确认运行状态](../../../../docs/plugins.md#确认运行状态) |
-| 修改 SDK | [生成服务合同](#生成服务合同) · [验证命令](#验证命令) · [与独立插件联调](../../../../docs/development.md#本地-sdk-验证) |
+| 修改 SDK | [新增宿主操作](#新增宿主操作) · [生成服务合同](#生成服务合同) · [验证命令](#验证命令) · [与独立插件联调](../../../../docs/development.md#本地-sdk-验证) |
 
 宿主从[标准扩展点](docs/capabilities.md#能力与方法)调用插件。插件通过当前调用的 `host` 使用[宿主服务](docs/capabilities.md#宿主资源回调)。处理器返回有效决定才能继续相应策略链，插件故障不会触发自动委托
 
@@ -218,6 +218,14 @@ SDK 的 TRACE 事件 `plugin.rpc.decode` 记录 JSON 数据段的字节数和解
 ## 本地验证
 
 以下命令面向宿主仓库中的 SDK 维护。独立插件的构建、安装与能力验收见[开发技能](../../../../.agents/skills/cpr-plugin-dev/SKILL.md)及所用示例
+
+### 新增宿主操作
+
+新增宿主操作时先按[宿主回调](../../../../docs/architecture.md#宿主回调)选择路径，复用 [HostClient 领域入口](src/client/domains.rs)
+
+- 单次资源回调用 [`resource_methods!`](src/client/callback.rs) 声明输入、输出、方法名与编码方式。流、正文和句柄的读取与释放由所属客户端实现
+- 类型化公开服务在 [`service_methods!`](src/client/services.rs) 中关联领域方法与 `Operation`，直接使用合同的输入输出类型
+- 内部 HTTP 复用 `host.admin().dispatch(request)`。需要封装路由响应时参考[队列查询](src/client/queues.rs)
 
 ### 生成服务合同
 

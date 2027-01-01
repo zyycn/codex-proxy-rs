@@ -43,13 +43,6 @@ struct State {
 }
 
 impl State {
-    fn active_context(&self, id: u64) -> Option<&CallContext> {
-        self.calls
-            .get(&id)
-            .filter(|call| call.cancellation.is_none())
-            .map(|call| &call.context)
-    }
-
     fn expired_cancellation(
         &self,
         timeout: Duration,
@@ -69,6 +62,7 @@ struct PendingCall {
     execution: Option<OwnedSemaphorePermit>,
     started_at: Instant,
     deadline: CallDeadline,
+    meter: Option<super::trace::CallbackMeter>,
     handler: Arc<dyn CallbackHandler>,
     revoked: bool,
     transmitted: bool,
@@ -224,6 +218,7 @@ impl Shared {
         stream: Option<StreamIngress>,
         admission: super::barrier::CallAdmission,
         handler: Arc<dyn CallbackHandler>,
+        meter: Option<super::trace::CallbackMeter>,
     ) -> Result<StartedCall, RpcError> {
         let id = context.call_id;
         let (result, received) = oneshot::channel();
@@ -241,6 +236,7 @@ impl Shared {
                 execution: Some(admission.execution),
                 started_at: Instant::now(),
                 deadline: deadline.clone(),
+                meter,
                 handler,
                 revoked: false,
                 transmitted: false,
@@ -435,8 +431,16 @@ impl Shared {
         Ok(())
     }
 
-    pub fn context(&self, id: u64) -> Option<CallContext> {
-        self.state().active_context(id).cloned()
+    pub(super) fn callback_context(
+        &self,
+        id: u64,
+    ) -> Option<(CallContext, Option<super::trace::CallbackMeter>)> {
+        let state = self.state();
+        let call = state
+            .calls
+            .get(&id)
+            .filter(|call| call.cancellation.is_none())?;
+        Some((call.context.clone(), call.meter.clone()))
     }
 
     pub(super) fn take_stream_credit(&self, id: u64) -> Option<(u32, u32)> {

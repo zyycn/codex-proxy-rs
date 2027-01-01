@@ -83,6 +83,28 @@ pub(crate) struct PluginCallbacks {
 }
 
 impl PluginCallbacks {
+    pub(super) fn scope_trace(
+        &self,
+        context: &gateway_plugin_sdk::CallContext,
+    ) -> gateway_core::diagnostics::TraceContext {
+        let trace = self
+            .scopes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&context.resource_scope_id)
+            .and_then(Weak::upgrade)
+            .map(|scope| scope.extension_scope.trace().clone())
+            .unwrap_or_default();
+        // 入口 HTTP 或独立服务调用可以早于模型请求，只有确实发起调用才按入口 ID 输出日志
+        if !trace.is_enabled()
+            && tracing::enabled!(target: "request_trace", tracing::Level::INFO)
+            && let Some(id) = context.request_id.as_deref()
+        {
+            return gateway_core::diagnostics::TraceContext::new(id);
+        }
+        trace
+    }
+
     pub(crate) fn new(
         instance: &gateway_admin::model::plugins::instances::PluginInstance,
         maximum_buffered_body_bytes: usize,

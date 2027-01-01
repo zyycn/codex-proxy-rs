@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use super::{
     HostClient, HostReply, Http, Proxies, SessionError, Upstream,
-    callback::{callback, empty_callback, invalid, payload_call},
+    callback::{callback, empty_callback, invalid, resource_methods},
     pending_read::PendingRead,
 };
 use crate::{
@@ -33,15 +33,13 @@ pub struct HostHttpBody {
 }
 
 impl Proxies<'_> {
-    /// 分页查询代理摘要，不读取连接地址或凭据
-    ///
-    /// # Errors
-    /// 查询参数无效或宿主读取失败时返回错误
-    pub async fn list(
-        self,
-        query: wire::ProxyListRequest,
-    ) -> Result<wire::ProxyListResult, PluginFault> {
-        payload_call(self.0, wire::PROXIES_LIST, query).await
+    resource_methods! {
+        /// 分页查询代理摘要，不读取连接地址或凭据
+        ///
+        /// # Errors
+        /// 查询参数无效或宿主读取失败时返回错误
+        fn list(query: wire::ProxyListRequest) -> wire::ProxyListResult
+            = payload_call(wire::PROXIES_LIST);
     }
 }
 

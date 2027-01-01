@@ -146,7 +146,16 @@ impl Turn {
         } else {
             &state.config.model
         };
-        let id = input_id(&request["input"]).unwrap_or_default();
+        let input = input_id(&request["input"]).unwrap_or_default();
+        let id = if state.config.large_input {
+            if input.len() == super::LARGE_INPUT {
+                input.trim_end_matches('x')
+            } else {
+                ""
+            }
+        } else {
+            input
+        };
         let mut batch = state.lock();
         let Batch { stats, seen } = &mut *batch;
         stats.requests += 1;

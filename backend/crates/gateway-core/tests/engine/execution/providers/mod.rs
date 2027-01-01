@@ -75,7 +75,9 @@ impl Provider for Executor {
 
     fn request_observation(&self, _: &Operation, _: &ClientApiKeyId) -> ProviderRequestObservation {
         self.observed.fetch_add(1, Ordering::SeqCst);
-        Default::default()
+        let mut observation = ProviderRequestObservation::default();
+        observation.continuation.turn_hash = Some("fixture-turn".into());
+        observation
     }
 
     async fn query_model_capabilities(
@@ -89,6 +91,10 @@ impl Provider for Executor {
         request: ProviderRequest,
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
+        context
+            .extension_scope()
+            .trace()
+            .record("fixture.provider", Value::Null);
         let candidate = request.candidate();
         let upstream = candidate.upstream_model().unwrap();
         let mut calls = self.attempts.lock().unwrap();
@@ -274,7 +280,27 @@ fn prepared_request_keeps_its_executor_and_model_across_publication_and_does_not
         let prepared = service
             .prepare_execution(input.client.clone())
             .await
-            .unwrap();
+            .unwrap()
+            .with_extension_scope(
+                plugin_origin_scope()
+                    .with_trace(gateway_core::diagnostics::TraceContext::new("parent")),
+            );
+        let context = prepared.middleware_context(
+            gateway_core::engine::middleware::MiddlewareTarget {
+                request_id: prepared.request_id().clone(),
+                mount: gateway_core::engine::middleware::MiddlewareMount::Request,
+                attempt_index: None,
+                operation: Some(input.operation.kind()),
+                endpoint: input.metadata.endpoint.clone(),
+                transport: input.metadata.transport,
+                provider: None,
+                model: Some(MODEL.into()),
+                account_id: None,
+            },
+            prepared.extension_scope(),
+        );
+        let scope = context.extension_scope();
+        scope.trace().record("fixture.request", Value::Null);
         handle.publish(published_by(
             &index,
             "replacement",
@@ -303,6 +329,26 @@ fn prepared_request_keeps_its_executor_and_model_across_publication_and_does_not
         );
         assert_eq!(new.observed.load(Ordering::SeqCst), 0);
         assert_identity(&store, "generate");
+        let trace: Value = serde_json::from_str(
+            store.finalizations.lock().unwrap()[0]
+                .diagnostic_trace_json
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(trace, scope.trace().snapshot().unwrap());
+        assert_eq!(trace["requestId"], started.request_id.as_str());
+        assert_eq!(trace["turnHash"], "fixture-turn");
+        assert_eq!(trace["events"][0]["stage"], "fixture.request");
+        assert!(
+            trace["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["stage"] == "account.selected"
+                    && event["data"]["provider"] == PLATFORM
+                    && event["data"]["accountId"] == "acct_plugin")
+        );
         let service = service.with_budget(super::journal::limited_budget(&admissions));
         input.public_model = PublicModelId::new(MODEL).unwrap();
         let mut started = service.start(input).await.unwrap();
@@ -385,6 +431,15 @@ fn allowed_retry_stays_on_the_same_platform_and_publication() {
             [("chat-v1".to_owned(), false), ("chat-v1".to_owned(), false)]
         );
         assert!(new.attempts.lock().unwrap().is_empty());
+        let trace = started.session.trace().snapshot().unwrap();
+        let attempts: Vec<_> = trace["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["stage"] == "fixture.provider")
+            .map(|event| event["attemptIndex"].as_u64().unwrap())
+            .collect();
+        assert_eq!(attempts, [1, 2]);
     });
 }
 

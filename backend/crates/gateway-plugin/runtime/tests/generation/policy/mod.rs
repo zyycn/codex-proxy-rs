@@ -10,6 +10,7 @@ mod outbound;
 mod retry;
 mod scheduling;
 mod service;
+mod trace;
 mod websocket;
 
 use std::{
@@ -1876,6 +1877,13 @@ impl TransparencyNext {
             Box::pin(async move {
                 assert_eq!(request.protocol(), self.expected.protocol());
                 assert_eq!(request.body(), self.expected.body());
+                if !self.expected.body().is_empty() {
+                    assert_eq!(
+                        request.body().as_ptr(),
+                        self.expected.body().as_ptr(),
+                        "透传正文应复用宿主缓冲区"
+                    );
+                }
                 assert_eq!(request.headers(), self.expected.headers());
                 Ok(MiddlewareResponse::new(
                     "openai".into(),

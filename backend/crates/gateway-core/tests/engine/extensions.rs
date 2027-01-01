@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gateway_core::diagnostics::TraceContext;
 use gateway_core::engine::extensions::{
     ExecutionExtensionIndex, ExecutionExtensionPlans, ExtensionCallScope, RequestFacts,
 };
@@ -25,7 +26,15 @@ fn request_projection_is_local_to_the_entry_and_shared_with_derived_scopes() {
         .freeze()
     };
     let entry = ExtensionCallScope::default().with_request(capture());
-    let child = entry.extending("stage".into()).unwrap();
+    let traced = entry.clone().with_trace(TraceContext::new("entry"));
+    assert_eq!(entry, traced);
+    let child = traced.extending("stage".into()).unwrap();
+    assert_ne!(entry, child);
+    child
+        .trace()
+        .record("fixture.child", serde_json::Value::Null);
+    assert_eq!(traced.trace().snapshot().unwrap()["totalEvents"], 1);
+    drop(traced);
     let projected = entry
         .request()
         .unwrap()
@@ -134,10 +143,14 @@ struct AccountSelectionProbe(std::sync::Mutex<Vec<Option<String>>>);
 impl UpstreamAdapterPlan for AccountSelectionProbe {
     fn select(
         &self,
-        _: gateway_core::engine::ModelRouteScope<'_>,
+        scope: gateway_core::engine::ModelRouteScope<'_>,
         _: &ProviderKind,
         account: Option<&gateway_core::account::ProviderAccountId>,
     ) -> Result<UpstreamAdapterSelection, ProviderError> {
+        scope
+            .extensions
+            .trace()
+            .record("fixture.adapter", serde_json::Value::Null);
         self.0
             .lock()
             .unwrap()
@@ -184,11 +197,14 @@ fn adapter_preselection_follows_only_the_current_attempt_account_owner() {
         ),
     ] {
         let probe = Arc::new(AccountSelectionProbe::default());
+        let trace = TraceContext::new("req_account_plan");
         let context = AttemptContext::new(
             RequestAttemptContext::new(
                 ModelRequestId::new("req_account_plan").unwrap(),
                 key.clone(),
             )
+            .with_trace(trace.clone())
+            .with_extension_scope(ExtensionCallScope::default())
             .with_upstream_adapters(Some(FrozenUpstreamAdapterPlan::new(
                 probe.clone(),
                 reference("account-plan"),
@@ -210,5 +226,6 @@ fn adapter_preselection_follows_only_the_current_attempt_account_owner() {
             UpstreamAdapterSelection::Native
         ));
         assert_eq!(*probe.0.lock().unwrap(), vec![expected.map(str::to_owned)]);
+        assert_eq!(trace.snapshot().unwrap()["events"][0]["attemptIndex"], 1);
     }
 }

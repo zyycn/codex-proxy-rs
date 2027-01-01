@@ -3,7 +3,7 @@
 mod admin;
 mod container;
 
-use admin::Admin;
+pub(crate) use admin::Admin;
 pub(crate) use container::Container;
 
 use std::{
@@ -36,7 +36,7 @@ pub(crate) struct Gateway {
     pg: Container,
     pub(crate) url: String,
     pub(crate) key: String,
-    pub(crate) cookie: String,
+    pub(crate) admin: Admin,
 }
 
 impl Gateway {
@@ -116,7 +116,7 @@ impl Gateway {
             _work: work,
             _redis: redis,
             pg,
-            cookie: admin.cookie,
+            admin,
             url,
             key,
         })

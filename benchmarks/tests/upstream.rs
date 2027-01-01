@@ -220,3 +220,55 @@ async fn retry_requires_a_different_account_and_rejects_extra_replays() -> Resul
     fixture.child.kill().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn large_input_survives_http_and_short_input_is_rejected() -> Result<()> {
+    let mut fixture = Fixture::start(&["--large-input"]).await?;
+    let report = fixture
+        .drive(
+            &[
+                "--scenario",
+                "http",
+                "--requests",
+                "1",
+                "--expect-transport",
+                "http",
+            ],
+            true,
+        )
+        .await?;
+    assert_eq!(report["ok"], 1);
+    assert_eq!(report["upstream"]["completed"], 1);
+    assert_eq!(report["fixture"]["large_input"], true);
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()?
+        .post(format!("{}/v1/responses", fixture.url))
+        .json(&serde_json::json!({"model":"gpt-5.4","stream":false,
+          "input":format!("{}_2",report["upstream"]["run"].as_str().unwrap())}))
+        .send()
+        .await?;
+    assert_eq!(response.status(), 400);
+    fixture.child.kill().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn middleware_timeout_rejects_an_unrelated_bad_gateway_response() -> Result<()> {
+    let mut fixture = Fixture::start(&["--status", "502"]).await?;
+    let report = fixture
+        .drive(
+            &["--scenario", "middleware-timeout", "--requests", "1"],
+            false,
+        )
+        .await?;
+    assert_eq!(report["errors"]["unexpected_middleware_error"], 1);
+    assert!(
+        report["problems"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("unexpected_upstream_request"))
+    );
+    fixture.child.kill().await?;
+    Ok(())
+}

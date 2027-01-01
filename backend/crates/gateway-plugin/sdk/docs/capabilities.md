@@ -84,7 +84,15 @@ session.run(plugin).await?;
 
 独立平台的账号、凭据、分组和模型使用[实例资源回调](providers.md#管理账号和目录)。`provider.execute` 和 `provider.serve` 均可自行执行或使用普通宿主服务。声明 `upstream` 后，有账号的调用也可使用[托管出站](providers.md#执行请求)
 
-下文 `host.accounts().facts(query)` 等为 Rust 调用，`host.data.accounts.list` 等为 RPC 方法名。底层可用 `host.call(method, params, payload)` 发送回调，或用 `host.service::<O>(input)` 调用公开服务。领域方法各自固定[回调、服务或内部 HTTP 路径](../../../../../docs/architecture.md#宿主回调)，失败不切换路径或自动重试
+同一领域可以使用不同的[宿主入口](../../../../../docs/architecture.md#宿主回调)。每个方法固定一条路径，失败后 SDK 不换路径、不自动重试
+
+| 路径 | Rust 调用 | 回调与结果 |
+| --- | --- | --- |
+| 专用资源回调 | `host.accounts().facts(query)` | 直接调用 `host.data.accounts.list`，按该方法的合同收发参数与载荷，失败返回 `PluginFault` |
+| [类型化公开服务](#公开服务) | `host.accounts().get_subscription(input)` | 经 `host.services.call` 调用 `accounts::GetSubscription`，输入输出由 `Operation` 决定，失败返回 `ServiceError` |
+| [内部 HTTP](#调用宿主管理接口) | `host.admin().dispatch(request)` | 经 `host.http.dispatch` 进入网关路由，调用方检查 HTTP 状态并读取或关闭正文。分派失败返回 `PluginFault` |
+
+底层 `host.call(method, params, payload)` 按 RPC 方法名发送回调。即使同属 `keys()`，`list` 也使用 JSON 控制参数和空载荷，`get_budget` 则使用空控制对象 `{}` 和承载 JSON 的二进制载荷。公开服务统一使用 `host.service::<O>(input)`，服务操作名只在服务合同内解析
 
 ### 调用宿主管理接口
 

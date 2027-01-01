@@ -186,6 +186,11 @@ pub struct RpcReply {
 
 /// 具体回调在领域适配器校验账号、出站与执行身份；上下文只取自宿主在途调用表
 pub trait CallbackHandler: Send + Sync {
+    /// 只查找已经登记的逻辑请求，维护、注册等独立调用默认不捕获
+    fn request_trace(&self, _context: &CallContext) -> gateway_core::diagnostics::TraceContext {
+        gateway_core::diagnostics::TraceContext::default()
+    }
+
     /// 在 Call 可见之前建立资源范围；不得执行 I/O 或调用 RPC
     fn begin(&self, _context: &CallContext, _deadline: &CallDeadline) {}
 

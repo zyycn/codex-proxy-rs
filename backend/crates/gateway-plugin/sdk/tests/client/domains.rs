@@ -3,7 +3,7 @@
 use super::session::{receive, reply_callback, send_call, send_control, shutdown, start_session};
 use gateway_plugin_sdk::{
     ErrorCode, Message, PluginFault,
-    call::{host, services},
+    call::{host, key_budgets, services},
     client::{CallFuture, CallReply, PluginCall, PluginHandler},
 };
 use serde_json::{Value, json};
@@ -15,6 +15,20 @@ impl PluginHandler for DomainHandler {
         Box::pin(async move {
             let host = &call.host;
             match call.method.as_str() {
+                "keys" => {
+                    let keys = host.keys();
+                    let page = keys
+                        .list(host::KeyListRequest {
+                            cursor: None,
+                            limit: 1,
+                        })
+                        .await?;
+                    keys.get_budget(key_budgets::GetKeyBudgetRequest {
+                        client_key_id: page.keys.into_iter().next().unwrap().id,
+                    })
+                    .await?;
+                    panic!("二进制结果携带非空控制参数时应失败");
+                }
                 "credentials" => {
                     let saved = host
                         .credentials()
@@ -71,6 +85,54 @@ impl PluginHandler for DomainHandler {
             panic!("冲突应返回原始错误")
         })
     }
+}
+
+#[tokio::test]
+async fn key_directory_and_budget_use_distinct_encodings_on_the_same_domain() {
+    let (mut peer, task) = start_session(DomainHandler).await;
+    send_call(&mut peer, 1, "keys", json!({}), vec![]).await;
+    let list = reply_callback(
+        &mut peer,
+        host::KEYS_LIST,
+        json!({"keys":[{"id":"key_one","name":"one","enabled":true}],"next_cursor":null}),
+        vec![],
+    )
+    .await;
+    assert!(list.payload.is_empty());
+    assert!(
+        matches!(list.message, Message::Callback { parent_id: 1, params, .. }
+        if params == json!({"cursor":null,"limit":1}))
+    );
+
+    let budget = reply_callback(
+        &mut peer,
+        key_budgets::GET,
+        json!({"unexpected":true}),
+        serde_json::to_vec(&key_budgets::KeyBudget {
+            client_key_id: "key_one".into(),
+            daily_limit_usd: "10".into(),
+            weekly_limit_usd: "70".into(),
+            daily_used_usd: "0".into(),
+            weekly_used_usd: "0".into(),
+            daily_resets_at_ms: None,
+            weekly_resets_at_ms: None,
+        })
+        .unwrap(),
+    )
+    .await;
+    assert!(
+        matches!(budget.message, Message::Callback { parent_id: 1, params, .. }
+        if params == json!({}))
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&budget.payload).unwrap(),
+        json!({"client_key_id":"key_one"})
+    );
+    assert!(
+        matches!(receive(&mut peer).await.message, Message::Error { id: 1, error }
+        if error.code == ErrorCode::InvalidInput)
+    );
+    shutdown(&mut peer, task).await;
 }
 
 #[tokio::test]

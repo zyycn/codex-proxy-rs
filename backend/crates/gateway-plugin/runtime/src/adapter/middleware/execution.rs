@@ -27,36 +27,44 @@ impl PluginMiddlewarePlan {
             .is_some_and(|entries| entries.iter().any(|entry| matches_context(entry, context)))
     }
 
-    fn chain<Context, Input, Output, Error>(
+    fn run_chain<Context, Input, Output, Error>(
         &self,
         mount: MiddlewareMount,
         context: Context,
-        select: impl Fn(&MiddlewareEntry, &Context) -> bool,
+        input: Input,
+        select: impl Fn(&MiddlewareEntry, &Context, &Input) -> bool,
         invoke: Invoke<Context, Input, Output, Error>,
         next: Next<Input, Output, Error>,
-    ) -> Next<Input, Output, Error>
+    ) -> BoxFuture<'static, Result<Output, Error>>
     where
         Context: Clone + Send + 'static,
         Input: Send + 'static,
         Output: Send + 'static,
         Error: Send + 'static,
     {
-        let Some(entries) = self.middleware.get(&mount) else {
-            return next;
+        let mut matched = self
+            .middleware
+            .get(&mount)
+            .into_iter()
+            .flatten()
+            .filter(|entry| select(entry, &context, &input));
+        let Some(first) = matched.next() else {
+            return next.run(input);
         };
-        let layers = entries
-            .iter()
-            .filter(|entry| select(entry, &context))
+        // 首层直接接收原上下文，仅后续层需要捕获副本并组合续体
+        let layers = matched
             .map(|entry| -> Middleware<Input, Output, Error> {
                 let entry = Arc::clone(entry);
                 let context = context.clone();
                 Box::new(move |input, next| invoke(entry, context, input, next))
             })
             .collect::<Vec<_>>();
-        if layers.is_empty() {
-            return next;
-        }
-        gateway_core::middleware::compose(layers, move |input| next.run(input))
+        let next = if layers.is_empty() {
+            next
+        } else {
+            gateway_core::middleware::compose(layers, move |input| next.run(input))
+        };
+        invoke(Arc::clone(first), context, input, next)
     }
 }
 
@@ -112,16 +120,16 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
         'static,
         Result<gateway_core::engine::middleware::outbound::Request, MiddlewareError>,
     > {
-        self.chain(
+        self.run_chain(
             MiddlewareMount::Outbound,
             context,
-            matches_context,
+            request,
+            |entry, context, _| matches_context(entry, context),
             |entry, context, request, next| {
                 Box::pin(super::outbound::invoke(entry, context, request, next))
             },
             next,
         )
-        .run(request)
     }
 
     fn has_service(&self) -> bool {
@@ -139,16 +147,16 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
             gateway_core::engine::middleware::service::Error,
         >,
     > {
-        self.chain(
+        self.run_chain(
             MiddlewareMount::Service,
             context,
-            |entry, context| !context.extensions.contains(&entry.instance_id),
+            input,
+            |entry, context, _| !context.extensions.contains(&entry.instance_id),
             |entry, context, input, next| {
                 Box::pin(super::service::invoke(entry, context, input, next))
             },
             next,
         )
-        .run(input)
     }
 
     fn has_websocket(&self) -> bool {
@@ -172,16 +180,16 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
         'static,
         Result<Option<gateway_core::engine::middleware::websocket::Message>, MiddlewareError>,
     > {
-        self.chain(
+        self.run_chain(
             MiddlewareMount::WebSocket,
             context,
-            |entry, context| entry.matches_websocket(context.error_code.as_deref()),
+            message,
+            |entry, context, _| entry.matches_websocket(context.error_code.as_deref()),
             |entry, context, message, next| {
                 Box::pin(super::websocket::invoke(entry, context, message, next))
             },
             next,
         )
-        .run(message)
     }
     fn has_http(&self) -> bool {
         self.middleware.contains_key(&MiddlewareMount::Http)
@@ -195,19 +203,19 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
     ) -> BoxFuture<'static, Result<gateway_core::engine::middleware::http::Response, MiddlewareError>>
     {
         // 每次分派按进入中间件链时的路径选定实例，链内改写只影响后续处理和路由
-        let path = request.uri().path();
-        self.chain(
+        self.run_chain(
             MiddlewareMount::Http,
             context,
-            |entry, context| {
-                !context.extensions.contains(&entry.instance_id) && entry.matches_http(path)
+            request,
+            |entry, context, request| {
+                !context.extensions.contains(&entry.instance_id)
+                    && entry.matches_http(request.uri().path())
             },
             |entry, context, request, next| {
                 Box::pin(super::http::invoke(entry, context, request, next))
             },
             next,
         )
-        .run(request)
     }
 
     fn handle(
@@ -216,16 +224,16 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
         request: MiddlewareRequest,
         next: MiddlewareNext,
     ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
-        self.chain(
+        self.run_chain(
             context.mount(),
             context,
-            matches_context,
+            request,
+            |entry, context, _| matches_context(entry, context),
             |entry, context, request, next| {
                 Box::pin(super::request::invoke(entry, context, request, next))
             },
             next,
         )
-        .run(request)
     }
 }
 

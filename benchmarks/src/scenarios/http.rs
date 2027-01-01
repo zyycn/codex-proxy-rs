@@ -26,7 +26,11 @@ impl Scenario {
                     .await;
             }
             Self::PluginJob => return target.job(&id).await,
-            Self::Http | Self::Retry | Self::Sse | Self::PluginGenerate => {}
+            Self::Http
+            | Self::Retry
+            | Self::MiddlewareTimeout
+            | Self::Sse
+            | Self::PluginGenerate => {}
             Self::Ws | Self::PluginWs | Self::Mixed => return Err("invalid_http_scenario".into()),
         }
         let config = &target.plan.config;
@@ -36,8 +40,15 @@ impl Scenario {
             (config.model.clone(), config.model.as_str())
         };
         let verify = Verify::new(config, expected, &id, start, disconnect);
-        let stream = !matches!(self, Self::Http | Self::Retry);
-        let body = json!({"model":model,"input":id,"stream":stream});
+        let stream = matches!(self, Self::Sse | Self::PluginGenerate);
+        let mut input = id;
+        if config.large_input {
+            input.extend(std::iter::repeat_n(
+                'x',
+                crate::upstream::LARGE_INPUT - input.len(),
+            ));
+        }
+        let body = json!({"model":model,"input":input,"stream":stream});
         let response = target
             .http
             .post(format!("{}/v1/responses", target.gateway))
@@ -47,6 +58,14 @@ impl Scenario {
             .send()
             .await
             .map_err(|_| "http_send")?;
+        if self == Self::MiddlewareTimeout {
+            status(&response, 502, "application/json")?;
+            let failure: Value = response.json().await.map_err(|_| "invalid_json")?;
+            if failure["error"]["type"] != "middleware_error" {
+                return Err("unexpected_middleware_error".into());
+            }
+            return Ok(Timing::default());
+        }
         if !stream {
             status(&response, 200, "application/json")?;
             verify.response(&response.json().await.map_err(|_| "invalid_json")?)?;

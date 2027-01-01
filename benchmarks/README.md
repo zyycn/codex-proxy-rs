@@ -23,11 +23,12 @@ bench=benchmarks/target/release/cpr-bench
 | [core](benches/core/README.md) | Cargo bench 目标。内存端口、真实快照与调度，计时和分配采样分开，另提供 Criterion 模式 | 账号或目录增大后，鉴权、选路、计价和完整 Core 执行哪一步变慢 |
 | [database](src/scenarios/database/README.md) | Cargo bench 目标。独立 PostgreSQL、真实 Store 调用，造数、迁移和准备投影在计时外完成 | 混合平台下，分页、时间桶边界、结算、投影和清理的耗时或 SQL 工作量是否增加 |
 | [stdio](src/scenarios/stdio/README.md) | 单会话 Runtime 和 SDK 子进程，使用默认真实管道、写入预算和流控 | 大正文是否拖慢小请求或取消确认，省略正文能减少多少传输 |
+| [middleware](src/scenarios/middleware/README.md) | 隔离网关、内置回环账号和基准自带的 SDK 透传进程 | 安装、匹配、层数、大输入、100 路 SSE、超时和持续更新各带来多少开销 |
 | [request](src/scenarios/README.md) | 独立驱动通过回环网络访问真实网关，独立上游按计划返回可验证事件，按需安装示例插件 | HTTP、SSE、WebSocket 和插件调用的吞吐、首帧和尾延迟如何变化 |
 | `soak` | 复用请求驱动和校验，按持续时间发起混合负载，周期采样网关进程 | 负载持续后 RSS 和文件描述符是否继续增长，排空后是否残留请求或租约 |
 | `compare` | 同一驱动、相同参数，分别构建两个版本的网关，逐轮交换运行顺序 | 相同请求下的变化能否在多轮中复现 |
 
-网关运行时不依赖基准包。只有三个 bench 目标通过开发依赖使用业务 crate。请求驱动、上游和网关是独立进程。启动器通过公开管理 API 创建测试资源，网关排空后用只读汇总 SQL 对账。请求计时不包含编译、拉起容器、配置账号、预热和关停。
+网关运行时不依赖基准包。三个 bench 目标和中间件测试程序通过开发依赖使用后端 crate。请求驱动、上游和网关是独立进程。启动器通过公开管理 API 创建测试资源，网关排空后用只读汇总 SQL 对账。请求计时不包含编译、拉起容器、配置账号、预热和关停。
 
 ## 目录与依赖方向
 
@@ -46,6 +47,7 @@ benchmarks/
 │   │   ├── websocket.rs    握手与多轮会话
 │   │   ├── provider.rs     插件回显、任务创建与下载
 │   │   ├── stability.rs    混合负载、取消、断连与重放核验
+│   │   ├── middleware/     自带 HTTP 中间件及管道计数
 │   │   ├── stdio/          独立 Cargo bench 目标，测量插件管道
 │   │   └── database/       独立 Cargo bench 目标，调用 Store
 │   ├── datasets/database/  可重复造数的 SQL
@@ -56,13 +58,15 @@ benchmarks/
 
 [启动器](src/runner/mod.rs)读取方案并分配环境。[驱动](src/driver/mod.rs)按计划发包，调用[场景](src/scenarios/mod.rs)完成协议校验。[上游](src/upstream/mod.rs)单独记录实收流量。驱动核对两端计数，启动器在网关排空后对账，最后由[报告模块](src/reports/mod.rs)汇总。更改负载参数从 `profiles/` 入手，新增协议行为放在对应场景。
 
-Core、数据库和插件管道基准各有独立入口。只有它们需要后端的开发依赖。Cargo 仅使用当前工作区根清单的依赖补丁，更新后端 SQLx 补丁时需同步基准清单和锁文件。[边界测试](tests/architecture.rs)核对工作区、依赖方向和补丁版本。
+Core、数据库和插件管道基准各有独立入口。中间件测试程序作为 example 单独构建，使用仓内 SDK。Cargo 仅使用当前工作区根清单的依赖补丁，更新后端 SQLx 补丁时需同步基准清单和锁文件。[边界测试](tests/architecture.rs)核对工作区、依赖方向和补丁版本。
 
 ## 选择负载
 
 ```sh
 "$bench" core --size medium --iterations 100
 "$bench" stdio --iterations 10 --concurrency 4
+"$bench" middleware --cases baseline,disabled,unmatched,one,five,ten
+"$bench" middleware --cases large,sse100,timeout,reload --update-seconds 10
 "$bench" database --rows 100000 --dataset both --iterations 10
 "$bench" request --scenarios http,sse --concurrency 10 --requests 1000
 "$bench" request --scenarios retry --concurrency 4 --requests 100
@@ -80,6 +84,10 @@ Core、数据库和插件管道基准各有独立入口。只有它们需要后�
 ### 换号重试
 
 单独运行 `request --scenarios retry`。启动器创建两个 HTTP 账号。上游第一次返回明确的过载错误和超出等待上限的建议，第二次必须通过另一个账号成功。同号重试、额外尝试、漏记请求或重复结算都会使检查失败。该场景不注入取消或断连。
+
+### 透传中间件
+
+运行 `"$bench" middleware` 测量[完整矩阵](src/scenarios/middleware/README.md)。无需外部插件或真实账号，沿用隔离请求层、上游校验及账本核对。该命令分别报告每个矩阵项的网关资源和 SDK 双向传输量
 
 ### 插件与混合请求
 
@@ -113,7 +121,7 @@ Core、数据库和插件管道基准各有独立入口。只有它们需要后�
 
 ## 验证工具本身
 
-以下命令在仓库根目录运行。集成测试会启动本机回环进程，不需要 Docker 或网关账号。
+以下命令在仓库根目录运行。默认集成测试会启动本机回环进程，无需 Docker 或网关账号。完整中间件矩阵需[显式运行](src/scenarios/middleware/README.md#验证)。
 
 ```sh
 cargo +1.99.1 fmt --manifest-path benchmarks/Cargo.toml -p cpr-bench -- --check

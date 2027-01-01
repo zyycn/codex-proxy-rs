@@ -28,6 +28,8 @@ enum Command {
     Database(runner::Database),
     /// 在独立 SDK 子进程上测量单会话 stdio 传输、首帧与取消确认
     Stdio(runner::StdioBench),
+    /// 使用自带的 SDK 透传进程测量真实网关插件矩阵
+    Middleware(runner::Middleware),
     /// 请求链路，可通过 --plugin 加入样例插件
     Request(runner::Request),
     /// 按持续时间运行并采样网关资源

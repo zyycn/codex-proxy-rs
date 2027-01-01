@@ -12,6 +12,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 pub(super) use batch::Stats;
+pub(crate) const LARGE_INPUT: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, clap::Args, Serialize, Deserialize)]
 pub(crate) struct Args {
@@ -28,6 +29,9 @@ pub(crate) struct Args {
     first_token_ms: u64,
     #[arg(long, default_value_t = 0)]
     chunk_ms: u64,
+    /// 要求 Responses input 恰为 8 MiB
+    #[arg(long)]
+    pub(super) large_input: bool,
     /// 正文净字节数
     #[arg(long, default_value_t = 256)]
     pub(super) bytes: usize,

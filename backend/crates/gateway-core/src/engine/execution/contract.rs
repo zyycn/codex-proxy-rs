@@ -1,6 +1,7 @@
 //! 执行请求、认证事实与对外会话端口
 
 use crate::{
+    diagnostics::TraceContext,
     engine::{
         CoordinatedEvent, EngineError, ModelRequestId, ProviderDenial,
         authentication::ClientAuthenticationRequest,
@@ -204,10 +205,10 @@ impl PreparedRootExecution {
             )
     }
 
-    /// 入口延续发起实例集合；保留已经交给调用方的取消句柄
+    /// 入口延续发起实例集合，保留本次模型请求自己的轨迹和取消句柄
     #[must_use]
     pub fn with_extension_scope(mut self, scope: ExtensionCallScope) -> Self {
-        self.extension_scope = scope;
+        self.extension_scope = scope.with_trace(self.extension_scope.trace().clone());
         self
     }
 
@@ -255,11 +256,17 @@ impl PreparedRootExecution {
             })?;
         let execution_effects = Arc::new(ExecutionEffects::default());
         let execution_effects_baseline = execution_effects.epoch();
+        let request_id = new_request_id()?;
+        // 有扩展时请求中间件先于路由执行，原生路径仍在协调器开始时创建轨迹
+        let mut extension_scope = ExtensionCallScope::default();
+        if client.snapshot.extensions().is_some() {
+            extension_scope = extension_scope.with_trace(TraceContext::new(request_id.as_str()));
+        }
         Ok(Self {
-            extension_scope: ExtensionCallScope::default(),
+            extension_scope,
             client,
             response_control: crate::engine::response_control::ResponseControl::default(),
-            request_id: new_request_id()?,
+            request_id,
             started_at,
             deadline_at,
             cancellation: CancellationToken::new(),
@@ -317,7 +324,7 @@ impl PreparedRootExecution {
                 account_group_ids: Arc::from(account_group_ids),
                 cancellation: self.cancellation.clone(),
                 deadline: self.deadline_at,
-                extension_scope,
+                extension_scope: extension_scope.with_trace(self.extension_scope.trace().clone()),
                 execution_effects: Some(Arc::clone(&self.execution_effects)),
             },
         )

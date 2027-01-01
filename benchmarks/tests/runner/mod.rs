@@ -36,3 +36,55 @@ fn comparison_requires_two_source_builds() {
         "版本比较需要构建两个版本",
     );
 }
+
+#[test]
+#[ignore = "需要 Docker 和本机 release 构建，显式运行完整网关矩阵"]
+fn middleware_matrix_checks_real_gateway_calls_and_reclamation() {
+    let work = tempfile::tempdir().unwrap();
+    let output = work.path().join("report");
+    let status = cli()
+        .args([
+            "middleware",
+            "--requests",
+            "4",
+            "--warmup",
+            "1",
+            "--update-seconds",
+            "3",
+            "--output",
+        ])
+        .arg(&output)
+        .status()
+        .unwrap();
+    let data: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("report.json")).unwrap()).unwrap();
+    assert!(status.success());
+    let rows = data["request"]["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 10);
+    let case = |name: &str| rows.iter().find(|r| r["dataset"] == name).unwrap();
+    for (name, count) in [
+        ("baseline", 0),
+        ("disabled", 0),
+        ("unmatched", 0),
+        ("one", 4),
+        ("five", 20),
+        ("ten", 40),
+    ] {
+        assert_eq!(case(name)["middleware"]["calls"], count);
+        assert_eq!(case(name)["totals"]["requests"], 5);
+    }
+    assert_eq!(case("large")["fixture"]["large_input"], true);
+    assert_eq!(case("sse100")["upstream"]["peak_active"], 100);
+    assert!(case("sse100")["first_frame_p95_ms"].is_number());
+    assert!(case("sse100")["first_token_delta_p95_ms"].is_number());
+    assert!(
+        case("one")["middleware"]["handler_allocations_per_request"]
+            .as_f64()
+            .unwrap()
+            > 0.
+    );
+    assert_eq!(case("timeout")["middleware"]["cancelled"], 4);
+    assert_eq!(case("timeout")["totals"]["requests"], 0);
+    assert!(case("reload")["middleware"]["updates"].as_u64().unwrap() >= 2);
+    assert!(rows.iter().all(|row| row["middleware"]["drained"] == true));
+}

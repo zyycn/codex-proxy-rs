@@ -10,10 +10,13 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use super::{Plan, Quick};
+use super::{
+    Plan, Quick,
+    middleware::{Case, Fixture},
+};
 use crate::{environment::Gateway, metrics::Resources, scenarios::Scenario};
 
-async fn upstream(p: &Plan) -> Result<(Child, String)> {
+async fn upstream(p: &Plan, large: bool) -> Result<(Child, String)> {
     let mut cmd = Command::new(env::current_exe()?);
     cmd.kill_on_drop(true)
         .arg("upstream")
@@ -34,6 +37,9 @@ async fn upstream(p: &Plan) -> Result<(Child, String)> {
         if let Some(v) = value {
             cmd.arg(option).arg(v.to_string());
         }
+    }
+    if large {
+        cmd.arg("--large-input");
     }
     let mut child = cmd.spawn()?;
     let mut line = String::new();
@@ -72,7 +78,8 @@ impl Client<'_> {
                 &p.concurrency.to_string(),
             ]);
         if scenario == Scenario::Mixed && self.plugin {
-            cmd.arg("--with-plugin").env("CPR_BENCH_COOKIE", &g.cookie);
+            cmd.arg("--with-plugin")
+                .env("CPR_BENCH_COOKIE", &g.admin.cookie);
         }
         if let Some(transport) = p.expected_transport(scenario) {
             cmd.args(["--expect-transport", transport]);
@@ -103,7 +110,16 @@ impl Client<'_> {
 }
 
 pub(super) async fn run(binary: &Path, p: &Plan, setup: &Quick) -> Result<Value> {
-    let (mut server, url) = upstream(p).await?;
+    execute(binary, p, setup.plugin.as_deref(), None).await
+}
+
+pub(super) async fn execute(
+    binary: &Path,
+    p: &Plan,
+    plugin: Option<&Path>,
+    fixture: Option<&Fixture<'_>>,
+) -> Result<Value> {
+    let (mut server, url) = upstream(p, fixture.is_some_and(|f| f.case == Case::Large)).await?;
     let transport = if p.websocket_upstream == Some(true) {
         "prefer_websocket"
     } else {
@@ -114,21 +130,24 @@ pub(super) async fn run(binary: &Path, p: &Plan, setup: &Quick) -> Result<Value>
         binary,
         &url,
         transport,
-        setup.plugin.as_deref(),
+        plugin,
         p.concurrency.max(16),
         retry,
     )
     .await?;
+    if let Some(f) = fixture {
+        f.install(&gateway.admin).await?;
+    }
     let client = Client {
         plan: p,
         gateway: &gateway,
         upstream: &url,
-        plugin: setup.plugin.is_some(),
+        plugin: plugin.is_some(),
     };
     let mut results = Vec::new();
     let mut warmups = Vec::new();
     let pid = gateway.pid()?;
-    let mut resources = Resources::new();
+    let mut resources = Resources::new(fixture.is_some());
     resources.sample(pid).await;
     for &scenario in &p.scenarios {
         eprintln!("请求基准 · {}", scenario.as_str());
@@ -141,12 +160,24 @@ pub(super) async fn run(binary: &Path, p: &Plan, setup: &Quick) -> Result<Value>
                 break;
             }
         }
-        let driver = client.run(scenario, false);
+        let driver = async {
+            let batch = client.run(scenario, false);
+            if let Some(f) = fixture {
+                f.measure(&gateway.admin, batch).await
+            } else {
+                batch.await
+            }
+        };
+        let interval = if fixture.is_some() {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(5)
+        };
         tokio::pin!(driver);
         let row = loop {
             tokio::select! {
                 row=&mut driver=>break row?,
-                ()=sleep(Duration::from_secs(5))=>resources.sample(pid).await,
+                ()=sleep(interval)=>resources.sample(pid).await,
             }
         };
         let passed = row["passed"] == true;
@@ -188,6 +219,7 @@ fn request_bounds(batch: &Value) -> Result<(u64, u64)> {
     let issued = batch["requests"].as_u64().context("缺少请求数")?;
     let scenario = Scenario::deserialize(&batch["scenario"])?;
     Ok(match scenario {
+        Scenario::MiddlewareTimeout => (0, 0),
         Scenario::PluginJob => (ok * 2, issued * 2),
         // 样例 WebSocket 以连接计费。握手期间取消可能已到达网关。
         Scenario::PluginWs => {

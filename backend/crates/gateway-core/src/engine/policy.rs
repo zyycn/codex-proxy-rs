@@ -497,6 +497,7 @@ impl RequestPolicyContext {
     fn matches(
         &self,
         stage: RequestPolicyStage,
+        extensions: &ExtensionCallScope,
         provider: Option<&ProviderKind>,
         model: Option<&str>,
     ) -> bool {
@@ -505,7 +506,7 @@ impl RequestPolicyContext {
             RequestPolicyScope {
                 client_key_id: &self.client_key_id,
                 account_group_ids: &self.account_group_ids,
-                extensions: &self.extension_scope,
+                extensions,
                 provider,
                 model,
             },
@@ -513,7 +514,12 @@ impl RequestPolicyContext {
     }
 
     pub(super) fn routes_model(&self, model: &PublicModelId) -> bool {
-        self.matches(RequestPolicyStage::Routing, None, Some(model.as_str()))
+        self.matches(
+            RequestPolicyStage::Routing,
+            &self.extension_scope,
+            None,
+            Some(model.as_str()),
+        )
     }
 
     /// 路由、调度和重试沿用同一次模型执行的冻结预算
@@ -532,8 +538,13 @@ impl RequestPolicyContext {
         &self,
         facts: RetryFacts,
     ) -> Result<RetryDecision, RequestPolicyFault> {
+        let extension_scope = self
+            .extension_scope
+            .clone()
+            .for_attempt(facts.attempt_index);
         if !self.matches(
             RequestPolicyStage::Retry,
+            &extension_scope,
             Some(&facts.provider),
             facts.model.as_deref(),
         ) {
@@ -546,7 +557,7 @@ impl RequestPolicyContext {
                 request_id: self.request_id.clone(),
                 client_key_id: self.client_key_id.clone(),
                 account_group_ids: self.account_group_ids.clone(),
-                extension_scope: self.extension_scope.clone(),
+                extension_scope,
                 facts,
                 execution_effects: Arc::clone(&self.execution_effects),
                 request_body_limit: self.request_body_limit,
@@ -630,7 +641,13 @@ impl RequestPolicyContext {
         context: &mut AccountSelectionContext,
         ownership: AccountScheduleOwnership<'_>,
     ) -> Result<Option<AccountSelection<'a>>, AccountPolicyError> {
-        if !self.matches(RequestPolicyStage::Scheduling, Some(provider), model) {
+        let extension_scope = self.extension_scope.clone().for_attempt(attempt_index);
+        if !self.matches(
+            RequestPolicyStage::Scheduling,
+            &extension_scope,
+            Some(provider),
+            model,
+        ) {
             return Ok(AccountSelector.select(candidates, context));
         }
         let eligible = AccountSelector.policy_candidates(candidates, context);
@@ -681,7 +698,7 @@ impl RequestPolicyContext {
                 attempt_index,
                 client_key_id: self.client_key_id.clone(),
                 account_group_ids: Arc::clone(&self.account_group_ids),
-                extension_scope: self.extension_scope.clone(),
+                extension_scope,
                 provider: provider.clone(),
                 model: model.map(str::to_owned),
                 candidates: projected,

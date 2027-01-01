@@ -20,6 +20,7 @@ use super::{COORDINATION_TIMEOUT, DIAGNOSTIC_TIMEOUT};
 use super::{scope::ExecutionAdmission, session::DefaultExecutionSession};
 use crate::{
     concurrency::{CapacityWait, ConcurrencyWaitBudget, ConcurrencyWaitQueue},
+    diagnostics::TraceContext,
     engine::{
         AttemptCoordinator, EngineError, EntryRejection, ExecutionStore, GatewayEngine,
         ModelRequestId, ModelRouteScope, NewModelRequest, ProbeFailure, ProviderAccountId,
@@ -550,7 +551,17 @@ impl DefaultExecutionService {
         started_at: SystemTime,
         request_id: Option<ModelRequestId>,
     ) -> Result<StartedExecution, GatewayError> {
-        let request_id = request_id.map_or_else(new_request_id, Ok)?;
+        let request_id = match request_id {
+            Some(id) => id,
+            None => {
+                // 嵌套和绑定执行继承调用链，但各自独立路由、重试和终结
+                let id = new_request_id()?;
+                authorization.extension_scope = authorization
+                    .extension_scope
+                    .with_trace(TraceContext::new(id.as_str()));
+                id
+            }
+        };
         // 路由或准入失败也要写入拒绝记录，执行启动后由会话接管登记
         let drain_guard = self
             .drain

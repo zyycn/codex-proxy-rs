@@ -25,6 +25,10 @@ impl MiddlewarePlan for EffectfulOutbound {
         _: outbound::Next,
     ) -> BoxFuture<'static, Result<outbound::Request, MiddlewareError>> {
         Box::pin(async move {
+            context
+                .extension_scope()
+                .trace()
+                .record("fixture.outbound", Value::Null);
             // 对应 Runtime 确认受管 HTTP 已发送后的唯一记录入口
             context.execution_effects().unwrap().observe();
             Err(MiddlewareError::Fault)
@@ -38,6 +42,10 @@ impl MiddlewarePlan for EffectfulOutbound {
         next: MiddlewareNext,
     ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
         let catch_error = self.catch_error && context.mount() == MiddlewareMount::Attempt;
+        context
+            .extension_scope()
+            .trace()
+            .record("fixture.attempt", Value::Null);
         if !catch_error {
             return next.run(request);
         }
@@ -193,6 +201,15 @@ fn outbound_external_effect_is_preserved_when_preparation_fails() {
         assert!(
             matches!(started.session.collect_uncommitted().await, Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::Protocol)
         );
+        let trace = started.session.trace().snapshot().unwrap();
+        let events = trace["events"].as_array().unwrap();
+        for stage in ["fixture.attempt", "fixture.outbound"] {
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["stage"] == stage && event["attemptIndex"] == 1)
+            );
+        }
         started.session.detach_finalize().await;
         assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
         let observations = fixture.observer.observations.lock().unwrap();

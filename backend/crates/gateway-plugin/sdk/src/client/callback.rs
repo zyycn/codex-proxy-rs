@@ -4,6 +4,24 @@ use super::{HostClient, SessionError};
 use crate::{ErrorCode, PluginFault};
 use serde::{Serialize, de::DeserializeOwned};
 
+// 只生成一次请求对应一次结果的领域方法，流和正文句柄由各自的资源类型管理
+macro_rules! resource_methods {
+    ($(
+        $(#[$doc:meta])*
+        fn $method:ident($($arg:ident: $input:ty)?) -> $output:ty = $codec:ident($name:path);
+    )+) => {
+        $(
+            $(#[$doc])*
+            pub async fn $method(self $(, $arg: $input)?) -> Result<$output, $crate::PluginFault> {
+                $crate::client::callback::$codec(self.0, $name, resource_methods!(@input $($arg)?)).await
+            }
+        )+
+    };
+    (@input $arg:ident) => { $arg };
+    (@input) => { $crate::client::Empty {} };
+}
+pub(super) use resource_methods;
+
 pub(super) async fn payload_call<T: Serialize, R: DeserializeOwned>(
     host: &HostClient,
     method: &str,

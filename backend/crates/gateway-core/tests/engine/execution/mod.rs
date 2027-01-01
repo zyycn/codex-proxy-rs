@@ -510,6 +510,7 @@ fn default_request_has_no_total_deadline_and_explicit_timeout_can_be_cleared() {
         let service = service(Arc::default(), Arc::default());
         let client = request(&service, ClientTransport::HttpSse).client;
         let mut prepared = service.prepare_execution(client).await.unwrap();
+        assert!(!prepared.extension_scope().trace().is_enabled());
         assert_eq!(prepared.deadline_at().at(), None);
         let baseline = prepared.request_settings();
         let mut values = baseline.execution_values().unwrap();
@@ -1175,6 +1176,11 @@ impl RequestPolicyPlan for RetryTestPolicy {
         &self,
         input: gateway_core::engine::policy::RetryInput,
     ) -> BoxFuture<'static, Result<RetryDecision, RequestPolicyFault>> {
+        input
+            .scope()
+            .extensions
+            .trace()
+            .record("fixture.retry", Value::Null);
         if self.observe_effect {
             input.execution_effects().observe();
         }
@@ -1435,6 +1441,18 @@ fn retry_policy_can_stop_but_cannot_bypass_replay_safety() {
                 .unwrap();
             assert_eq!(evidence["data"]["policyFault"], fault);
             assert_eq!(evidence["data"]["policyStopped"], decision == Ok(Stop));
+            assert_eq!(
+                evidence["data"]["errorKind"],
+                ProviderErrorKind::Transport.as_str()
+            );
+            let attempts: Vec<_> = trace["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["stage"] == "fixture.retry")
+                .map(|event| event["attemptIndex"].as_u64().unwrap())
+                .collect();
+            assert_eq!(attempts, (1..=expected_calls as u64).collect::<Vec<_>>());
         });
     }
 }
@@ -1847,6 +1865,7 @@ fn explicit_key_model_execution_preserves_http_origin_and_leaves_background_orig
                 Arc::new(crate::RecordingDiagnostics::default()),
             );
             let input = request(&service, ClientTransport::InternalPlugin);
+            let caller = gateway_core::diagnostics::TraceContext::new("caller");
             let client = ClientIdentityPort::resolve_client(
                 &service,
                 ClientApiKeyId::new("key_start_test").unwrap(),
@@ -1861,7 +1880,7 @@ fn explicit_key_model_execution_preserves_http_origin_and_leaves_background_orig
                     initiating_plugin_instance_id: "origin-fixture".into(),
                     cancellation: Default::default(),
                     extension_scope: if has_origin {
-                        plugin_origin_scope()
+                        plugin_origin_scope().with_trace(caller.clone())
                     } else {
                         Default::default()
                     },
@@ -1889,9 +1908,25 @@ fn explicit_key_model_execution_preserves_http_origin_and_leaves_background_orig
             )
             .await
             .unwrap();
+            let parent_trace = started.session.trace();
+            let child_trace = child.session.trace();
+            assert_eq!(
+                parent_trace.snapshot().unwrap()["requestId"],
+                started.request_id.as_str()
+            );
+            assert_eq!(
+                child_trace.snapshot().unwrap()["requestId"],
+                child.request_id.as_str()
+            );
             child.session.collect_uncommitted().await.unwrap();
             child.session.commit_downstream(Some(200)).await.unwrap();
             child.session.detach_finalize().await;
+            assert_eq!(caller.snapshot().unwrap()["totalEvents"], 0);
+            assert!(parent_trace.snapshot().unwrap()["stageCounts"]["request.finished"].is_null());
+            assert_eq!(
+                child_trace.snapshot().unwrap()["stageCounts"]["request.finished"],
+                1
+            );
             started.session.collect_uncommitted().await.unwrap();
             {
                 let requests = store.requests.lock().unwrap();
@@ -2230,6 +2265,14 @@ fn check_native_response_observations(
         {
             let websocket = observer.websocket_observations.lock().unwrap();
             assert_eq!(websocket.len(), expected_websocket_events);
+            let trace = started.session.trace().snapshot().unwrap();
+            let observed = trace["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["stage"] == "fixture.websocket" && event["attemptIndex"] == 1)
+                .count();
+            assert_eq!(observed, expected_websocket_events);
             assert!(
                 websocket
                     .iter()
@@ -2749,8 +2792,13 @@ struct RejectingSchedulerPolicy {
 impl RequestPolicyPlan for RejectingSchedulerPolicy {
     fn route_model(
         &self,
-        _: ModelRouteInput,
+        input: ModelRouteInput,
     ) -> BoxFuture<'static, Result<ModelRouteDecision, RequestPolicyFault>> {
+        input
+            .scope()
+            .extensions
+            .trace()
+            .record("fixture.route", Value::Null);
         Box::pin(async { Ok(ModelRouteDecision::Unhandled) })
     }
 
@@ -2758,6 +2806,11 @@ impl RequestPolicyPlan for RejectingSchedulerPolicy {
         &self,
         input: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
+        input
+            .scope()
+            .extensions
+            .trace()
+            .record("fixture.schedule", Value::Null);
         self.inputs.lock().unwrap().push(input);
         Box::pin(async { Ok(AccountScheduleDecision::Reject) })
     }
@@ -2907,6 +2960,7 @@ fn scheduler_reject_is_a_terminal_policy_rejection_before_upstream_send() {
             GatewayError::from_provider(&provider_error).kind(),
             GatewayErrorKind::PolicyDenied
         );
+        let trace = started.session.trace();
         started.session.detach_finalize().await;
         let observations = observer.observations.lock().unwrap();
         assert_eq!(observations.len(), 1);
@@ -2921,6 +2975,15 @@ fn scheduler_reject_is_a_terminal_policy_rejection_before_upstream_send() {
             "调度拒绝发生在 ProviderStream/上游 attempt 持久化前"
         );
         assert_eq!(policy.inputs.lock().unwrap().len(), 1);
+        let trace = trace.snapshot().unwrap();
+        let events = trace["events"].as_array().unwrap();
+        assert_eq!(events[0]["stage"], "fixture.route");
+        assert_eq!(events[0]["attemptIndex"], 0);
+        assert!(
+            events
+                .iter()
+                .any(|event| event["stage"] == "fixture.schedule" && event["attemptIndex"] == 1)
+        );
     });
 }
 
@@ -3046,6 +3109,10 @@ impl RequestObserverPlan for RecordingRequestObserver {
         observation: WebSocketResponseObservation<'_>,
     ) {
         assert!(generation.is_ready());
+        observation
+            .extension_scope()
+            .trace()
+            .record("fixture.websocket", Value::Null);
         let wire = observation.wire();
         self.websocket_observations.lock().unwrap().push((
             wire.protocol().to_owned(),

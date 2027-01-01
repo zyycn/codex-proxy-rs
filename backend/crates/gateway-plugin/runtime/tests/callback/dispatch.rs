@@ -1,16 +1,17 @@
 //! 通过真实插件进程验证精确分派、父调用的授权及取消后的流回收
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use gateway_admin::{
     model::plugins::management::PluginManagementRequest,
     ports::{plugin_management::PluginManagement, plugins::PluginPreparation},
+    public_service::Registry,
 };
 use gateway_core::routing::extensions::ExtensionSetReference;
 use gateway_plugin_runtime::PluginRuntime;
 use gateway_plugin_sdk::{
     Capability, Contributions, Stage,
-    call::{host, middleware, provider, upstream_adapter},
+    call::{host, middleware, provider, services, upstream_adapter},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -98,6 +99,48 @@ async fn unknown_callback_methods_are_unsupported_without_affecting_known_method
             "permission_denied",
             "permission_denied",
             "permission_denied"
+        ]
+    );
+    drop(generation);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn service_names_do_not_dispatch_resource_or_internal_http_callbacks() {
+    let http = json!({
+        "method":"GET","uri":"/api/admin/queues","version":"HTTP/1.1",
+        "settings":null,"headers":[],"body":{"kind":"empty"}
+    });
+    let service = json!({"operation":middleware::http::DISPATCH_METHOD,"input":http});
+    let (_cache, runtime, generation) = setup(json!([
+        {"method":services::CALL_METHOD,"params":service},
+        {"method":services::CALL_METHOD,"params":{"operation":provider::ENDPOINT_READ,"input":{}}},
+        {"method":services::CALL_METHOD,"params":service,"body":"unexpected"},
+        {"method":"host.services.call.extra","params":service},
+        {"method":middleware::http::DISPATCH_METHOD,"params":http},
+        {"method":provider::ENDPOINT_READ,"params":{}}
+    ]))
+    .await;
+    let registry = Arc::new(Registry::new(Arc::new(|| None)));
+    runtime.bind_services(&registry).unwrap();
+    let view = runtime.views(&generation).await.unwrap().remove(0);
+    let response = runtime
+        .handle(&generation, &view.target, request())
+        .await
+        .unwrap();
+    let results: Vec<Value> = serde_json::from_slice(&response.body).unwrap();
+    for reply in &results[..2] {
+        let result: services::Response = serde_json::from_value(reply.clone()).unwrap();
+        assert_eq!(result.unwrap_err().kind, "not_found");
+    }
+    // 同一父调用内，未绑定 HTTP 端口和缺少端点资源分别保留各自的回调错误
+    assert_eq!(
+        &results[2..],
+        &[
+            json!({"error":"invalid_input"}),
+            json!({"error":"unsupported"}),
+            json!({"error":"fault"}),
+            json!({"error":"permission_denied"}),
         ]
     );
     drop(generation);

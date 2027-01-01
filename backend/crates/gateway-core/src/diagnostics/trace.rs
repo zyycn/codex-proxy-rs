@@ -94,6 +94,16 @@ impl TraceContext {
         Self::for_turn(request_id, None)
     }
 
+    // Provider 在路由后才能提供轮次摘要，先前的中间件与策略事件必须保留
+    pub(crate) fn attach_turn_hash(&self, turn_hash: Option<&str>) {
+        if let (Some(state), Some(hash)) = (&self.state, turn_hash) {
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .turn_hash = Some(hash.to_owned());
+        }
+    }
+
     // 轮次摘要与时间线共用大小预算，恢复关联不依赖某一条事件的位置或保留顺序
     pub(crate) fn for_turn(request_id: &str, turn_hash: Option<String>) -> Self {
         Self {
@@ -635,6 +645,7 @@ fn important_stage(stage: &str) -> bool {
             | "attempt.started"
             | "account.selection"
             | "account.selected"
+            | "upstream.selected"
             | "attempt.failed"
             | "retry.decided"
             | "retry.policy"
