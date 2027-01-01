@@ -2897,6 +2897,7 @@ async fn authorization_import_rejects_a_saved_proxy_changed_during_oauth() {
             UpdateProxy {
                 max_websocket_connections: None,
                 enabled: None,
+                disabled_policy: None,
                 auto_location: None,
                 test: None,
                 location: None,

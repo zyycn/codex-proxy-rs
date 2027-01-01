@@ -253,6 +253,11 @@ impl RuntimeSnapshotPublisher {
             .await
     }
 
+    fn suspend(&self) {
+        self.compiler.outbound.replace(None);
+        self.snapshots.suspend();
+    }
+
     async fn refresh_locked(
         &self,
         mode: RefreshMode,
@@ -265,7 +270,7 @@ impl RuntimeSnapshotPublisher {
             )
             .await?
             .map_err(|_| {
-                self.snapshots.suspend();
+                self.suspend();
                 RuntimeSnapshotCompileError::StoreUnavailable
             })?;
             let changed = runtime_revision_needs_refresh(
@@ -307,7 +312,7 @@ impl RuntimeSnapshotPublisher {
             Err(error) => {
                 // 目录对账失败可继续服务旧快照；配置或权限变化无法确认时须暂停
                 if configuration_changed {
-                    self.snapshots.suspend();
+                    self.suspend();
                 }
                 return Err(error);
             }
@@ -325,7 +330,7 @@ impl RuntimeSnapshotPublisher {
         {
             if protection_changed {
                 // 真正的策略替换必须先撤销旧反馈资格，继续沿用已有 pending 发布语义
-                self.snapshots.suspend();
+                self.suspend();
                 return Err(RuntimeSnapshotCompileError::StoreUnavailable);
             }
             tracing::warn!("account protection policy reconciliation is unavailable");

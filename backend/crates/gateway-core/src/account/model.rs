@@ -911,6 +911,7 @@ pub struct ProviderAccount {
     next_refresh_at: Option<SystemTime>,
     has_refresh_token: bool,
     outbound_proxy: Option<super::OutboundProxy>,
+    proxy_paused: bool,
     request_location: Option<super::RequestLocation>,
 }
 
@@ -953,6 +954,7 @@ impl ProviderAccount {
             next_refresh_at: None,
             has_refresh_token: false,
             outbound_proxy: None,
+            proxy_paused: false,
             request_location: None,
         }
     }
@@ -1152,7 +1154,7 @@ impl ProviderAccount {
     #[must_use]
     pub fn can_retain_session(&self, provider: &ProviderKind) -> bool {
         self.provider() == provider
-            && self.enabled()
+            && self.effectively_enabled()
             && !matches!(
                 self.credential_state(),
                 CredentialState::Expired | CredentialState::Banned | CredentialState::Invalid
@@ -1179,6 +1181,24 @@ impl ProviderAccount {
         self.last_error_message.as_deref()
     }
 
+    #[must_use]
+    pub const fn with_proxy_paused(mut self, paused: bool) -> Self {
+        self.proxy_paused = paused;
+        self
+    }
+
+    /// 账号配置投影用于筛选。实际发送还会按当前已发布的账号策略复核。
+    #[must_use]
+    pub const fn outbound_allowed(&self) -> bool {
+        !self.proxy_paused
+    }
+
+    #[must_use]
+    pub const fn effectively_enabled(&self) -> bool {
+        self.enabled && self.outbound_allowed()
+    }
+
+    /// 手动开关，代理暂停和恢复都不改变该值
     #[must_use]
     pub const fn enabled(&self) -> bool {
         self.enabled
@@ -1228,7 +1248,7 @@ impl ProviderAccount {
         resolve_account_status(
             &AccountStatusFacts {
                 quota_paused: self.quota_paused,
-                enabled: self.enabled,
+                enabled: self.effectively_enabled(),
                 credential_state: self.credential_state,
                 access_token_expires_at: self.access_token_expires_at,
                 quota: self.quota,
@@ -1308,6 +1328,7 @@ impl ProviderRefreshQuery {
     #[must_use]
     pub fn contains(&self, account: &ProviderAccount) -> bool {
         account.provider() == &self.provider
+            && account.outbound_allowed()
             && account.has_refresh_token()
             && matches!(
                 account.credential_state(),

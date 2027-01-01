@@ -42,6 +42,7 @@ interface AccountStatusPresentation {
 interface AccountStatusPresentationInput {
   quota?: AccountQuota
   status: AccountStatus
+  proxyPaused: boolean
   errorReason: AccountErrorReason | null
   errorMessage: string | null
   rateLimitRecoveryDisplay: string | null
@@ -153,8 +154,11 @@ export function resolveAccountStatusPresentation(
     label: label ?? quotaWindowLabel(windows[0]!),
     untilDisplay: windows[0]!.groupDeniedUntilDisplay ?? '—',
   }))
-  // 状态标签和筛选同源，模型组限制只补充详情
-  const label = statusLabels.value[status]
+  // 代理暂停仍归入停用筛选，手动停用优先显示
+  const proxyPaused = status === 'disabled' && input.proxyPaused
+  const label = proxyPaused
+    ? t('accounts.status.proxyPaused')
+    : statusLabels.value[status]
   const isBackoff = status !== 'disabled'
     && input.nextRefreshAt !== null
     && Date.parse(input.nextRefreshAt) > input.now
@@ -191,7 +195,11 @@ export function resolveAccountStatusPresentation(
       ? details.value.refresh_backoff
       : details.value[status]
   let { title = label, description, recoveryHint } = detail
-  if (isProtected) {
+  if (proxyPaused) {
+    description = t('accounts.status.proxyPauseHelp')
+    recoveryHint = t('accounts.status.proxyRecovery')
+  }
+  else if (isProtected) {
     title = t('accounts.status.errorProtection')
     description = t('accounts.status.protectionFailuresHelp')
     recoveryHint = waitsForProbe
@@ -245,7 +253,8 @@ export function resolveAccountStatusPresentation(
       value: nextRefreshDisplay,
     })
   }
-  const hasDetail = status === 'error'
+  const hasDetail = proxyPaused
+    || status === 'error'
     || status === 'rate_limited'
     || status === 'quota_paused'
     || isBackoff

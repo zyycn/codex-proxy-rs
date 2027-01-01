@@ -129,6 +129,7 @@ async function requestSave() {
         :current-proxy-id="account.outboundProxyId"
         :endpoint="account.outboundProxyEndpoint"
         :account-id="account.id"
+        :model-account="account"
         :provider="account.provider"
         @catalog-refreshed="emit('catalogRefreshed')"
       >

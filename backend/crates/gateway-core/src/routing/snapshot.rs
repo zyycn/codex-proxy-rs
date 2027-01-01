@@ -1,6 +1,6 @@
 //! 编译运行快照，按冻结的账号范围生成可见目录与执行计划
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -218,6 +218,7 @@ impl SnapshotAccountGroupMemberFacts {
 /// 一次一致性读取产生的全部 RuntimeSnapshot 持久事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotFacts {
+    blocked_accounts: Arc<HashSet<ProviderAccountId>>,
     schedules: crate::account::duty::AccountSchedules,
     config_revision: ConfigRevision,
     observed_current_revision: ConfigRevision,
@@ -242,6 +243,7 @@ impl SnapshotFacts {
         Self {
             config_revision,
             observed_current_revision,
+            blocked_accounts: Arc::default(),
             schedules: Default::default(),
             settings,
             client_policies,
@@ -254,6 +256,12 @@ impl SnapshotFacts {
     #[must_use]
     pub const fn config_revision(&self) -> ConfigRevision {
         self.config_revision
+    }
+
+    #[must_use]
+    pub fn with_blocked_accounts(mut self, accounts: HashSet<ProviderAccountId>) -> Self {
+        self.blocked_accounts = Arc::new(accounts);
+        self
     }
 
     #[must_use]
@@ -302,9 +310,35 @@ pub enum RuntimeSnapshotCompileError {
     CatalogChanged,
 }
 
+/// 已选账号和长连接读取最新权限，冻结的调度目录只保留编译时的同一份集合。
+/// 初始状态或配置失效时不允许任何账号出站。
+#[derive(Clone, Default)]
+pub(crate) struct AccountOutboundSnapshot {
+    current: Arc<std::sync::RwLock<Option<Arc<HashSet<ProviderAccountId>>>>>,
+}
+
+impl AccountOutboundSnapshot {
+    pub(crate) fn policy(&self) -> crate::account::AccountOutboundPolicy {
+        let current = Arc::clone(&self.current);
+        crate::account::AccountOutboundPolicy::new(move |id| {
+            current
+                .read()
+                .is_ok_and(|state| state.as_ref().is_some_and(|blocked| !blocked.contains(id)))
+        })
+    }
+
+    pub(crate) fn replace(&self, blocked: Option<Arc<HashSet<ProviderAccountId>>>) {
+        *self
+            .current
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = blocked;
+    }
+}
+
 /// Store 一致性事实与 Provider 实时目录的唯一快照编译器
 #[derive(Clone)]
 pub struct RuntimeSnapshotCompiler {
+    pub(crate) outbound: AccountOutboundSnapshot,
     store: Arc<dyn SnapshotStorePort>,
     privacy_compiler: Option<Arc<dyn crate::settings::privacy::PrivacyPolicyCompiler>>,
     catalogs: Arc<dyn ProviderCatalogPort>,
@@ -313,12 +347,10 @@ pub struct RuntimeSnapshotCompiler {
 
 impl RuntimeSnapshotCompiler {
     #[must_use]
-    pub const fn new(
-        store: Arc<dyn SnapshotStorePort>,
-        catalogs: Arc<dyn ProviderCatalogPort>,
-    ) -> Self {
+    pub fn new(store: Arc<dyn SnapshotStorePort>, catalogs: Arc<dyn ProviderCatalogPort>) -> Self {
         Self {
             store,
+            outbound: Default::default(),
             privacy_compiler: None,
             catalogs,
             extensions: None,
@@ -396,6 +428,9 @@ impl RuntimeSnapshotCompiler {
                 instability = RuntimeSnapshotCompileError::RevisionChanged;
                 continue;
             }
+            // 目录发现本身也会向上游发送请求，先按已确认版本切换出站权限。
+            self.outbound
+                .replace(Some(Arc::clone(&facts.blocked_accounts)));
             let revision = facts.config_revision;
             let extensions = match &self.extensions {
                 Some(preparer) => {
@@ -617,27 +652,25 @@ async fn compile_runtime_snapshot(
         })
         .map(|group| (group.id.clone(), std::mem::take(&mut group.model_access)))
         .collect();
-    let account_directory = Arc::new(
-        RuntimeAccountDirectory::new(accounts)
-            .with_schedules(facts.schedules)
-            .with_group_model_access(group_model_access)
-            .with_group_permissions(
-                groups
-                    .values()
-                    .filter(|group| {
-                        group.enabled && group.permissions != GroupPermissions::default()
-                    })
-                    .map(|group| (group.id.clone(), group.permissions))
-                    .collect(),
-            )
-            .with_group_fast_modes(
-                groups
-                    .values()
-                    .filter(|group| group.enabled && group.fast_mode != FastMode::Default)
-                    .map(|group| (group.id.clone(), group.fast_mode))
-                    .collect(),
-            ),
-    );
+    let mut account_directory = RuntimeAccountDirectory::new(accounts)
+        .with_schedules(facts.schedules)
+        .with_group_model_access(group_model_access)
+        .with_group_permissions(
+            groups
+                .values()
+                .filter(|group| group.enabled && group.permissions != GroupPermissions::default())
+                .map(|group| (group.id.clone(), group.permissions))
+                .collect(),
+        )
+        .with_group_fast_modes(
+            groups
+                .values()
+                .filter(|group| group.enabled && group.fast_mode != FastMode::Default)
+                .map(|group| (group.id.clone(), group.fast_mode))
+                .collect(),
+        );
+    account_directory.blocked_accounts = facts.blocked_accounts;
+    let account_directory = Arc::new(account_directory);
 
     let mut client_policies = Vec::with_capacity(facts.client_policies.len());
     for policy in facts.client_policies {

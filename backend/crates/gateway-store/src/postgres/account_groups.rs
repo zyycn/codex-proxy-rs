@@ -240,7 +240,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
             .map(|group_id| group_id.as_str().to_owned())
             .collect::<Vec<_>>();
         let rows = sqlx::query(
-            "select coalesce(proxy.enabled, true) as outbound_proxy_enabled, coalesce(proxy.max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, proxy.auto_location, proxy.detected_location_json, proxy.location_country, proxy.location_region, proxy.location_city, proxy.location_timezone, membership.account_group_id,
+            "select coalesce(proxy.enabled, true) as outbound_proxy_enabled, coalesce(proxy.requests_blocked, false) as outbound_proxy_blocked, coalesce(proxy.max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, proxy.auto_location, proxy.detected_location_json, proxy.location_country, proxy.location_region, proxy.location_city, proxy.location_timezone, membership.account_group_id,
                     account.id, account.provider_kind, account.name, account.notes, account.email,
                     account.upstream_user_id, account.upstream_account_id, account.plan_type,
                     account.authentication_kind, account.credential_revision, account.outbound_proxy_id, account.outbound_proxy_url,
@@ -254,7 +254,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                     settings.max_concurrent_per_account
                from account_group_accounts membership
                join builtin_provider_accounts account on account.id = membership.provider_account_id
-               left join outbound_proxies proxy on proxy.id = account.outbound_proxy_id
+               left join account_outbound_proxies proxy on proxy.id = account.outbound_proxy_id
                cross join runtime_settings settings
               where settings.id = 1
                 and membership.account_group_id = any($1::text[])
@@ -288,7 +288,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                     account_id: account.id,
                     status: AccountStatusFacts {
                         quota_paused: account.quota_paused,
-                        enabled: account.enabled,
+                        enabled: account.enabled && !account.outbound_proxy_blocked,
                         credential_state: account.credential_state,
                         access_token_expires_at: account.access_token_expires_at.map(Into::into),
                         quota: account.quota,

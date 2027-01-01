@@ -25,6 +25,7 @@ const emit = defineEmits<{
 const { t } = useI18n({ useScope: 'global' })
 
 const panelOpen = shallowRef(false)
+const requestsBlocked = computed(() => props.account.outboundProxySummary?.requestsBlocked)
 const confirmation = shallowRef<{ credit?: AccountResetCredit, ambiguous: boolean } | null>(null)
 const {
   availableCredits,
@@ -95,8 +96,8 @@ const countLabel = computed(() => {
   return t('accounts.quotaReset.usesAvailable', { count: availableCount.value })
 })
 
-watch(panelOpen, (isOpen) => {
-  if (isOpen) {
+watch([panelOpen, requestsBlocked], ([isOpen, blocked]) => {
+  if (isOpen && !blocked) {
     confirmation.value = null
     void loadCredits()
     return
@@ -182,12 +183,15 @@ function handleRequestConsume(creditId: string) {
             {{ t('accounts.quotaReset.confirmPrevious') }}
           </p>
         </div>
-        <ZButton size="small" type="primary" plain :disabled="loading || consuming || !canRequestConsume" @click="requestConsume">
+        <ZButton size="small" type="primary" plain :disabled="requestsBlocked || loading || consuming || !canRequestConsume" @click="requestConsume">
           {{ t('accounts.quotaReset.continueToConfirm') }}
         </ZButton>
       </section>
 
-      <section class="grid gap-3" :aria-label="t('accounts.quotaReset.availableResetCards')">
+      <p v-if="requestsBlocked" class="m-0 text-z-sm text-z-text-secondary">
+        {{ t('accounts.status.proxyPauseHelp') }}
+      </p>
+      <section v-else class="grid gap-3" :aria-label="t('accounts.quotaReset.availableResetCards')">
         <div class="flex items-center gap-2">
           <h3 class="m-0 min-w-0 flex-1 text-z-sm font-heavy text-z-text">
             {{ t('accounts.quotaReset.availableResetCards') }}
@@ -255,7 +259,7 @@ function handleRequestConsume(creditId: string) {
       </section>
     </div>
 
-    <template v-if="confirmation || showCountOnlyAction" #footer>
+    <template v-if="!requestsBlocked && (confirmation || showCountOnlyAction)" #footer>
       <template v-if="confirmation">
         <ZButton :disabled="consuming" @click="cancelConsume">
           {{ t('common.actions.back') }}

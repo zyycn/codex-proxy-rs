@@ -304,7 +304,7 @@ impl PeerInfoService {
                     continue;
                 }
             };
-            accounts.retain(|account| self.supported(account));
+            accounts.retain(|account| account.outbound_allowed() && self.supported(account));
             active.extend(accounts.iter().map(|account| account.id().clone()));
             if accounts.is_empty() {
                 continue;
@@ -437,7 +437,7 @@ impl UpstreamInfoSource for PeerInfoService {
         model: Option<&str>,
         now: SystemTime,
     ) -> Option<UpstreamSchedulingSignal> {
-        if !account.enabled() {
+        if !account.effectively_enabled() {
             return None;
         }
         let (connection, scheduling) = {

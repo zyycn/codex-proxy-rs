@@ -56,6 +56,9 @@ impl DefaultPluginAccountAccess {
         refresh: bool,
     ) -> Result<crate::model::provider_credentials::ProviderQuota, AdminError> {
         let account = self.get_runtime(account_id).await?;
+        if refresh {
+            account.ensure_outbound_allowed()?;
+        }
         let provider = self.provider(&account.provider_kind)?;
         super::peer_link::upstream::read_quota(
             self.upstream_info.as_deref(),

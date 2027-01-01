@@ -1725,6 +1725,8 @@ OpenAI 账号周额度提前重置后，若响应头或流内事件报告的同�
 
 资格取自账号最近成功同步的原生目录中每个模型的 `available_access_programs.cyber`。Blue 和 Red 独立判断，`daybreak_availability`、套餐名和模型白名单均不能授予档位。列表和推理不额外查询上游，可通过 `POST /api/admin/accounts/models/refresh` 刷新指定账号的目录
 
+代理暂停账号活动期间，查询和导出只读取本地数据。OpenAI 和 Antigravity 账号可以读取与当前凭据版本、套餐匹配的已存目录。需要向上游补拉或手动刷新的请求返回 HTTP 409。读取本地目录不会恢复账号的调度资格。
+
 模型目录导出保留上游原生模型对象和能力字段，不包含账号凭据；不支持 Codex 原生目录的账号不能导出。
 响应中的 `catalog` 可直接保存为 JSON 文件，用于 Codex 的 `model_catalog_json` 配置。
 账号设置保存不等待上游模型目录刷新完成
@@ -1820,7 +1822,7 @@ OpenAI 主动额度刷新和正常响应携带的明确套餐会同步到账号�
 `enabled`、最近一次测试的 `lastTestSuccess`（未测试时为 `null`）、`exitIpv4`、`exitIpv6`、
 位置解析状态 `locationStatus` 以及保存的 `detectedLocation`，位置字段见[代理位置](#代理位置)。
 仅当测试成功、解析状态不是 `failed` 或 `conflict`，且两种出口 IP 均与检测记录一致时，才可将检测位置作为该次测试的出口位置。
-禁用代理保留摘要，关联的内置账号在新请求中使用部署默认出口
+禁用代理保留摘要。`outboundProxySummary.requestsBlocked` 只在禁用策略暂停账号活动时为 `true`。此时账号的 `status` 为 `disabled`，账号上的 `enabled` 仍表示手动开关。插件的 `host.auth` 运行时账号和 `host.data.accounts.list` 则返回生效后的启停状态
 
 指定代理后，推理、OAuth 服务端交换/刷新及账号辅助请求使用同一出口；代理失败不会退回直连。
 浏览器打开的第三方 OAuth 授权页仍使用浏览器自身网络。
@@ -1929,7 +1931,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 | `GET` | `/api/admin/proxies/accounts` | `proxyId`、`page`、`pageSize`（1-200）、`search`（账号名称或邮箱） | `{ items, page }` |
 | `POST` | `/api/admin/proxies/accounts/remove` | `{ proxyId, accountId }` | `{ configRevision }` |
 | `POST` | `/api/admin/proxies/create` | `[{ name, proxyUrl, location?, autoLocation?, maxWebsocketConnections? }]` | 逐项结果数组，成功项的 `data` 为 `{ record, configRevision }` |
-| `POST` | `/api/admin/proxies/update` | `{ id, revision, name, enabled?, proxyUrl?, location?, autoLocation?, maxWebsocketConnections? }` | `{ record, configRevision }` |
+| `POST` | `/api/admin/proxies/update` | `{ id, revision, name, enabled?, disabledPolicy?, proxyUrl?, location?, autoLocation?, maxWebsocketConnections? }` | `{ record, configRevision }` |
 | `POST` | `/api/admin/proxies/probe` | `{ proxyUrl, useDeploymentProxy?, detectLocation? }` | 测试未保存的地址、部署默认出口或服务器直连出口，返回连通性及可选位置结果，不创建代理 |
 | `POST` | `/api/admin/proxies/test` | `[{ id, revision, detectLocation? }]` | 逐项结果数组，成功项的 `data` 为最新代理记录 |
 | `GET` / `POST` | `/api/admin/proxies/targets` | GET 读取；POST 用 `{ revision, targets: [{ name, url }] }` 替换 | 返回当前目标列表及其版本，版本冲突返回 409 |
@@ -1955,7 +1957,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 代理添加默认只返回保存结果。使用查询参数 `testAfterCreate=true` 时，服务端在保存后对成功项执行出口测试，已自动定位的代理复用该次探测。
 成功项的 `data.test` 使用相同的逐项结果格式，测试成功时其中的 `data` 为更新后的代理记录。测试失败或跳过不改变保存结果，无须重复添加
 
-`record` 包含 `id`、`name`、`enabled`、`endpoint`、`hasAuthentication`、`revision`、`accountCount`、`location`、
+`record` 包含 `id`、`name`、`enabled`、`disabledPolicy`、`endpoint`、`hasAuthentication`、`revision`、`accountCount`、`location`、
 `autoLocation`、`detectedLocation`、`maxWebsocketConnections`、`lastTestAt`、
 `lastTest: { success, latencyMs, exitIp, exitIpv4, exitIpv6, message, location }`、`createdAt`、`updatedAt`。
 未测试时 `lastTestAt` / `lastTest` 为 `null`。连通性失败返回 HTTP 200 和 `lastTest.success=false`；
@@ -1986,8 +1988,15 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 更新省略 `proxyUrl` 保留认证；连接配置改变时清除测试结果并更新所有绑定账号。
 测试结果只在请求中的版本仍匹配时保存
 
-代理默认启用，更新 `enabled: false` 后保留配置、测试结果和账号绑定，关联的内置账号在新请求中使用部署默认出口，
-不应用该代理的位置覆盖。独立平台会跳过绑定该代理的账号。重新启用后恢复原出口及位置规则。省略 `enabled` 保留当前状态。
+代理默认启用。更新 `enabled: false` 后保留配置、测试结果和账号绑定。省略 `enabled` 保留当前状态，省略 `disabledPolicy` 或传 `null` 保留原策略。策略只在代理禁用时生效。
+
+| `disabledPolicy` | 关联的内置账号 |
+| --- | --- |
+| `deployment_default` | 新建和已有代理的初始值。使用部署默认出口，停用代理的位置覆盖 |
+| `pause_accounts` | 停止调度和所有上游请求，包括凭据刷新、额度查询、模型拉取、账号连接测试和重新授权 |
+
+暂停期间仍可查看本地数据、编辑本地设置或解绑代理。直接发起受限的账号操作时，管理接口返回 HTTP 409。启用自动迁移的会话可按调度规则更换账号。
+重新启用代理后恢复原出口及位置规则。解绑成功只解除该账号的代理暂停，删除代理成功则解除所有关联内置账号的代理暂停，解绑后的账号使用部署默认出口。操作失败时原绑定与暂停状态保持不变。解除代理暂停不会改变账号的手动开关，也不会解除其他调度限制。独立平台始终跳过绑定禁用代理的账号。
 禁用代理仍可执行连接测试，但不能以 ID 选择用于账号绑定、新的账号授权、导入或插件下载
 
 #### 代理位置

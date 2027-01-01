@@ -295,24 +295,39 @@ impl CatalogService {
         query: CatalogQuery,
     ) -> Result<ProviderModels, ProviderAdminError> {
         let current = self.credentials.current(id).await?;
-        if query != CatalogQuery::Refresh {
-            for (accounts, cat) in self
-                .catalogs()
-                .await
-                .map_err(|e| error(AdminKind::Unavailable).with_source(e))?
+        if query == CatalogQuery::Read {
+            use gateway_core::account::CredentialState;
+
+            let account = &current.account;
+            // 暂停期间允许查看同版本的本地目录，其他账号沿用可发布目录的资格
+            let paused = !account.outbound_allowed();
+            let active = account.enabled()
+                && matches!(
+                    account.credential_state(),
+                    CredentialState::Unknown | CredentialState::Ready
+                )
+                && account
+                    .access_token_expires_at()
+                    .is_none_or(|expiry| expiry > SystemTime::now());
+            if (paused || active)
+                && let Some((observation, document)) = self
+                    .accounts
+                    .load_local_catalog(account)
+                    .await
+                    .map_err(|e| error(AdminKind::Unavailable).with_source(e))?
+                && observation.etag.as_deref() == Some(self.catalog_etag(account))
             {
-                if let Some(a) = accounts
-                    .iter()
-                    .find(|a| &a.account_id == id && a.revision == current.account.revision())
-                {
-                    return admin_models(&cat, a.observed_at);
-                }
+                let catalog = serde_json::from_slice(&document)
+                    .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
+                return admin_models(&catalog, observation.observed_at);
+            }
+            if paused {
+                return Err(error(AdminKind::Conflict));
             }
             if matches!(
-                current.account.credential_state(),
-                gateway_core::account::CredentialState::Invalid
-                    | gateway_core::account::CredentialState::Banned
-            ) || (current.account.authentication_kind() == "oauth"
+                account.credential_state(),
+                CredentialState::Invalid | CredentialState::Banned
+            ) || (account.authentication_kind() == "oauth"
                 && !self.credentials.background_refresh_enabled().await?)
             {
                 return Ok(ProviderModels {
@@ -442,6 +457,14 @@ impl CatalogService {
             }))
     }
 
+    fn catalog_etag(&self, account: &gateway_core::account::ProviderAccount) -> &str {
+        if account.authentication_kind() == super::api_key::API_KEY {
+            "genai_api_key_v1"
+        } else {
+            &self.registration
+        }
+    }
+
     pub(crate) async fn publish(
         &self,
         account: &gateway_core::account::ProviderAccount,
@@ -457,13 +480,7 @@ impl CatalogService {
             account_id: account.id().clone(),
             revision: account.revision(),
             plan,
-            etag: Some(
-                if account.authentication_kind() == super::api_key::API_KEY {
-                    "genai_api_key_v1".into()
-                } else {
-                    self.registration.clone()
-                },
-            ),
+            etag: Some(self.catalog_etag(account).to_owned()),
             observed_at,
         };
         let body = serde_json::to_vec(&catalog).map_err(|_| error(AdminKind::Internal))?;

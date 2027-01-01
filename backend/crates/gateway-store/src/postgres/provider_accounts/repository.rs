@@ -78,6 +78,7 @@ pub trait ProviderAccountAdminRepository: Send + Sync {
 
 #[derive(Clone)]
 pub struct PgProviderAccountRepository {
+    pub(super) outbound: gateway_core::account::AccountOutboundPolicy,
     pub(super) scheduling_reads: std::sync::Arc<crate::postgres::admission_reads::AdmissionReads>,
     pub(crate) pool: PgPool,
     protection: Option<std::sync::Arc<dyn gateway_core::provider_ports::ProviderCooldownPort>>,
@@ -120,11 +121,21 @@ impl PgProviderAccountRepository {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self {
+            outbound: Default::default(),
             scheduling_reads: Default::default(),
             pool,
             protection: None,
         }
     }
+    #[must_use]
+    pub(crate) fn with_outbound_policy(
+        mut self,
+        policy: gateway_core::account::AccountOutboundPolicy,
+    ) -> Self {
+        self.outbound = policy;
+        self
+    }
+
     #[must_use]
     pub fn with_account_error_protection(
         mut self,

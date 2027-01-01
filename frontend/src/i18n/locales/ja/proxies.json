@@ -125,6 +125,15 @@
       "addProxy": "プロキシを追加",
       "stopHelp": "待機を中止しても、送信済みの操作は取り消されません。一覧を更新して結果を確認してください。"
     },
+    "policy": {
+      "label": "無効時の動作",
+      "bindings": "「{name}」と {count} 件のアカウントの関連付けを維持します",
+      "useDefault": "既定の経路を使用",
+      "defaultHelp": "関連アカウントはデプロイ環境の既定の経路でリクエストを送信します",
+      "pauseAccounts": "アカウントの動作を一時停止",
+      "pauseHelp": "関連アカウントから上流へのすべてのリクエストを停止します",
+      "migrationHelp": "自動移行が有効な場合、既存のセッションは別のアカウントに切り替えられます"
+    },
     "region": {
       "connectionFailed": "接続失敗",
       "regionalConflict": "地域の不一致",
@@ -150,8 +159,6 @@
       "underTest": "テスト中",
       "notTested": "未テスト",
       "viewAccountsAssociatedWith": "{name} の関連アカウント {count} 件を表示",
-      "disable": "「{name}」を無効にしますか？",
-      "disableDescription": "関連アカウントの新規リクエストはデプロイ環境の標準の出口を使用します。プロキシの設定と関連付けは保持され、再度有効にすると元に戻ります",
       "delete": "「{name}」を削除しますか？",
       "deleteSelected": "選択した {count} 件のプロキシを削除しますか？",
       "deleteDescription": "{count} 件のアカウントの関連付けが解除され、新規リクエストはデプロイ環境の標準の出口を使用します"

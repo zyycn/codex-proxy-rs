@@ -19,7 +19,10 @@ use gateway_core::{
 
 use super::super::{
     AdminHarness,
-    accounts::{FakeAccountStore, FakeProviderAdmin, account_record, context, document, events},
+    accounts::{
+        FakeAccountStore, FakeProviderAdmin, account_record, context, document, events,
+        paused_account,
+    },
 };
 
 #[tokio::test]
@@ -88,6 +91,7 @@ async fn native_import_observes_only_capable_accounts_owned_by_the_provider() {
         provider.set_import_accounts(&[
             ("acct_api_key", "api_key"),
             ("acct_other_provider", "oauth"),
+            ("acct_paused", "oauth"),
             ("acct_oauth", "oauth"),
         ]);
         let mut other = account_record("other");
@@ -96,7 +100,9 @@ async fn native_import_observes_only_capable_accounts_owned_by_the_provider() {
         oauth.id = "acct_oauth".into();
         oauth.enabled = false;
         let store = FakeAccountStore::new(kind, events);
-        store.set_accounts(vec![other, oauth]);
+        let mut paused = paused_account(kind);
+        paused.id = "acct_paused".into();
+        store.set_accounts(vec![other, oauth, paused]);
         let peer = Arc::new(PendingPeer::default());
         peer.gate.add_permits(1);
         let mut harness = AdminHarness::new()

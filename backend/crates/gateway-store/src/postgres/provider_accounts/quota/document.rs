@@ -106,7 +106,8 @@ pub(in crate::postgres::provider_accounts) async fn write(
         else {
             return Ok(QuotaWriteOutcome::Conflict);
         };
-        if !account.enabled() || UpstreamConnection::for_account(&account) != *expected {
+        if !account.effectively_enabled() || UpstreamConnection::for_account(&account) != *expected
+        {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         let updated = super::super::repository::write_quota(

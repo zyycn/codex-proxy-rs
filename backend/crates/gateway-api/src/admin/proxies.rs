@@ -12,8 +12,8 @@ use axum::{
 use gateway_admin::model::{
     AdminError as ServiceError, PageSize, Revision,
     proxies::{
-        DeleteProxy, NewProxy, ProxyAccountListQuery, ProxyListQuery, ProxyMutation, ProxyRecord,
-        ProxyTestResult, ProxyTestTargets, TestProxy, UpdateProxy,
+        DeleteProxy, NewProxy, ProxyAccountListQuery, ProxyDisabledPolicy, ProxyListQuery,
+        ProxyMutation, ProxyRecord, ProxyTestResult, ProxyTestTargets, TestProxy, UpdateProxy,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,7 @@ struct CreateRequest {
 struct UpdateRequest {
     max_websocket_connections: Option<u32>,
     enabled: Option<bool>,
+    disabled_policy: Option<ProxyDisabledPolicy>,
     auto_location: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_location_update")]
     location: Option<Option<gateway_core::account::RequestLocation>>,
@@ -171,6 +172,7 @@ struct ProxyAccountView {
 struct ProxyView {
     max_websocket_connections: u32,
     enabled: bool,
+    disabled_policy: ProxyDisabledPolicy,
     auto_location: bool,
     detected_location: Option<gateway_admin::model::proxies::DetectedProxyLocation>,
     location: Option<gateway_core::account::RequestLocation>,
@@ -196,6 +198,7 @@ impl From<(ProxyRecord, crate::time::TimePresenter)> for ProxyView {
             auto_location: record.auto_location,
             max_websocket_connections: record.proxy.max_websocket_connections(),
             enabled: record.enabled,
+            disabled_policy: record.disabled_policy,
             detected_location: record.detected_location,
             location: record.location,
             id: record.id,
@@ -490,6 +493,7 @@ where
             UpdateProxy {
                 max_websocket_connections: request.max_websocket_connections,
                 enabled: request.enabled,
+                disabled_policy: request.disabled_policy,
                 auto_location: request.auto_location,
                 test: None,
                 location: request.location,

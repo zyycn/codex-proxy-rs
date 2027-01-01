@@ -236,7 +236,8 @@ export function useAccountMutations(options: {
   }
 
   async function handleQuotaReset(accountId: string) {
-    if (!options.accounts.value.find(account => account.id === accountId)?.capabilities.quotaRefresh)
+    const account = options.accounts.value.find(account => account.id === accountId)
+    if (!account?.capabilities.quotaRefresh || account.outboundProxySummary?.requestsBlocked)
       return
     try {
       const result = await refreshAccountQuota({ accountId }, { silent: true })

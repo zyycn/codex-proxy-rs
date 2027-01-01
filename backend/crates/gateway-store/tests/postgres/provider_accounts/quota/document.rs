@@ -341,7 +341,7 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
     use gateway_admin::{
         model::{
             MutationActor, MutationContext,
-            proxies::{NewProxy, UpdateProxy},
+            proxies::{NewProxy, ProxyDisabledPolicy, UpdateProxy},
         },
         ports::proxy::ProxyStore,
     };
@@ -373,7 +373,11 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
     input.outbound_proxy = Some(proxy.proxy.clone());
     repository.insert_provider_account(input).await.unwrap();
     let id = ProviderAccountId::new("acct_peer").unwrap();
-    for change in ["url", "disabled"] {
+    assert_eq!(
+        proxy.disabled_policy,
+        ProxyDisabledPolicy::DeploymentDefault
+    );
+    for change in ["url", "disabled", "enabled", "policy"] {
         let current = repository.get_account(&id).await.unwrap().unwrap();
         let observation = QuotaObservation {
             merge_base: None,
@@ -395,27 +399,63 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
                 .unwrap(),
             QuotaWriteOutcome::Updated
         );
-        proxy = proxies
-            .update(
-                UpdateProxy {
-                    id: proxy.id.clone(),
-                    revision: proxy.revision,
-                    name: proxy.name.clone(),
-                    proxy: (change == "url").then(|| {
-                        gateway_core::account::OutboundProxy::parse("http://127.0.0.1:18081")
-                            .unwrap()
-                    }),
-                    enabled: (change == "disabled").then_some(false),
-                    location: None,
-                    auto_location: None,
-                    max_websocket_connections: None,
-                    test: None,
-                },
-                &context,
-            )
-            .await
-            .unwrap()
-            .record;
+        let mut command = UpdateProxy {
+            id: proxy.id.clone(),
+            revision: proxy.revision,
+            name: proxy.name.clone(),
+            proxy: (change == "url").then(|| {
+                gateway_core::account::OutboundProxy::parse("http://127.0.0.1:18081").unwrap()
+            }),
+            enabled: match change {
+                "disabled" => Some(false),
+                "enabled" => Some(true),
+                _ => None,
+            },
+            disabled_policy: None,
+            location: None,
+            auto_location: None,
+            max_websocket_connections: None,
+            test: None,
+        };
+        if change == "policy" {
+            // 暂停与恢复都保留原出口的额度，禁用期间单改策略才切换到部署默认出口
+            for (enabled, disabled_policy) in [
+                (false, Some(ProxyDisabledPolicy::PauseAccounts)),
+                (true, None),
+                (false, None),
+            ] {
+                let paused_or_resumed = proxies
+                    .update(
+                        UpdateProxy {
+                            enabled: Some(enabled),
+                            disabled_policy,
+                            ..command.clone()
+                        },
+                        &context,
+                    )
+                    .await
+                    .unwrap()
+                    .record;
+                assert_eq!(paused_or_resumed.enabled, enabled);
+                assert_eq!(
+                    paused_or_resumed.disabled_policy,
+                    ProxyDisabledPolicy::PauseAccounts
+                );
+                assert_eq!(paused_or_resumed.account_count, 1);
+                let cached = repository
+                    .get_quotas(std::slice::from_ref(&id))
+                    .await
+                    .unwrap();
+                assert_eq!(cached[0].quota, observation.quota);
+                command.revision = paused_or_resumed.revision;
+            }
+            command.disabled_policy = Some(ProxyDisabledPolicy::DeploymentDefault);
+        }
+        proxy = proxies.update(command, &context).await.unwrap().record;
+        assert_eq!(
+            proxy.disabled_policy,
+            ProxyDisabledPolicy::DeploymentDefault
+        );
         assert!(
             repository
                 .get_quotas(std::slice::from_ref(&id))

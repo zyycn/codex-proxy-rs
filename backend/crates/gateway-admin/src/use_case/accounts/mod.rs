@@ -422,6 +422,15 @@ impl DefaultAccountsService {
         Ok((item, provider))
     }
 
+    async fn provider_for_outbound(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<(AccountPageItem, Arc<dyn ProviderAdmin>), AdminError> {
+        let (item, provider) = self.provider_for_account(account_id).await?;
+        item.account.ensure_outbound_allowed()?;
+        Ok((item, provider))
+    }
+
     async fn attach_quota_local_usage(
         &self,
         accounts: &[AccountPageItem],
@@ -539,16 +548,18 @@ impl DefaultAccountsService {
     ) -> Result<AccountDirectoryItem, AdminError> {
         let (stored, provider) = self.provider_for_account(account_id).await?;
         let account = &stored.account;
-        if refresh_quota
-            && !account_capabilities(
+        if refresh_quota {
+            account.ensure_outbound_allowed()?;
+            if !account_capabilities(
                 self.upstream_info.as_deref(),
                 provider.as_ref(),
                 account_id,
                 account,
             )
             .quota_refresh
-        {
-            return Err(AdminError::invalid("该账号不支持刷新额度"));
+            {
+                return Err(AdminError::invalid("该账号不支持刷新额度"));
+            }
         }
         let now = Utc::now();
         let rolling_usage = self
@@ -848,7 +859,7 @@ impl AccountsService for DefaultAccountsService {
         context: &MutationContext,
         account_id: ProviderAccountId,
     ) -> Result<AccountRefreshResult, AdminError> {
-        let (stored, provider) = self.provider_for_account(&account_id).await?;
+        let (stored, provider) = self.provider_for_outbound(&account_id).await?;
         let account = stored.account;
         let prepared = provider
             .prepare_refresh(PrepareCredentialRefresh {
@@ -1288,7 +1299,7 @@ impl AccountsService for DefaultAccountsService {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<crate::model::account_devices::AccountDevices, AdminError> {
-        let (_, provider) = self.provider_for_account(account_id).await?;
+        let (_, provider) = self.provider_for_outbound(account_id).await?;
         provider
             .devices(account_id)
             .await
@@ -1302,7 +1313,7 @@ impl AccountsService for DefaultAccountsService {
         version: &str,
         operation: crate::model::account_devices::DeviceSignOut,
     ) -> Result<crate::model::account_devices::DeviceSignOutResult, AdminError> {
-        let (_, provider) = self.provider_for_account(account_id).await?;
+        let (_, provider) = self.provider_for_outbound(account_id).await?;
         provider
             .sign_out_devices(account_id, version, operation)
             .await
@@ -1314,7 +1325,7 @@ impl AccountsService for DefaultAccountsService {
         account_id: &ProviderAccountId,
         expected_proxy_id: Option<&str>,
     ) -> Result<Option<ProviderSubscription>, AdminError> {
-        let (item, provider) = self.provider_for_account(account_id).await?;
+        let (item, provider) = self.provider_for_outbound(account_id).await?;
         let account = &item.account;
         // 预期代理只约束当前绑定，调用方不能借此指定新的出口
         let expected_proxy = match (expected_proxy_id, account.outbound_proxy.as_ref()) {
@@ -1337,7 +1348,7 @@ impl AccountsService for DefaultAccountsService {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<AccountPersonalInfo, AdminError> {
-        let (initial, provider) = self.provider_for_account(account_id).await?;
+        let (initial, provider) = self.provider_for_outbound(account_id).await?;
         // 两项读取相互独立；不因其中一项失败而取消另一项，也不触发凭据或额度刷新
         let (profile, subscription) = futures::join!(
             provider.profile_statistics(account_id),
@@ -1370,7 +1381,7 @@ impl AccountsService for DefaultAccountsService {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<ProviderProfileAvatar, AdminError> {
-        let (_, provider) = self.provider_for_account(account_id).await?;
+        let (_, provider) = self.provider_for_outbound(account_id).await?;
         provider
             .profile_avatar(account_id)
             .await
@@ -1483,7 +1494,10 @@ impl AccountsService for DefaultAccountsService {
         account_id: &ProviderAccountId,
         refresh: bool,
     ) -> Result<ProviderModels, AdminError> {
-        let (_, provider) = self.provider_for_account(account_id).await?;
+        let (stored, provider) = self.provider_for_account(account_id).await?;
+        if refresh {
+            stored.account.ensure_outbound_allowed()?;
+        }
         provider
             .models(account_id, refresh)
             .await
@@ -1506,7 +1520,7 @@ impl AccountsService for DefaultAccountsService {
         target: AccountProbeTarget,
         upstream_model: UpstreamModelId,
     ) -> Result<AccountConnectionTestEventStream, AdminError> {
-        let (stored, provider) = self.provider_for_account(target.account_id()).await?;
+        let (stored, provider) = self.provider_for_outbound(target.account_id()).await?;
         let account = stored.account;
         let model = upstream_model.as_str().to_owned();
         let operation = provider

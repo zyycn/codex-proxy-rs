@@ -47,6 +47,9 @@ pub struct SessionDataRevision {
     pub same_plan: bool,
 }
 
+/// 管理端按账号读取的一份观测与原始正文
+pub type LocalAccountCatalog = (AccountCatalogObservation, bytes::Bytes);
+
 /// 批量恢复时每份不同的正文只传输、解析一次
 pub struct StoredAccountCatalog {
     pub accounts: Vec<AccountCatalogObservation>,
@@ -117,6 +120,22 @@ pub trait ProviderAccountStore: Send + Sync {
         &self,
         provider: &ProviderKind,
     ) -> Result<Vec<StoredAccountCatalog>, StoreError>;
+
+    /// 读取匹配当前凭据和套餐的本地目录，不改变调度候选
+    async fn load_local_catalog(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<LocalAccountCatalog>, StoreError> {
+        let groups = self.load_account_catalogs(account.provider()).await?;
+        Ok(groups.into_iter().find_map(|group| {
+            let observation = group.accounts.into_iter().find(|a| {
+                &a.account_id == account.id()
+                    && a.revision == account.revision()
+                    && a.plan.as_deref() == account.plan_type()
+            })?;
+            Some((observation, group.document))
+        }))
+    }
 
     /// 账号删除或凭据已变化时返回 false，不发布迟到的观测
     async fn save_account_catalog(

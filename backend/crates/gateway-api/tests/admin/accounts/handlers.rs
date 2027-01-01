@@ -195,13 +195,17 @@ async fn quota_operations_match_account_list_capabilities() {
 }
 
 #[tokio::test]
-async fn quota_refresh_requires_admin_and_valid_account_id() {
+async fn quota_refresh_requires_admin_valid_id_and_outbound_permission() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    *fixture.account.lock().unwrap() = Some(quota_account(true, "api_key"));
+    let mut item = quota_account(true, "api_key");
+    item.account.outbound_proxy_enabled = false;
+    item.account.outbound_proxy_blocked = true;
+    *fixture.account.lock().unwrap() = Some(item);
     for (authenticated, id, expected) in [
         (false, "acct_cooldown", StatusCode::UNAUTHORIZED),
         (true, "invalid", StatusCode::BAD_REQUEST),
+        (true, "acct_cooldown", StatusCode::CONFLICT),
     ] {
         let mut request = Request::builder()
             .method("POST")
@@ -221,6 +225,11 @@ async fn quota_refresh_requires_admin_and_valid_account_id() {
             .await
             .unwrap();
         assert_eq!(response.status(), expected);
+        if expected == StatusCode::CONFLICT {
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value["code"], 40901);
+        }
     }
 }
 
@@ -317,40 +326,24 @@ async fn account_model_reads_and_refreshes_preserve_provider_observation_time() 
 #[tokio::test]
 async fn account_proxy_binding_is_distinct_from_the_redacted_endpoint() {
     use chrono::Utc;
-    use gateway_core::account::{AccountStatusFacts, CredentialState, OutboundProxy, QuotaState};
+    use gateway_core::account::OutboundProxy;
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    for (proxy_id, proxy_url, enabled) in [
-        (
-            Some("proxy-a"),
-            Some("socks5h://alice:secret@127.0.0.1:50101"),
-            true,
-        ),
-        (
-            Some("proxy-b"),
-            Some("socks5h://bob:secret@127.0.0.1:50101"),
-            false,
-        ),
-        (None, Some("socks5h://alice:secret@127.0.0.1:50101"), true),
-        (None, None, true),
+    let url = Some("socks5h://alice:secret@127.0.0.1:50101");
+    for (proxy_id, proxy_url, enabled, requests_blocked) in [
+        (Some("proxy-a"), url, true, false),
+        (Some("proxy-b"), url, false, false),
+        (Some("proxy-c"), url, false, true),
+        (None, url, true, false),
+        (None, None, true, false),
     ] {
-        let now = Utc::now();
-        let facts = AccountStatusFacts {
-            quota_paused: false,
-            enabled: true,
-            credential_state: CredentialState::Ready,
-            access_token_expires_at: None,
-            quota: QuotaState::unknown(),
-            cooldown: None,
-            last_error_reason: None,
-            last_error_message: None,
-        };
-        let mut item = account_page_item(facts, now, "oauth");
+        let mut item = quota_account(true, "oauth");
         item.outbound_proxy_summary =
             proxy_id.map(|_| gateway_admin::model::proxies::AccountProxySummary {
                 name: "Tokyo".to_owned(),
                 enabled,
+                requests_blocked,
                 detected_location: None,
                 last_test_success: None,
                 exit_ipv4: None,
@@ -360,6 +353,11 @@ async fn account_proxy_binding_is_distinct_from_the_redacted_endpoint() {
         item.account.outbound_proxy_id = proxy_id.map(str::to_owned);
         item.account.outbound_proxy = proxy_url.map(|url| OutboundProxy::parse(url).unwrap());
         item.account.outbound_proxy_enabled = enabled;
+        item.account.outbound_proxy_blocked = requests_blocked;
+        item.projection = item
+            .account
+            .display_status(&Default::default(), Utc::now().into())
+            .projection;
         *fixture.account.lock().unwrap() = Some(item);
         let response = admin::accounts::router::<AdminTestState>()
             .with_state(fixture.state())
@@ -382,6 +380,16 @@ async fn account_proxy_binding_is_distinct_from_the_redacted_endpoint() {
         if proxy_id.is_some() {
             assert_eq!(summary["name"], "Tokyo");
             assert_eq!(summary["enabled"], enabled);
+            assert_eq!(summary["requestsBlocked"], requests_blocked);
+            assert_eq!(account["enabled"], true);
+            assert_eq!(
+                account["status"],
+                if requests_blocked {
+                    "disabled"
+                } else {
+                    "normal"
+                }
+            );
         } else {
             assert!(summary.is_null());
         }
@@ -634,6 +642,7 @@ fn account_page_item(
             auto_use_quota_credits: false,
             outbound_proxy_id: None,
             outbound_proxy_enabled: true,
+            outbound_proxy_blocked: false,
             id: "acct_cooldown".to_owned(),
             provider_kind: gateway_core::routing::ProviderKind::new("openai").unwrap(),
             groups: Vec::new(),

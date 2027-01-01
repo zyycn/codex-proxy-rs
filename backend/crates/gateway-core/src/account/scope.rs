@@ -5,7 +5,7 @@ use crate::identity::ProviderKind;
 use crate::validation::{IdentifierError, RoutingError};
 use indexmap::IndexMap;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
     sync::Arc,
 };
@@ -107,6 +107,7 @@ impl RuntimeAccount {
 pub struct RuntimeAccountDirectory {
     pub schedules: super::duty::AccountSchedules,
     // 从有序输入一次性构造，冻结后保留原遍历顺序并支持按 ID 常数期望时间查找
+    pub(crate) blocked_accounts: Arc<HashSet<ProviderAccountId>>,
     accounts: IndexMap<ProviderAccountId, RuntimeAccount>,
     providers_with_accounts: BTreeSet<ProviderKind>,
     providers_by_group: BTreeMap<AccountGroupId, BTreeSet<ProviderKind>>,
@@ -131,6 +132,7 @@ impl RuntimeAccountDirectory {
         }
         Self {
             schedules: Default::default(),
+            blocked_accounts: Arc::default(),
             accounts: accounts.into_iter().collect(),
             providers_with_accounts,
             providers_by_group,
@@ -597,7 +599,8 @@ impl FrozenAccountScope {
 
     fn allowed_account(&self, account_id: &ProviderAccountId) -> Option<&RuntimeAccount> {
         let account = self.directory.account(account_id)?;
-        if self.excluded_account_ids.contains(account_id)
+        if self.directory.blocked_accounts.contains(account_id)
+            || self.excluded_account_ids.contains(account_id)
             || !self.provider_kinds.contains(account.provider_kind())
             || self
                 .allowed_account_ids

@@ -308,6 +308,8 @@ pub enum CodexCredentialCatalogError {
     InvalidEtag,
     #[error("Codex model catalog changed during refresh")]
     ConcurrentUpdate,
+    #[error("no local model catalog is available for this account")]
+    NoLocalCatalog,
     #[error("Codex model catalog client profile is unavailable")]
     Profile(#[source] gateway_core::error::ErrorSource),
 }
@@ -485,6 +487,15 @@ impl CodexCredentialCatalogService {
         if let Some(catalog) = self.read_account_catalog(account).await? {
             return Ok(catalog);
         }
+        if !account.outbound_allowed() {
+            let (snapshot, observed_at) = self.local_account_catalog(account).await?;
+            return Ok(CodexAccountCatalog {
+                scope: CodexCatalogScope::for_account(account).cache_scope()?,
+                observed_at: observed_at.into(),
+                models: model_ids(&snapshot.models),
+                daybreak: snapshot.daybreak,
+            });
+        }
         self.query_account_catalog(account.id(), CatalogFetchMode::Discovery)
             .await
     }
@@ -585,15 +596,35 @@ impl CodexCredentialCatalogService {
             },
         ))
     }
-    /// 读取目标账号的原生目录条目；供管理端按账号导出目录文件使用
+
+    // 管理端只读原始观测，不把暂停账号重新发布到共享目录
+    async fn local_account_catalog(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<(CodexModelCatalogSnapshot, SystemTime), CodexCredentialCatalogError> {
+        let (observation, document) = self
+            .repository
+            .store()
+            .load_local_catalog(account)
+            .await?
+            .ok_or(CodexCredentialCatalogError::NoLocalCatalog)?;
+        let snapshot = CodexModelCatalogSnapshot::restore(&document)
+            .map_err(|error| StoreError::caused_by(StoreErrorKind::InvalidData, error))?;
+        Ok((snapshot, observation.observed_at))
+    }
+
+    /// 读取目标账号的原生目录条目，供管理端按账号导出目录文件使用
     ///
-    /// 按账号直接请求上游，避免其他账号的同名模型替换目标账号的原生对象；
-    /// 停用账号也不在常规快照候选中，仍允许管理员显式导出
+    /// 允许出站时按账号请求上游，暂停期间仅读取该账号的本地目录
     /// 返回顺序沿用上游目录顺序，条目内容保持上游原样，不做别名改写或字段裁剪
     pub async fn account_catalog_documents(
         &self,
         account: &ProviderAccount,
     ) -> Result<(Vec<CodexCatalogModel>, SystemTime), CodexCredentialCatalogError> {
+        if !account.outbound_allowed() {
+            let (snapshot, observed_at) = self.local_account_catalog(account).await?;
+            return Ok((snapshot.models, observed_at));
+        }
         let client = self.discovery_client().await?;
         let fetched = self
             .fetch_account_models(&client, account, CatalogFetchMode::Discovery)

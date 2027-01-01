@@ -58,6 +58,7 @@ pub struct ProviderAccountSummary {
     pub auto_use_quota_credits: bool,
     pub outbound_proxy_id: Option<String>,
     pub outbound_proxy_enabled: bool,
+    pub outbound_proxy_blocked: bool,
     pub request_location: Option<gateway_core::account::RequestLocation>,
     pub outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pub id: String,
@@ -343,6 +344,7 @@ macro_rules! account_projection {
     ($location:literal, $extra:expr, $suffix:literal) => {
         concat!(
             "select coalesce(p.enabled, true) as outbound_proxy_enabled,
+                    coalesce(p.requests_blocked, false) as outbound_proxy_blocked,
                     coalesce(p.max_websocket_connections, 0) as outbound_proxy_max_websocket_connections,
                     p.auto_location, ",
             $location,
@@ -358,7 +360,7 @@ macro_rules! account_projection {
                     a.last_error_reason, a.last_error_message",
             $extra,
             " from builtin_provider_accounts a
-              left join outbound_proxies p on p.id = a.outbound_proxy_id ",
+              left join account_outbound_proxies p on p.id = a.outbound_proxy_id ",
             $suffix
         )
     };
@@ -389,6 +391,8 @@ macro_rules! account_select {
 }
 
 pub(super) const CORE_ACCOUNT_LIST: &str = core_account_select!("", "where true");
+pub(super) const CORE_OUTBOUND_CANDIDATES: &str =
+    core_account_select!("", "where p.requests_blocked is not true");
 pub(super) const CORE_ACCOUNT_BY_ID: &str = core_account_select!("", "where a.id = $1");
 pub(super) const CORE_CREDENTIAL_BY_ID: &str =
     core_account_select!(", a.provider_credentials_json", "where a.id = $1");
@@ -446,6 +450,7 @@ pub(super) const ACCOUNT_SELECT_BY_IDS: &str = account_select!(
 pub(super) const REFRESH_CANDIDATES_SELECT: &str = core_account_select!(
     ", a.provider_credentials_json",
     "where a.provider_kind = $1
+       and p.requests_blocked is not true
        and a.has_refresh_token
        and a.credential_state in ('unknown', 'ready')
        and a.access_token_expires_at is not null
@@ -522,6 +527,7 @@ pub(super) fn core_account_from_row(
     .with_scheduling(summary.concurrency_limit, summary.weight)
     .with_rpm_limit(summary.rpm_limit)
     .with_model_access(summary.model_access)
+    .with_proxy_paused(summary.outbound_proxy_blocked)
     .with_quota_settings(summary.quota_settings, summary.status.quota_paused)
     .with_auto_use_quota_credits(summary.auto_use_quota_credits)
     .with_outbound_proxy(
@@ -576,6 +582,7 @@ struct AccountFacts {
     status: gateway_core::account::AccountStatusFacts,
     quota_settings: gateway_core::account::AccountQuotaSettings,
     outbound_proxy_enabled: bool,
+    outbound_proxy_blocked: bool,
     request_location: Option<gateway_core::account::RequestLocation>,
     outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     credential_revision: Revision,
@@ -622,6 +629,7 @@ fn account_facts_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<AccountFac
         )?
         .0,
         outbound_proxy_enabled: get(row, "outbound_proxy_enabled")?,
+        outbound_proxy_blocked: get(row, "outbound_proxy_blocked")?,
         request_location: super::super::proxies::effective_location_from_row(row)?,
         outbound_proxy: get::<Option<&str>>(row, "outbound_proxy_url")?
             .map(|url| {
@@ -660,6 +668,7 @@ pub(crate) fn account_summary_from_row(
         auto_use_quota_credits: facts.auto_use_quota_credits,
         outbound_proxy_id: get(&row, "outbound_proxy_id")?,
         outbound_proxy_enabled: facts.outbound_proxy_enabled,
+        outbound_proxy_blocked: facts.outbound_proxy_blocked,
         request_location: facts.request_location,
         outbound_proxy: facts.outbound_proxy,
         id: facts.id,

@@ -5,10 +5,11 @@ import { ZIconButton, ZMenuItem } from '@codex-proxy/ui'
 
 import { Download, KeyRound, Pencil, Power, RefreshCw, RotateCcw, Trash2, Wifi } from '@lucide/vue'
 
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import RowActionMenu from '@/components/RowActionMenu.vue'
 
-defineProps<{
+const props = defineProps<{
   account: Account
   deleting: boolean
   downloadingCatalog: boolean
@@ -30,6 +31,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
+const requestsBlocked = computed(() => props.account.outboundProxySummary?.requestsBlocked)
 </script>
 
 <template>
@@ -57,7 +59,7 @@ const { t } = useI18n({ useScope: 'global' })
     <RowActionMenu :label="t('accounts.actions.moreActions')" menu-class="w-40 p-1.5">
       <ZMenuItem
         :loading="testing"
-        :disabled="testing"
+        :disabled="testing || requestsBlocked"
         @click.stop="emit('test', account)"
       >
         <template #icon>
@@ -74,7 +76,7 @@ const { t } = useI18n({ useScope: 'global' })
       <ZMenuItem
         v-if="account.capabilities.credentialRefresh"
         :loading="refreshing"
-        :disabled="refreshing"
+        :disabled="refreshing || requestsBlocked"
         @click.stop="emit('refresh', account.id)"
       >
         <template #loading>
@@ -85,7 +87,7 @@ const { t } = useI18n({ useScope: 'global' })
         </template>
         {{ t('accounts.actions.refreshToken') }}
       </ZMenuItem>
-      <ZMenuItem v-if="account.capabilities.reauthorize" @click.stop="emit('reauthorize', account)">
+      <ZMenuItem v-if="account.capabilities.reauthorize" :disabled="requestsBlocked" @click.stop="emit('reauthorize', account)">
         <template #icon>
           <KeyRound class="size-3.5 text-z-text-quaternary" />
         </template>

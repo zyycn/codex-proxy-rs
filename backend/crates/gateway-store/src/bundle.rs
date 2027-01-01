@@ -174,12 +174,6 @@ async fn connect(
         redis_connection.clone(),
         redis_namespace,
     )?);
-    let provider_accounts = Arc::new(
-        postgres::PgProviderAccountRepository::new(pool.clone())
-            .with_account_error_protection(cooldowns.clone()),
-    );
-    let account_store: Arc<dyn ProviderAccountStore> = provider_accounts;
-
     let credential_leases =
         redis::RedisCredentialLeaseRepository::new(redis_connection.clone(), redis_namespace)?
             .with_cluster_instance(binding.as_ref(), &redis_client);
@@ -344,6 +338,11 @@ async fn connect(
         redis_namespace,
     )?));
 
+    let account_store: Arc<dyn ProviderAccountStore> = Arc::new(
+        postgres::PgProviderAccountRepository::new(pool.clone())
+            .with_outbound_policy(core_ports.account_outbound_policy())
+            .with_account_error_protection(cooldowns.clone()),
+    );
     let lease_cleanup = provider_leases.cleanup_worker();
     let provider_ports = ProviderStorePorts::new(
         account_store,

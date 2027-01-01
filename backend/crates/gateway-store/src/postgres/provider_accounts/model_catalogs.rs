@@ -41,7 +41,8 @@ impl PgProviderAccountRepository {
                  array_agg(c.credential_revision order by c.account_id) revisions,
                  array_agg(c.plan_type order by c.account_id) plans, array_agg(c.etag order by c.account_id) etags, array_agg(c.observed_at order by c.account_id) times
                from provider_account_model_catalogs c join builtin_provider_accounts a on a.id=c.account_id
-               where a.provider_kind=$1 and a.enabled and a.credential_state in ('unknown','ready')
+               left join account_outbound_proxies p on p.id=a.outbound_proxy_id
+               where a.provider_kind=$1 and a.enabled and p.requests_blocked is not true and a.credential_state in ('unknown','ready')
                  and (a.access_token_expires_at is null or a.access_token_expires_at > now())
                  and a.credential_revision=c.credential_revision and a.plan_type is not distinct from c.plan_type
                group by c.document_hash
@@ -80,6 +81,35 @@ impl PgProviderAccountRepository {
                 })
             })
             .collect()
+    }
+
+    pub(super) async fn load_model_catalog(
+        &self,
+        account: &gateway_core::account::ProviderAccount,
+    ) -> Result<Option<gateway_core::account::LocalAccountCatalog>, CoreStoreError> {
+        let revision = i64::try_from(account.revision().get())
+            .map_err(|_| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
+        let row = sqlx::query_as::<_, (Option<String>, DateTime<Utc>, Vec<u8>)>(
+            "select c.etag, c.observed_at, c.document
+             from provider_account_model_catalogs c join builtin_provider_accounts a on a.id=c.account_id
+             where a.id=$1 and a.provider_kind=$2 and a.credential_revision=$3 and a.plan_type is not distinct from $4
+               and c.credential_revision=a.credential_revision and c.plan_type is not distinct from a.plan_type",
+        )
+        .bind(account.id().as_str())
+        .bind(account.provider().as_str())
+        .bind(revision)
+        .bind(account.plan_type())
+        .fetch_optional(&self.pool).await.map_err(unavailable)?;
+        Ok(row.map(|(etag, observed_at, document)| {
+            let observation = AccountCatalogObservation {
+                account_id: account.id().clone(),
+                revision: account.revision(),
+                plan: account.plan_type().map(str::to_owned),
+                etag,
+                observed_at: observed_at.into(),
+            };
+            (observation, document.into())
+        }))
     }
 
     pub(super) async fn save_model_catalog(

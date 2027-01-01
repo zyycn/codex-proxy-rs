@@ -47,7 +47,8 @@ impl PgProviderAccountRepository {
         let rows = sqlx::query_as::<_, (String, sqlx::types::Json<ResetCreditAutomationState>, i32)>(
             "select a.id, a.reset_credit_automation_json -> 'state', r.reset_credit_lead_minutes
              from builtin_provider_accounts a cross join runtime_settings r
-             where a.id = any($1) and a.enabled
+             left join account_outbound_proxies p on p.id = a.outbound_proxy_id
+             where a.id = any($1) and a.enabled and p.requests_blocked is not true
                and a.reset_credit_automation_json ->> 'enabled' = 'true'
                and (r.reset_credit_also_on_expiry
                     or (not r.reset_credit_on_low_weekly_quota
@@ -137,7 +138,11 @@ impl ResetCreditAutomationStore for PgAdminAccountStore {
         now: DateTime<Utc>,
         limit: u32,
     ) -> AdminStoreResult<Vec<String>> {
-        sqlx::query_scalar("select id from builtin_provider_accounts where enabled and reset_credit_automation_json ->> 'enabled' = 'true' and reset_credit_next_run_at <= $1 order by reset_credit_next_run_at, id limit $2")
+        sqlx::query_scalar("select a.id from builtin_provider_accounts a
+             left join account_outbound_proxies p on p.id = a.outbound_proxy_id
+             where a.enabled and p.requests_blocked is not true
+               and a.reset_credit_automation_json ->> 'enabled' = 'true' and a.reset_credit_next_run_at <= $1
+             order by a.reset_credit_next_run_at, a.id limit $2")
             .bind(now).bind(i64::from(limit)).fetch_all(&self.pool).await
             .map_err(|source| automation_error("list due reset-credit automation", source))
     }

@@ -125,6 +125,15 @@
       "addProxy": "Add proxy",
       "stopHelp": "Stopping does not undo submitted changes. Refresh the list to check the results."
     },
+    "policy": {
+      "label": "When disabled",
+      "bindings": "“{name}” will stay linked to {count} account | “{name}” will stay linked to {count} accounts",
+      "useDefault": "Use deployment default",
+      "defaultHelp": "Linked accounts send requests through the deployment’s default route",
+      "pauseAccounts": "Pause account activity",
+      "pauseHelp": "Stop all upstream requests from linked accounts",
+      "migrationHelp": "With automatic migration enabled, existing sessions can switch accounts"
+    },
     "region": {
       "connectionFailed": "Connection failed",
       "regionalConflict": "Regional conflict",
@@ -150,8 +159,6 @@
       "underTest": "Under test",
       "notTested": "Not tested",
       "viewAccountsAssociatedWith": "View the {count} accounts associated with {name}",
-      "disable": "Disable “{name}”?",
-      "disableDescription": "New requests from linked accounts will use the deployment default, proxy settings and bindings are kept and resume when reenabled",
       "delete": "Delete “{name}”?",
       "deleteSelected": "Delete the selected proxies ({count})?",
       "deleteDescription": "Linked accounts ({count}) will lose this binding and use the deployment default for new requests"

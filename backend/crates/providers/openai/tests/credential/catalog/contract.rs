@@ -1307,6 +1307,54 @@ async fn account_catalog_documents_keep_native_objects_of_the_account_plan() {
 }
 
 #[tokio::test]
+async fn paused_account_reads_its_local_catalog_without_republishing() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let account = seed_account(&store, "acct_local_catalog").await;
+    let paused = account.clone().with_proxy_paused(true);
+    let server = MockServer::start().await;
+    let service = || service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    let reader = service();
+    assert!(matches!(
+        reader.cached_or_refresh_account_catalog(&paused).await,
+        Err(CodexCredentialCatalogError::NoLocalCatalog)
+    ));
+    assert!(matches!(
+        reader.account_catalog_documents(&paused).await,
+        Err(CodexCredentialCatalogError::NoLocalCatalog)
+    ));
+
+    // 另一个实例以正常账号写入观测，读取方的两级缓存均为空
+    Mock::given(path("/codex/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(OFFICIAL_FIXTURE, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let saved = service()
+        .refresh_account_catalog(account.id())
+        .await
+        .unwrap();
+    let catalog = reader
+        .cached_or_refresh_account_catalog(&paused)
+        .await
+        .unwrap();
+    assert_eq!(catalog, saved);
+    let (models, observed_at) = reader.account_catalog_documents(&paused).await.unwrap();
+    assert_eq!(models[0].request_model().as_str(), saved.models()[0]);
+    assert_eq!(
+        chrono::DateTime::<Utc>::from(observed_at),
+        saved.observed_at()
+    );
+    assert!(
+        reader
+            .read_account_catalog(&paused)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn disabled_account_can_export_native_catalog_without_a_cached_snapshot() {
     let store = Arc::new(MemoryAccountStore::default());
     let account = seed_account(&store, "acct_disabled_export").await;

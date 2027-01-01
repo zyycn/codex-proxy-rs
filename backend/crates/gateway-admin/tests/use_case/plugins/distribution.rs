@@ -571,6 +571,7 @@ fn source_proxy() -> ProxyRecord {
     let now = chrono::Utc::now();
     ProxyRecord {
         enabled: true,
+        disabled_policy: Default::default(),
         auto_location: false,
         detected_location: None,
         location: None,

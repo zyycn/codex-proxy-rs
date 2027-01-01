@@ -20,6 +20,7 @@ use super::ClientApiKeySnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSnapshotData {
+    pub blocked_accounts: std::collections::HashSet<ProviderAccountId>,
     pub schedules: gateway_core::account::duty::AccountSchedules,
     pub config_revision: Revision,
     pub observed_current_revision: Revision,
@@ -135,6 +136,19 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
         let client_api_keys = load_client_keys(&mut transaction).await?;
         let account_groups = load_account_groups(&mut transaction).await?;
         let provider_accounts = load_provider_accounts(&mut transaction).await?;
+        let blocked_accounts =
+            sqlx::query_scalar::<_, String>("select id from blocked_account_egress")
+                .fetch_all(&mut *transaction)
+                .await
+                .map_err(|source| {
+                    postgres_unavailable("load account outbound permissions", source)
+                })?
+                .into_iter()
+                .map(|id| {
+                    ProviderAccountId::new(id)
+                        .map_err(|_| invalid("blocked provider account ID is invalid"))
+                })
+                .collect::<StoreResult<_>>()?;
         let mut schedules = super::account_schedules::load_schedules(&mut transaction).await?;
         schedules.timezone = self.timezone;
         let group_memberships = load_group_memberships(&mut transaction).await?;
@@ -146,6 +160,7 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
         let observed_current_revision =
             RuntimeSnapshotRepository::current_config_revision(self).await?;
         Ok(RuntimeSnapshotData {
+            blocked_accounts,
             schedules,
             config_revision,
             observed_current_revision,
@@ -251,6 +266,7 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                 provider_accounts,
                 group_memberships,
             )
+            .with_blocked_accounts(data.blocked_accounts)
             .with_schedules(data.schedules))
         })
     }

@@ -172,6 +172,7 @@ async fn plugin_proxy_resolution_requires_enabled_configuration_without_account_
             proxy: OutboundProxy::parse("http://user:secret@127.0.0.1:8080").unwrap(),
             revision: Revision::new(1).unwrap(),
             enabled,
+            disabled_policy: Default::default(),
             auto_location: false,
             location: None,
             detected_location: None,
@@ -262,6 +263,7 @@ async fn authorization_uses_selected_proxy_regardless_of_probe_status() {
                 .proxies(Arc::new(TestProxies {
                     record: Some(ProxyRecord {
                         enabled: true,
+                        disabled_policy: Default::default(),
                         auto_location: false,
                         detected_location: None,
                         location: None,
@@ -576,6 +578,7 @@ fn proxy_records() -> Vec<ProxyRecord> {
             proxy: OutboundProxy::parse("http://proxy.example:8080").unwrap(),
             revision: Revision::new(1).unwrap(),
             enabled: true,
+            disabled_policy: Default::default(),
             auto_location: false,
             location: None,
             detected_location: None,

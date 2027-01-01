@@ -3,11 +3,12 @@ import type { TableInstance } from '@codex-proxy/ui'
 import type { TargetTestProxy } from './composables/useProxyTargetTest'
 import type { OutboundProxyRecord } from '@/api'
 
-import { ZButton, ZCard, ZConfirmDialog, ZInput, ZMenuItem, ZPageHeader, ZPagination, ZTable, ZTag } from '@codex-proxy/ui'
+import { ZButton, ZCard, ZConfirmDialog, ZInput, ZMenuItem, ZPageHeader, ZPagination, ZRadio, ZRadioGroup, ZTable, ZTag } from '@codex-proxy/ui'
 import { LockKeyhole, Plus, Search, Trash2, Users, Wifi } from '@lucide/vue'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BatchActionMenu from '@/components/BatchActionMenu.vue'
+import DisabledProxyPopover from '@/components/DisabledProxyPopover.vue'
 import { useTableSelection } from '@/composables/useTableSelection'
 import ProxyAccountsModal from './components/proxy-accounts-modal/index.vue'
 import ProxyFormModal from './components/proxy-form-modal/index.vue'
@@ -37,6 +38,7 @@ const {
   updatingIds,
   showDisable,
   pendingDisable,
+  disabledPolicy,
   disabling,
   toggleEnabled,
   confirmDisable,
@@ -139,9 +141,10 @@ watch(search, () => {
               </span>
             </template>
             <template #status="{ row }">
-              <ZTag :type="row.enabled ? 'success' : 'default'">
-                {{ row.enabled ? t('common.status.enabled') : t('common.status.disabled') }}
+              <ZTag v-if="row.enabled" type="success">
+                {{ t('common.status.enabled') }}
               </ZTag>
+              <DisabledProxyPopover v-else variant="tag" :name="row.name" :requests-blocked="row.disabledPolicy === 'pause_accounts'" />
             </template>
             <template #exitIp="{ row }">
               <div v-if="row.lastTest?.exitIpv4 && row.lastTest?.exitIpv6" class="flex flex-col gap-0.5 font-mono text-z-xs">
@@ -220,13 +223,26 @@ watch(search, () => {
       @detect-location="detectLocation"
       @closed="clearCredentials"
     />
-    <ZConfirmDialog v-model="showDisable" :title="t('proxies.actions.disableProxy')" :confirm-text="t('proxies.actions.disableProxy')" :loading="disabling" @confirm="confirmDisable">
-      <p class="m-0 wrap-anywhere">
-        {{ t('proxies.page.disable', { name: pendingDisable?.name }) }}
-      </p>
-      <p class="mt-3 mb-0 text-z-text-secondary">
-        {{ t('proxies.page.disableDescription') }}
-      </p>
+    <ZConfirmDialog
+      v-model="showDisable"
+      class="wrap-anywhere"
+      :title="t('proxies.actions.disableProxy')"
+      :description="pendingDisable ? t('proxies.policy.bindings', { name: pendingDisable.name, count: pendingDisable.accountCount }) : undefined"
+      :confirm-text="t('proxies.actions.disableProxy')"
+      :loading="disabling"
+      @confirm="confirmDisable"
+    >
+      <ZRadioGroup v-model="disabledPolicy" class="flex-col items-stretch!" :aria-label="t('proxies.policy.label')" :disabled="disabling">
+        <ZRadio value="deployment_default" class="items-start!">
+          <strong class="block leading-4 text-z-text">{{ t('proxies.policy.useDefault') }}</strong>
+          <span class="mt-1 block text-z-sm font-normal">{{ t('proxies.policy.defaultHelp') }}</span>
+        </ZRadio>
+        <ZRadio value="pause_accounts" class="items-start!">
+          <strong class="block leading-4 text-z-text">{{ t('proxies.policy.pauseAccounts') }}</strong>
+          <span class="mt-1 block text-z-sm font-normal">{{ t('proxies.policy.pauseHelp') }}</span>
+          <span class="block text-z-sm font-normal">{{ t('proxies.policy.migrationHelp') }}</span>
+        </ZRadio>
+      </ZRadioGroup>
     </ZConfirmDialog>
     <ZConfirmDialog v-model="showDelete" :title="t('proxies.actions.deleteProxy')" :confirm-text="t('proxies.actions.deleteProxy')" destructive :loading="deleting" @confirm="confirmDelete">
       <p class="m-0 wrap-anywhere">

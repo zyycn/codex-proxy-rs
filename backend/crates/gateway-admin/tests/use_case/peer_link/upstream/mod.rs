@@ -228,6 +228,7 @@ async fn discovery_uses_provider_capabilities_and_publishes_neutral_signals() {
                 account("acct_first", "openai", "peer_test"),
                 account("acct_second", "xai", "peer_test"),
                 account("acct_native", "xai", "oauth"),
+                account("acct_paused", "xai", "peer_test").with_proxy_paused(true),
             ]),
             failed_provider,
             ..Default::default()

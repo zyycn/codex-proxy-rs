@@ -53,6 +53,7 @@ use task::{WorkerContribution, WorkerDefinitionError};
 /// Store 提供给数据面 Core 的封闭能力集合
 #[derive(Clone)]
 pub struct CoreStorePorts {
+    outbound: routing::snapshot::AccountOutboundSnapshot,
     execution: Arc<dyn ExecutionStore>,
     diagnostics: Arc<dyn diagnostics::OperationalDiagnostics>,
     admissions: Arc<dyn ClientAdmissionPort>,
@@ -86,6 +87,7 @@ impl CoreStorePorts {
         diagnostics: Arc<dyn diagnostics::OperationalDiagnostics>,
     ) -> Self {
         Self {
+            outbound: Default::default(),
             execution,
             diagnostics,
             admissions,
@@ -101,6 +103,11 @@ impl CoreStorePorts {
             client_retry: None,
             account_error_protection: None,
         }
+    }
+
+    #[must_use]
+    pub fn account_outbound_policy(&self) -> account::AccountOutboundPolicy {
+        self.outbound.policy()
     }
 
     /// 共享配置的部署在接收新身份、复用冻结身份及发布就绪前确认权威版本
@@ -571,6 +578,7 @@ pub fn prepare_control_plane(
 ) -> CoreControlPlaneStartup {
     let privacy_compiler = providers.privacy_compiler.clone();
     let mut compiler = RuntimeSnapshotCompiler::new(ports.snapshots, Arc::new(providers));
+    compiler.outbound = ports.outbound;
     if let Some(privacy) = privacy_compiler {
         compiler = compiler.with_privacy_compiler(privacy);
     }
