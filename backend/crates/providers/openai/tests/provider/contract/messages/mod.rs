@@ -399,7 +399,7 @@ async fn chat_service_tiers_follow_the_selected_responses_upstream() {
 }
 
 #[tokio::test]
-async fn custom_messages_count_locally_without_billable_usage() {
+async fn oauth_and_custom_messages_count_locally_without_billable_usage() {
     let rules = gateway_core::settings::prompt_rewrite::CompiledPromptRewrite::new(
         serde_json::from_value(
             json!([{"name":"客户端规则","matchMode":"regex", "pattern":r"repeated\s+prefix", "replacement":""}]),
@@ -409,14 +409,20 @@ async fn custom_messages_count_locally_without_billable_usage() {
     .unwrap()
     .for_provider(&ProviderKind::new("openai").unwrap());
     let mut baseline = None;
-    for (source, configured, system) in [
-        ("anthropic", None, "rule"),
-        ("anthropic", rules.clone(), "repeated prefixrule"),
-        ("token-count", rules, "repeated prefixrule"),
+    for (oauth, source, configured, system) in [
+        (false, "anthropic", None, "rule"),
+        (false, "anthropic", rules.clone(), "repeated prefixrule"),
+        (false, "token-count", rules.clone(), "repeated prefixrule"),
+        (true, "anthropic", None, "rule"),
+        (true, "token-count", rules, "repeated prefixrule"),
     ] {
         let server = MockServer::start().await;
         let store = Arc::new(MemoryAccountStore::default());
-        seed(&store, &server, ApiKeyProtocol::Messages).await;
+        if oauth {
+            create_account(&store, "acct_provider_contract").await;
+        } else {
+            seed(&store, &server, ApiKeyProtocol::Messages).await;
+        }
         let body = serde_json::to_vec(
             &json!({"system":system,"messages":[{"role":"user","content":"hello world"}]}),
         )
@@ -425,7 +431,7 @@ async fn custom_messages_count_locally_without_billable_usage() {
         let operation = Operation::CountTokens(TokenCountRequest::from_raw_json(
             RawJsonPayload::new(source, body).unwrap(),
         ));
-        let mut stream = provider(&store)
+        let mut stream = provider_with_base_url(&store, server.uri())
             .execute(
                 planned_request("openai", operation),
                 context_for_request(
@@ -457,6 +463,24 @@ async fn custom_messages_count_locally_without_billable_usage() {
         assert_eq!(count, *baseline.get_or_insert(count));
         assert!(server.received_requests().await.unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn local_count_support_does_not_authorize_oauth_for_messages_generation() {
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let error = provider_with_base_url(&store, server.uri())
+        .execute(
+            planned_request("openai", messages_operation(false)),
+            context("req_messages_oauth", CancellationToken::new()),
+        )
+        .await
+        .err()
+        .expect("OAuth cannot generate native Messages");
+    assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

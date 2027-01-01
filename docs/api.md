@@ -472,7 +472,9 @@ Messages 费用按管理员显式配置的模型价格计算，未配置时保�
 | --- | --- |
 | Messages，地址为官方 `https://api.anthropic.com`，HTTPS 端口为 443 | 请求上游 API 前缀下的 `messages/count_tokens`，返回原生计数结果 |
 | 自定义 Messages 上游 | 对 Messages 内容使用本地 tokenizer 估算 |
+| Codex OAuth | 对 Messages 内容使用本地 tokenizer 估算，仅支持计数，不支持原生 Messages 生成 |
 
+Responses API Key 即使提供同名模型，也不能用于 Messages 输入计数。
 本地估算按模型选择 tokenizer，计算可提取的文本、工具定义与工具内容，不包含图片、音频、视频、二进制文档及隐藏推理的模型专用成本。
 它不保证与上游账单或完整多模态上下文一致，也不发送上游生成请求或产生上游用量。
 官方原生计数失败时保留失败，不静默切换为估算
@@ -517,7 +519,7 @@ multipart 的 `image` 和 `image[]` 上传按出现顺序组成 `images` 数组�
 `POST /v1/providers/{provider}/models/{model}/count_tokens` 接受最多 8 MiB 的合法 JSON，且只路由到
 为该模型明确声明 `count_tokens` 的 Provider。Core 不解释或重写请求/响应 JSON，响应必须是目标 Provider 按其
 声明的计数合同返回的原始 JSON，不从生成 usage 或字符数推算。OpenAI Provider 接受 Messages 的计数正文，
-模型由路径指定；官方 Messages 使用原生计数，其他账号使用与 `/v1/messages/count_tokens` 相同的本地 BPE 估算。
+模型由路径指定，账号选择和计数方式与 [Messages 输入计数](#messages-输入计数) 一致。
 响应固定使用 `application/json` 并重算 `Content-Length`
 
 `GET|POST /v1/providers/{provider}/http/{endpoint}` 只允许 Provider descriptor 中该 endpoint 声明的

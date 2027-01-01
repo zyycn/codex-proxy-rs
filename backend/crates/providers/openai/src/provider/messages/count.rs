@@ -26,7 +26,7 @@ impl CodexProvider {
         let lease = self
             .selector
             .select(&SelectCodexCredential {
-                protocol: gateway_protocol::anthropic::ANTHROPIC_PROTOCOL,
+                protocol: "token-count",
                 upstream_model: model.as_str(),
                 request_url: &self.responses_url,
                 attempt: &context,

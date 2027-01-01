@@ -94,16 +94,18 @@ impl CandidateRequirements<'_> {
         {
             return CandidateRoute::CatalogRejected;
         }
+        let oauth = account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH;
         let protocol = match self.native_protocol {
             NativeProtocol::Unsupported => return CandidateRoute::Rejected,
+            NativeProtocol::Fixed(ApiKeyProtocol::Messages) if oauth => {
+                return CandidateRoute::Rejected;
+            }
             NativeProtocol::Fixed(protocol) => Some(protocol),
+            // OAuth 只做本地计数，API Key 仍须具备 Messages 协议资格
+            NativeProtocol::CountTokens if oauth => None,
+            NativeProtocol::CountTokens => Some(ApiKeyProtocol::Messages),
             NativeProtocol::Chat => None,
         };
-        if account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-            && protocol == Some(ApiKeyProtocol::Messages)
-        {
-            return CandidateRoute::Rejected;
-        }
         CandidateRoute::Native {
             protocol,
             check_websocket: self.requires_websocket
@@ -123,6 +125,7 @@ pub(super) fn uses_model_allowlist(scope: &FrozenAccountScope, id: &ProviderAcco
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NativeProtocol {
     Fixed(ApiKeyProtocol),
+    CountTokens,
     Chat,
     Unsupported,
 }
@@ -131,9 +134,10 @@ impl NativeProtocol {
     pub(super) fn for_source(protocol: &str) -> Self {
         match protocol {
             gateway_protocol::openai::OPENAI_PROTOCOL => Self::Fixed(ApiKeyProtocol::Responses),
-            gateway_protocol::anthropic::ANTHROPIC_PROTOCOL | "token-count" => {
+            gateway_protocol::anthropic::ANTHROPIC_PROTOCOL => {
                 Self::Fixed(ApiKeyProtocol::Messages)
             }
+            "token-count" => Self::CountTokens,
             gateway_protocol::chat_completions::CHAT_PROTOCOL => Self::Chat,
             _ => Self::Unsupported,
         }
