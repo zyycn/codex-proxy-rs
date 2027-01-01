@@ -32,6 +32,43 @@ pub fn migration_config() -> Result<gateway_store::MigrationConfig, ConfigError>
     Ok(gateway_host::load_config::<MigrationJob>()?.store)
 }
 
+#[derive(Deserialize)]
+struct ClusterJob {
+    schema_version: u32,
+    host: ClusterHost,
+    store: gateway_store::ClusterConfig,
+}
+
+#[derive(Deserialize)]
+struct ClusterHost {
+    #[serde(default)]
+    timezone: gateway_core::time::DeploymentTimeZone,
+}
+
+impl LoadableConfig for ClusterJob {
+    const EXTERNAL_SECTIONS: &'static [&'static str] = &[
+        "services",
+        "admin",
+        "client",
+        "api",
+        "openai",
+        "host.listen",
+        "host.logging",
+        "host.runtime_data_dir",
+        "host.system_update",
+        "host.worker_shutdown_timeout_seconds",
+    ];
+
+    fn resolve_and_validate(&mut self, _: &std::path::Path) -> Result<(), ConfigError> {
+        validate_schema(self.schema_version)
+    }
+}
+
+pub fn cluster_config() -> Result<gateway_store::ClusterConfig, ConfigError> {
+    let job = gateway_host::load_config::<ClusterJob>()?;
+    Ok(job.store.with_timezone(job.host.timezone))
+}
+
 fn validate_schema(version: u32) -> Result<(), ConfigError> {
     if version != CONFIG_SCHEMA_VERSION {
         return Err(ConfigError::InvalidField("schema_version"));

@@ -85,15 +85,16 @@ pub(crate) async fn migrate(
     Ok(connect_options)
 }
 
-/// 集群实例只读核对迁移历史，不在启动时执行 DDL
+/// 集群启动与运维共用迁移历史校验，运维连接全程只读
 pub(crate) async fn connect_verified(
     database_url: &str,
     pool_config: StorePoolConfig,
+    read_only: bool,
 ) -> StoreResult<PgPool> {
     let options = database_url
         .parse::<PgConnectOptions>()
         .map_err(|source| postgres_unavailable("parse PostgreSQL connection options", source))?;
-    let pool = connect_pool(options, pool_config, false).await?;
+    let pool = connect_pool(options, pool_config, read_only).await?;
     migrations::verify(&pool).await?;
     Ok(pool)
 }

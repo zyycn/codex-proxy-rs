@@ -21,8 +21,6 @@ pub(crate) const POSTGRES_HEALTH_RETRY_DELAY: Duration = Duration::from_millis(5
 #[derive(Clone, Deserialize)]
 pub struct StoreConfig {
     #[serde(skip)]
-    pub(crate) cluster_startup: crate::cluster::ClusterStartup,
-    #[serde(skip)]
     pub(crate) timezone: gateway_core::time::DeploymentTimeZone,
     pub(crate) database: StoreConnectionConfig,
     pub(crate) redis: StoreConnectionConfig,
@@ -132,7 +130,7 @@ impl StoreConfig {
         self.validate_resolved()
     }
 
-    pub(crate) fn validate_resolved(&mut self) -> StoreResult<()> {
+    pub(crate) fn resolve_connections(&mut self) -> StoreResult<()> {
         self.database.resolve_database()?;
         if let Some(url) = optional_environment_value(REDIS_URL_ENV)? {
             self.redis.url = url;
@@ -141,7 +139,11 @@ impl StoreConfig {
             self.redis.password = password;
         }
         self.redis.validate("redis")?;
-        self.pool.validate()?;
+        self.pool.validate()
+    }
+
+    pub(crate) fn validate_resolved(&mut self) -> StoreResult<()> {
+        self.resolve_connections()?;
         if self.backup_staging_dir.as_os_str().is_empty() {
             return Err(StoreError::InvalidData {
                 source: None,
@@ -156,8 +158,16 @@ impl StoreConfig {
         self.database.connection_url("database")
     }
 
-    pub(crate) fn redis_url(&self) -> StoreResult<String> {
-        self.redis.connection_url("redis")
+    pub(crate) async fn connect_redis(
+        &self,
+    ) -> StoreResult<(::redis::Client, ::redis::aio::ConnectionManager)> {
+        let client = ::redis::Client::open(self.redis.connection_url("redis")?)
+            .map_err(|source| redis_unavailable("create Redis client", source))?;
+        let connection = client
+            .get_connection_manager()
+            .await
+            .map_err(|source| redis_unavailable("connect Redis manager", source))?;
+        Ok((client, connection))
     }
 
     /// 返回由统一运行数据根目录派生的备份暂存目录

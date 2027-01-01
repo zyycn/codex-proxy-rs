@@ -25,6 +25,8 @@ fn basic_cli_options_do_not_load_configuration_and_reject_unexpected_arguments()
         &["migrate"][..],
         &["migrate", "--rolling"],
         &["migrate", "--check"],
+        &["cluster", "check"],
+        &["cluster", "recover-empty-redis"],
     ] {
         let output = run(args);
         assert!(!output.status.success());
@@ -41,12 +43,45 @@ fn basic_cli_options_do_not_load_configuration_and_reject_unexpected_arguments()
         &["migrate", "--rolling", "extra"],
         &["migrate", "--check", "--rolling"],
         &["migrate", "--rolling", "--check"],
+        &["cluster"],
+        &["cluster", "recover"],
+        &["cluster", "check", "extra"],
+        &["cluster", "recover-empty-redis", "extra"],
     ] {
         let output = run(args);
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
         assert!(!String::from_utf8_lossy(&output.stderr).contains("configuration"));
     }
+}
+
+#[test]
+fn cluster_commands_only_need_store_and_timezone_but_require_an_explicit_id() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir(directory.path().join("deploy")).unwrap();
+    fs::write(
+        directory.path().join("deploy/config.yaml"),
+        "schema_version: 1
+host: {timezone: UTC}
+store:
+  database: {url: '', password: ''}
+  redis: {url: '', password: ''}",
+    )
+    .unwrap();
+    for action in ["check", "recover-empty-redis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_codex-proxy-rs"))
+            .current_dir(directory.path())
+            .env_clear()
+            .args(["cluster", action])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("CPR_CLUSTER_ID"));
+        assert!(!stderr.contains("cluster check"));
+    }
+    assert!(!directory.path().join(".runtime").exists());
 }
 
 #[test]

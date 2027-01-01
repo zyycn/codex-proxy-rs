@@ -25,44 +25,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// 临时目录须为本实例独占，跨进程重启保留。后续进程只转述首轮结果。
-fn verify_once(role: codex_proxy_rs::bootstrap::Role) -> ExitCode {
-    use codex_proxy_rs::bootstrap::BootstrapError;
-    use std::io::Read;
-    let path = std::env::temp_dir().join("cpr-verify.once");
-    let mut receipt = match std::fs::File::create_new(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let mut bytes = [0; 2];
-            if path
-                .symlink_metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.len() == 1)
-                && std::fs::File::open(path)
-                    .and_then(|mut file| file.read(&mut bytes))
-                    .ok()
-                    == Some(1)
-                && matches!(bytes[0], 41..=48 | 50..=69)
-            {
-                return ExitCode::from(bytes[0] + 50);
-            }
-            return ExitCode::from(49);
-        }
-        Err(_) => return ExitCode::from(49),
-    };
-    let Ok(rt) = runtime() else {
-        return ExitCode::from(49);
-    };
-    let code = match rt.block_on(codex_proxy_rs::bootstrap::run(role)) {
-        Ok(()) => return ExitCode::SUCCESS,
-        Err(BootstrapError::ClusterCheck(code)) => code,
-        Err(_) => 48,
-    };
-    if receipt.write_all(&[code]).is_err() {
-        return ExitCode::from(49);
-    }
-    ExitCode::from(code)
-}
-
 fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
     ensure_rustls_provider();
     let mut arguments = gateway_host::system_update::startup_arguments()?;
@@ -92,11 +54,43 @@ fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
                 }
             };
             reject_extra_arguments(arguments)?;
-            if std::env::var_os("CPR_VERIFY_CLUSTER").is_some() {
-                return Ok(verify_once(role));
-            }
             runtime()?.block_on(codex_proxy_rs::bootstrap::run(role))?;
             Ok(ExitCode::SUCCESS)
+        }
+        Some("cluster") => {
+            use codex_proxy_rs::bootstrap::cluster_config;
+            use gateway_store::{CoordinationStatus, RedisRecoveryError};
+
+            let action = arguments.next();
+            reject_extra_arguments(arguments)?;
+            match action.as_deref().and_then(|arg| arg.to_str()) {
+                Some("check") => {
+                    let status = runtime()?.block_on(cluster_config()?.check())?;
+                    let (marker, code) = match status {
+                        CoordinationStatus::Matching => ("matching", ExitCode::SUCCESS),
+                        CoordinationStatus::Missing => ("missing", ExitCode::FAILURE),
+                        CoordinationStatus::Mismatch => ("mismatch", ExitCode::FAILURE),
+                    };
+                    println!("marker={marker}");
+                    Ok(code)
+                }
+                Some("recover-empty-redis") => {
+                    match runtime()?.block_on(cluster_config()?.recover_empty_redis()) {
+                        Ok(()) => {
+                            println!("marker=restored");
+                            Ok(ExitCode::SUCCESS)
+                        }
+                        Err(RedisRecoveryError::Rejected(error)) => Err(error.into()),
+                        Err(error @ RedisRecoveryError::Unconfirmed(_)) => {
+                            eprintln!(
+                                "{error}\nKeep writers isolated. Run `codex-proxy-rs cluster check` against the same target. Do not retry recovery."
+                            );
+                            Ok(ExitCode::FAILURE)
+                        }
+                    }
+                }
+                _ => Err(invalid_cli("expected cluster check|recover-empty-redis").into()),
+            }
         }
         Some("migrate") => {
             use codex_proxy_rs::bootstrap::migration_config;
@@ -129,7 +123,18 @@ fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
         Some("help" | "--help" | "-h") => {
             reject_extra_arguments(arguments)?;
             println!(
-                "Usage: codex-proxy-rs [serve [--role all|gateway|worker]]\n       codex-proxy-rs migrate [--check|--rolling]\n       codex-proxy-rs plugin <instance-id> <command> [options]\n\n  migrate --check    Check the cluster database schema without writing\n  migrate --rolling  Apply an explicitly compatible migration batch\n  --help     Show help without loading configuration\n  --version  Show version\n  plugin --help  List enabled plugin commands without starting HTTP"
+                "Usage: codex-proxy-rs [serve [--role all|gateway|worker]]
+       codex-proxy-rs migrate [--check|--rolling]
+       codex-proxy-rs cluster check|recover-empty-redis
+       codex-proxy-rs plugin <instance-id> <command> [options]
+
+  cluster check                Verify the existing coordination marker without writing
+  cluster recover-empty-redis  Restore only the marker after isolating writers and draining leases
+  migrate --check              Check the cluster database schema without writing
+  migrate --rolling            Apply an explicitly compatible migration batch
+  --help                       Show help without loading configuration
+  --version                    Show version
+  plugin --help                List enabled plugin commands without starting HTTP"
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -170,9 +175,10 @@ fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
             io::stderr().lock().write_all(output.stderr.as_bytes())?;
             Ok(ExitCode::from(output.exit_code))
         }
-        Some(_) => {
-            Err(invalid_cli("unknown command; expected serve, migrate, plugin, or --help").into())
-        }
+        Some(_) => Err(invalid_cli(
+            "unknown command; expected serve, cluster, migrate, plugin, or --help",
+        )
+        .into()),
     }
 }
 
