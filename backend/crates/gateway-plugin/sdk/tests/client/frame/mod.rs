@@ -6,6 +6,7 @@ use gateway_plugin_sdk::{
 };
 use serde_json::json;
 
+mod chunks;
 mod decode;
 mod fault;
 mod queue;

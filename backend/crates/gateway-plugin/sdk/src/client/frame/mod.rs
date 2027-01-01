@@ -1,5 +1,6 @@
 //! 插件帧的分段编解码与传输边界
 
+mod chunks;
 mod decode;
 mod encode;
 mod fault;
@@ -9,8 +10,10 @@ mod queue;
 use crate::{FrameError, FrameHeader, MAX_STREAM_EVENT_BYTES};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
+pub(super) use chunks::CallReader;
+pub use chunks::{CallTransport, CallWriter};
 pub use decode::read_frame;
-pub use encode::{EncodedFrame, validate_frame, write_frame};
+pub use encode::{EncodedFrame, PreparedCall, validate_frame, write_frame};
 pub use queue::FrameBudget;
 
 const MAX_METADATA_BYTES: usize = 64 * 1024;
@@ -74,15 +77,28 @@ async fn read_payload<R: AsyncRead + Unpin>(
     payload_len: usize,
 ) -> Result<Vec<u8>, FrameError> {
     let mut payload = Vec::new();
+    append_payload(reader, &mut payload, payload_len).await?;
+    Ok(payload)
+}
+
+async fn append_payload<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    payload: &mut Vec<u8>,
+    payload_len: usize,
+) -> Result<(), FrameError> {
     // 按实际读取进度分配，避免仅凭对端声明的大长度立即占满内存
     while payload.len() < payload_len {
         let amount = (payload_len - payload.len()).min(IO_CHUNK_BYTES);
         payload
             .try_reserve(amount)
             .map_err(|_| FrameError::Io(std::io::Error::from(std::io::ErrorKind::OutOfMemory)))?;
-        let start = payload.len();
-        payload.resize(start + amount, 0);
-        reader.read_exact(&mut payload[start..]).await?;
+        // 直接读入预留空间，按本段限长，避免整段清零或把下一帧读进多余容量
+        let mut chunk = reader.take(amount as u64);
+        while chunk.limit() != 0 {
+            if chunk.read_buf(payload).await? == 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+            }
+        }
     }
-    Ok(payload)
+    Ok(())
 }

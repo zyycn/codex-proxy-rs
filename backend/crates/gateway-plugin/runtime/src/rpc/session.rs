@@ -10,7 +10,7 @@ use gateway_host::process::{ProcessSpec, ProcessStartError, ProcessSupervisor};
 use gateway_plugin_sdk::{
     CallBudgetSource, CallContext, Frame, Handshake, Message, PROTOCOL_VERSION,
     ResolvedCallBudgets, Stage,
-    client::{CallDeadline, EncodedFrame, FrameBudget, read_frame, write_frame},
+    client::{CallDeadline, CallTransport, PreparedCall, write_frame},
 };
 use tokio::{
     io::{BufReader, BufWriter},
@@ -19,16 +19,22 @@ use tokio::{
 
 use super::{
     CallbackHandler, RpcError, RpcLimits, RpcReply, RpcSessionDiagnostic, RpcSessionLifecycle,
-    RpcSessionLoad, RpcStream, Shared, dispatch, stream::StreamIngress,
+    RpcSessionLoad, RpcStream, Shared, dispatch,
+    stream::StreamIngress,
+    writer::{CallBudget, QueuedCall},
 };
 use crate::PreparedPackage;
+
+fn invalid_frame(source: gateway_plugin_sdk::FrameError) -> RpcError {
+    RpcError::Context(Some(gateway_core::error::ErrorSource::new(source)))
+}
 
 pub struct RpcSession {
     shared: Arc<Shared>,
     handshake: Handshake,
     budgets: ResolvedCallBudgets,
-    data: mpsc::Sender<dispatch::QueuedFrame>,
-    data_bytes: FrameBudget,
+    data: mpsc::Sender<QueuedCall>,
+    data_bytes: CallBudget,
     reassembly: Arc<Semaphore>,
     slots: Arc<Semaphore>,
     next_call: AsyncMutex<u64>,
@@ -61,6 +67,11 @@ impl RpcSession {
             store, revision, stateful,
         ));
         self
+    }
+
+    /// 对端实际确认的传输分片大小，0 表示完整帧
+    pub const fn call_chunk_bytes(&self) -> usize {
+        self.limits.call_chunk_bytes
     }
 
     pub fn budget(&self, stage: Stage) -> Duration {
@@ -126,12 +137,12 @@ impl RpcSession {
             || limits.maximum_buffered_body_bytes < 1024
             || limits.maximum_buffered_body_bytes > 16 * 1024 * 1024
             || !(1..=16 * 1024 * 1024).contains(&limits.maximum_observer_queue_bytes)
+            || !(1..=Semaphore::MAX_PERMITS.min(u32::MAX as usize))
+                .contains(&limits.maximum_queued_payload_bytes)
             || limits.handshake_timeout.is_zero()
         {
             return Err(RpcError::Context(None));
         }
-        let data_bytes =
-            FrameBudget::new(limits.maximum_queued_payload_bytes).ok_or(RpcError::Context(None))?;
         let manifest = package.package().manifest();
         let plugin_id = manifest.plugin_id().map_err(|source| {
             RpcError::Handshake(Some(gateway_core::error::ErrorSource::new(source)))
@@ -152,12 +163,22 @@ impl RpcSession {
             return Err(RpcError::Handshake(None));
         }
         let deadline = tokio::time::Instant::now() + limits.handshake_timeout;
+        let offer = CallTransport::new(limits.call_chunk_bytes).ok_or(RpcError::Context(None))?;
+        let chunk = limits.call_chunk_bytes.to_string();
+        let env = [(CallTransport::ENV, chunk.as_str())];
         let process = loop {
-            match processes.spawn(ProcessSpec {
-                executable: package.executable().to_owned(),
-                directory: package.directory().to_owned(),
-                maximum_stderr_bytes: limits.maximum_stderr_bytes,
-            }) {
+            match processes.spawn_with_env(
+                ProcessSpec {
+                    executable: package.executable().to_owned(),
+                    directory: package.directory().to_owned(),
+                    maximum_stderr_bytes: limits.maximum_stderr_bytes,
+                },
+                if limits.call_chunk_bytes == 0 {
+                    &[]
+                } else {
+                    &env
+                },
+            ) {
                 Ok(process) => break process,
                 Err(
                     error @ ProcessStartError::Spawn {
@@ -195,7 +216,7 @@ impl RpcSession {
             .map_err(|source| {
                 RpcError::Handshake(Some(gateway_core::error::ErrorSource::new(source)))
             })?;
-            let reply = read_frame(&mut output).await.map_err(|source| {
+            let (reply, transport) = offer.read_ready(&mut output).await.map_err(|source| {
                 RpcError::Handshake(Some(gateway_core::error::ErrorSource::new(source)))
             })?;
             match reply.message {
@@ -207,7 +228,9 @@ impl RpcSession {
                     && incarnation == handshake.incarnation
                     && reply.payload.is_empty() =>
                 {
-                    ResolvedCallBudgets::resolve(&call_budgets).map_err(RpcError::Budget)
+                    ResolvedCallBudgets::resolve(&call_budgets)
+                        .map(|budgets| (budgets, transport))
+                        .map_err(RpcError::Budget)
                 }
                 _ => Err(RpcError::Handshake(None)),
             }
@@ -215,7 +238,7 @@ impl RpcSession {
         .await
         .map_err(|_| RpcError::Timeout)
         .and_then(|result| result);
-        let budgets = match ready {
+        let (budgets, transport) = match ready {
             Ok(budgets) => budgets,
             Err(error) => {
                 if let Some(lifecycle) = &lifecycle {
@@ -227,6 +250,11 @@ impl RpcSession {
                 return Err(error);
             }
         };
+        let limits = RpcLimits {
+            call_chunk_bytes: transport.chunk_bytes(),
+            ..limits
+        };
+        let data_bytes = CallBudget::new(limits)?;
         let (data, data_receiver) = mpsc::channel(limits.maximum_calls);
         let (control, control_receiver) =
             mpsc::channel(limits.maximum_callbacks + 2 * limits.maximum_calls + 8);
@@ -243,6 +271,7 @@ impl RpcSession {
             output,
             data_receiver,
             control_receiver,
+            transport,
             Arc::clone(&shared),
             callbacks.clone(),
         );
@@ -339,7 +368,6 @@ impl RpcSession {
         params: serde_json::Value,
         payload: Bytes,
         stream: Option<StreamIngress>,
-        credit: Option<(u32, u32)>,
     ) -> Result<CompletedCall, RpcError> {
         let timeout = self.call_timeout(method, &context)?;
         let slot = Arc::new(self.slots.clone().try_acquire_owned().map_err(|error| {
@@ -374,41 +402,46 @@ impl RpcSession {
             .await
             .map_err(|_| RpcError::Timeout)??,
         };
-        // FIFO 锁同时拥有 ID 与 data 入队顺序；Call/初始 Credit 入队后必须立即释放，
-        // 不能把插件回复或重入回调纳入串行区，也不能为等待锁重置调用期限
+        let encoding = Instant::now();
+        let call = PreparedCall::new(context, &params, payload).map_err(invalid_frame)?;
+        drop(params);
+        let encoded = Instant::now();
+        let mut bytes =
+            tokio::time::timeout_at(deadline, self.data_bytes.reserve(call.maximum_bytes()))
+                .await
+                .map_err(|_| RpcError::Timeout)??;
+        let ordered = Instant::now();
+        // 先取得载荷与队列名额。仅编号、登记和同步入队需要严格的 FIFO 顺序
+        let sender = tokio::time::timeout_at(deadline, self.data.reserve())
+            .await
+            .map_err(|_| RpcError::Timeout)?
+            .map_err(|_| RpcError::Closed(None))?;
         let mut next_call = tokio::time::timeout_at(deadline, self.next_call.lock())
             .await
             .map_err(|_| RpcError::Timeout)?;
         let id = *next_call;
         *next_call = id.checked_add(2).ok_or(RpcError::Capacity)?;
-        let mut context = context;
-        context.call_id = id;
-        let message = Message::Call {
-            id,
-            method: method.to_owned(),
-            context: context.clone(),
-            params,
-        };
-        // 本地元数据错误不能进入写队列并关闭整个会话
-        let encoding = Instant::now();
-        let frame = EncodedFrame::from_parts(message, payload).map_err(|source| {
-            RpcError::Context(Some(gateway_core::error::ErrorSource::new(source)))
-        })?;
-        let encoded = Instant::now();
-        // 在登记父调用前获得写泵额度，等待仍计入原期限，控制队列独立推进
-        let bytes = tokio::time::timeout_at(deadline, self.data_bytes.reserve(&frame))
-            .await
-            .map_err(|_| RpcError::Timeout)?
-            .map_err(|_| RpcError::Closed(None))?;
+        let binding = Instant::now();
+        let (context, frame) = call.bind(id, method).map_err(invalid_frame)?;
+        let used = frame.payload_bytes() as usize;
+        if bytes.num_permits() > used {
+            drop(bytes.split(bytes.num_permits() - used));
+        }
         tracing::debug!(
             event = "plugin.rpc.outbound",
             stage = ?context.stage,
             payload_bytes = frame.payload_bytes(),
-            encode_us = encoded.duration_since(encoding).as_micros() as u64,
-            budget_wait_us = encoded.elapsed().as_micros() as u64,
+            encode_us = (encoded.duration_since(encoding) + binding.elapsed()).as_micros() as u64,
+            budget_wait_us = ordered.duration_since(encoded).as_micros() as u64,
+            order_wait_us = binding.duration_since(ordered).as_micros() as u64,
             reserved_bytes = self.data_bytes.reserved_bytes(),
             "插件调用获得写入额度"
         );
+        // 立即就绪的许可不会主动检查已过期限，编码超时也不能提交一次上游调用
+        if tokio::time::Instant::now() >= deadline {
+            return Err(RpcError::Timeout);
+        }
+        let streaming = stream.is_some();
         let started = self.shared.begin_call(
             context,
             deadline,
@@ -425,49 +458,8 @@ impl RpcSession {
             id: started.id,
             armed: true,
         };
-        let send = async {
-            self.data
-                .send((frame, Some(bytes)))
-                .await
-                .map_err(|_| RpcError::Closed(None))?;
-            if let Some((bytes, frames)) = credit {
-                // 初始信用跟在 Call 后走同一有序队列，不能被控制队列提前发送
-                self.data
-                    .send((
-                        EncodedFrame::new(Frame::control(Message::Credit {
-                            id: started.id,
-                            bytes,
-                            frames,
-                        }))
-                        .map_err(|source| {
-                            RpcError::Context(Some(gateway_core::error::ErrorSource::new(source)))
-                        })?,
-                        None,
-                    ))
-                    .await
-                    .map_err(|_| RpcError::Closed(None))?;
-            }
-            Ok::<(), RpcError>(())
-        };
-        let sent = tokio::select! {
-            biased;
-            () = started.deadline.wait() => Err(()),
-            result = send => Ok(result),
-        };
+        sender.send(QueuedCall::new(id, frame, bytes, streaming));
         drop(next_call);
-        match sent {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                self.shared.cancel(started.id, error.clone());
-                guard.armed = false;
-                return Err(error);
-            }
-            Err(_) => {
-                self.shared.cancel(started.id, RpcError::Timeout);
-                guard.armed = false;
-                return Err(RpcError::Timeout);
-            }
-        }
         let result = tokio::select! {
             biased;
             () = started.deadline.wait() => Err(()),
@@ -504,7 +496,7 @@ impl RpcSession {
         params: serde_json::Value,
         payload: impl Into<Bytes>,
     ) -> Result<RpcReply, RpcError> {
-        self.send_call(method, context, params, payload.into(), None, None)
+        self.send_call(method, context, params, payload.into(), None)
             .await
             .map(|completed| completed.reply)
     }
@@ -522,14 +514,7 @@ impl RpcSession {
         let (stream, receiver) =
             StreamIngress::new(WINDOW_BYTES, WINDOW_FRAMES, self.reassembly.clone());
         let completed = self
-            .send_call(
-                method,
-                context,
-                params,
-                payload.into(),
-                Some(stream),
-                Some((WINDOW_BYTES, WINDOW_FRAMES)),
-            )
+            .send_call(method, context, params, payload.into(), Some(stream))
             .await?;
         Ok(RpcStream {
             initial: completed.reply,

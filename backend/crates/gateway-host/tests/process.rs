@@ -16,6 +16,31 @@ fn worker(directory: &std::path::Path, mode: &str) -> ProcessSpec {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn explicit_environment_is_isolated_to_one_process() {
+    let directory = tempfile::tempdir().unwrap();
+    let supervisor = ProcessSupervisor::new(std::num::NonZeroUsize::MIN);
+    let process = supervisor
+        .spawn_with_env(
+            worker(directory.path(), "explicit-env"),
+            &[("WORKER_TEST_NAME", "example"), ("WORKER_TEST_SIZE", "16")],
+        )
+        .unwrap();
+    let exit = tokio::time::timeout(std::time::Duration::from_secs(3), process.control.exited())
+        .await
+        .unwrap();
+    assert_eq!(exit, ProcessExit::Exited(Some(0)));
+
+    let next = supervisor
+        .spawn(worker(directory.path(), "empty-env"))
+        .unwrap();
+    let exit = tokio::time::timeout(std::time::Duration::from_secs(3), next.control.exited())
+        .await
+        .unwrap();
+    assert_eq!(exit, ProcessExit::Exited(Some(0)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn stopping_a_real_child_waits_for_reaping() {
     let directory = tempfile::tempdir().unwrap();
     let supervisor = ProcessSupervisor::new(std::num::NonZeroUsize::new(1).unwrap());

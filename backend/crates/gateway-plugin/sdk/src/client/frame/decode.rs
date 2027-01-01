@@ -28,6 +28,16 @@ async fn read_json<T: DeserializeOwned>(
 /// 完整读取一帧，I/O 分块不限制普通调用正文总量
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Frame, FrameError> {
     let header_bytes = reader.read_u32().await? as usize;
+    read_body(reader, header_bytes, usize::MAX)
+        .await
+        .map(|(frame, _)| frame)
+}
+
+pub(super) async fn read_body<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    header_bytes: usize,
+    chunk: usize,
+) -> Result<(Frame, usize), FrameError> {
     let total = usize::try_from(reader.read_u64().await?).map_err(|_| FrameError::Length)?;
     check_metadata_length(header_bytes)?;
     let header = serde_json::from_slice::<FrameHeader>(&read_payload(reader, header_bytes).await?)
@@ -76,15 +86,16 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Frame, F
         FrameHeader::Error { id, data_bytes } | FrameHeader::End { id, data_bytes } => {
             let data = read_json::<FaultData<'_>>(reader, data_bytes).await?;
             let error = data.finish(reader, body_bytes).await?;
-            return Ok(Frame::control(
-                if matches!(header, FrameHeader::Error { .. }) {
+            return Ok((
+                Frame::control(if matches!(header, FrameHeader::Error { .. }) {
                     Message::Error { id, error }
                 } else {
                     Message::End {
                         id,
                         error: Some(error),
                     }
-                },
+                }),
+                0,
             ));
         }
         FrameHeader::Suspend { id, epoch } => Message::Suspend { id, epoch },
@@ -100,8 +111,16 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Frame, F
         FrameHeader::Quiesce {} => Message::Quiesce,
         FrameHeader::Shutdown {} => Message::Shutdown,
     };
-    Ok(Frame {
-        message,
-        payload: read_payload(reader, body_bytes).await?,
-    })
+    let first = if matches!(message, Message::Call { .. }) {
+        body_bytes.min(chunk)
+    } else {
+        body_bytes
+    };
+    Ok((
+        Frame {
+            message,
+            payload: read_payload(reader, first).await?,
+        },
+        body_bytes - first,
+    ))
 }

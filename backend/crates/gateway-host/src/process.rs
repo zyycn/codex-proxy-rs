@@ -57,12 +57,21 @@ impl ProcessSupervisor {
     }
 
     pub fn spawn(&self, spec: ProcessSpec) -> Result<ProcessConnection, ProcessStartError> {
+        self.spawn_with_env(spec, &[])
+    }
+
+    /// 环境变量只对本次启动生效，清空宿主环境后仅传入调用方显式指定的值
+    pub fn spawn_with_env(
+        &self,
+        spec: ProcessSpec,
+        env: &[(&str, &str)],
+    ) -> Result<ProcessConnection, ProcessStartError> {
         let slot = self
             .slots
             .clone()
             .try_acquire_owned()
             .map_err(|_| ProcessStartError::Capacity)?;
-        spawn_process(spec, slot)
+        spawn_process(spec, env, slot)
     }
 }
 
@@ -100,11 +109,13 @@ impl ProcessControl {
 /// 可信原生程序仍拥有当前 OS 用户权限；清空环境和独立进程不等于安全沙箱
 fn spawn_process(
     spec: ProcessSpec,
+    env: &[(&str, &str)],
     slot: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<ProcessConnection, ProcessStartError> {
     let mut child = Command::new(&spec.executable)
         .current_dir(&spec.directory)
         .env_clear()
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -10,7 +10,9 @@ use gateway_plugin_sdk::{CallBudgetError, CallContext, PluginFault, Stage, clien
 pub struct RpcLimits {
     /// 非流式响应的收集预算，不限制请求正文和流式事件总量
     pub maximum_buffered_body_bytes: usize,
-    /// 每个会话待写调用的载荷字节预算，超出预算的单帧独占额度
+    /// 宿主向 SDK 提议的 Call 正文分片大小，0 关闭，可选 16、64、128 或 256 KiB
+    pub call_chunk_bytes: usize,
+    /// 每个会话待写调用的载荷字节预算，启用分片时从中预留短调用额度
     pub maximum_queued_payload_bytes: usize,
     /// 每个会话用于跨片事件重组的缓冲区字节总额
     pub maximum_reassembly_bytes: usize,
@@ -31,6 +33,7 @@ impl Default for RpcLimits {
     fn default() -> Self {
         Self {
             maximum_buffered_body_bytes: 1024 * 1024,
+            call_chunk_bytes: 128 * 1024,
             maximum_queued_payload_bytes: gateway_plugin_sdk::client::FrameBudget::DEFAULT_BYTES,
             maximum_reassembly_bytes: 64 * 1024 * 1024,
             maximum_observer_queue_bytes: 1024 * 1024,

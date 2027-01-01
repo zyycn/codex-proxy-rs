@@ -7,11 +7,45 @@ use gateway_plugin_sdk::{
     },
 };
 use serde_json::json;
+use std::{io::Write as _, path::Path, time::Duration};
 use tokio::io::AsyncReadExt as _;
+
+// 只限制握手之后可读的原始字节数，分片、取消和重组全部交给正式 SDK
+fn gated_input(mut input: tokio::io::Stdin, directory: &Path) -> tokio::io::DuplexStream {
+    let directory = directory.to_owned();
+    let (mut writer, reader) = tokio::io::duplex(8192);
+    tokio::spawn(async move {
+        for (name, bytes) in [
+            ("start", 16 * 1024),
+            ("middle", 2 * 1024 * 1024),
+            ("tail", 1536 * 1024),
+        ] {
+            let mut portion = (&mut input).take(bytes);
+            if tokio::io::copy(&mut portion, &mut writer).await.unwrap() != bytes {
+                return;
+            }
+            std::fs::write(directory.join(name), b"paused").unwrap();
+            let release = directory.join(format!("resume-{name}"));
+            while !release.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        let _ = tokio::io::copy(&mut input, &mut writer).await;
+    });
+    reader
+}
 
 pub(super) async fn run(hello: Frame, input: tokio::io::Stdin) {
     let mut prefix = Vec::new();
     write_frame(&mut prefix, &hello).await.unwrap();
+    let input: Box<dyn tokio::io::AsyncRead + Send + Unpin> =
+        if let gateway_plugin_sdk::Message::Hello { handshake } = &hello.message
+            && let Some(directory) = handshake.configuration["call_gate"].as_str()
+        {
+            Box::new(gated_input(input, Path::new(directory)))
+        } else {
+            Box::new(input)
+        };
     let input = std::io::Cursor::new(prefix).chain(input);
     let mut config = SessionConfig::default();
     if matches!(&hello.message, gateway_plugin_sdk::Message::Hello { handshake } if handshake.configuration.get("backup_marker").is_some())
@@ -72,6 +106,15 @@ impl Handler {
 
 impl PluginHandler for Handler {
     fn call(&self, call: PluginCall) -> CallFuture<'_> {
+        if let Some(directory) = self.configuration["call_gate"].as_str() {
+            // 在业务入口同步记录副作用，不能等到返回结果后才判断取消是否漏投
+            let mut calls = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(Path::new(directory).join("calls"))
+                .unwrap();
+            writeln!(calls, "{}", call.context.call_id).unwrap();
+        }
         Box::pin(async move {
             match call.method.as_str() {
                 "stream_events" => Ok(CallReply::stream(

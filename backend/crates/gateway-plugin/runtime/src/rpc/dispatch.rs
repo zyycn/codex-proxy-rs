@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gateway_plugin_sdk::{
-    ErrorCode, Frame, FrameHeader, Message, PluginFault,
-    client::{EncodedFrame, read_frame},
+    ErrorCode, Frame, Message, PluginFault,
+    client::{CallTransport, EncodedFrame, read_frame},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -13,83 +13,26 @@ use tokio::{
 
 use super::{CallbackHandler, RpcError, RpcReply, Shared};
 
-// 初始 Credit 与 Call 排在同一队列，只有 Call 的载荷占字节额度
-pub(super) type QueuedFrame = (EncodedFrame, Option<tokio::sync::OwnedSemaphorePermit>);
-
 pub(super) fn start<W, R>(
     writer: W,
     reader: R,
-    data: mpsc::Receiver<QueuedFrame>,
+    data: mpsc::Receiver<super::writer::QueuedCall>,
     control: mpsc::Receiver<EncodedFrame>,
+    transport: CallTransport,
     shared: Arc<Shared>,
     callbacks: Arc<dyn CallbackHandler>,
 ) where
     W: AsyncWrite + Unpin + Send + 'static,
     R: AsyncRead + Unpin + Send + 'static,
 {
-    tokio::spawn(write_loop(writer, data, control, Arc::clone(&shared)));
+    tokio::spawn(super::writer::run(
+        writer,
+        data,
+        control,
+        transport,
+        Arc::clone(&shared),
+    ));
     tokio::spawn(read_loop(reader, shared, callbacks));
-}
-
-async fn write_loop<W: AsyncWrite + Unpin>(
-    mut writer: W,
-    mut data: mpsc::Receiver<QueuedFrame>,
-    mut control: mpsc::Receiver<EncodedFrame>,
-    shared: Arc<Shared>,
-) {
-    let mut stopped = shared.stopped.subscribe();
-    loop {
-        if *stopped.borrow() {
-            return;
-        }
-        let frame = tokio::select! {
-            biased;
-            _ = stopped.changed() => return,
-            frame = control.recv() => frame.map(|frame| (frame, None)),
-            frame = data.recv() => frame,
-        };
-        let Some((mut frame, _bytes)) = frame else {
-            shared.fail(RpcError::Closed(None));
-            return;
-        };
-        // 撤销尚未发送的调用时丢弃排队帧；已开始写入的 Call 必须先于 Cancel
-        if let FrameHeader::Call { id, .. } = frame.header() {
-            if !shared.mark_transmitted(*id) {
-                continue;
-            }
-        } else if let FrameHeader::Credit { id, bytes, frames } = *frame.header() {
-            let Some(credit) = shared.take_stream_credit(id) else {
-                continue;
-            };
-            if credit != (bytes, frames) {
-                let merged = Frame::control(Message::Credit {
-                    id,
-                    bytes: credit.0,
-                    frames: credit.1,
-                });
-                let Ok(merged) = EncodedFrame::new(merged) else {
-                    shared.fail(RpcError::Protocol(None));
-                    return;
-                };
-                frame = merged;
-            }
-        }
-        let written = tokio::select! {
-            biased;
-            _ = stopped.changed() => return,
-            result = frame.write(&mut writer) => result,
-        };
-        if let Err(source) = written {
-            shared.fail(RpcError::Closed(Some(
-                gateway_core::error::ErrorSource::new(source),
-            )));
-            return;
-        }
-        if let FrameHeader::Cancel { id } = frame.header() {
-            // 确认预算从控制帧完整写出后开始，不包含其他帧造成的发送排队
-            shared.cancellation_transmitted(*id);
-        }
-    }
 }
 
 async fn read_loop<R: AsyncRead + Unpin>(

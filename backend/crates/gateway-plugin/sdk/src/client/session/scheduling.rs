@@ -117,7 +117,7 @@ impl CallSchedule {
             }
             let mut state = self.state();
             state.epoch = state.epoch.checked_add(1).ok_or(SessionError::Capacity)?;
-            // 与回调共享单一 FIFO，宿主看到挂起前一定已看到本次轮询提交的回调
+            // 同一父调用严格按入队顺序写出，挂起不能越过本次轮询提交的回调
             self.output.send_control(Frame::control(Message::Suspend {
                 id: self.id,
                 epoch: state.epoch,

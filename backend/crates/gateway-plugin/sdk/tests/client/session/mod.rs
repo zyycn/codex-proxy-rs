@@ -4,6 +4,7 @@ mod credit;
 mod deadline;
 mod driver;
 mod lifecycle;
+mod output;
 mod registry;
 mod scheduling;
 

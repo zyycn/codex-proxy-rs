@@ -33,7 +33,12 @@ impl FrameBudget {
         &self,
         frame: &EncodedFrame,
     ) -> Result<OwnedSemaphorePermit, AcquireError> {
-        let bytes = frame.payload_bytes().min(u64::from(self.limit)) as u32;
+        self.reserve_bytes(frame.payload_bytes()).await
+    }
+
+    /// Call 在确定编号前可按完整载荷上界申请
+    pub async fn reserve_bytes(&self, bytes: u64) -> Result<OwnedSemaphorePermit, AcquireError> {
+        let bytes = bytes.min(u64::from(self.limit)) as u32;
         self.bytes.clone().acquire_many_owned(bytes).await
     }
 

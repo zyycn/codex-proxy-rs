@@ -30,6 +30,19 @@ fn main() {
         std::io::stdout().flush().unwrap();
     }
     match mode.as_str() {
+        "explicit-env" | "empty-env" => {
+            assert!(std::env::var_os("PATH").is_none());
+            let explicit = mode == "explicit-env";
+            assert_eq!(
+                std::env::var("WORKER_TEST_NAME").ok().as_deref(),
+                explicit.then_some("example")
+            );
+            assert_eq!(
+                std::env::var("WORKER_TEST_SIZE").ok().as_deref(),
+                explicit.then_some("16")
+            );
+            return;
+        }
         "busy" => loop {
             std::hint::spin_loop();
         },

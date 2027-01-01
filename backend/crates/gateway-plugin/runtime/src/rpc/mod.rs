@@ -7,6 +7,7 @@ mod contract;
 mod dispatch;
 mod session;
 mod stream;
+mod writer;
 
 pub(crate) use calls::Shared;
 pub use contract::{CallbackHandler, RpcError, RpcLimits, RpcReply};

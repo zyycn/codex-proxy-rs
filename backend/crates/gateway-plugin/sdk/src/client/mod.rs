@@ -24,7 +24,10 @@ mod usage;
 
 pub use backup::BackupArchive;
 pub use domains::*;
-pub use frame::{EncodedFrame, FrameBudget, read_frame, validate_frame, write_frame};
+pub use frame::{
+    CallTransport, CallWriter, EncodedFrame, FrameBudget, PreparedCall, read_frame, validate_frame,
+    write_frame,
+};
 pub use http::{HostHttpBody, HostHttpResponse};
 pub use middleware::{
     HttpBody, HttpCall, HttpFrame, HttpNext, HttpRequest, HttpResponse, MiddlewareBody,

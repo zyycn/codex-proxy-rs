@@ -1210,6 +1210,134 @@ async fn slow_stream_consumer_backpressures_the_child_without_blocking_control_c
 }
 
 #[tokio::test]
+async fn call_chunks_keep_the_original_wire_format_when_disabled_or_unsupported() {
+    for (sdk, offered) in [(false, 64 * 1024), (true, 0)] {
+        let (_cache, prepared, mut handshake, processes) = prepared_session();
+        handshake.configuration = json!({"sdk_session": sdk});
+        let session = RpcSession::start(
+            prepared,
+            handshake,
+            RpcLimits {
+                call_chunk_bytes: offered,
+                ..Default::default()
+            },
+            &processes,
+            Arc::new(Callbacks::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session.call_chunk_bytes(), 0);
+        let body = vec![0xfb; 256 * 1024 + 1];
+        let reply = session
+            .call(
+                "echo",
+                session.context(Stage::Request, Duration::from_secs(5)),
+                json!("whole"),
+                body.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.result, "whole");
+        assert!(reply.payload == body);
+        session.shutdown(Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test]
+async fn call_chunks_allow_short_calls_to_finish_before_a_large_body_and_cancel_without_delivery() {
+    for cancel in [false, true] {
+        let (cache, prepared, mut handshake, processes) = prepared_session();
+        handshake.configuration = json!({"sdk_session":true, "call_gate":cache.path()});
+        let session = Arc::new(
+            RpcSession::start(
+                prepared,
+                handshake,
+                RpcLimits {
+                    maximum_calls: 2,
+                    // 正文比总预算多 1 字节，必须保留短调用的独立额度
+                    maximum_queued_payload_bytes: 4 * 1024 * 1024,
+                    ..Default::default()
+                },
+                &processes,
+                Arc::new(Callbacks::default()),
+            )
+            .await
+            .unwrap(),
+        );
+        let chunk = session.call_chunk_bytes();
+        assert_eq!(chunk, 128 * 1024);
+        let context = || session.context(Stage::Request, Duration::from_secs(10));
+        let calls = || std::fs::read_to_string(cache.path().join("calls")).unwrap();
+        let resume =
+            |name| std::fs::write(cache.path().join(format!("resume-{name}")), []).unwrap();
+        let paused = |name| {
+            let marker = cache.path().join(name);
+            tokio::time::timeout(Duration::from_secs(5), async move {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+        };
+
+        // 让首个 Call 确实进入管道再插入小请求，避免仅证明调度先后
+        let body = (0..4 * 1024 * 1024 + 1)
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut large = Box::pin(session.call("echo", context(), json!("large"), body.clone()));
+        assert!(futures::poll!(&mut large).is_pending());
+        paused("start").await.unwrap();
+        let mut small = Box::pin(session.call("echo", context(), json!("small"), vec![0, 255]));
+        assert!(futures::poll!(&mut small).is_pending());
+        resume("start");
+        paused("middle").await.unwrap();
+
+        // 输入总量仍不足大正文，小调用已被处理，大调用不能提前交付
+        let reply = small.await.unwrap();
+        assert_eq!(reply.result, "small");
+        assert_eq!(reply.payload, [0, 255]);
+        assert_eq!(calls(), "3\n");
+        let probe = if cancel {
+            drop(large);
+            resume("middle");
+            // 保持尾段阻塞，Cancel 必须截断剩余分片，后续请求仍可完整重组
+            let probe = session
+                .call_stream("stream_events", context(), json!({}), vec![42; chunk + 1])
+                .await
+                .unwrap();
+            assert!(!cache.path().join("tail").exists());
+            assert_eq!(calls(), "3\n5\n");
+            resume("tail");
+            Some(probe)
+        } else {
+            resume("tail");
+            resume("middle");
+            let reply = large.await.unwrap();
+            assert_eq!(reply.result, "large");
+            assert!(reply.payload == body);
+            assert_eq!(calls(), "3\n1\n");
+            None
+        };
+
+        // 探针流持有一个在途名额，两份大正文也不能同时占用待写预算
+        // 此时仍能完成大调用，证明取消确认和写入额度都已归还
+        let reply = session
+            .call("echo", context(), json!("reuse"), body.clone())
+            .await
+            .unwrap();
+        assert_eq!(reply.result, "reuse");
+        assert!(reply.payload == body);
+        if let Some(mut probe) = probe {
+            assert!(probe.next().await.unwrap().unwrap() == vec![42; chunk + 1]);
+            assert_eq!(probe.next().await.unwrap().unwrap(), b"tail");
+            assert!(probe.next().await.unwrap().is_none());
+        }
+        assert_eq!(calls(), if cancel { "3\n5\n7\n" } else { "3\n1\n5\n" });
+        assert!(session.is_ready());
+        session.shutdown(Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test]
 async fn sdk_stream_reassembles_a_maximum_event_across_multiple_windows() {
     let (_cache, prepared, mut handshake, processes) = prepared_session();
     handshake.configuration = json!({"sdk_session": true});

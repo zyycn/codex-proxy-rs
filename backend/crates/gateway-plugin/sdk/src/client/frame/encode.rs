@@ -56,6 +56,20 @@ impl EncodedFrame {
         &self.sections.header
     }
 
+    pub(super) fn body(&self) -> &[u8] {
+        &self.payload
+    }
+
+    pub(super) async fn write_start<W: AsyncWrite + Unpin>(
+        &self,
+        writer: &mut W,
+        len: usize,
+    ) -> Result<(), FrameError> {
+        self.sections
+            .write(writer, &self.payload[..len], None)
+            .await
+    }
+
     pub async fn write<W: AsyncWrite + Unpin>(&self, writer: &mut W) -> Result<(), FrameError> {
         self.sections
             .write(writer, &self.payload, self.response.as_deref())
@@ -209,11 +223,21 @@ impl Sections {
         {
             return Err(FrameError::Length);
         }
+        Self::assemble(header, context, data, payload, response(message))
+    }
+
+    fn assemble(
+        header: FrameHeader,
+        context: Vec<u8>,
+        data: Vec<u8>,
+        payload: &[u8],
+        fault: Option<&FaultResponse>,
+    ) -> Result<Self, FrameError> {
         let metadata = encode_json(&header).map_err(FrameError::Metadata)?;
         check_metadata_length(metadata.len())?;
         let total = [context.as_slice(), data.as_slice()]
             .into_iter()
-            .chain(binary_parts(payload, response(message)))
+            .chain(binary_parts(payload, fault))
             .try_fold(0_usize, |n, part| n.checked_add(part.len()))
             .ok_or(FrameError::Length)?;
         body_length(&header, total)?;
@@ -247,5 +271,65 @@ impl Sections {
         }
         writer.flush().await?;
         Ok(())
+    }
+}
+
+/// 先编码可变大小的参数，等取得队列额度后才分配有序调用编号
+pub struct PreparedCall {
+    data: Vec<u8>,
+    payload: Bytes,
+    context: crate::CallContext,
+    maximum: usize,
+}
+
+impl PreparedCall {
+    pub fn new(
+        mut context: crate::CallContext,
+        params: &serde_json::Value,
+        payload: Bytes,
+    ) -> Result<Self, FrameError> {
+        let data = encode_json(params)?;
+        // 以最长十进制 ID 估算上界，实际占用在入队时归还差值
+        context.call_id = u64::MAX;
+        let maximum = encode_json(&context)?
+            .len()
+            .checked_add(data.len())
+            .and_then(|n| n.checked_add(payload.len()))
+            .ok_or(FrameError::Length)?;
+        Ok(Self {
+            data,
+            payload,
+            context,
+            maximum,
+        })
+    }
+
+    #[must_use]
+    pub const fn maximum_bytes(&self) -> usize {
+        self.maximum
+    }
+
+    pub fn bind(
+        mut self,
+        id: u64,
+        method: &str,
+    ) -> Result<(crate::CallContext, EncodedFrame), FrameError> {
+        self.context.call_id = id;
+        let context = encode_json(&self.context)?;
+        let header = FrameHeader::Call {
+            id,
+            method: method.to_owned(),
+            context_bytes: context.len(),
+            data_bytes: self.data.len(),
+        };
+        let sections = Sections::assemble(header, context, self.data, &self.payload, None)?;
+        Ok((
+            self.context,
+            EncodedFrame {
+                sections,
+                payload: self.payload,
+                response: None,
+            },
+        ))
     }
 }

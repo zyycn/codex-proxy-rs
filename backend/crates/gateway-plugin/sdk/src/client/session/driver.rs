@@ -6,7 +6,6 @@ use crate::client::FrameBudget;
 use serde_json::Value;
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader, BufWriter},
-    sync::{Semaphore, mpsc},
     task::{AbortHandle, JoinSet},
     time::Instant,
 };
@@ -16,7 +15,7 @@ use crate::{
     PluginFault, ResolvedCallBudgets,
 };
 
-use super::super::frame::{EncodedFrame, read_frame, write_frame};
+use super::super::frame::{CallReader, CallTransport, EncodedFrame, read_frame, write_frame};
 use super::{
     CallCancellation, CallDeadline, HostClient, PluginCall, PluginHandler, SessionConfig,
     SessionError,
@@ -122,16 +121,12 @@ where
         let queue_capacity = data_capacity
             .checked_add(control_reserve)
             .ok_or(SessionError::Configuration)?;
-        let (outbound, received) = mpsc::channel(queue_capacity);
-        let output = Output {
-            sender: outbound,
-            data_slots: Arc::new(Semaphore::new(data_capacity)),
-            data_bytes: self.data_bytes,
-            failed: tokio::sync::watch::channel(false).0,
-        };
+        let (output, received) = Output::new(queue_capacity, data_capacity, self.data_bytes);
         let callbacks = Arc::new(CallbackRegistry::new(self.config.maximum_callbacks));
         let handler: Arc<dyn PluginHandler> = Arc::new(handler);
         let lifecycle = LifecycleHooks::new(Arc::clone(&handler), control_reserve)?;
+        let transport = CallTransport::offered();
+        transport.acknowledge(&mut self.writer).await?;
         write_frame(
             &mut self.writer,
             &Frame::control(Message::Ready {
@@ -155,7 +150,7 @@ where
             writer: writer.abort_handle(),
             calls: JoinSet::new(),
             active: BTreeMap::new(),
-            last_call: 0,
+            incoming: CallReader::new(transport),
             quiescing: false,
         };
         // 写泵先退出时直接返回传输结果，读泵先退出时先撤销资源再确认写泵结束
@@ -193,7 +188,7 @@ struct SessionDriver {
     // 取消立即释放名额，但旧任务可能稍后才退出，不能让它挤掉新调用的完成通知
     calls: JoinSet<(u64, Result<(), SessionError>)>,
     active: BTreeMap<u64, ActiveCall>,
-    last_call: u64,
+    incoming: CallReader,
     quiescing: bool,
 }
 
@@ -201,37 +196,39 @@ impl SessionDriver {
     async fn drive<R: AsyncRead + Unpin>(&mut self, mut reader: R) -> Result<(), SessionError> {
         loop {
             // read_exact 不是取消安全的；完成通知可以穿插处理，但必须保留同一个半帧读取 future
-            let incoming = read_frame(&mut reader);
-            tokio::pin!(incoming);
-            let frame = loop {
-                tokio::select! {
-                    biased;
-                    () = self.output.failed() => return Err(SessionError::Capacity),
-                    Some(finished) = self.calls.join_next() => {
-                        match finished {
-                            Ok((id, result)) => {
-                                if self.active.remove(&id).is_some() {
-                                    self.callbacks.finish_parent(id);
-                                    result.map_err(|_| SessionError::Closed)?;
+            let frame = {
+                let incoming = self.incoming.next(&mut reader);
+                tokio::pin!(incoming);
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = self.output.failed() => return Err(SessionError::Capacity),
+                        Some(finished) = self.calls.join_next() => {
+                            match finished {
+                                Ok((id, result)) => {
+                                    if self.active.remove(&id).is_some() {
+                                        self.callbacks.finish_parent(id);
+                                        result.map_err(|_| SessionError::Closed)?;
+                                    }
                                 }
+                                // 仅在途处理器的异常终止会关闭会话，已取消任务的迟到结果不再生效
+                                Err(error) if error.is_panic()
+                                    && self.active.values().any(|call| call.task.id() == error.id()) => {
+                                    return Err(SessionError::HandlerStopped);
+                                }
+                                Err(_) => {}
                             }
-                            // 仅在途处理器的异常终止会关闭会话，已取消任务的迟到结果不再生效
-                            Err(error) if error.is_panic()
-                                && self.active.values().any(|call| call.task.id() == error.id()) => {
-                                return Err(SessionError::HandlerStopped);
-                            }
-                            Err(_) => {}
                         }
-                    }
-                    frame = &mut incoming => {
-                        break frame.map_err(|error| match error {
-                            FrameError::Io(io_error)
-                                if io_error.kind() == std::io::ErrorKind::UnexpectedEof =>
-                            {
-                                SessionError::Closed
-                            }
-                            error => SessionError::Frame(error),
-                        })?;
+                        frame = &mut incoming => {
+                            break frame.map_err(|error| match error {
+                                FrameError::Io(io_error)
+                                    if io_error.kind() == std::io::ErrorKind::UnexpectedEof =>
+                                {
+                                    SessionError::Closed
+                                }
+                                error => SessionError::Frame(error),
+                            })?;
+                        }
                     }
                 }
             };
@@ -255,13 +252,13 @@ impl SessionDriver {
             Message::Credit { id, bytes, frames } if frame.payload.is_empty() => {
                 if id == 0
                     || id.is_multiple_of(2)
-                    || id > self.last_call
+                    || id > self.incoming.last_call
                     || bytes == 0
                     || frames == 0
                 {
                     return Err(SessionError::Protocol);
                 }
-                // End/Cancelled 已进入同一 FIFO 后，宿主先前为已消费分块排队的
+                // 本调用的 End/Cancelled 已入队后，宿主先前为已消费分块排队的
                 // Credit 仍可能稍晚抵达
                 // 此时调用资源已经回收，忽略迟到信用即可；
                 // 未来或回调 ID 仍按协议错误处理
@@ -271,7 +268,7 @@ impl SessionDriver {
                 Ok(false)
             }
             Message::Resumed { id, epoch } if frame.payload.is_empty() => {
-                if id == 0 || id.is_multiple_of(2) || id > self.last_call || epoch == 0 {
+                if id == 0 || id.is_multiple_of(2) || id > self.incoming.last_call || epoch == 0 {
                     return Err(SessionError::Protocol);
                 }
                 // 取消和完成可能先于同一授权抵达，已退休调用不能被重新打开
@@ -318,10 +315,7 @@ impl SessionDriver {
         params: Value,
         payload: Vec<u8>,
     ) -> Result<(), SessionError> {
-        if id == 0
-            || id.is_multiple_of(2)
-            || id <= self.last_call
-            || context.call_id != id
+        if context.call_id != id
             || context.instance_id != self.instance_id
             || context.generation != self.generation
             || context.incarnation != self.incarnation
@@ -332,7 +326,6 @@ impl SessionDriver {
         {
             return Err(SessionError::Protocol);
         }
-        self.last_call = id;
         if self.quiescing {
             return self.output.send_control(fault_frame(
                 id,
@@ -408,7 +401,7 @@ impl SessionDriver {
     }
 
     fn cancel_call(&mut self, id: u64) -> Result<(), SessionError> {
-        if id == 0 || id.is_multiple_of(2) || id > self.last_call {
+        if id == 0 || id.is_multiple_of(2) || id > self.incoming.last_call {
             return Err(SessionError::Protocol);
         }
         if let Some(active) = self.active.remove(&id) {
