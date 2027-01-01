@@ -1820,6 +1820,11 @@ async fn diagnostic_trace_pressure_preserves_terminal_outcomes_and_usage() {
         finalization.timings.latency_ms = Some(42_000);
         let trace = TraceContext::new(id);
         trace.record("request.routed", json!({"scope": "all"}));
+        let invocation = trace
+            .attempt(1)
+            .record_span("plugin.call", &json!({"stage": "scheduling"}))
+            .unwrap();
+        invocation.record("plugin.decision", &json!({"decision": "delegate"}));
         for stage in ["provider.request.input", "provider.request.outbound"] {
             trace.record_evidence(stage, json!({"hashes": "a".repeat(6000)}));
         }
@@ -1852,6 +1857,10 @@ async fn diagnostic_trace_pressure_preserves_terminal_outcomes_and_usage() {
         assert!(encoded.len() > 64 * 1024);
         assert!(encoded.len() <= MAX_TRACE_SNAPSHOT_BYTES);
         assert!(snapshot["droppedEvents"].as_u64().unwrap() > 0);
+        assert_eq!(
+            snapshot["events"][1]["phases"][0]["stage"],
+            "plugin.decision"
+        );
         finalization.diagnostic_trace_json = Some(encoded);
         ExecutionStore::finalize_model_request(&store, finalization)
             .await
@@ -1927,10 +1936,6 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
     trace.record("request.started", json!({"operation": "generate"}));
     // trace 的 index 是预备阶段关联，不证明已经拿到账号、建流或实际发送
     let preparation = trace.attempt(1);
-    let invocation = preparation
-        .record_span("plugin.call", &json!({"stage": "scheduling"}))
-        .unwrap();
-    invocation.record("plugin.decision", &json!({"decision": "delegate"}));
     preparation.record(
         "attempt.started",
         json!({"provider": "openai", "model": "coding", "pinnedAccount": null}),
