@@ -1,5 +1,6 @@
 //! Gateway 间的单次委托，由 CPR 或服务网格提供双向 TLS，统一核销一次性授权
 
+mod pair;
 mod tls;
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
@@ -47,6 +48,7 @@ pub struct SocketRelay {
     listener: TcpListener,
     tls: Option<NativeTls>,
     lifecycle: Arc<dyn ConnectionLifecycle>,
+    pair: pair::Window,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,6 +81,7 @@ impl SocketRelay {
             advertise: config.advertise,
             directory,
             listener: TcpListener::bind(config.bind).await?,
+            pair: pair::Window::new(),
             tls,
             lifecycle,
         }))
@@ -121,7 +124,11 @@ impl SocketRelay {
                     () = serve => {},
                 }
             } else {
-                drain.run_until_cancelled(serve).await;
+                drain
+                    .run_until_cancelled(async {
+                        tokio::join!(serve, self.check_pair());
+                    })
+                    .await;
             }
         });
     }
@@ -174,6 +181,10 @@ impl SocketRelay {
         } else {
             let mut stream = socket;
             let header = read_frame(&mut stream, MAX_HELLO).await?;
+            if let Some(payload) = header.strip_prefix(pair::PREFIX) {
+                self.answer_pair(&mut stream, payload).await?;
+                return Ok(None);
+            }
             self.accept_delegation(stream, header).await.map(Some)
         }
     }
