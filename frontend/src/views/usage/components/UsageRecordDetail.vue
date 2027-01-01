@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import type { EChartsOption } from 'echarts'
 
-import type { UsageAttempt, UsageRecordDetail } from '@/api'
-import { defineTableColumns, ZTable } from '@codex-proxy/ui'
+import type { UsageRecordDetail } from '@/api'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseChart from '@/components/base-chart/index.vue'
 import { chartTooltipStyle } from '@/components/base-chart/tooltip'
-import { usageDisplayOutcome } from '@/components/usage-records-table/errors'
 import {
   formatUsageCacheHitRate,
   usageAccountText,
@@ -21,14 +19,12 @@ import {
   usageTransportType,
   usageUserAgent,
 } from '@/components/usage-records-table/presenter'
-import UsageAccountCell from '@/components/usage-records-table/UsageAccountCell.vue'
 import { useChartPalette } from '@/composables/useChartPalette'
 
-import { formatDuration, formatInteger } from '@/utils/format'
-import { attemptOutcomeClass, attemptOutcomeText, displayValue, fieldLabelClass, fieldValueBaseClass } from '../utils/detail'
-import UsageDetailCodePanel from './UsageDetailCodePanel.vue'
+import { formatInteger } from '@/utils/format'
+import { displayValue, fieldLabelClass, fieldValueBaseClass } from '../utils/detail'
+import UsageDetailDiagnostics from './UsageDetailDiagnostics.vue'
 import UsageDetailFieldGrid from './UsageDetailFieldGrid.vue'
-import UsageStatusCodeBadge from './UsageStatusCodeBadge.vue'
 
 const props = defineProps<{ record: UsageRecordDetail }>()
 
@@ -207,82 +203,6 @@ const identifierItems = computed(() => [
     wrap: true,
   },
 ])
-
-interface AttemptRow {
-  id: string
-  attemptIndex: number
-  outcome: string
-  provider: string
-  model: string | null
-  transport: string
-  statusCode: number | null
-  account: UsageAttempt
-  latencyMs: number | null
-}
-
-const attemptColumns = computed(() => (defineTableColumns<AttemptRow>([
-  {
-    key: 'attemptIndex',
-    label: t('usage.request.serialNumber'),
-    kind: 'index',
-  },
-  {
-    key: 'outcome',
-    label: t('usage.request.result'),
-    kind: 'status',
-    size: 'sm',
-  },
-  {
-    key: 'provider',
-    label: t('usage.error.platform'),
-    kind: 'meta',
-    size: 'sm',
-  },
-  {
-    key: 'model',
-    label: t('usage.fields.model'),
-    kind: 'mono',
-    size: 'lg',
-  },
-  {
-    key: 'transport',
-    label: t('usage.diagnostics.transport'),
-    kind: 'status',
-    size: 'md',
-  },
-  {
-    key: 'statusCode',
-    label: t('common.fields.status'),
-    kind: 'status',
-    size: 'sm',
-  },
-  {
-    key: 'account',
-    label: t('accounts.account'),
-    kind: 'mono',
-    size: '2xl',
-  },
-  {
-    key: 'latencyMs',
-    label: t('usage.error.duration'),
-    kind: 'numeric',
-    size: 'sm',
-  },
-])))
-
-const attemptRows = computed<AttemptRow[]>(() =>
-  props.record.attempts.map(attempt => ({
-    id: attempt.id,
-    attemptIndex: attempt.attemptIndex,
-    outcome: usageDisplayOutcome(attempt.outcome, attempt.providerErrorCode, attempt.failureClass),
-    provider: attempt.provider,
-    model: attempt.model,
-    transport: attempt.transport,
-    statusCode: attempt.statusCode,
-    account: attempt,
-    latencyMs: attempt.latencyMs,
-  })),
-)
 
 const billingItems = computed(() => {
   const value = billing.value
@@ -464,16 +384,6 @@ const tokenChartComplete = computed(() => tokenChartItems.value.every(item => it
 const tokenDetailItems = computed(() => [
   ...tokenChartItems.value,
   {
-    label: t('usage.request.totalOutput'),
-    display: tokenDetails.value?.outputTokensDisplay ?? '—',
-    color: null,
-  },
-  {
-    label: t('usage.request.totalInput'),
-    display: tokenDetails.value?.inputTokensDisplay ?? '—',
-    color: null,
-  },
-  {
     label: t('usage.page.cacheHitRate'),
     display: formatUsageCacheHitRate(usageCacheHitRate(tokenDetails.value)),
     color: null,
@@ -636,59 +546,6 @@ const tokenDonutOption = computed<EChartsOption>(() => {
       </section>
     </section>
 
-    <section v-if="attemptRows.length" :class="panelClass">
-      <h3 :class="panelTitleClass">
-        {{ t('usage.error.attempts') }}
-      </h3>
-      <ZTable
-        class="attempt-table mt-2.5 h-auto! min-w-0 font-mono tabular-nums"
-        :columns="attemptColumns"
-        :data="attemptRows"
-        size="small"
-        row-key="id"
-      >
-        <template #outcome="{ row }">
-          <span :class="attemptOutcomeClass(row.outcome)">
-            {{ attemptOutcomeText(row.outcome) }}
-          </span>
-        </template>
-        <template #statusCode="{ row }">
-          <UsageStatusCodeBadge
-            :status-code="typeof row.statusCode === 'number' ? row.statusCode : null"
-          />
-        </template>
-        <template #account="{ row }">
-          <UsageAccountCell :record="row.account" />
-        </template>
-        <template #latencyMs="{ row }">
-          <span class="font-mono font-bold tabular-nums text-z-text">
-            {{ formatDuration(row.latencyMs) }}
-          </span>
-        </template>
-      </ZTable>
-    </section>
-
-    <section v-if="record.metadata" class="min-h-0" :class="[panelClass]">
-      <UsageDetailCodePanel
-        :title="t('usage.error.metadata')"
-        max-height="min(32dvh, 340px)"
-        :content="JSON.stringify(record.metadata, null, 2)"
-      />
-    </section>
+    <UsageDetailDiagnostics :key="record.id" :record="record" />
   </div>
 </template>
-
-<style scoped>
-.attempt-table :deep(thead th) {
-  background-color: transparent;
-  box-shadow: none;
-}
-
-.attempt-table :deep(tbody tr) {
-  background-color: transparent;
-}
-
-.attempt-table :deep(tbody td) {
-  background-color: var(--z-color-fill-tertiary);
-}
-</style>

@@ -5,13 +5,15 @@ use std::time::Instant;
 use tokio::process::Command;
 
 pub(crate) struct Resources {
+    middleware: bool,
     start: Instant,
     samples: Vec<Value>,
 }
 
 impl Resources {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(middleware: bool) -> Self {
         Self {
+            middleware,
             start: Instant::now(),
             samples: Vec::new(),
         }
@@ -47,12 +49,56 @@ impl Resources {
                     })
                     .count()
             });
-        self.samples
-            .push(json!({"elapsed_s":self.start.elapsed().as_secs_f64(),"rss_kib":rss,"fds":fds}));
+        let mut sample =
+            json!({"elapsed_s":self.start.elapsed().as_secs_f64(),"rss_kib":rss,"fds":fds});
+        if self.middleware {
+            sample["plugin_rss_kib"] = json!(plugin_rss(&pid).await);
+        }
+        self.samples.push(sample);
     }
 
     pub(crate) fn finish(self) -> Value {
         let peak = |key: &str| self.samples.iter().filter_map(|s| s[key].as_u64()).max();
-        json!({"peak_rss_kib":peak("rss_kib"),"peak_fds":peak("fds"),"samples":self.samples})
+        let mut result = json!({"peak_rss_kib":peak("rss_kib"),"peak_fds":peak("fds")});
+        if self.middleware {
+            result["peak_plugin_rss_kib"] = json!(peak("plugin_rss_kib"));
+        }
+        result["samples"] = Value::Array(self.samples);
+        result
     }
+}
+
+// 隔离矩阵中只有插件是网关的直接子进程，热更新时并存的进程计入同一采样点
+async fn plugin_rss(parent: &str) -> Option<u64> {
+    let children = Command::new("pgrep")
+        .args(["-P", parent])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    if children.status.code() == Some(1) {
+        return Some(0);
+    }
+    if !children.status.success() {
+        return None;
+    }
+    let ids = std::str::from_utf8(&children.stdout)
+        .ok()?
+        .trim()
+        .replace('\n', ",");
+    let sample = Command::new("ps")
+        .args(["-o", "rss=", "-p", &ids])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    if !sample.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&sample.stdout)
+        .ok()?
+        .split_whitespace()
+        .map(str::parse::<u64>)
+        .sum::<Result<u64, _>>()
+        .ok()
 }

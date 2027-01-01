@@ -39,7 +39,7 @@ pub(super) async fn replay_evidence(
         "select f.id, f.continuation_unavailable_reason as reason, f.started_at,
                 f.continuation_affinity_hash as affinity,
                 f.continuation_previous_response_id_hash as previous_hash,
-                f.diagnostic_trace_json ->> 'turnHash' as turn_hash,
+                f.continuation_turn_hash as turn_hash,
                 f.completed_at, f.recovery_attempt_count as attempts,
                 r.id as recovery_id, r.completed_at as recovered_at, r.client_response_id as response_id
            from model_request_observations f
@@ -86,7 +86,7 @@ pub(super) async fn replay_evidence(
         "select id, outcome, provider_account_ref, input_tokens, cached_input_tokens,
                 attempt_count, provider_kind,
                 case when (id = $4 or id = $5) and upstream_send_state = 'sent'
-                     then diagnostic_trace_json end as trace
+                     then diagnostic_trace_zstd end as diagnostic_trace_zstd
            from model_requests mr where {candidate_scope} and id = any($1) and client_api_key_ref = $2
              and continuation_affinity_hash = $3"
     )))
@@ -103,7 +103,7 @@ pub(super) async fn replay_evidence(
         let id: String = get(&row, "id")?;
         let attempt = to_u32(get(&row, "attempt_count")?)?;
         let provider: Option<String> = get(&row, "provider_kind")?;
-        let trace: Option<Value> = get(&row, "trace")?;
+        let trace = diagnostic_trace(&row)?;
         samples.insert(
             id.clone(),
             ReplaySample {
@@ -156,13 +156,13 @@ async fn first_replay(
         sqlx::query_as::<_, (String, DateTime<Utc>, String)>(sqlx::AssertSqlSafe(format!(
             "select id, started_at, outcome from (
             select id, started_at, outcome, continuation_requested, continuation_affinity_hash,
-                   request_kind, diagnostic_trace_json
+                   request_kind, continuation_turn_hash
             from model_requests mr where {candidate_scope} and client_api_key_ref = $1
               and started_at between $2 and $2 + make_interval(secs => $3)
             order by started_at, id limit 256
          ) r where continuation_affinity_hash = $4 and not continuation_requested
             and request_kind is distinct from 'prewarm'
-            and diagnostic_trace_json ->> 'turnHash' = $5
+            and continuation_turn_hash = $5
             and ($6::timestamptz is null or started_at <= $6)
          order by started_at, id"
         )))

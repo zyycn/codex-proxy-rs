@@ -662,6 +662,12 @@ impl RequestObservationDispatch {
         sequence: u64,
         wire: &ProtocolWireEvent,
     ) {
+        let scope = self
+            .state
+            .context
+            .extension_scope
+            .clone()
+            .for_attempt(attempt.attempt_index());
         let mut observation = WebSocketResponseObservation::new(
             self.state.context.request_id.clone(),
             self.state.context.config_revision,
@@ -671,7 +677,7 @@ impl RequestObservationDispatch {
             sequence,
             wire,
         )
-        .with_extension_scope(self.state.context.extension_scope.clone());
+        .with_extension_scope(scope);
         if let Some(model) = self.state.context.requested_model.clone() {
             observation = observation.with_requested_model(model);
         }

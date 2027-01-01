@@ -2,6 +2,7 @@
 
 use super::provider::{Provider, ProviderOrigin, ProviderRegistry};
 use crate::{
+    diagnostics::TraceContext,
     identity::ProviderKind,
     routing::{RuntimeSnapshot, extensions::ExtensionSetReference},
 };
@@ -15,14 +16,43 @@ use std::{
 /// Core 把它随子请求传播给策略与观察边界；Runtime 只据此跳过对应
 /// 实例，不能自行扩大授权或改变路由
 /// 集合同时用于拒绝 A → B → A 间接递归
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ExtensionCallScope {
     instance_ids: Arc<BTreeSet<String>>,
     request: Option<Arc<RequestContext>>,
     peer_route: Option<http::HeaderValue>,
+    trace: TraceContext,
 }
 
+// 诊断关联不改变调用来源或递归边界
+impl PartialEq for ExtensionCallScope {
+    fn eq(&self, other: &Self) -> bool {
+        self.instance_ids == other.instance_ids
+            && self.request == other.request
+            && self.peer_route == other.peer_route
+    }
+}
+
+impl Eq for ExtensionCallScope {}
+
 impl ExtensionCallScope {
+    /// 当前逻辑请求或尝试的宿主诊断上下文，不进入插件协议
+    #[must_use]
+    pub fn trace(&self) -> &TraceContext {
+        &self.trace
+    }
+
+    #[must_use]
+    pub fn with_trace(mut self, trace: TraceContext) -> Self {
+        self.trace = trace;
+        self
+    }
+
+    pub(super) fn for_attempt(mut self, index: std::num::NonZeroU32) -> Self {
+        self.trace = self.trace.attempt(index.get());
+        self
+    }
+
     /// 随本次执行与其子调用保留已校验的转发路径，不进入插件协议
     #[must_use]
     pub fn with_peer_route(mut self, path: http::HeaderValue) -> Self {

@@ -690,6 +690,14 @@ where
         .map_err(|source| invalid(column).with_source(source))
 }
 
+pub(crate) fn diagnostic_trace(
+    row: &sqlx::postgres::PgRow,
+) -> StoreResult<Option<serde_json::Value>> {
+    get::<Option<&[u8]>>(row, "diagnostic_trace_zstd")?
+        .map(super::super::DiagnosticTrace::decode)
+        .transpose()
+}
+
 pub(crate) fn unsigned(row: &sqlx::postgres::PgRow, column: &'static str) -> StoreResult<u64> {
     to_u64(get(row, column)?)
 }

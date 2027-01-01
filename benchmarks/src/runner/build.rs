@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::process::Command;
 
-fn root() -> &'static Path {
+pub(super) fn root() -> &'static Path {
     benchmarks().parent().expect("基准工作区须位于仓库根目录下")
 }
 
@@ -100,16 +100,20 @@ pub(super) async fn gateway(work: &Path, reference: &str, slot: &str) -> Result<
     if reference != "WORKTREE" {
         cargo.env("CARGO_TARGET_DIR", tree.join("target"));
     }
-    let result = cargo.stderr(Stdio::inherit()).output().await?;
-    ensure!(result.status.success(), "网关构建失败 {name}");
-    let binary = result
-        .stdout
-        .split(|b| *b == b'\n')
-        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
-        .filter(|v| v["target"]["name"] == "codex-proxy-rs")
-        .find_map(|v| v["executable"].as_str().map(PathBuf::from))
-        .context("没有网关构建产物")?;
+    let binary = executable(cargo, "codex-proxy-rs").await?;
     let target = work.join(format!("gateway-{slot}"));
     fs::copy(binary, &target)?;
     Ok((name, target))
+}
+
+pub(super) async fn executable(mut cargo: Command, name: &str) -> Result<PathBuf> {
+    let result = cargo.stderr(Stdio::inherit()).output().await?;
+    ensure!(result.status.success(), "构建失败 {name}");
+    result
+        .stdout
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .filter(|v| v["target"]["name"] == name)
+        .find_map(|v| v["executable"].as_str().map(PathBuf::from))
+        .with_context(|| format!("没有构建产物 {name}"))
 }

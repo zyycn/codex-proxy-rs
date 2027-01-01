@@ -2,7 +2,7 @@
 
 use super::{
     HostClient, Models,
-    callback::{callback, control_call, empty_callback, invalid},
+    callback::{callback, empty_callback, invalid, resource_methods},
     pending_read::PendingRead,
 };
 use crate::{
@@ -11,12 +11,10 @@ use crate::{
 };
 
 impl Models<'_> {
-    /// 读取所选 Key 可见的模型目录
-    pub async fn list(
-        self,
-        query: host::ModelListRequest,
-    ) -> Result<host::ModelListResult, PluginFault> {
-        control_call(self.0, host::MODELS_LIST, query).await
+    resource_methods! {
+        /// 读取所选 Key 可见的模型目录
+        fn list(query: host::ModelListRequest) -> host::ModelListResult
+            = control_call(host::MODELS_LIST);
     }
 
     /// 等待模型子请求完成，返回已结算的执行信息和有界事件批次

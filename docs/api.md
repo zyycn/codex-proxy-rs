@@ -4185,7 +4185,7 @@ OpenAI 从当前响应的 `responsesapi.websocket_timing.timing_metrics` 读取�
 
 ### 诊断与恢复关联
 
-详情接口按 `id` 可读取成功、失败或未完成请求，普通详情与列表不传输时间线。
+详情接口按 `id` 可读取成功、失败或未完成请求，普通详情与列表不传输原始时间线。
 管理员通过 `GET /api/admin/diagnostics/export` 下载 ZIP 附件，必须且只能指定一个目标。关联请求和补充错误沿用目标的查询范围
 
 - `requestId` 按[管理端用量范围](#用量查询范围)查请求
@@ -4196,6 +4196,24 @@ OpenAI 从当前响应的 `responsesapi.websocket_timing.timing_metrics` 读取�
 响应类型为 `application/zip`，设置 `Content-Disposition: attachment` 与 `Cache-Control: private, no-store`。
 包内 `diagnostics.json` 保存完整结构化证据，`summary.txt` 汇总请求结果、模型、时延、用量与缺口，
 `README.txt` 说明证据边界；三个文件均来自服务端脱敏后的文档
+
+#### 插件调用与宿主选号
+
+`GET /api/admin/usage/records/detail?id=...` 仅在有已记录的插件调用时返回 `pluginTrace`，沿用[管理端用量范围](#用量查询范围)。旧记录可缺省此字段。请求列表及 Key 自助接口不返回该投影
+
+`entries[]` 按记录顺序排列，`sequence` 为原事件序号，`elapsedMs` 为记录时距诊断开始的毫秒数，`attemptIndex` 对应 `attempts[]` 的尝试序号，0 表示请求级。`truncated=true` 表示诊断曾丢弃事件，缺失的调用、决定和流终态不作推断
+
+| `kind` | 已记录的事实 |
+| --- | --- |
+| `call` | 宿主调用 ID `spanId`、`pluginId`、`instanceId`、`version`、`generation`、SDK 阶段 `stage` 和首结果 `outcome`（`ok`、`streaming`、`cancelled` 或固定故障码） |
+| `selection` | 选号策略 `strategy`、候选数 `candidateCount`、本轮候选选择 `selectedAccountId`、该候选的 `smartScore` 与优先账号处理结果 `preferredResult`。选择候选不保证取得租约 |
+| `selected` | 宿主为本次尝试记录的 `accountId`、`provider`、`transport` 与选号等待 `selectionMs`。无账号端点的账号和选号等待均为空。发送和交付结果见 `attempts[]` |
+
+调用的 `durationUs` 为开始至首结果或调用结束的墙钟微秒数，不代表 CPU 用时。`queueUs` 为首次执行准入等待，`callbacks` 为回调次数，`callbackUs` 按回调时间并集计，`nextUs` 是其中等待 `next` 的部分。各项不可相加。`requestBytes` 和 `responseBytes` 仅统计提交到 RPC 队列的请求二进制段和首结果二进制段，不含 JSON、帧头及回调流量
+
+- 路由、调度和重试调用可带 `policy.decision`，取值为 `unhandled`、`route`、`reject`、`pick`、`delegate`、`stop`、`retry` 或 `invalid`。可选的 `excluded`、`delayed`、`scored` 分别为排除、延后和评分数量
+- 请求和尝试中间件的 `middleware` 记录正文处置，`pass_through` 为透传、`map_stream` 为转换下游流、`respond` 为自定义流、`empty` 为空响应。出站准备完成记作 `prepared`，响应校验失败记作 `invalid`
+- 流式调用的 `stream` 来自该调用已记录的流终态，`outcome` 表示流终态，`durationUs` 从首结果计至流结束，`responseBytes` 只计消费者已取得的完整流事件字节。未记录终态时省略
 
 #### 诊断包与事件
 
@@ -4214,11 +4232,15 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 实际参与决策的门槛、剩余预算和发送状态，`retry.policy` 保存宿主及插件策略的停止事实。
 已有的 `provider.precommit.released` 数据保留释放原因、预取字节数与等待时间，不等同于下游已提交
 
+诊断快照中每次插件调用对应一条 `plugin.call`。已记录的 `plugin.decision` 与 `plugin.stream` 位于该条目的 `phases[]`，各自保留 `sequence`、`elapsedMs`、`stage` 和 `data`，沿用首事件的调用 ID、尝试和交换边界。跨调用还原顺序时按各阶段的 `sequence` 排列。`count` 含首事件和后续阶段，`lastSequence` 与 `lastElapsedMs` 指向最近阶段。各阶段均占事件数及字节预算，随首事件一起淘汰
+
 Trace v3 为路由、账号选择、失败、重试、响应边界及终态事实预留独立的 64 KiB 预算，
 普通事件另有 64 KiB 预算，总事件数最多 128。包含元数据的完整 JSON 快照最多 128 KiB，
-生成与持久化共用同一上限；完整编码超限时先淘汰普通事件，再淘汰关键证据。
+生成与解压共用同一上限。完整编码超限时先淘汰普通事件，再淘汰关键证据。
 `stageCounts` 记录至多 64 类已采集阶段的次数，
-事件淘汰不抹除阶段计数；`droppedEvidenceEvents` 与 `stageCountOverflow` 分别报告关键证据淘汰和阶段统计超限
+事件淘汰不抹除阶段计数。`droppedEvidenceEvents` 与 `stageCountOverflow` 分别报告关键证据淘汰和阶段统计超限
+
+迁移 0070 删除升级前的诊断快照，原记录的用量和费用仍可查询。涉及旧记录的续写回放可能缺少关联证据
 
 请求正文事件 `client.request.body` 和 `upstream.request.body` 只记录该阶段的字节数 `body.bytes`。
 入站和出站可能经过协议改写或压缩，长度不同不能直接说明内容丢失

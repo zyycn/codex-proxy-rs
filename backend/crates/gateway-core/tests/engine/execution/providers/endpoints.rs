@@ -183,6 +183,21 @@ fn accountless_endpoint_charges_the_authenticated_key_and_releases_admission_onc
         assert!(started.session.next_event().await.unwrap().is_some());
         assert!(started.session.next_event().await.unwrap().is_none());
         assert!(started.session.is_finalized());
+        let trace = started.session.trace().snapshot().unwrap();
+        let events = trace["events"].as_array().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event["stage"] == "upstream.selected"
+                    && event["attemptIndex"] == 1
+                    && event["data"]["provider"] == PLATFORM
+                    && event["data"]["transport"] == "plugin")
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| event["stage"] != "account.selected")
+        );
         started.session.detach_finalize().await;
         assert_cleanup_completed(&admissions, &budget, &started.request_id);
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);

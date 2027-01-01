@@ -1,5 +1,6 @@
 import type { RequestOptions } from '../request'
 import type { AnalyticsMetadata } from '../types/analytics'
+import type { RotationStrategy } from './settings'
 import { API_BASE_URL } from '../constants'
 import request from '../request'
 
@@ -255,7 +256,66 @@ export interface ReplayDiagnosis {
   history: 'equal' | 'instructions' | 'tools' | 'message' | 'tool_result' | 'input' | null
 }
 
+type PluginOutcome = 'ok' | 'cancelled' | 'process_start' | 'handshake' | 'call_budget' | 'protocol' | 'invalid_response' | 'closed' | 'timeout' | 'capacity' | 'overloaded' | 'context' | 'remote'
+
+export interface UsagePluginCall {
+  kind: 'call'
+  spanId: string
+  pluginId: string
+  instanceId: string
+  version: string
+  generation: number
+  stage: 'registration' | 'configuration' | 'authentication' | 'routing' | 'scheduling' | 'retry' | 'http' | 'service' | 'websocket' | 'request' | 'attempt' | 'outbound' | 'upstream' | 'observation' | 'management' | 'command_line' | 'public_management' | 'maintenance'
+  outcome: PluginOutcome | 'streaming'
+  durationUs: number
+  queueUs: number
+  callbackUs: number
+  nextUs: number
+  callbacks: number
+  requestBytes: number
+  responseBytes: number
+  middleware?: 'pass_through' | 'empty' | 'map_stream' | 'respond' | 'prepared' | 'invalid'
+  policy?: {
+    decision: 'unhandled' | 'route' | 'reject' | 'pick' | 'delegate' | 'stop' | 'retry' | 'invalid'
+    excluded?: number
+    delayed?: number
+    scored?: number
+  }
+  stream?: {
+    outcome: PluginOutcome
+    durationUs: number
+    responseBytes: number
+  }
+}
+
+interface UsageSelection {
+  kind: 'selection'
+  strategy: RotationStrategy
+  candidateCount: number
+  selectedAccountId: string | null
+  smartScore: number | null
+  preferredResult: 'hit' | 'missing' | 'overridden_by_policy' | 'blocked' | null
+}
+
+interface UsageSelected {
+  kind: 'selected'
+  accountId: string | null
+  provider: string
+  transport: string
+  selectionMs: number | null
+}
+
+export interface UsagePluginTrace {
+  entries: Array<(UsagePluginCall | UsageSelection | UsageSelected) & {
+    sequence: number
+    elapsedMs: number
+    attemptIndex: number
+  }>
+  truncated: boolean
+}
+
 export type UsageRecordDetail = UsageRecord & {
+  pluginTrace?: UsagePluginTrace
   replay: ReplayDiagnosis | null
   attempts: UsageAttempt[]
   /** 尝试列表是否完整；best-effort 下恒为 false。 */

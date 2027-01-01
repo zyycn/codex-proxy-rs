@@ -1052,28 +1052,38 @@ async fn one_observer_matches_completed_and_websocket_scopes_independently() {
                 .with_requested_model(PublicModelId::new(model).unwrap()),
         );
     }
-    for (id, model) in [
-        ("req_matched_ws", "gpt-stream"),
-        ("req_missed_ws", "gpt-completed"),
+    let raw = r#"{ "delta": "\u0061", "extension": 1e2 }"#;
+    for (id, model, ancestor) in [
+        ("req_matched_ws", "gpt-stream", "other"),
+        ("req_missed_ws", "gpt-completed", "other"),
+        ("req_suppressed_ws", "gpt-stream", "observer"),
     ] {
+        let scope = gateway_core::engine::extensions::ExtensionCallScope::default()
+            .extending(ancestor.into())
+            .unwrap();
+        let wire = ProtocolWireEvent::raw_json("openai", raw.as_bytes().to_vec().into()).unwrap();
+        let bytes = wire.raw_json_body().unwrap();
+        assert!(bytes.is_unique());
         plan.dispatch_websocket_response(
             &generation,
-            websocket_observation(id, 1, &websocket_wire(serde_json::json!({"delta":"test"})))
+            websocket_observation(id, 1, &wire)
+                .with_extension_scope(scope)
                 .with_requested_model(PublicModelId::new(model).unwrap()),
         );
+        // 当前线程尚未让出执行权，只有入队的事件会持有同一份原始字节
+        assert_eq!(bytes.is_unique(), id != "req_matched_ws");
     }
     assert_eq!(
         wait_for_lines(&completed, 1).await[0]["observation"]["request_id"],
         "req_matched"
     );
-    assert_eq!(
-        wait_for_lines(&websocket, 1).await[0]["observation"]["request_id"],
-        "req_matched_ws"
-    );
+    let events = wait_for_lines(&websocket, 1).await;
+    assert_eq!(events[0]["observation"]["request_id"], "req_matched_ws");
+    assert_eq!(events[0]["payload_text"], raw);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(wait_for_lines(&completed, 1).await.len(), 1);
     assert_eq!(wait_for_lines(&websocket, 1).await.len(), 1);
-    for id in ["req_matched_ws", "req_missed_ws"] {
+    for id in ["req_matched_ws", "req_missed_ws", "req_suppressed_ws"] {
         plan.dispatch(
             generation.clone(),
             observation(id, RequestObservationOutcome::Succeeded),

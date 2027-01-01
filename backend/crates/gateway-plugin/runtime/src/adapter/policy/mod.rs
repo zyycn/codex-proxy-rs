@@ -2,6 +2,7 @@
 
 mod retry;
 mod route_schedule;
+mod trace;
 
 use std::{fmt, sync::Arc};
 
@@ -46,11 +47,12 @@ struct DecisionCall<'a> {
 }
 
 impl PolicyInvocation {
-    async fn decide<P, R: DeserializeOwned>(
+    async fn decide<P, R: DeserializeOwned, T: trace::DecisionSummary>(
         &self,
         method: Method<P, R>,
         call: DecisionCall<'_>,
-    ) -> Result<R, ()> {
+        convert: fn(R) -> Result<T, ()>,
+    ) -> Result<T, ()> {
         let stage = call.context.stage;
         let _scope = self
             .callbacks
@@ -63,18 +65,28 @@ impl PolicyInvocation {
                 call.request_body_limit,
             )
             .map_err(|_| ())?;
-        let reply = self
+        let (reply, span) = self
             .session
-            .call(method.name(), call.context, call.params, call.payload)
+            .call_with_trace(method.name(), call.context, call.params, call.payload)
             .await
             .map_err(|_| ())?;
         // 三种策略都只返回元数据，不能接受部分有效的混合结果
-        if !reply.payload.is_empty() {
-            return Err(());
+        let decision = if reply.payload.is_empty() {
+            self.session
+                .decode_response(stage, reply.result)
+                .map_err(|_| ())
+                .and_then(convert)
+        } else {
+            Err(())
+        };
+        if let Some(span) = span {
+            let data = match &decision {
+                Ok(decision) => decision.summary(),
+                Err(()) => trace::Decision::Invalid,
+            };
+            span.decision(&data);
         }
-        self.session
-            .decode_response(stage, reply.result)
-            .map_err(|_| ())
+        decision
     }
 }
 

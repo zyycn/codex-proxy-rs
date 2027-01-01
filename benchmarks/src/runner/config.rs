@@ -117,7 +117,7 @@ pub(crate) struct Compare {
     pub rounds: u32,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Plan {
     pub scenarios: Vec<Scenario>,
@@ -159,7 +159,7 @@ impl Plan {
     }
 
     pub(super) fn expected_transport(&self, scenario: Scenario) -> Option<&'static str> {
-        if scenario.is_plugin() {
+        if scenario.is_plugin() || scenario == Scenario::MiddlewareTimeout {
             return None;
         }
         Some(if self.websocket_upstream == Some(true) {
@@ -195,6 +195,12 @@ impl Plan {
                 None,
                 &s.common,
             ),
+            Command::Middleware(m) => (
+                "middleware",
+                include_str!("../../profiles/middleware.toml"),
+                Some(&m.setup),
+                &m.setup.common,
+            ),
             Command::Request(r) => (
                 "request",
                 include_str!("../../profiles/request.toml"),
@@ -220,6 +226,13 @@ impl Plan {
         let mut p: Self = toml::from_str(custom.as_deref().unwrap_or(source))?;
         let mut selected = custom.is_some();
         match command {
+            Command::Middleware(m) => {
+                ensure!(!plugin, "middleware 仅使用基准自带的 SDK 程序");
+                p.requests = m.requests.or(p.requests);
+                p.warmup = m.warmup.unwrap_or(p.warmup);
+                p.concurrency = m.concurrency.unwrap_or(p.concurrency);
+                m.validate(&p)?;
+            }
             Command::Stdio(s) => {
                 p.iterations = s.iterations.unwrap_or(p.iterations);
                 p.concurrency = s.concurrency.unwrap_or(p.concurrency);
@@ -331,6 +344,10 @@ impl Plan {
                     !p.scenarios[..i].contains(&scenario),
                     "场景重复 {}",
                     scenario.as_str()
+                );
+                ensure!(
+                    scenario != Scenario::MiddlewareTimeout,
+                    "超时校验仅用于 middleware"
                 );
                 ensure!(!scenario.is_plugin() || plugin, "插件场景必须提供 --plugin");
                 ensure!(

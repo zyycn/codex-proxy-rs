@@ -115,12 +115,12 @@ async fn read_loop<R: AsyncRead + Unpin>(
             } => {
                 if id == 0 || id % 2 != 0 || id <= last_callback {
                     Err(RpcError::Protocol(None))
-                } else if let Some(context) = shared.context(parent_id) {
+                } else if let Some((context, meter)) = shared.callback_context(parent_id) {
                     last_callback = id;
                     if let Some(permit) = shared.try_callback_slot() {
                         let handler = Arc::clone(&callbacks);
                         let response = Arc::clone(&shared);
-                        let (ready, started) = oneshot::channel();
+                        let (ready, started) = oneshot::channel::<String>();
                         let task_permit = Arc::clone(&permit);
                         let task = tokio::spawn(async move {
                             // 登记项负责等消费确认；任务侧须在回调 future 析构后才归还名额
@@ -129,7 +129,10 @@ async fn read_loop<R: AsyncRead + Unpin>(
                             let Ok(method) = started.await else {
                                 return;
                             };
-                            let result = handler.call(context, method, params, frame.payload).await;
+                            let result = {
+                                let _guard = meter.map(|meter| meter.enter(&method));
+                                handler.call(context, method, params, frame.payload).await
+                            };
                             let reply = match result {
                                 Ok(reply) => Frame {
                                     message: Message::Result {

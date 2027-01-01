@@ -399,6 +399,106 @@ async fn request_detail(fixture: &crate::admin::AdminTestFixture) -> serde_json:
 }
 
 #[tokio::test]
+async fn usage_detail_projects_nested_call_phases_without_exposing_trace_payloads() {
+    use crate::admin::AdminTestFixture;
+    use gateway_admin::model::observability::UsageDetail;
+
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let middleware = "5792c110-1a52-460a-96ae-e6dc2ea1243a";
+    let scheduling = "652b6109-ea46-418c-9f91-bc55c95b3ef0";
+    let streaming = "4782c110-1a52-460a-96ae-e6dc2ea1243a";
+    let call = |span: &str, stage: &str, outcome: &str| {
+        json!({
+            "spanId":span, "pluginId":"example.policy", "instanceId":"inst_1",
+            "version":"1.2.3", "generation":4, "stage":stage, "outcome":outcome,
+            "durationUs":500, "queueUs":50, "callbackUs":200, "nextUs":150,
+            "callbacks":2, "requestBytes":80, "responseBytes":30,
+            "stream":{"outcome":"private"}, "message":"private",
+        })
+    };
+    let event = |sequence: u64, stage: &str, data: serde_json::Value| {
+        json!({
+            "sequence":sequence, "elapsedMs":sequence * 2, "attemptIndex":1,
+            "stage":stage, "data":data,
+        })
+    };
+    let mut scheduled = event(1, "plugin.call", call(scheduling, "scheduling", "ok"));
+    scheduled["phases"] = json!([
+        {"sequence":3,"elapsedMs":6,"stage":"plugin.decision","data":{"decision":"delegate",
+            "excluded":2,"delayed":0,"scored":3,"reason":"private"}},
+        {"sequence":8,"elapsedMs":16,"stage":"plugin.stream","data":{"outcome":"ok","durationUs":8,"responseBytes":42}}
+    ]);
+    let mut streamed = event(2, "plugin.call", call(streaming, "upstream", "streaming"));
+    streamed["phases"] = json!([
+        {"sequence":6,"elapsedMs":12,"stage":"plugin.stream","data":{"outcome":"timeout",
+            "durationUs":950,"responseBytes":420,"message":"private"}},
+        {"sequence":10,"elapsedMs":20,"stage":"plugin.decision","data":{"decision":"pick"}}
+    ]);
+    let mut pending = event(12, "plugin.call", call(middleware, "request", "streaming"));
+    pending["phases"] = json!([
+        {"sequence":13,"elapsedMs":26,"stage":"plugin.decision","data":{"decision":"pass_through"}}
+    ]);
+    let trace = json!({"droppedEvents":1, "turnHash":"private", "events":[
+        scheduled, streamed,
+        event(4, "account.selection", json!({"strategy":"smart","selectedAccountId":"acct_one",
+            "candidateCount":5,"preferredResult":"OverriddenByPolicy",
+            "candidates":[{"accountId":"private"},{"accountId":"acct_one","smartScore":0.8}]})),
+        event(5, "account.selected", json!({"provider":"openai","accountId":"acct_one",
+            "transport":"http_sse","selectionMs":4})),
+        event(7, "plugin.call", call(scheduling,"retry","private")),
+        event(8, "plugin.call", call(streaming,"private","ok")),
+        event(9, "plugin.call", call("private","routing","ok")),
+        event(11, "other", json!({"message":"private"})),
+        pending,
+        event(14, "upstream.selected", json!({"provider":"plugin","transport":"http"})),
+    ]});
+    fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
+        trace: Some(trace),
+        related_requests: Vec::new(),
+        request: usage_record_with_account(
+            "req_detail",
+            "acct_one",
+            "One",
+            "one@example.invalid",
+            "oauth",
+            Utc::now(),
+        ),
+        attempts: Vec::new(),
+    });
+    let response = request_detail(&fixture).await;
+    let data = &response["data"];
+    assert!(data.get("trace").is_none());
+    assert!(!data.to_string().contains("private"));
+    let trace = &data["pluginTrace"];
+    assert_eq!(trace["truncated"], true);
+    let entries = trace["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 6);
+    assert_eq!(entries[4]["middleware"], "pass_through");
+    assert!(entries[4].get("policy").is_none());
+    assert!(entries[4].get("stream").is_none());
+    assert_eq!(entries[5]["provider"], "plugin");
+    assert!(entries[5]["accountId"].is_null());
+    assert_eq!(
+        entries[0]["policy"],
+        json!({"decision":"delegate","excluded":2,"delayed":0,"scored":3})
+    );
+    assert_eq!(entries[0]["nextUs"], 150);
+    assert!(entries[0].get("stream").is_none());
+    assert!(entries[1].get("policy").is_none());
+    assert_eq!(
+        entries[1]["stream"],
+        json!({"outcome":"timeout","durationUs":950,"responseBytes":420})
+    );
+    assert_eq!(entries[2]["preferredResult"], "overridden_by_policy");
+    assert_eq!(entries[2]["smartScore"], 0.8);
+    assert_eq!(entries[3]["kind"], "selected");
+    assert_eq!(entries[3]["attemptIndex"], 1);
+    assert_eq!(entries[3]["selectionMs"], 4);
+}
+
+#[tokio::test]
 async fn replay_detail_and_export_only_compare_attempts_from_one_registered_provider() {
     use crate::admin::AdminTestFixture;
     use gateway_admin::model::observability::{
@@ -747,6 +847,7 @@ async fn zero_attempt_failure_detail_omits_trace_and_keeps_missing_upstream_fact
     assert_eq!(data["attempts"], json!([]));
     // 明细仍沿用全局 best-effort 合同，不从预备 trace 推断完整尝试列表
     assert_eq!(data["attemptsComplete"], false);
+    assert!(data.get("pluginTrace").is_none());
     assert!(data.get("trace").is_none());
     assert!(data.get("relatedRequests").is_none());
     assert_eq!(data["logicalOutcome"], "failed");

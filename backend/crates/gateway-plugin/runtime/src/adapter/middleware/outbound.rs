@@ -76,24 +76,34 @@ pub(super) async fn invoke(
         invocation.clone(),
         scope,
     )?;
-    let reply = tokio::select! {
+    let (reply, span) = tokio::select! {
         biased;
         () = context.cancellation().cancelled() => return Err(MiddlewareError::Fault),
         () = context.deadline().wait() => return Err(gateway_core::error::GatewayError::new(
             gateway_core::error::GatewayErrorKind::Timeout,
             "Request deadline elapsed.",
         ).into()),
-        reply = ports.session.call(
+        reply = ports.session.call_with_trace(
             HANDLE_METHOD,
             call,
             serde_json::to_value(input).map_err(|_| MiddlewareError::InvalidState)?,
             request.body,
         ) => reply.map_err(|error| invocation.downstream_error.rpc_failure(error))?,
     };
-    let head = ports
+    let prepared = ports
         .session
         .decode_response(Stage::Outbound, reply.result)
-        .map_err(|_| invocation.downstream_error.invalid_response())?;
-    outbound::decode(head, reply.payload)
         .map_err(|_| invocation.downstream_error.invalid_response())
+        .and_then(|head| {
+            outbound::decode(head, reply.payload)
+                .map_err(|_| invocation.downstream_error.invalid_response())
+        });
+    if let Some(span) = span {
+        span.middleware(if prepared.is_ok() {
+            "prepared"
+        } else {
+            "invalid"
+        });
+    }
+    prepared
 }

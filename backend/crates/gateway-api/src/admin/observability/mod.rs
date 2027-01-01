@@ -17,6 +17,7 @@ use super::{
 };
 
 mod export;
+mod plugin_trace;
 mod presenter;
 mod query;
 mod queues;

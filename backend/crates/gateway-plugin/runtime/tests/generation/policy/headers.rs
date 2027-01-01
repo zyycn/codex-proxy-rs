@@ -16,12 +16,15 @@ async fn routing_and_middleware_share_raw_header_limits() {
                 0,
                 PluginFailurePolicy::Reject,
             ),
-            binding(
-                MIDDLEWARE_CONTRIBUTION,
-                "request",
-                0,
-                PluginFailurePolicy::Reject,
-            ),
+            PluginCapabilityBinding {
+                models: vec!["public-a".into()],
+                ..binding(
+                    MIDDLEWARE_CONTRIBUTION,
+                    "request",
+                    0,
+                    PluginFailurePolicy::Reject,
+                )
+            },
         ],
     }])
     .await;
@@ -70,22 +73,28 @@ async fn routing_and_middleware_share_raw_header_limits() {
         );
 
         let request = MiddlewareRequest::new("openai", headers, Bytes::from_static(b"{}"));
-        let next = TransparencyNext {
-            expected: request.clone(),
-            status: 200,
-            headers: vec![],
-            frames: VecDeque::new(),
-        };
-        let response = middleware
-            .handle(
-                middleware_context(ClientTransport::HttpJson),
-                request,
-                next.into_next(),
-            )
-            .await;
-        assert_eq!(response.is_ok(), accepted, "middleware {name} {lengths:?}");
-        if let Ok(response) = response {
-            response.into_parts().3.close().await;
+        // 未命中模型不会投影插件请求，插件头部预算也不约束原生终端
+        for (model, expected) in [("public-a", accepted), ("unbound", true)] {
+            let next = TransparencyNext {
+                expected: request.clone(),
+                status: 200,
+                headers: vec![],
+                frames: VecDeque::new(),
+            };
+            let context =
+                middleware_context_for_model(ClientTransport::HttpJson, Default::default(), model);
+            assert_eq!(middleware.matches_request(&context), model == "public-a");
+            let response = middleware
+                .handle(context, request.clone(), next.into_next())
+                .await;
+            assert_eq!(
+                response.is_ok(),
+                expected,
+                "middleware {model} {name} {lengths:?}"
+            );
+            if let Ok(response) = response {
+                response.into_parts().3.close().await;
+            }
         }
     }
     // 非标准 Base64 按原文字节计，不让长度估算把超限值误判为合法

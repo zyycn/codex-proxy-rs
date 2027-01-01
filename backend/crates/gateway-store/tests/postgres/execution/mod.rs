@@ -1197,12 +1197,12 @@ async fn replay_uses_the_turn_and_response_chain_across_parallel_branches() {
     let hash = |response: &str| response_id_hash(response.as_bytes(), "key_continuation");
     for (id, offset) in [("req_failed_a", 6), ("req_failed_b", 7)] {
         seed_continuation_failure(pool, id, &affinity, at(offset)).await;
-        sqlx::query("update model_requests set diagnostic_trace_json=$2,
+        sqlx::query("update model_requests set continuation_turn_hash=$2,
             request_observation_json = request_observation_json ||
             jsonb_build_object('continuation',jsonb_build_object(
                 'unavailableReason','quota_exhausted','previousResponseIdHash',$3::text)) where id=$1")
         .bind(id)
-        .bind(json!({"turnHash":if id=="req_failed_a" {"a".repeat(64)} else {"b".repeat(64)}}))
+        .bind(if id=="req_failed_a" {"a".repeat(64)} else {"b".repeat(64)})
         .bind(hash("req_parent")).execute(pool).await.unwrap();
     }
     for (id, offset, previous) in [
@@ -1255,6 +1255,7 @@ async fn replay_uses_the_turn_and_response_chain_across_parallel_branches() {
         ExecutionStore::finalize_model_request(&store, end)
             .await
             .unwrap();
+        assert_eq!(stored_trace(pool, id).await, snapshot);
         if id == "req_next" {
             for focus in ["req_failed_a", "req_success"] {
                 let evidence = repository
@@ -1820,6 +1821,11 @@ async fn diagnostic_trace_pressure_preserves_terminal_outcomes_and_usage() {
         finalization.timings.latency_ms = Some(42_000);
         let trace = TraceContext::new(id);
         trace.record("request.routed", json!({"scope": "all"}));
+        let invocation = trace
+            .attempt(1)
+            .record_span("plugin.call", &json!({"stage": "scheduling"}))
+            .unwrap();
+        invocation.record("plugin.decision", &json!({"decision": "delegate"}));
         for stage in ["provider.request.input", "provider.request.outbound"] {
             trace.record_evidence(stage, json!({"hashes": "a".repeat(6000)}));
         }
@@ -1852,6 +1858,10 @@ async fn diagnostic_trace_pressure_preserves_terminal_outcomes_and_usage() {
         assert!(encoded.len() > 64 * 1024);
         assert!(encoded.len() <= MAX_TRACE_SNAPSHOT_BYTES);
         assert!(snapshot["droppedEvents"].as_u64().unwrap() > 0);
+        assert_eq!(
+            snapshot["events"][1]["phases"][0]["stage"],
+            "plugin.decision"
+        );
         finalization.diagnostic_trace_json = Some(encoded);
         ExecutionStore::finalize_model_request(&store, finalization)
             .await
@@ -1876,6 +1886,7 @@ async fn diagnostic_trace_pressure_preserves_terminal_outcomes_and_usage() {
             })
         );
         let detail = repository.usage_record_detail(id).await.unwrap();
+        assert_eq!(stored_trace(&database.pool, id).await, snapshot);
         assert_eq!(detail.trace, Some(snapshot));
         assert!(detail.related_requests.is_empty());
     }
@@ -1887,6 +1898,44 @@ async fn diagnostic_trace_pressure_preserves_terminal_outcomes_and_usage() {
             .requests,
         0,
     );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn diagnostic_trace_reads_are_bounded_and_require_an_object() {
+    let Some(database) = TestDatabase::create("invalid_diagnostic_trace").await else {
+        return;
+    };
+    let pool = &database.pool;
+    let repository = observability_repository(pool);
+    let id = "req_invalid_trace";
+    seed_running_request(pool, id).await.unwrap();
+    assert!(
+        repository
+            .usage_record_detail(id)
+            .await
+            .unwrap()
+            .trace
+            .is_none()
+    );
+    let oversized = json!({"padding": "x".repeat(MAX_TRACE_SNAPSHOT_BYTES)}).to_string();
+    for bytes in [
+        vec![0_u8; 8],
+        zstd::bulk::compress(b"[]", 1).unwrap(),
+        zstd::bulk::compress(b"{", 1).unwrap(),
+        zstd::bulk::compress(oversized.as_bytes(), 1).unwrap(),
+    ] {
+        sqlx::query("update model_requests set diagnostic_trace_zstd=$2 where id=$1")
+            .bind(id)
+            .bind(bytes)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            repository.usage_record_detail(id).await,
+            Err(gateway_store::StoreError::InvalidData { .. })
+        ));
+    }
     database.close().await;
 }
 
@@ -1959,7 +2008,7 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
         websocket_pool: None,
         service_tier: None,
         provider_metadata_json: None,
-        diagnostic_trace_json: trace.snapshot().map(|value| value.to_string()),
+        diagnostic_trace_json: trace.snapshot_json(),
         error: Some(GatewayError::new(
             GatewayErrorKind::NoAvailableProvider,
             "no available provider",
@@ -1977,6 +2026,22 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
         },
         completed_at: request.started_at + StdDuration::from_secs(1),
     }
+}
+
+// 独立核对压缩内容和续写关联，避免只测同一套编解码的往返
+pub(super) async fn stored_trace(pool: &PgPool, request_id: &str) -> Value {
+    let (turn, bytes): (Option<String>, Vec<u8>) = sqlx::query_as(
+        "select continuation_turn_hash, diagnostic_trace_zstd
+         from model_requests where id=$1",
+    )
+    .bind(request_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let data = zstd::bulk::decompress(&bytes, MAX_TRACE_SNAPSHOT_BYTES).unwrap();
+    let trace: Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(turn.as_deref(), trace["turnHash"].as_str());
+    trace
 }
 
 async fn stored_row(pool: &PgPool, request_id: &str) -> Value {
@@ -2049,7 +2114,10 @@ async fn unassigned_failure_is_retained_without_becoming_a_builtin_error() {
     assert_eq!(row["latency_ms"], 1_000);
     assert_eq!(row["error_kind"], "no_available_provider");
     assert_eq!(row["error_message"], "no available provider");
-    assert_eq!(row["diagnostic_trace_json"], trace);
+    assert_eq!(
+        stored_trace(&database.pool, request.id.as_str()).await,
+        trace
+    );
     for field in [
         "provider_kind",
         "provider_origin",
@@ -2193,6 +2261,8 @@ async fn zero_attempt_finalization_rejects_sent_or_missing_attempt_facts_atomica
     }
     for invalid_trace in [
         "not JSON".to_owned(),
+        "{".to_owned(),
+        "{}{}".to_owned(),
         "[]".to_owned(),
         json!({"data": "x".repeat(MAX_TRACE_SNAPSHOT_BYTES)}).to_string(),
     ] {
@@ -2346,7 +2416,7 @@ async fn zero_attempt_recovery_respects_deadline_and_does_not_invent_a_trace() {
     assert_eq!(recovered["error_kind"], "process_interrupted");
     assert_eq!(recovered["attempt_count"], 0);
     assert_eq!(recovered["upstream_send_state"], "not_sent");
-    assert!(recovered["diagnostic_trace_json"].is_null());
+    assert!(recovered["diagnostic_trace_zstd"].is_null());
     let errors = repository
         .list_ops_errors(OpsErrorQuery {
             range: zero_attempt_range(&request),

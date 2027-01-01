@@ -225,7 +225,7 @@ pub(crate) const USAGE_RECORD_DETAIL_SELECT: &str =
             mr.provider_account_authentication_kind_snapshot
               as provider_account_authentication_kind,
             mr.upstream_model_id, mr.upstream_transport, mr.http_version, mr.websocket_pool,
-            mr.service_tier, mr.provider_observation_json, mr.diagnostic_trace_json,
+            mr.service_tier, mr.provider_observation_json, mr.diagnostic_trace_zstd,
             mr.attempt_count, mr.upstream_send_state, mr.downstream_committed_at,
             mr.outcome, mr.client_status_code, mr.upstream_status_code,
             mr.client_response_id, mr.upstream_request_id, mr.upstream_response_id,
@@ -643,9 +643,7 @@ pub(crate) async fn usage_record_detail(
     if request.attempt_count > 0 {
         attempts.push(final_attempt_from_request(&request));
     }
-    let trace: Option<Value> = row
-        .try_get("diagnostic_trace_json")
-        .map_err(|source| postgres_unavailable("decode request trace", source))?;
+    let trace = diagnostic_trace(&row)?;
     let mut related = QueryBuilder::<Postgres>::new(
         "select jsonb_build_object('requestId', mr.id, 'outcome', mr.outcome,
              'relation', case when mr.id = current.recovery_request_id then 'recovered_by' else 'recovers' end,

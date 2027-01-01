@@ -32,7 +32,110 @@ macro_rules! methods {
 }
 pub(super) use methods;
 
+// 领域只在这里接入一次，具体方法仍由所属处理器声明
+macro_rules! resource_domains {
+    ($($variant:ident => $domain:ident),+ $(,)?) => {
+        enum Resource {
+            Log,
+            Middleware(Arc<dyn super::MiddlewareCallback>),
+            Upstream(upstream::Method),
+            Endpoint,
+            Affinity,
+            Proxies,
+            $($variant(super::$domain::Method),)+
+        }
+
+        impl Resource {
+            fn parse(method: &str) -> Option<Self> {
+                match method {
+                    ENDPOINT_READ => return Some(Self::Endpoint),
+                    host::AFFINITY_LOOKUP => return Some(Self::Affinity),
+                    host::PROXIES_LIST => return Some(Self::Proxies),
+                    _ => {}
+                }
+                $(
+                    if let Some(operation) = super::$domain::Method::parse(method) {
+                        return Some(Self::$variant(operation));
+                    }
+                )+
+                None
+            }
+        }
+    };
+}
+
+resource_domains! {
+    Provider => provider,
+    Usage => usage,
+    State => private_state,
+    Managed => resources,
+    Keys => keys,
+    Client => client,
+    Model => model,
+    Data => data,
+    Backup => backup,
+    Accounts => accounts,
+    Http => http,
+}
+
+enum Route<'a> {
+    Resource(Resource),
+    Service,
+    InternalHttp(http::Internal<'a>),
+}
+
+impl<'a> Route<'a> {
+    fn resolve(call: &CallResources, method: &'a str) -> Result<Self, PluginFault> {
+        if method == host::LOG {
+            // 日志在预留写入槽位时复核父调用，记录本身不改变受管 HTTP 的重放判断
+            return Ok(Self::Resource(Resource::Log));
+        }
+        let upstream = upstream::Method::parse(method);
+        {
+            let state = call.active_state()?;
+            // 未知方法也会中断受管 HTTP 重放
+            if let Some(managed) = &call.scope.upstream
+                && !upstream.is_some_and(upstream::Method::is_http)
+            {
+                managed.replay.invalidate();
+            }
+            if matches!(
+                method,
+                middleware_wire::NEXT_METHOD
+                    | middleware_wire::BODY_READ_METHOD
+                    | middleware_wire::BODY_FACTS_METHOD
+                    | middleware_wire::BODY_CLOSE_METHOD
+                    | middleware_wire::http::UPGRADE_METHOD
+                    | middleware_wire::http::RECEIVE_METHOD
+                    | middleware_wire::websocket::SEND_METHOD
+            ) {
+                let handler = state.middleware.clone().ok_or_else(denied)?;
+                return Ok(Self::Resource(Resource::Middleware(handler)));
+            }
+        }
+        if let Some(operation) = upstream {
+            return Ok(Self::Resource(Resource::Upstream(operation)));
+        }
+        if method == services::CALL_METHOD {
+            return Ok(Self::Service);
+        }
+        if let Some(operation) = http::Internal::parse(method) {
+            return Ok(Self::InternalHttp(operation));
+        }
+        Resource::parse(method).map(Self::Resource).ok_or_else(|| {
+            PluginFault::new(
+                ErrorCode::Unsupported,
+                "host callback method is not supported",
+            )
+        })
+    }
+}
+
 impl CallbackHandler for PluginCallbacks {
+    fn request_trace(&self, context: &CallContext) -> gateway_core::diagnostics::TraceContext {
+        self.scope_trace(context)
+    }
+
     fn begin(&self, context: &CallContext, deadline: &CallDeadline) {
         let scope = self
             .scopes
@@ -87,148 +190,99 @@ impl CallbackHandler for PluginCallbacks {
             .cloned();
         Box::pin(async move {
             let call = call.ok_or_else(denied)?;
-            let scope = &call.scope;
-            if !scope.authorizes(&context) {
+            if !call.scope.authorizes(&context) {
                 return Err(denied());
             }
-            if method == host::LOG {
-                // 日志在预留写入槽位时复核父调用，记录本身不改变受管 HTTP 的重放判断
-                return self.log.record(&call, context, params, &payload);
-            }
-            let upstream = upstream::Method::parse(&method);
-            let middleware = {
-                let state = call.active_state()?;
-                if let Some(managed) = &scope.upstream
-                    && !upstream.is_some_and(upstream::Method::is_http)
-                {
-                    managed.replay.invalidate();
+            match Route::resolve(&call, &method)? {
+                Route::Resource(resource) => {
+                    self.dispatch_resource(context, &call, resource, method, params, payload)
+                        .await
                 }
-                if matches!(
-                    method.as_str(),
-                    middleware_wire::NEXT_METHOD
-                        | middleware_wire::BODY_READ_METHOD
-                        | middleware_wire::BODY_FACTS_METHOD
-                        | middleware_wire::BODY_CLOSE_METHOD
-                        | middleware_wire::http::UPGRADE_METHOD
-                        | middleware_wire::http::RECEIVE_METHOD
-                        | middleware_wire::websocket::SEND_METHOD
-                ) {
-                    Some(state.middleware.clone().ok_or_else(denied)?)
-                } else {
-                    None
+                Route::Service => {
+                    self.services
+                        .call(&context, &call, &self.service_actor, params, &payload)
+                        .await
                 }
-            };
-            if let Some(middleware) = middleware {
-                return middleware.invoke(method, params, payload).await;
-            }
-            if method == ENDPOINT_READ {
-                return super::endpoint::read(&call, params, &payload).await;
-            }
-            if let Some(operation) = super::provider::Method::parse(&method) {
-                return self
-                    .provider_call(&context, operation, params, &payload)
-                    .await;
-            }
-            if let Some(operation) = http::Internal::parse(&method) {
-                return tokio::select! {
+                Route::InternalHttp(operation) => tokio::select! {
                     biased;
                     () = call.cancellation.cancelled() => Err(PluginFault::new(ErrorCode::Cancelled, "HTTP callback cancelled")),
                     result = operation.call(&self.services, &context, &call, params, payload) => result,
-                };
+                },
             }
-            if method == services::CALL_METHOD {
-                return self
-                    .services
-                    .call(
-                        &context,
-                        &call,
-                        self.service_actor.clone(),
-                        params,
-                        &payload,
-                    )
-                    .await;
+        })
+    }
+}
+
+impl PluginCallbacks {
+    async fn dispatch_resource(
+        &self,
+        context: CallContext,
+        call: &Arc<CallResources>,
+        resource: Resource,
+        method: String,
+        params: serde_json::Value,
+        payload: Vec<u8>,
+    ) -> Result<RpcReply, PluginFault> {
+        match resource {
+            Resource::Log => self.log.record(call, context, params, &payload),
+            Resource::Middleware(handler) => handler.invoke(method, params, payload).await,
+            Resource::Endpoint => super::endpoint::read(call, params, &payload).await,
+            Resource::Affinity => self.affinity.call(&context, params, &payload).await,
+            Resource::Proxies => self.proxies.list(params, &payload).await,
+            Resource::Provider(op) => self.provider_call(&context, op, params, &payload).await,
+            Resource::Usage(op) => {
+                self.usage
+                    .call(call, &self.service_actor, op, params, &payload)
+                    .await
             }
-            if let Some(operation) = super::usage::Method::parse(&method) {
-                return self
-                    .usage
-                    .call(&call, &self.service_actor, operation, params, &payload)
-                    .await;
-            }
-            if let Some(operation) = super::private_state::Method::parse(&method) {
-                return self.private_state.call(operation, params, &payload).await;
-            }
-            if let Some(operation) = super::resources::Method::parse(&method) {
-                return self
-                    .resources
-                    .call(&context, operation, params, &payload)
-                    .await;
-            }
-            if let Some(operation) = super::keys::Method::parse(&method) {
-                return self.keys.call(&context, operation, params, &payload).await;
-            }
-            if let Some(operation) = super::client::Method::parse(&method) {
-                return self
-                    .clients
-                    .call(&context, &call, operation, params, payload)
-                    .await;
-            }
-            if let Some(operation) = super::model::Method::parse(&method) {
-                return self
-                    .models
-                    .call(&context, &call, operation, params, payload)
-                    .await;
-            }
-            if method == host::AFFINITY_LOOKUP {
-                return self.affinity.call(&context, params, &payload).await;
-            }
-            if let Some(operation) = super::data::Method::parse(&method) {
-                return self.data.call(operation, params, &payload).await;
-            }
-            if let Some(operation) = super::backup::Method::parse(&method) {
-                return super::backup::call(
+            Resource::State(op) => self.private_state.call(op, params, &payload).await,
+            Resource::Managed(op) => self.resources.call(&context, op, params, &payload).await,
+            Resource::Keys(op) => self.keys.call(&context, op, params, &payload).await,
+            Resource::Client(op) => self.clients.call(&context, call, op, params, payload).await,
+            Resource::Model(op) => self.models.call(&context, call, op, params, payload).await,
+            Resource::Data(op) => self.data.call(op, params, &payload).await,
+            Resource::Backup(op) => {
+                super::backup::call(
                     self.services.backup.get(),
                     &context,
-                    &call,
-                    operation,
+                    call,
+                    op,
                     params,
                     &payload,
                 )
-                .await;
+                .await
             }
-            if let Some(operation) = super::accounts::Method::parse(&method) {
-                return self
-                    .accounts
-                    .call(&context, scope, operation, params, &payload)
-                    .await;
+            Resource::Accounts(op) => {
+                self.accounts
+                    .call(&context, &call.scope, op, params, &payload)
+                    .await
             }
-            if method == host::PROXIES_LIST {
-                return self.proxies.list(params, &payload).await;
-            }
-            let http = http::HttpCallbacks {
-                client: &self.http,
-                network: &self.network,
-                call: &call,
-                maximum_buffered_body_bytes: self.maximum_buffered_body_bytes,
-                request_limits: &self.request_limits,
-                accounts: &self.accounts,
-                proxies: &self.proxies,
-            };
-            if let Some(operation) = upstream {
-                return upstream::dispatch(&http, operation, params, payload)
+            Resource::Upstream(op) => {
+                upstream::dispatch(&self.http_callbacks(call), op, params, payload)
                     .await
                     .inspect_err(|_| {
-                        if let Some(managed) = &scope.upstream {
+                        if let Some(managed) = &call.scope.upstream {
                             managed.replay.invalidate();
                         }
-                    });
+                    })
             }
-            if let Some(operation) = http::Method::parse(&method) {
-                return http.dispatch(operation, params, payload).await;
+            Resource::Http(op) => {
+                self.http_callbacks(call)
+                    .dispatch(op, params, payload)
+                    .await
             }
-            Err(PluginFault::new(
-                ErrorCode::Unsupported,
-                "host callback method is not supported",
-            ))
-        })
+        }
+    }
+
+    fn http_callbacks<'a>(&'a self, call: &'a CallResources) -> http::HttpCallbacks<'a> {
+        http::HttpCallbacks {
+            client: &self.http,
+            network: &self.network,
+            call,
+            maximum_buffered_body_bytes: self.maximum_buffered_body_bytes,
+            request_limits: &self.request_limits,
+            accounts: &self.accounts,
+            proxies: &self.proxies,
+        }
     }
 }

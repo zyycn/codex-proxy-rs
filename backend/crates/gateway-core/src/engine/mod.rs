@@ -340,7 +340,6 @@ pub struct RequestAttemptContext {
     request_id: ModelRequestId,
     client_api_key_ref: ClientApiKeyId,
     timing_started_at: Instant,
-    trace: crate::diagnostics::TraceContext,
     concurrency_wait_budget: crate::concurrency::ConcurrencyWaitBudget,
     connection_budget: connection::ConnectionBudget,
     request_policy: Option<policy::RequestPolicyContext>,
@@ -479,7 +478,6 @@ impl RequestAttemptContext {
             request_location: None,
             privacy: None,
             timing_started_at: Instant::now(),
-            trace: crate::diagnostics::TraceContext::default(),
             concurrency_wait_budget: crate::concurrency::ConcurrencyWaitBudget::default(),
             connection_budget: connection::ConnectionBudget::default(),
             request_policy: None,
@@ -496,7 +494,7 @@ impl RequestAttemptContext {
 
     #[must_use]
     pub fn with_trace(mut self, trace: crate::diagnostics::TraceContext) -> Self {
-        self.trace = trace;
+        self.extension_scope = self.extension_scope.with_trace(trace);
         self
     }
 
@@ -559,7 +557,11 @@ impl RequestAttemptContext {
 
     #[must_use]
     pub fn with_extension_scope(mut self, extension_scope: extensions::ExtensionCallScope) -> Self {
-        self.extension_scope = extension_scope;
+        self.extension_scope = if self.extension_scope.trace().is_enabled() {
+            extension_scope.with_trace(self.extension_scope.trace().clone())
+        } else {
+            extension_scope
+        };
         self
     }
 
@@ -820,12 +822,12 @@ impl AttemptContext {
     /// 当前 attempt 的诊断关联；克隆后可传给后台 transport 任务
     #[must_use]
     pub fn trace(&self) -> crate::diagnostics::TraceContext {
-        self.request.trace.attempt(self.attempt_index.get())
+        self.extension_scope().trace().clone()
     }
 
     #[must_use]
     pub fn new(
-        request: RequestAttemptContext,
+        mut request: RequestAttemptContext,
         attempt_index: NonZeroU32,
         deadline: impl Into<Deadline>,
         account_selection_policy: AccountSelectionPolicy,
@@ -833,6 +835,7 @@ impl AttemptContext {
         continuation: Option<ContinuationBinding>,
         cancellation: CancellationToken,
     ) -> Self {
+        request.extension_scope = request.extension_scope.for_attempt(attempt_index);
         let continuation_attempt = if continuation.is_some() {
             ContinuationAttempt::Native
         } else {

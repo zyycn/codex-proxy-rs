@@ -17,7 +17,7 @@ pub(super) async fn invoke(
     next: core::Next,
 ) -> Result<Option<core::Message>, MiddlewareError> {
     let ports = entry.invocation.as_ref().ok_or(MiddlewareError::Fault)?;
-    let invocation = Invocation::new(next, context.sender.clone());
+    let invocation = Invocation::new(next, context.sender);
     let input = wire::Call {
         connection_id: context.connection_id.clone(),
         direction: match context.direction {
@@ -46,7 +46,7 @@ pub(super) async fn invoke(
         .bind_invocation(
             &call,
             context.plan.map(|plan| crate::callback::InvocationContext {
-                request_id: context.connection_id.clone(),
+                request_id: context.connection_id,
                 call_id: call.resource_scope_id.clone(),
                 cancellation: context.cancellation.clone(),
                 plan: Some(plan),

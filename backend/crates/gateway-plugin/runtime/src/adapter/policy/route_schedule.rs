@@ -72,13 +72,14 @@ impl RequestPolicyPlan for PluginRequestPolicyPlan {
         Box::pin(async move {
             let scope = input.scope();
             let mut projection = None;
-            for (index, entry) in routers.iter().enumerate() {
-                if !entry.scope.matches_policy(&entry.instance_id, scope) {
-                    continue;
-                }
-                match route_with_entry(entry, &input, &mut projection, index + 1 == routers.len())
-                    .await
-                {
+            // 无关绑定不参与委托，最后一个命中者直接取得投影
+            let mut remaining = routers.iter();
+            let matches =
+                |entry: &&PolicyEntry| entry.scope.matches_policy(&entry.instance_id, scope);
+            let mut next = remaining.find(matches);
+            while let Some(entry) = next {
+                next = remaining.find(matches);
+                match route_with_entry(entry, &input, &mut projection, next.is_none()).await {
                     Ok(ModelRouteDecision::Unhandled) => continue,
                     Ok(decision) => return Ok(decision),
                     Err(()) => return Err(RequestPolicyFault),
@@ -156,7 +157,7 @@ async fn route_with_entry(
         .context(Stage::Routing, invocation.session.budget(Stage::Routing));
     context.request = projected.request;
     context.request_id = Some(input.request_id().as_str().to_owned());
-    let decision = invocation
+    invocation
         .decide(
             methods::ROUTE_MODEL,
             DecisionCall {
@@ -167,8 +168,12 @@ async fn route_with_entry(
                 params: projected.params,
                 payload: projected.payload,
             },
+            convert_route,
         )
-        .await?;
+        .await
+}
+
+fn convert_route(decision: WireModelRouteDecision) -> Result<ModelRouteDecision, ()> {
     match decision {
         WireModelRouteDecision::Unhandled => Ok(ModelRouteDecision::Unhandled),
         WireModelRouteDecision::Reject => Ok(ModelRouteDecision::Reject),
@@ -230,7 +235,7 @@ async fn schedule_with_entry(
         input.request_id().as_str(),
         input.attempt_index()
     ));
-    let decision = invocation
+    invocation
         .decide(
             methods::SCHEDULE_ACCOUNT,
             DecisionCall {
@@ -241,8 +246,12 @@ async fn schedule_with_entry(
                 params: serde_json::to_value(request).map_err(|_| ())?,
                 payload: Bytes::new(),
             },
+            convert_schedule,
         )
-        .await?;
+        .await
+}
+
+fn convert_schedule(decision: WireAccountScheduleDecision) -> Result<AccountScheduleDecision, ()> {
     match decision {
         WireAccountScheduleDecision::Reject => Ok(AccountScheduleDecision::Reject),
         WireAccountScheduleDecision::Delegate { rules } => {

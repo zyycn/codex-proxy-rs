@@ -87,3 +87,7 @@ panic = "abort"
 [patch.crates-io]
 # 保留 BEGIN 取消回滚和 SQLite 安全版本支持，使用默认禁用 rustls 会话恢复的上游连接器，见 transact-rs/sqlx#4394、#4502、#4553
 sqlx = { git = "https://github.com/transact-rs/sqlx", rev = "c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca" }
+
+[[example]]
+name = "middleware"
+path = "src/scenarios/middleware/main.rs"

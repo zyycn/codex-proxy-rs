@@ -128,6 +128,7 @@ impl StreamIngress {
 /// 消费者读取后才补充窗口；终态走独立通道，不会排在满数据队列后等待
 pub struct RpcStream {
     pub initial: RpcReply,
+    pub(in crate::rpc) trace: Option<super::super::trace::StreamTrace>,
     pub(in crate::rpc) receiver: Option<StreamReceiver>,
     pub(crate) deadline: CallDeadline,
     pub(crate) id: u64,
@@ -137,8 +138,26 @@ pub struct RpcStream {
 }
 
 impl RpcStream {
+    pub(crate) fn span(&self) -> Option<&crate::rpc::Span> {
+        self.trace
+            .as_ref()
+            .map(super::super::trace::StreamTrace::span)
+    }
+
     /// 每次只交付一个完整事件，等待后续分片时可安全取消本次读取
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, RpcError> {
+        let result = self.read_event().await;
+        if let Some(trace) = &mut self.trace {
+            if let Ok(Some(event)) = &result {
+                trace.delivered(event.len());
+            } else if let Some(trace) = self.trace.take() {
+                trace.finish(result.as_ref().err());
+            }
+        }
+        result
+    }
+
+    async fn read_event(&mut self) -> Result<Option<Vec<u8>>, RpcError> {
         let Some(receiver) = &mut self.receiver else {
             return Ok(None);
         };
@@ -179,5 +198,8 @@ impl RpcStream {
 impl Drop for RpcStream {
     fn drop(&mut self) {
         self.shared.cancel(self.id, RpcError::Cancelled);
+        if let Some(trace) = self.trace.take() {
+            trace.finish(Some(&RpcError::Cancelled));
+        }
     }
 }

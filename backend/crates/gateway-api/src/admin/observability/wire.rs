@@ -334,6 +334,8 @@ pub struct ReplaySampleView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageRecordDetailView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) plugin_trace: Option<plugin_trace::PluginTraceView>,
     pub replay: Option<ReplayView>,
     #[serde(flatten)]
     pub request: UsageRecordView,

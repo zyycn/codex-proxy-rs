@@ -296,7 +296,7 @@ where
             account_group_ids,
             endpoint,
             client_transport,
-            extension_scope,
+            mut extension_scope,
         } = extensions;
         let request_id = request.id.clone();
         let client_api_key_ref = request.client_api_key_ref.clone();
@@ -317,8 +317,17 @@ where
                     .position(|candidate| candidate.provider() == pin.provider())
                     .ok_or(EngineError::ContinuationPinMismatch)
             })?;
-        let trace =
-            TraceContext::for_turn(request_id.as_str(), request.continuation.turn_hash.clone());
+        if extension_scope.trace().is_enabled() {
+            extension_scope
+                .trace()
+                .attach_turn_hash(request.continuation.turn_hash.as_deref());
+        } else {
+            extension_scope = extension_scope.with_trace(TraceContext::for_turn(
+                request_id.as_str(),
+                request.continuation.turn_hash.clone(),
+            ));
+        }
+        let trace = extension_scope.trace().clone();
         trace.record(
             "request.routed",
             json!({
@@ -1426,8 +1435,7 @@ where
                     self.endpoint.clone(),
                     self.client_transport,
                 )
-                .with_extension_scope(self.extension_scope.clone())
-                .with_trace(self.trace.clone()),
+                .with_extension_scope(self.extension_scope.clone()),
             next_attempt,
             self.deadline,
             self.plan.account_selection_policy(),
@@ -1451,7 +1459,7 @@ where
         } else {
             AttemptTrigger::AccountRetry
         };
-        let attempt_trace = self.trace.attempt(next_attempt.get());
+        let attempt_trace = context.trace();
         attempt_trace.record(
             "attempt.started",
             json!({
@@ -1523,13 +1531,6 @@ where
         let metadata = stream.metadata().clone();
         self.connection_rotation = None;
         let account = metadata.account_id();
-        if let Some(account) = account {
-            attempt_trace.record("account.selected", json!({
-                "provider": metadata.provider().as_str(), "accountId": account.as_str(),
-                "transport": metadata.transport().as_str(),
-                "selectionMs": metadata.selection_observation().map(|o| o.account_selection_wait_ms()),
-            }));
-        }
         let selection_observation = metadata.selection_observation();
         let capacity = selection_observation.and_then(|observation| observation.capacity());
         if !self.account_selection.is_diagnostic()
@@ -1602,6 +1603,25 @@ where
             })
             .await?;
             return Err(EngineError::ContinuationPinMismatch);
+        }
+        // 只记录通过宿主复核的执行目标，无账号端点不产生选号事实
+        if let Some(account) = account {
+            attempt_trace.record(
+                "account.selected",
+                json!({
+                    "provider": metadata.provider().as_str(), "accountId": account.as_str(),
+                    "transport": metadata.transport().as_str(),
+                    "selectionMs": selection_observation.map(|o| o.account_selection_wait_ms()),
+                }),
+            );
+        } else {
+            attempt_trace.record(
+                "upstream.selected",
+                json!({
+                    "provider": metadata.provider().as_str(),
+                    "transport": metadata.transport().as_str(),
+                }),
+            );
         }
         // 仅在新账号选中后按上次失败原因记账，排除首次选号、同号恢复和资格重选
         if let (Some(account), Some(previous)) = (account, self.recorded.account.as_ref())
@@ -2360,6 +2380,8 @@ where
                 return Ok(allowed);
             };
             let attempt_index = facts.attempt_index;
+            let error_kind = facts.error_kind;
+            let upstream_status = facts.upstream_status;
             let decision = {
                 let cancelled = cancellation.cancelled().fuse();
                 let decision = policy.retry_decision(facts).fuse();
@@ -2374,6 +2396,8 @@ where
             trace.attempt(attempt_index.get()).record(
                 "retry.policy",
                 json!({
+                    "errorKind": error_kind.as_str(),
+                    "upstreamStatus": upstream_status,
                     "hostAllowed": allowed,
                     "policyStopped": decision == Ok(RetryDecision::Stop),
                     "policyFault": decision.is_err(),
@@ -2506,7 +2530,7 @@ where
             websocket_pool,
             service_tier,
             provider_metadata_json,
-            diagnostic_trace_json: self.trace.snapshot().map(|value| value.to_string()),
+            diagnostic_trace_json: self.trace.snapshot_json(),
             error: None,
             provider_error_code: None,
             error_details: None,
@@ -2701,7 +2725,7 @@ where
             websocket_pool,
             service_tier,
             provider_metadata_json,
-            diagnostic_trace_json: self.trace.snapshot().map(|value| value.to_string()),
+            diagnostic_trace_json: self.trace.snapshot_json(),
             error: Some(finalization.error),
             provider_error_code: finalization.provider_error_code,
             error_details: finalization.error_details,

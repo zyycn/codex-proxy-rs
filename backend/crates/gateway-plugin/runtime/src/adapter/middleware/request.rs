@@ -123,13 +123,32 @@ pub(super) async fn invoke(
         ) => result,
     };
     let mut stream = invocation.downstream_error.resolve(result)?;
-    if !stream.initial.payload.is_empty() {
-        return Err(MiddlewareError::InvalidState);
+    let completion = async {
+        if !stream.initial.payload.is_empty() {
+            return Err(MiddlewareError::InvalidState);
+        }
+        let response: MiddlewareResponseHead =
+            serde_json::from_value(std::mem::take(&mut stream.initial.result))
+                .map_err(|_| MiddlewareError::InvalidState)?;
+        invocation.resolve_response(response).await
     }
-    let response: MiddlewareResponseHead =
-        serde_json::from_value(std::mem::take(&mut stream.initial.result))
-            .map_err(|_| MiddlewareError::InvalidState)?;
-    let completion = invocation.resolve_response(response).await?;
+    .await;
+    if let Some(span) = stream.span() {
+        let decision = match completion.as_ref().map(|value| &value.body) {
+            Ok(MiddlewareCompletionBody::PassThrough(_)) => "pass_through",
+            Ok(MiddlewareCompletionBody::Empty) => "empty",
+            Ok(MiddlewareCompletionBody::Stream {
+                downstream: Some(_),
+                ..
+            }) => "map_stream",
+            Ok(MiddlewareCompletionBody::Stream {
+                downstream: None, ..
+            }) => "respond",
+            Err(_) => "invalid",
+        };
+        span.middleware(decision);
+    }
+    let completion = completion?;
     let body: Box<dyn MiddlewareBody> = match completion.body {
         MiddlewareCompletionBody::PassThrough(body) => {
             drain_empty_stream(stream, &invocation).await?;

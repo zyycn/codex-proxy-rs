@@ -3248,6 +3248,8 @@ fn provider_metadata_for_another_account_fails_closed() {
     let error = block_on(session.collect_uncommitted())
         .expect_err("different account metadata must fail closed");
 
+    let trace = session.trace().snapshot().unwrap();
+    assert!(trace["stageCounts"]["account.selected"].is_null());
     assert!(matches!(
         error,
         gateway_core::engine::EngineError::RequiredAccountMismatch

@@ -9,7 +9,6 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use gateway_core::account::ProviderAccountId;
-use gateway_core::diagnostics::MAX_TRACE_SNAPSHOT_BYTES;
 use gateway_core::engine::observation::{REQUEST_RECOVERY_WINDOW, SessionTransportRecovery};
 use gateway_core::engine::provider::ContinuationRequestObservation;
 use gateway_core::engine::{
@@ -27,8 +26,10 @@ use crate::{
     ConflictKind, DecimalAmount, StoreError, StoreResult, postgres_unavailable, require_nonempty,
 };
 
+mod diagnostic_trace;
 mod request_observation;
 
+pub use diagnostic_trace::DiagnosticTrace;
 use request_observation::RequestObservation;
 
 const ENTITY: &str = "model request";
@@ -219,7 +220,7 @@ pub struct ModelRequestFinalization {
     pub websocket_pool: Option<String>,
     pub service_tier: Option<String>,
     pub provider_metadata_json: Option<Value>,
-    pub diagnostic_trace_json: Option<Value>,
+    pub diagnostic_trace: DiagnosticTrace,
     pub error_kind: Option<String>,
     pub provider_error_code: Option<String>,
     pub error_message: Option<String>,
@@ -289,13 +290,6 @@ impl ModelRequestFinalization {
             .is_some_and(|metadata| !metadata.is_object())
         {
             return Err(invalid("provider observation must be a JSON object"));
-        }
-        if self.diagnostic_trace_json.as_ref().is_some_and(|trace| {
-            !trace.is_object() || trace.to_string().len() > MAX_TRACE_SNAPSHOT_BYTES
-        }) {
-            return Err(invalid(
-                "diagnostic trace must be a JSON object within the snapshot size limit",
-            ));
         }
         validate_optional_stable_reason(
             self.continuation_unavailable_reason.as_deref(),
@@ -699,7 +693,7 @@ impl ModelRequestRepository for PgExecutionStore {
                                            else coalesce($25, upstream_transport) end,
                  service_tier = $26,
                  provider_observation_json = $27, error_details = $28,
-                 diagnostic_trace_json = $29, billing_snapshot_json = $30,
+                 diagnostic_trace_zstd = $29, continuation_turn_hash = $41, billing_snapshot_json = $30,
                  request_observation_json = (case when attempt_count < $4 and $35 is not null
                      then request_observation_json - 'account' #- '{request,reasoningEffort}'
                           #- '{scheduling,capacityUsedSlots}' #- '{scheduling,capacityTotalSlots}'
@@ -730,8 +724,7 @@ impl ModelRequestRepository for PgExecutionStore {
                    and prior.client_api_key_ref = current.client_api_key_ref
                    and prior.continuation_affinity_hash = current.continuation_affinity_hash
                    and prior.continuation_requested
-                   and (prior.diagnostic_trace_json ->> 'turnHash')
-                        is not distinct from ($29::jsonb ->> 'turnHash')
+                   and prior.continuation_turn_hash is not distinct from $41
                    and prior.outcome in ('failed', 'incomplete')
                    and prior.error_kind = 'continuation_recovery_required'
                    and prior.recovered_at is null
@@ -810,7 +803,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(finalization.service_tier)
         .bind(finalization.provider_metadata_json.map(sqlx::types::Json))
         .bind(finalization.error_details)
-        .bind(finalization.diagnostic_trace_json.map(sqlx::types::Json))
+        .bind(finalization.diagnostic_trace.compressed)
         .bind(finalization.billing_snapshot_json.map(sqlx::types::Json))
         .bind(observation)
         .bind(REQUEST_RECOVERY_WINDOW.as_secs_f64())
@@ -822,6 +815,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(provider.and_then(|provider| provider.operation.as_deref()))
         .bind(finalization.provider_account_ref.as_ref().map(ProviderAccountId::as_str))
         .bind(finalization.upstream_model_id.as_ref().map(UpstreamModelId::as_str))
+        .bind(finalization.diagnostic_trace.turn_hash)
         .fetch_one(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("finalize model request", source))
@@ -1237,14 +1231,13 @@ impl ExecutionStore for PgExecutionStore {
                 websocket_pool: finalization.websocket_pool,
                 service_tier: finalization.service_tier,
                 provider_metadata_json,
-                diagnostic_trace_json: finalization
+                diagnostic_trace: finalization
                     .diagnostic_trace_json
                     .as_deref()
-                    .map(serde_json::from_str)
+                    .map(DiagnosticTrace::encode)
                     .transpose()
-                    .map_err(|source| {
-                        CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source)
-                    })?,
+                    .map_err(core_store_error)?
+                    .unwrap_or_default(),
                 error_kind,
                 provider_error_code: finalization.provider_error_code,
                 error_message,

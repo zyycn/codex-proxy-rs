@@ -4,7 +4,10 @@ use super::{CallResources, MiddlewareCallback, invalid};
 use crate::RpcReply;
 use crate::callback::middleware::DownstreamError;
 use futures::future::BoxFuture;
-use gateway_admin::{model::AdminError, public_service::Registry};
+use gateway_admin::{
+    model::{AdminError, usage_data::UsageActor},
+    public_service::{self, Registry},
+};
 use gateway_core::engine::middleware::service as core;
 use gateway_plugin_sdk::{
     CallContext, PluginFault, Stage,
@@ -51,7 +54,7 @@ impl ServicePorts {
         &self,
         context: &CallContext,
         resources: &CallResources,
-        actor: gateway_admin::model::usage_data::UsageActor,
+        actor: &UsageActor,
         params: serde_json::Value,
         payload: &[u8],
     ) -> Result<RpcReply, PluginFault> {
@@ -65,7 +68,6 @@ impl ServicePorts {
                 "公开服务尚未绑定",
             )
         })?;
-        let call = registry.call(&request.operation, request.input);
         resources.scope.check_child_depth(&context.instance_id)?;
         let origin = resources.child_origin(context)?;
         // 只有冻结计划能证明试算直达只读终端，服务中间件仍可能写入
@@ -78,22 +80,18 @@ impl ServicePorts {
                 && origin.plan.as_ref().is_some_and(|plan| !plan.has_service());
             resources.check_dispatch(!direct_pricing)?;
         }
-        let parent = gateway_admin::public_service::Origin {
+        let parent = public_service::Origin {
             request_id: origin.request_id,
             call_id: origin.call_id,
             cancellation: origin.cancellation,
             extensions: origin.extensions,
-            plan: origin
-                .plan
-                .map_or(gateway_admin::public_service::Plan::Current, |plan| {
-                    gateway_admin::public_service::Plan::Frozen(Some(plan))
-                }),
+            plan: origin.plan.map_or(public_service::Plan::Current, |plan| {
+                public_service::Plan::Frozen(Some(plan))
+            }),
         };
-        let result = gateway_admin::public_service::scope_actor(
-            actor,
-            gateway_admin::public_service::scope(parent, call),
-        )
-        .await;
+        let call = registry.call(&request.operation, request.input);
+        let result =
+            public_service::scope_actor(actor.clone(), public_service::scope(parent, call)).await;
         encode(result)
     }
 }

@@ -32,6 +32,7 @@ fn invalid_frame(source: gateway_plugin_sdk::FrameError) -> RpcError {
 pub struct RpcSession {
     shared: Arc<Shared>,
     handshake: Handshake,
+    version: String,
     budgets: ResolvedCallBudgets,
     data: mpsc::Sender<QueuedCall>,
     data_bytes: CallBudget,
@@ -144,6 +145,7 @@ impl RpcSession {
             return Err(RpcError::Context(None));
         }
         let manifest = package.package().manifest();
+        let version = manifest.version.to_string();
         let plugin_id = manifest.plugin_id().map_err(|source| {
             RpcError::Handshake(Some(gateway_core::error::ErrorSource::new(source)))
         })?;
@@ -291,6 +293,7 @@ impl RpcSession {
         Ok(Self {
             shared,
             handshake,
+            version,
             budgets,
             data,
             data_bytes,
@@ -369,6 +372,37 @@ impl RpcSession {
         payload: Bytes,
         stream: Option<StreamIngress>,
     ) -> Result<CompletedCall, RpcError> {
+        let mut trace = super::trace::CallTrace::start(
+            self.callbacks.request_trace(&context),
+            &self.handshake,
+            &self.version,
+            context.stage,
+        );
+        let streaming = stream.is_some();
+        let mut result = self
+            .dispatch_call(method, context, params, payload, stream, &mut trace)
+            .await;
+        if let Some(trace) = trace.as_mut() {
+            let span = trace.finish(
+                result.as_ref().map(|call| call.reply.payload.len()),
+                streaming,
+            );
+            if let Ok(call) = &mut result {
+                call.span = span;
+            }
+        }
+        result
+    }
+
+    async fn dispatch_call(
+        &self,
+        method: &str,
+        context: CallContext,
+        params: serde_json::Value,
+        payload: Bytes,
+        stream: Option<StreamIngress>,
+        trace: &mut Option<super::trace::CallTrace<'_>>,
+    ) -> Result<CompletedCall, RpcError> {
         let timeout = self.call_timeout(method, &context)?;
         let slot = Arc::new(self.slots.clone().try_acquire_owned().map_err(|error| {
             if matches!(error, tokio::sync::TryAcquireError::Closed) {
@@ -380,6 +414,9 @@ impl RpcSession {
         let queued_at = Instant::now();
         let execution = self.shared.execution.enter().await;
         let wait = queued_at.elapsed();
+        if let Some(trace) = trace {
+            trace.admitted(wait);
+        }
         tracing::debug!(
             event = "plugin.rpc.admission",
             instance_id = context.instance_id,
@@ -403,6 +440,7 @@ impl RpcSession {
             .map_err(|_| RpcError::Timeout)??,
         };
         let encoding = Instant::now();
+        let payload_bytes = payload.len();
         let call = PreparedCall::new(context, &params, payload).map_err(invalid_frame)?;
         drop(params);
         let encoded = Instant::now();
@@ -452,6 +490,7 @@ impl RpcSession {
                 barrier,
             },
             self.callbacks.clone(),
+            trace.as_ref().map(|trace| trace.meter.clone()),
         )?;
         let mut guard = CallGuard {
             shared: Arc::clone(&self.shared),
@@ -460,6 +499,9 @@ impl RpcSession {
         };
         sender.send(QueuedCall::new(id, frame, bytes, streaming));
         drop(next_call);
+        if let Some(trace) = trace {
+            trace.submitted(payload_bytes);
+        }
         let result = tokio::select! {
             biased;
             () = started.deadline.wait() => Err(()),
@@ -482,6 +524,7 @@ impl RpcSession {
             }
         };
         Ok(CompletedCall {
+            span: None,
             slot,
             id: started.id,
             deadline: started.deadline,
@@ -501,6 +544,18 @@ impl RpcSession {
             .map(|completed| completed.reply)
     }
 
+    pub(crate) async fn call_with_trace(
+        &self,
+        method: &str,
+        context: CallContext,
+        params: serde_json::Value,
+        payload: Bytes,
+    ) -> Result<(RpcReply, Option<super::Span>), RpcError> {
+        self.send_call(method, context, params, payload, None)
+            .await
+            .map(|completed| (completed.reply, completed.span))
+    }
+
     pub async fn call_stream(
         self: &Arc<Self>,
         method: &str,
@@ -518,6 +573,7 @@ impl RpcSession {
             .await?;
         Ok(RpcStream {
             initial: completed.reply,
+            trace: completed.span.map(super::trace::StreamTrace::new),
             receiver: Some(receiver),
             deadline: completed.deadline,
             id: completed.id,
@@ -581,6 +637,7 @@ impl Drop for CallGuard {
 }
 
 struct CompletedCall {
+    span: Option<super::Span>,
     slot: Arc<OwnedSemaphorePermit>,
     id: u64,
     deadline: CallDeadline,

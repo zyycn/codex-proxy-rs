@@ -4,3 +4,4 @@ mod admission;
 mod calls;
 mod dispatch;
 mod session;
+mod trace;

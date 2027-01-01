@@ -66,6 +66,8 @@ pub(super) fn save(path: &Path, data: &Value) -> Result<()> {
                     r["scenario"].as_str().unwrap_or("—"),
                     match layer {
                         "core" => data["plan"]["size"].as_str().unwrap_or("—"),
+                        "request" if data["suite"] == "middleware" =>
+                            r["dataset"].as_str().unwrap_or("—"),
                         "request" if Scenario::deserialize(&r["scenario"])?.is_plugin() => "样例",
                         "request" if data["plan"]["websocket_upstream"] == true => "WS 上游",
                         "request" => "HTTP 上游",
@@ -77,6 +79,41 @@ pub(super) fn save(path: &Path, data: &Value) -> Result<()> {
                     format_metric(&r["rps"]),
                     format_metric(&r["first_frame_p95_ms"]),
                     format_metric(&r["bytes_per_op"])
+                )?;
+            }
+            if layer == "request" && data["suite"] == "middleware" {
+                writeln!(
+                    md,
+                    "\n## 中间件核验\n\n| 矩阵项 | 通过 | 网关 RSS 峰值 KiB | 插件 RSS 峰值 KiB | 处理器分配 B/请求 | 调用 | 取消 | 更新 | 排空确认 ms |\n|---|---|---:|---:|---:|---:|---:|---:|---:|"
+                )?;
+                for row in rows {
+                    let plugin = &row["middleware"];
+                    writeln!(
+                        md,
+                        "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                        row["dataset"].as_str().unwrap_or("—"),
+                        row["passed"],
+                        format_metric(&row["resources"]["peak_rss_kib"]),
+                        format_metric(&row["resources"]["peak_plugin_rss_kib"]),
+                        format_metric(&plugin["handler_allocated_bytes_per_request"]),
+                        format_metric(&plugin["calls"]),
+                        format_metric(&plugin["cancelled"]),
+                        format_metric(&plugin["updates"]),
+                        format_metric(&plugin["drain_ms"])
+                    )?;
+                }
+                if let Some(sse) = rows.iter().find(|row| row["dataset"] == "sse100") {
+                    writeln!(
+                        md,
+                        "\n100 路 SSE 首 Token P95 为 {} ms，无插件对照 {} ms，差值 {} ms。",
+                        format_metric(&sse["first_token_p95_ms"]),
+                        format_metric(&sse["first_token_baseline_p95_ms"]),
+                        format_metric(&sse["first_token_delta_p95_ms"]),
+                    )?;
+                }
+                writeln!(
+                    md,
+                    "\n字节/次为 SDK 双向管道传输总量除以发包数。timeout 的成功指按预期收到中间件错误。"
                 )?;
             }
             if layer == "stdio" {

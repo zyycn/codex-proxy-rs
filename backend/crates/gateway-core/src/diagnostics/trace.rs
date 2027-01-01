@@ -8,7 +8,10 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{
+    Value, json,
+    value::{RawValue, to_raw_value},
+};
 
 use crate::error::ProviderError;
 
@@ -61,6 +64,7 @@ struct TraceState {
     stage_counts: BTreeMap<&'static str, u64>,
     stage_count_overflow: u64,
     events: VecDeque<TraceEvent>,
+    phase_count: usize,
 }
 
 #[derive(Serialize)]
@@ -74,11 +78,77 @@ struct TraceEvent {
     exchange_id: Option<u64>,
     stage: &'static str,
     count: u64,
-    data: Value,
+    data: Box<RawValue>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    phases: Vec<TracePhase>,
+    #[serde(skip)]
+    event_type: Option<Value>,
     #[serde(skip)]
     bytes: usize,
     #[serde(skip)]
     evidence: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TracePhase {
+    sequence: u64,
+    elapsed_ms: u64,
+    stage: &'static str,
+    data: Box<RawValue>,
+}
+
+/// 只由所属时间线签发，后续阶段按原始序号归入同一条记录
+pub struct TraceSpan {
+    context: TraceContext,
+    sequence: u64,
+}
+
+impl TraceSpan {
+    /// 后续阶段沿用首事件的尝试与交换边界，即使已淘汰也保留日志和丢弃计数
+    pub fn record(&self, stage: &'static str, facts: &impl Serialize) {
+        let Some(state) = &self.context.state else {
+            return;
+        };
+        let data = span_data(facts);
+        let mut state = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (sequence, elapsed_ms) = state.advance(stage);
+        tracing::info!(target: "request_trace", request_id = %state.request_id,
+            attempt_index = self.context.attempt_index, exchange_id = self.context.exchange_id,
+            sequence, elapsed_ms, stage, parent_sequence = self.sequence, data = %data, "request trace");
+        let Some(event) = state
+            .events
+            .iter_mut()
+            .rev()
+            .find(|e| e.sequence == self.sequence)
+        else {
+            state.dropped_events += 1;
+            return;
+        };
+        let bytes = data.get().len() + stage.len() + 96;
+        event.phases.push(TracePhase {
+            sequence,
+            elapsed_ms,
+            stage,
+            data,
+        });
+        event.bytes += bytes;
+        event.count += 1;
+        event.last_sequence = sequence;
+        event.last_elapsed_ms = elapsed_ms;
+        state.bytes += bytes;
+        state.phase_count += 1;
+        state.enforce_limits();
+    }
+}
+
+fn span_data(facts: &impl Serialize) -> Box<RawValue> {
+    match to_raw_value(facts) {
+        Ok(data) if data.get().len() <= MAX_DATA_BYTES => data,
+        _ => RawValue::from_string(r#"{"truncated":true}"#.into()).expect("固定的截断标记"),
+    }
 }
 
 impl TraceContext {
@@ -92,6 +162,16 @@ impl TraceContext {
     #[must_use]
     pub fn new(request_id: &str) -> Self {
         Self::for_turn(request_id, None)
+    }
+
+    // Provider 在路由后才能提供轮次摘要，先前的中间件与策略事件必须保留
+    pub(crate) fn attach_turn_hash(&self, turn_hash: Option<&str>) {
+        if let (Some(state), Some(hash)) = (&self.state, turn_hash) {
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .turn_hash = Some(hash.to_owned());
+        }
     }
 
     // 轮次摘要与时间线共用大小预算，恢复关联不依赖某一条事件的位置或保留顺序
@@ -117,6 +197,7 @@ impl TraceContext {
                 stage_counts: BTreeMap::new(),
                 stage_count_overflow: 0,
                 events: VecDeque::new(),
+                phase_count: 0,
             }))),
             ..Self::default()
         }
@@ -149,6 +230,20 @@ impl TraceContext {
     /// details 只允许调用方构造的诊断事实；不接收原始请求/响应正文
     pub fn record(&self, stage: &'static str, data: Value) {
         self.push(stage, data, false);
+    }
+
+    /// 一次调用占一个普通事件，后续阶段与首事件共享淘汰边界
+    pub fn record_span(&self, stage: &'static str, facts: &impl Serialize) -> Option<TraceSpan> {
+        let state = self.state.as_ref()?;
+        let data = span_data(facts);
+        let mut state = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sequence = state.insert(self, stage, data, None, false);
+        Some(TraceSpan {
+            context: self.clone(),
+            sequence,
+        })
     }
 
     /// 仅接收 owner 提取的有界安全事实，预留预算避免被常规流事件挤掉
@@ -374,14 +469,20 @@ impl TraceContext {
     /// 与请求终态原子持久化；旧记录没有此字段，不伪造历史时间线
     #[must_use]
     pub fn snapshot(&self) -> Option<Value> {
+        serde_json::from_str(&self.snapshot_json()?).ok()
+    }
+
+    /// 直接借用事件编码，长度校验与终态写入复用同一份文本
+    #[must_use]
+    pub fn snapshot_json(&self) -> Option<String> {
         let mut state = self
             .state
             .as_ref()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
-            let snapshot = state.snapshot();
-            if snapshot.to_string().len() <= MAX_TRACE_SNAPSHOT_BYTES {
+            let snapshot = serde_json::to_string(&state.snapshot()).ok()?;
+            if snapshot.len() <= MAX_TRACE_SNAPSHOT_BYTES {
                 return Some(snapshot);
             }
             // 完整编码还包含计数与外层字段，超限时先淘汰普通事件并保留丢弃计数
@@ -411,9 +512,12 @@ impl TraceContext {
         data_limit: usize,
     ) {
         let Some(state) = &self.state else { return };
-        let mut encoded = serde_json::to_vec(&data).unwrap_or_default();
-        if encoded.len() > data_limit {
-            let mut summary = json!({"truncated": true, "summary": body_fingerprint(&encoded)});
+        let Ok(mut encoded) = to_raw_value(&data) else {
+            return;
+        };
+        if encoded.get().len() > data_limit {
+            let mut summary =
+                json!({"truncated": true, "summary": body_fingerprint(encoded.get().as_bytes())});
             if stage == "attempt.failed" {
                 // 过长诊断的指纹不能挤掉已经由 Provider 分类的失败原因
                 // 保持有界，完整诊断仍由终态错误记录保存
@@ -464,7 +568,10 @@ impl TraceContext {
                 }
             }
             data = summary;
-            encoded = serde_json::to_vec(&data).unwrap_or_default();
+            let Ok(summary) = to_raw_value(&data) else {
+                return;
+            };
+            encoded = summary;
         }
         let mut state = state
             .lock()
@@ -473,55 +580,74 @@ impl TraceContext {
         if coalesce && state.merge_delta(self, stage, data.get("eventType")) {
             return;
         }
-        let (sequence, elapsed_ms) = state.advance(stage);
+        let event_type = data.get_mut("eventType").map(Value::take);
+        state.insert(self, stage, encoded, event_type, evidence);
+    }
+}
+
+impl TraceState {
+    fn insert(
+        &mut self,
+        context: &TraceContext,
+        stage: &'static str,
+        data: Box<RawValue>,
+        event_type: Option<Value>,
+        evidence: bool,
+    ) -> u64 {
+        let (sequence, elapsed_ms) = self.advance(stage);
         // 普通日志只输出有界安全事实；进程意外退出时仍可按 ID 检索已发生阶段
-        tracing::info!(target: "request_trace", request_id = %state.request_id,
-            attempt_index = self.attempt_index, exchange_id = self.exchange_id,
+        tracing::info!(target: "request_trace", request_id = %self.request_id,
+            attempt_index = context.attempt_index, exchange_id = context.exchange_id,
             sequence, elapsed_ms, stage, data = %data, "request trace");
-        let bytes = encoded.len() + 256;
-        state.bytes += bytes;
+        let bytes = data.get().len() + 256;
+        self.bytes += bytes;
         if evidence {
-            state.evidence_bytes += bytes;
-            state.evidence_events += 1;
+            self.evidence_bytes += bytes;
+            self.evidence_events += 1;
         }
-        state.events.push_back(TraceEvent {
+        self.events.push_back(TraceEvent {
             sequence,
             last_sequence: sequence,
             elapsed_ms,
             last_elapsed_ms: elapsed_ms,
-            attempt_index: self.attempt_index,
-            exchange_id: self.exchange_id,
+            attempt_index: context.attempt_index,
+            exchange_id: context.exchange_id,
             stage,
             count: 1,
             data,
+            phases: Vec::new(),
+            event_type,
             bytes,
             evidence,
         });
-        while state.events.len() > MAX_EVENTS
-            || state.bytes.saturating_sub(state.evidence_bytes) > MAX_BUFFER_BYTES
-            || state.evidence_bytes > MAX_EVIDENCE_BUFFER_BYTES
-            || state.evidence_events > MAX_EVIDENCE_EVENTS
+        self.enforce_limits();
+        sequence
+    }
+
+    fn enforce_limits(&mut self) {
+        while self.events.len() + self.phase_count > MAX_EVENTS
+            || self.bytes.saturating_sub(self.evidence_bytes) > MAX_BUFFER_BYTES
+            || self.evidence_bytes > MAX_EVIDENCE_BUFFER_BYTES
+            || self.evidence_events > MAX_EVIDENCE_EVENTS
         {
-            if state.evidence_bytes > MAX_EVIDENCE_BUFFER_BYTES
-                || state.evidence_events > MAX_EVIDENCE_EVENTS
+            if self.evidence_bytes > MAX_EVIDENCE_BUFFER_BYTES
+                || self.evidence_events > MAX_EVIDENCE_EVENTS
             {
-                if let Some(index) = evidence_eviction_index(&state) {
-                    remove_event(&mut state, index);
+                if let Some(index) = evidence_eviction_index(self) {
+                    remove_event(self, index);
                 }
                 continue;
             }
             // 相比流中间的常规事件，优先保留失败与重试决策
             // 关键事实使用独立预算，只有自身超限才会淘汰
-            if let Some(index) = regular_eviction_index(&state) {
-                remove_event(&mut state, index);
+            if let Some(index) = regular_eviction_index(self) {
+                remove_event(self, index);
             } else {
                 break;
             }
         }
     }
-}
 
-impl TraceState {
     fn advance(&mut self, stage: &'static str) -> (u64, u64) {
         self.sequence += 1;
         if self.stage_counts.contains_key(stage) || self.stage_counts.len() < 64 {
@@ -567,7 +693,7 @@ impl TraceState {
         }) else {
             return false;
         };
-        if !matches_kind(self.events[index].data.get("eventType")) {
+        if !matches_kind(self.events[index].event_type.as_ref()) {
             return false;
         }
         let (sequence, elapsed_ms) = self.advance(stage);
@@ -578,24 +704,57 @@ impl TraceState {
         true
     }
 
-    fn snapshot(&self) -> Value {
-        json!({
-            "schemaVersion": 3, "requestId": self.request_id, "turnHash": self.turn_hash,
-            "startedAtUnixMs": self.started_at_ms, "totalEvents": self.sequence,
-            "droppedEvents": self.dropped_events, "maxEvents": MAX_EVENTS,
-            "captureMode": "sanitized", "events": self.events,
-            "wireDumpEnabled": tracing::enabled!(target: "request_dump", tracing::Level::INFO),
-            "wireFrames": self.wire_frames, "wireBytes": self.wire_bytes,
-            "maxBufferBytes": MAX_BUFFER_BYTES + MAX_EVIDENCE_BUFFER_BYTES, "headEvents": HEAD_EVENTS,
-            "maxEvidenceEvents": MAX_EVIDENCE_EVENTS,
-            "maxEvidenceDataBytes": MAX_EVIDENCE_DATA_BYTES,
-            "maxEvidenceBufferBytes": MAX_EVIDENCE_BUFFER_BYTES,
-            "droppedEvidenceEvents": self.dropped_evidence_events,
-            "stageCounts": self.stage_counts,
-            "stageCountOverflow": self.stage_count_overflow,
-            "snapshotBoundary": "execution_finalization",
-        })
+    fn snapshot(&self) -> Snapshot<'_> {
+        Snapshot {
+            schema_version: 3,
+            request_id: &self.request_id,
+            turn_hash: self.turn_hash.as_deref(),
+            started_at_unix_ms: self.started_at_ms,
+            total_events: self.sequence,
+            dropped_events: self.dropped_events,
+            max_events: MAX_EVENTS,
+            capture_mode: "sanitized",
+            events: &self.events,
+            wire_dump_enabled: tracing::enabled!(target: "request_dump", tracing::Level::INFO),
+            wire_frames: self.wire_frames,
+            wire_bytes: self.wire_bytes,
+            max_buffer_bytes: MAX_BUFFER_BYTES + MAX_EVIDENCE_BUFFER_BYTES,
+            head_events: HEAD_EVENTS,
+            max_evidence_events: MAX_EVIDENCE_EVENTS,
+            max_evidence_data_bytes: MAX_EVIDENCE_DATA_BYTES,
+            max_evidence_buffer_bytes: MAX_EVIDENCE_BUFFER_BYTES,
+            dropped_evidence_events: self.dropped_evidence_events,
+            stage_counts: &self.stage_counts,
+            stage_count_overflow: self.stage_count_overflow,
+            snapshot_boundary: "execution_finalization",
+        }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot<'a> {
+    schema_version: u32,
+    request_id: &'a str,
+    turn_hash: Option<&'a str>,
+    started_at_unix_ms: u128,
+    total_events: u64,
+    dropped_events: u64,
+    max_events: usize,
+    capture_mode: &'static str,
+    events: &'a VecDeque<TraceEvent>,
+    wire_dump_enabled: bool,
+    wire_frames: u64,
+    wire_bytes: u64,
+    max_buffer_bytes: usize,
+    head_events: usize,
+    max_evidence_events: usize,
+    max_evidence_data_bytes: usize,
+    max_evidence_buffer_bytes: usize,
+    dropped_evidence_events: u64,
+    stage_counts: &'a BTreeMap<&'static str, u64>,
+    stage_count_overflow: u64,
+    snapshot_boundary: &'static str,
 }
 
 fn regular_eviction_index(state: &TraceState) -> Option<usize> {
@@ -619,6 +778,7 @@ fn evidence_eviction_index(state: &TraceState) -> Option<usize> {
 fn remove_event(state: &mut TraceState, index: usize) {
     if let Some(event) = state.events.remove(index) {
         state.bytes = state.bytes.saturating_sub(event.bytes);
+        state.phase_count -= event.phases.len();
         state.dropped_events += event.count;
         if event.evidence {
             state.evidence_bytes = state.evidence_bytes.saturating_sub(event.bytes);
@@ -635,6 +795,7 @@ fn important_stage(stage: &str) -> bool {
             | "attempt.started"
             | "account.selection"
             | "account.selected"
+            | "upstream.selected"
             | "attempt.failed"
             | "retry.decided"
             | "retry.policy"

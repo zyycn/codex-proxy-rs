@@ -34,11 +34,11 @@ pub(super) async fn invoke(
                 request_id: context.request_id.clone(),
                 call_id: context.call_id.clone(),
                 cancellation: context.cancellation.clone(),
-                plan: Some(context.plan.clone()),
+                plan: Some(context.plan),
                 extensions: context.extensions.clone(),
                 effects: None,
             }),
-            context.extensions.clone(),
+            context.extensions,
             invocation.clone(),
         )
         .map_err(|_| core::Error::unavailable("服务调用上下文不可用"))?;

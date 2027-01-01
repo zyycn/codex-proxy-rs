@@ -575,6 +575,7 @@ pub(crate) fn usage_detail_view(
     time: crate::time::TimePresenter,
 ) -> UsageRecordDetailView {
     UsageRecordDetailView {
+        plugin_trace: detail.trace.as_ref().and_then(plugin_trace::project),
         replay: detail.replay.map(|evidence| ReplayView {
             account_changed: evidence.account_changed(),
             cache_key_equal: evidence.comparison.cache_key_equal,

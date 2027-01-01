@@ -26,7 +26,8 @@ pub(super) fn router(config: Args) -> Router {
     let route = post(generate).get(|State(state), uri: Uri, ws: WebSocketUpgrade| async move {
         ws.on_upgrade(move |socket| serve_socket(state, uri.path() == "/generate", socket))
     });
-    Router::new()
+    let large = state.config.large_input;
+    let app = Router::new()
         .route("/v1/responses", route.clone())
         .route("/a/v1/responses", post(generate))
         .route("/b/v1/responses", post(generate))
@@ -49,7 +50,14 @@ pub(super) fn router(config: Args) -> Router {
             "/benchmark/stats",
             get(|State(s): State<Arc<Upstream>>| async move { Json(s.stats()) }),
         )
-        .with_state(state)
+        .with_state(state);
+    if large {
+        app.layer(axum::extract::DefaultBodyLimit::max(
+            super::LARGE_INPUT + 1024 * 1024,
+        ))
+    } else {
+        app
+    }
 }
 
 async fn generate(

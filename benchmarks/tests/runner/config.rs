@@ -54,3 +54,16 @@ websocket_upstream = false
         "unknown_option",
     );
 }
+
+#[test]
+fn middleware_rejects_external_plugins_and_ambiguous_cases() {
+    rejects(cli().args(["middleware", "--plugin", "unused"]), "基准自带");
+    rejects(
+        cli().args(["middleware", "--cases", "one,one"]),
+        "矩阵项重复",
+    );
+    rejects(
+        cli().args(["request", "--scenarios", "middleware-timeout"]),
+        "超时校验仅用于",
+    );
+}

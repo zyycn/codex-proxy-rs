@@ -30,6 +30,7 @@ type Check<T> = Result<T, String>;
 pub(crate) enum Scenario {
     Http,
     Retry,
+    MiddlewareTimeout,
     Sse,
     Ws,
     Mixed,
@@ -48,6 +49,7 @@ impl Scenario {
         match self {
             Self::Http => "http",
             Self::Retry => "retry",
+            Self::MiddlewareTimeout => "middleware-timeout",
             Self::Sse => "sse",
             Self::Ws => "ws",
             Self::Mixed => "mixed",
