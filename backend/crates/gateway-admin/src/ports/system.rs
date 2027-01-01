@@ -8,9 +8,16 @@ use futures::Stream;
 
 use crate::model::Revision;
 use crate::model::system::{
-    FileLogMetrics, SystemOperationAccepted, SystemUpdateChannel, SystemUpdateCheck,
-    SystemUpdateDetail, SystemUpdateEvent, SystemUpdateStatus, SystemVersion,
+    FileLogMetrics, RelayProbeFailure, SystemOperationAccepted, SystemUpdateChannel,
+    SystemUpdateCheck, SystemUpdateDetail, SystemUpdateEvent, SystemUpdateStatus, SystemVersion,
 };
+
+/// 当前 Gateway 的中继诊断端口，目标仅按部署内的实例 ID 解析
+#[async_trait]
+pub trait RelayProbe: Send + Sync {
+    fn source_instance_id(&self) -> &str;
+    async fn probe(&self, target: &str) -> Result<(), RelayProbeFailure>;
+}
 
 /// Host 已校验并解包的同一更新候选；字节只含发行清单，不含运行配置或凭据
 #[derive(Clone)]

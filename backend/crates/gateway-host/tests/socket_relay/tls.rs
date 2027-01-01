@@ -1,34 +1,27 @@
 //! Gateway 内部中继 TLS 的轮换和无业务探活集成测试
 
 use std::{
-    collections::HashMap,
-    net::SocketAddr,
     path::Path,
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
+use gateway_admin::ports::system::RelayProbe;
 use gateway_core::{
     lifecycle::CancellationToken,
     task::{WorkerContribution, WorkerDaemonContext, WorkerRunnable},
-    upstream::{
-        ProxySocketBudget, ProxySocketLease, SocketDirectory, SocketLink, SocketOwner,
-        SocketRegistration, SocketRelayPort,
-    },
+    upstream::{SocketDirectory, SocketLink, SocketOwner, SocketRelayPort},
 };
-use gateway_host::{SocketRelay, config::GatewayRelayConfig, serve::ConnectionTracker};
+use gateway_host::SocketRelay;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
 };
 
 use super::{
-    ADVERTISE, BIND, CHILD_PROCESS_ENV, MODE, Registration, TLS_DIR, assert_child_succeeded,
+    ADVERTISE, BIND, CHILD_PROCESS_ENV, MODE, TLS_DIR, TestDirectory, assert_child_succeeded, bind,
     child_command, unused_port,
 };
 
@@ -68,63 +61,6 @@ fn write_bundle_with_not_before(
     std::fs::write(directory.join("ca.crt"), issuer.pem()).expect("write test CA");
     std::fs::write(directory.join("tls.crt"), certificate.pem()).expect("write test leaf");
     std::fs::write(directory.join("tls.key"), key.serialize_pem()).expect("write test key");
-}
-
-#[derive(Default)]
-struct TestDirectory {
-    addresses: RwLock<HashMap<String, SocketAddr>>,
-    authorizations: AtomicUsize,
-    redemptions: AtomicUsize,
-}
-
-#[async_trait]
-impl ProxySocketBudget for TestDirectory {
-    async fn acquire_proxy(
-        &self,
-        _: &str,
-        _: usize,
-    ) -> std::io::Result<Option<Box<dyn ProxySocketLease>>> {
-        Ok(None)
-    }
-}
-
-#[async_trait]
-impl SocketDirectory for TestDirectory {
-    async fn set_gateway_address(
-        &self,
-        instance: &str,
-        address: Option<SocketAddr>,
-    ) -> std::io::Result<()> {
-        let mut addresses = self.addresses.write().expect("directory lock");
-        if let Some(address) = address {
-            addresses.insert(instance.to_owned(), address);
-        } else {
-            addresses.remove(instance);
-        }
-        Ok(())
-    }
-
-    async fn gateway_address(&self, instance: &str) -> Option<SocketAddr> {
-        self.addresses
-            .read()
-            .expect("directory lock")
-            .get(instance)
-            .copied()
-    }
-
-    async fn publish(&self, _: &str, _: &str) -> std::io::Result<Box<dyn SocketRegistration>> {
-        Ok(Box::new(Registration))
-    }
-
-    async fn authorize(&self, _: &str, _: &str) -> std::io::Result<()> {
-        self.authorizations.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-
-    async fn redeem(&self, _: &str, _: &str, _: &str, _: &str) -> std::io::Result<()> {
-        self.redemptions.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
 }
 
 struct HoldingOwner(tokio::sync::mpsc::UnboundedSender<SocketLink>);
@@ -210,26 +146,6 @@ fn run_native(test: &str) -> std::process::Output {
         .expect("run native relay child")
 }
 
-async fn bind(instance: &str, directory: &Arc<TestDirectory>) -> std::io::Result<Arc<SocketRelay>> {
-    let mut config = GatewayRelayConfig::from_env("cluster-1".to_owned())
-        .await
-        .unwrap();
-    config.bind.set_port(unused_port());
-    config.advertise = config.bind;
-    let address = config.bind;
-    let relay = SocketRelay::bind(
-        config,
-        instance,
-        Arc::new(ConnectionTracker::new(CancellationToken::new())),
-        directory.clone(),
-    )
-    .await?;
-    directory
-        .set_gateway_address(instance, Some(address))
-        .await?;
-    Ok(relay)
-}
-
 async fn open(relay: &SocketRelay, attempt: &str) -> std::io::Result<SocketLink> {
     relay
         .open(
@@ -299,6 +215,10 @@ async fn rotate(root: &Path) {
     let owner = Arc::new(HoldingOwner(tx));
     a.clone().serve(owner.clone());
     b.serve(owner);
+    a.probe("b").await.expect("manual native probe");
+    assert_eq!(directory.authorizations.load(Ordering::Relaxed), 0);
+    assert_eq!(directory.redemptions.load(Ordering::Relaxed), 0);
+    assert!(rx.try_recv().is_err());
     let mut client = open(&a, "before").await.unwrap();
     let mut server = rx.recv().await.unwrap();
     exchange(&mut client, &mut server, b"before").await;

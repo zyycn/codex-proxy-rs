@@ -1,13 +1,14 @@
 //! 验证 Gateway 中继的网格配置、失败关闭与一次性委托
 
+mod probe;
 mod tls;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     net::{SocketAddr, TcpListener as StdTcpListener},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -25,11 +26,7 @@ use gateway_core::{
 use gateway_host::{SocketRelay, config::GatewayRelayConfig, serve::ConnectionTracker};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    sync::Notify,
-};
+use tokio::{io::AsyncWriteExt, net::TcpStream, sync::Notify};
 
 use crate::support::host::{CHILD_PROCESS_ENV, child_command};
 
@@ -54,6 +51,83 @@ struct Registration;
 
 impl SocketRegistration for Registration {
     fn superseded(self: Box<Self>) {}
+}
+
+#[derive(Default)]
+struct TestDirectory {
+    addresses: RwLock<HashMap<String, SocketAddr>>,
+    authorizations: AtomicUsize,
+    redemptions: AtomicUsize,
+}
+
+#[async_trait]
+impl ProxySocketBudget for TestDirectory {
+    async fn acquire_proxy(
+        &self,
+        _: &str,
+        _: usize,
+    ) -> std::io::Result<Option<Box<dyn ProxySocketLease>>> {
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl SocketDirectory for TestDirectory {
+    async fn set_gateway_address(
+        &self,
+        instance: &str,
+        address: Option<SocketAddr>,
+    ) -> std::io::Result<()> {
+        let mut addresses = self.addresses.write().expect("directory lock");
+        if let Some(address) = address {
+            addresses.insert(instance.to_owned(), address);
+        } else {
+            addresses.remove(instance);
+        }
+        Ok(())
+    }
+
+    async fn gateway_address(&self, instance: &str) -> Option<SocketAddr> {
+        self.addresses
+            .read()
+            .expect("directory lock")
+            .get(instance)
+            .copied()
+    }
+
+    async fn publish(&self, _: &str, _: &str) -> std::io::Result<Box<dyn SocketRegistration>> {
+        Ok(Box::new(Registration))
+    }
+
+    async fn authorize(&self, _: &str, _: &str) -> std::io::Result<()> {
+        self.authorizations.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    async fn redeem(&self, _: &str, _: &str, _: &str, _: &str) -> std::io::Result<()> {
+        self.redemptions.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+async fn bind(instance: &str, directory: &Arc<TestDirectory>) -> std::io::Result<Arc<SocketRelay>> {
+    let mut config = GatewayRelayConfig::from_env("cluster-1".to_owned())
+        .await
+        .unwrap();
+    config.bind.set_port(unused_port());
+    config.advertise = config.bind;
+    let address = config.bind;
+    let relay = SocketRelay::bind(
+        config,
+        instance,
+        Arc::new(ConnectionTracker::new(CancellationToken::new())),
+        directory.clone(),
+    )
+    .await?;
+    directory
+        .set_gateway_address(instance, Some(address))
+        .await?;
+    Ok(relay)
 }
 
 struct ReplayDirectory {
@@ -256,22 +330,6 @@ async fn mesh_relay_rejects_a_second_redemption_of_the_same_delegation() {
     let owner = Arc::new(CountingOwner::new());
     relay.serve(owner.clone());
 
-    // 未投射维护段时，健康帧不能返回实例、进入业务或消耗后续的合法授权。
-    let mut probe = TcpStream::connect(address).await.expect("connect mesh");
-    let payload = b"CPR-PAIR-v1 1 0123456789abcdef0123456789abcdef gateway-b";
-    probe
-        .write_u32(u32::try_from(payload.len()).unwrap())
-        .await
-        .unwrap();
-    probe.write_all(payload).await.unwrap();
-    let mut byte = [0];
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(2), probe.read(&mut byte))
-            .await
-            .unwrap()
-            .unwrap(),
-        0
-    );
     let first_execution = owner.first_execution.notified();
     send_authorization(address, &header).await;
     tokio::time::timeout(Duration::from_secs(2), first_execution)

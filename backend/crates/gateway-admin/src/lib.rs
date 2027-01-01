@@ -363,5 +363,6 @@ pub struct AdminRuntimePorts {
     pub proxy_probe: Arc<dyn ports::proxy::ProxyProbe>,
     pub client_distribution: Arc<dyn ClientDistributionResolver>,
     pub system: Arc<dyn SystemOperations>,
+    pub relay_probe: Option<Arc<dyn ports::system::RelayProbe>>,
     pub client_key_verifier: Arc<dyn ClientKeyVerifier>,
 }

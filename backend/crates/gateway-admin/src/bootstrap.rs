@@ -75,6 +75,7 @@ async fn initialize_inner(
         proxy_probe,
         client_distribution,
         system,
+        relay_probe,
         client_key_verifier,
     } = runtime;
     config
@@ -123,7 +124,11 @@ async fn initialize_inner(
         store.plugins(),
         plugin_inspector.clone(),
     ));
-    let system = Arc::new(DefaultSystemService::new(system, system_preflight));
+    let system = Arc::new(DefaultSystemService::new(
+        system,
+        system_preflight,
+        relay_probe,
+    ));
     let observations: Arc<dyn ports::store::ObservabilityStore> = Arc::new(
         use_case::observability::CachedObservabilityStore::new(store.observability()),
     );

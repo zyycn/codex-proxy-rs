@@ -130,6 +130,7 @@ pub async fn run(role: Role) -> Result<(), BootstrapError> {
                 proxy_probe: host.proxy_probe(provider_openai::build_reqwest_client_with_custom_ca),
                 client_distribution: host.client_distribution_resolver(),
                 system: host.system_operations(),
+                relay_probe: providers.relay.clone().map(|relay| relay as _),
                 client_key_verifier: core.client_key_verifier(),
             },
             management.accounts.clone(),

@@ -1,4 +1,4 @@
-//! 验证系统升级 HTTP 接口的确认参数、异步状态与事件流
+//! 验证系统诊断与升级接口的鉴权、请求参数、异步状态和事件流
 
 use std::sync::Arc;
 
@@ -12,9 +12,9 @@ use chrono::Utc;
 use futures::{StreamExt as _, stream};
 use gateway_admin::{
     model::system::{
-        SystemOperationAccepted, SystemOperationKind, SystemOperationState, SystemOperationStatus,
-        SystemUpdateDetail, SystemUpdateEvent, SystemUpdateEventLevel, SystemUpdateStatus,
-        SystemVersion,
+        RelayProbeFailure, SystemOperationAccepted, SystemOperationKind, SystemOperationState,
+        SystemOperationStatus, SystemUpdateDetail, SystemUpdateEvent, SystemUpdateEventLevel,
+        SystemUpdateStatus, SystemVersion,
     },
     ports::system::{SystemOperationError, SystemOperations, SystemUpdateEventStream},
 };
@@ -73,6 +73,127 @@ async fn logging_metrics_require_admin_and_preserve_channel_counters() {
         assert_eq!(metric["regular"]["peakBytes"], 0);
         assert_eq!(metric["sync"]["maxMicros"], 0);
     }
+}
+
+const SOURCE: &str = "11111111-1111-4111-8111-111111111111";
+const TARGET: &str = "22222222-2222-4222-8222-222222222222";
+
+struct TestRelay {
+    started: tokio::sync::Notify,
+    finish: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl gateway_admin::ports::system::RelayProbe for TestRelay {
+    fn source_instance_id(&self) -> &str {
+        SOURCE
+    }
+
+    async fn probe(&self, target: &str) -> Result<(), RelayProbeFailure> {
+        if target != TARGET {
+            return Err(RelayProbeFailure::TargetUnavailable);
+        }
+        self.started.notify_one();
+        self.finish.notified().await;
+        Ok(())
+    }
+}
+
+fn probe_request(target: &str, admin: bool) -> Request<Body> {
+    let mut request = Request::post("/api/admin/system/relay/probe")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-request-id", "req_relay_probe");
+    if admin {
+        request = request.header(header::COOKIE, "cpr_session=valid-session");
+    }
+    request
+        .body(Body::from(
+            serde_json::json!({"targetInstanceId": target}).to_string(),
+        ))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn relay_probe_requires_admin_and_a_remote_instance() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let router = app(fixture.state());
+    for (admin, status) in [
+        (false, StatusCode::UNAUTHORIZED),
+        (true, StatusCode::CONFLICT),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(probe_request(TARGET, admin))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    let (_, router) = relay_fixture().await;
+    let mut extra = probe_request(TARGET, true);
+    *extra.body_mut() = Body::from(
+        serde_json::json!({"targetInstanceId": TARGET, "address": "127.0.0.1:8444"}).to_string(),
+    );
+    let response = router.clone().oneshot(extra).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    for invalid in [SOURCE, "127.0.0.1:8444", ""] {
+        let response = router
+            .clone()
+            .oneshot(probe_request(invalid, true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+async fn relay_fixture() -> (Arc<TestRelay>, Router) {
+    let relay = Arc::new(TestRelay {
+        started: tokio::sync::Notify::new(),
+        finish: tokio::sync::Notify::new(),
+    });
+    let fixture = AdminTestFixture::with_dependencies(
+        Arc::new(super::UnusedSystem),
+        None,
+        Default::default(),
+        Some(relay.clone()),
+    )
+    .await;
+    fixture.auth.insert_session("valid-session");
+    (relay, app(fixture.state()))
+}
+
+#[tokio::test]
+async fn relay_probe_returns_the_actual_direction_and_releases_its_slot() {
+    let (relay, router) = relay_fixture().await;
+    let in_flight = tokio::spawn(router.clone().oneshot(probe_request(TARGET, true)));
+    tokio::time::timeout(std::time::Duration::from_secs(2), relay.started.notified())
+        .await
+        .unwrap();
+    let busy = router
+        .clone()
+        .oneshot(probe_request(TARGET, true))
+        .await
+        .unwrap();
+    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+    relay.finish.notify_one();
+    let response = in_flight.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = crate::support::response_json(response).await;
+    let report = &body["data"];
+    assert_eq!(report["sourceInstanceId"], SOURCE);
+    assert_eq!(report["targetInstanceId"], TARGET);
+    assert_eq!(report["success"], true);
+    assert!(report["failure"].is_null());
+    assert!(report["elapsedMs"].is_u64());
+
+    let response = router
+        .oneshot(probe_request(&uuid::Uuid::now_v7().to_string(), true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = crate::support::response_json(response).await;
+    assert_eq!(body["data"]["success"], false);
+    assert_eq!(body["data"]["failure"], "target_unavailable");
 }
 
 #[test]

@@ -9,12 +9,14 @@ use crate::{
     model::{
         AdminError, AdminErrorKind,
         system::{
-            FileLogMetrics, SystemOperationAccepted, SystemRestartPlan, SystemUpdateChannel,
-            SystemUpdateCheck, SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
+            FileLogMetrics, RelayProbeResult, SystemOperationAccepted, SystemRestartPlan,
+            SystemUpdateChannel, SystemUpdateCheck, SystemUpdateDetail, SystemUpdateStatus,
+            SystemVersion,
         },
     },
     ports::system::{
-        SystemOperationError, SystemOperationErrorKind, SystemOperations, SystemUpdateEventStream,
+        RelayProbe, SystemOperationError, SystemOperationErrorKind, SystemOperations,
+        SystemUpdateEventStream,
     },
 };
 
@@ -22,6 +24,7 @@ use crate::{
 #[async_trait]
 pub trait SystemService: Send + Sync {
     fn file_log_metrics(&self) -> Vec<FileLogMetrics>;
+    async fn probe_relay(&self, target: &str) -> Result<RelayProbeResult, AdminError>;
     async fn version(&self) -> Result<SystemVersion, AdminError>;
     async fn update_detail(
         &self,
@@ -47,6 +50,8 @@ pub trait SystemService: Send + Sync {
 pub(crate) struct DefaultSystemService {
     operations: Arc<dyn SystemOperations>,
     preflight: Arc<PluginSystemUpdatePreflight>,
+    relay_probe: Option<Arc<dyn RelayProbe>>,
+    probe_slot: tokio::sync::Mutex<()>,
 }
 
 impl DefaultSystemService {
@@ -54,10 +59,13 @@ impl DefaultSystemService {
     pub(crate) fn new(
         operations: Arc<dyn SystemOperations>,
         preflight: Arc<PluginSystemUpdatePreflight>,
+        relay_probe: Option<Arc<dyn RelayProbe>>,
     ) -> Self {
         Self {
             operations,
             preflight,
+            relay_probe,
+            probe_slot: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -66,6 +74,32 @@ impl DefaultSystemService {
 impl SystemService for DefaultSystemService {
     fn file_log_metrics(&self) -> Vec<FileLogMetrics> {
         self.operations.file_log_metrics()
+    }
+
+    async fn probe_relay(&self, target: &str) -> Result<RelayProbeResult, AdminError> {
+        let relay = self
+            .relay_probe
+            .as_ref()
+            .ok_or_else(|| AdminError::conflict("仅集群 Gateway 支持中继探测"))?;
+        let target = uuid::Uuid::try_parse(target)
+            .map_err(|_| AdminError::invalid("目标实例 ID 必须是 UUID"))?
+            .to_string();
+        let source = relay.source_instance_id();
+        if target == source {
+            return Err(AdminError::invalid("目标不能是当前 Gateway"));
+        }
+        // 诊断与业务共享对端握手名额，同一实例的手动探测不并发、不排队
+        let _slot = self.probe_slot.try_lock().map_err(|_| {
+            AdminError::new(AdminErrorKind::RateLimited, "当前 Gateway 正在探测中继")
+        })?;
+        let started = std::time::Instant::now();
+        let failure = relay.probe(&target).await.err();
+        Ok(RelayProbeResult {
+            source_instance_id: source.to_owned(),
+            target_instance_id: target,
+            elapsed_ms: started.elapsed().as_millis(),
+            failure,
+        })
     }
 
     async fn version(&self) -> Result<SystemVersion, AdminError> {
