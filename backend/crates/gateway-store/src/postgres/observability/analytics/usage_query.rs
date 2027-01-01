@@ -1,7 +1,9 @@
 //! 从互斥统计桶和窄事实生成完整分组游标，保留原生与外部贡献覆盖
 
 use super::*;
-use crate::postgres::usage_facts::{push_contribution_filter, push_usage_read_filter};
+use crate::postgres::usage_facts::{
+    push_contribution_filter, push_usage_read_filter, usage_data_scope,
+};
 use gateway_admin::model::usage_data::*;
 use sqlx::postgres::PgRow;
 
@@ -71,12 +73,18 @@ pub(crate) async fn declare_usage_statistics(
                 .push_bind(collection).push(" and a.schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and a.histogram_version=").push_bind(HISTOGRAM_VERSION);
             query::push_summary_buckets(&mut query, &buckets);
-            if let Some(scope) = &filter.records.scope {
-                query::push_summary_scope(&mut query, collection, scope)?;
-                if let ProviderScope::Provider(id) = scope {
+            match usage_data_scope(filter.records.scope.as_ref()) {
+                ProviderScope::Builtin => {
+                    query::push_builtin_summary_filter(&mut query, collection)?
+                }
+                ProviderScope::Provider(id) => {
                     query
                         .push(format!(" and {provider}="))
                         .push_bind(id.clone());
+                }
+                ProviderScope::All => {}
+                ProviderScope::PluginInstance(_) => {
+                    return Err(invalid("missing instance in analytics bucket"));
                 }
             }
             for (column, value) in [

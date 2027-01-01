@@ -1048,3 +1048,110 @@ fn assert_no_dependency(member: &str, forbidden: &[&str]) {
         );
     }
 }
+
+/// 原生页面的查询范围由端口固定，不能绕回拥有跨平台权限的 SDK 用量服务。
+#[test]
+fn native_queries_do_not_choose_provider_scope() {
+    for relative in [
+        "crates/gateway-admin/src/model/observability.rs",
+        "crates/gateway-admin/src/use_case/observability",
+        "crates/gateway-admin/src/use_case/key_usage.rs",
+        "crates/gateway-api/src/admin",
+        "crates/gateway-api/src/key_usage",
+        "crates/gateway-store/src/postgres/observability/admin_adapter.rs",
+    ] {
+        let path = backend_root().join(relative);
+        let files = if path.is_file() {
+            vec![path]
+        } else {
+            assert!(path.is_dir(), "原生查询模块已移动 {relative}");
+            super::rust_files(&path)
+                .iter()
+                .map(|name| path.join(name))
+                .collect()
+        };
+        for file in files {
+            NativeQuery(&file)
+                .visit_file(&syn::parse_file(&fs::read_to_string(&file).unwrap()).unwrap());
+        }
+    }
+}
+
+struct NativeQuery<'a>(&'a Path);
+
+impl<'ast> Visit<'ast> for NativeQuery<'_> {
+    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+        assert!(
+            ident != "ProviderScope" && ident != "usage_data",
+            "{} 需使用固定范围的原生查询端口",
+            self.0.display()
+        );
+    }
+}
+
+/// 只检查静态 SQL 的来源，动态拼接和跨表关联另由 PostgreSQL 混合数据测试验证。
+#[test]
+fn account_queries_use_the_scope_specific_views() {
+    let root = backend_root().join("crates/gateway-store/src/postgres");
+    for path in super::rust_files(&root) {
+        if path.starts_with("plugins") {
+            continue;
+        }
+        let source = fs::read_to_string(root.join(&path)).unwrap();
+        let mut queries = AccountReads {
+            path: &path,
+            function: String::new(),
+        };
+        queries.visit_file(&syn::parse_file(&source).unwrap());
+    }
+}
+
+struct AccountReads<'a> {
+    path: &'a Path,
+    function: String,
+}
+
+impl<'ast> Visit<'ast> for AccountReads<'_> {
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        let outer = std::mem::replace(&mut self.function, function.sig.ident.to_string());
+        syn::visit::visit_item_fn(self, function);
+        self.function = outer;
+    }
+
+    fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+        let outer = std::mem::replace(&mut self.function, function.sig.ident.to_string());
+        syn::visit::visit_impl_item_fn(self, function);
+        self.function = outer;
+    }
+
+    fn visit_lit_str(&mut self, literal: &'ast syn::LitStr) {
+        let sql = literal.value().to_ascii_lowercase();
+        let words = sql
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        for pair in words.windows(2) {
+            // 删除共享分组时核对插件占用，路由视图仅供执行快照加载。
+            let permitted = match pair {
+                ["from" | "join", "provider_accounts"] => {
+                    self.path == Path::new("account_groups.rs")
+                        && self.function == "delete_account_group"
+                }
+                ["from" | "join", "routing_provider_accounts"] => {
+                    self.path == Path::new("snapshot.rs")
+                        && matches!(
+                            self.function.as_str(),
+                            "load_provider_accounts" | "load_group_memberships"
+                        )
+                }
+                _ => continue,
+            };
+            assert!(
+                permitted,
+                "{} 的 {} 需使用内置账号视图",
+                self.path.display(),
+                self.function
+            );
+        }
+    }
+}

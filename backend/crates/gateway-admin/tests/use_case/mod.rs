@@ -875,7 +875,6 @@ impl ObservabilityStore for UnavailableStore {
     async fn diagnostic_errors(
         &self,
         _target: &gateway_admin::model::diagnostics::DiagnosticTarget,
-        _scope: &gateway_admin::model::usage_data::ProviderScope,
         _limit: u16,
     ) -> AdminStoreResult<Vec<gateway_admin::model::observability::OpsError>> {
         Err(unavailable("diagnostic errors"))
@@ -961,11 +960,7 @@ impl ObservabilityStore for UnavailableStore {
         Err(unavailable("usage records"))
     }
 
-    async fn usage_record_detail(
-        &self,
-        _: &str,
-        _scope: &gateway_admin::model::usage_data::ProviderScope,
-    ) -> AdminStoreResult<UsageDetail> {
+    async fn usage_record_detail(&self, _: &str) -> AdminStoreResult<UsageDetail> {
         Err(unavailable("usage detail"))
     }
 

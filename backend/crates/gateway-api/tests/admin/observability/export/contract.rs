@@ -29,26 +29,6 @@ async fn diagnostic_export_requires_admin_and_exactly_one_target() {
 }
 
 #[tokio::test]
-async fn export_limits_both_targets_and_related_evidence_to_builtin_providers() {
-    use gateway_admin::model::usage_data::ProviderScope;
-    let fixture = AdminTestFixture::new().await;
-    fixture.auth.insert_session("valid-session");
-    let mut error = ops_error_record();
-    error.source = "ops_event".into();
-    error.request_id = Some("req_err".into());
-    fixture.ops_errors.lock().unwrap().push(error);
-    for (query, expected) in [
-        ("?requestId=req_err", vec![ProviderScope::Builtin; 2]),
-        ("?errorId=err_snapshot", vec![ProviderScope::Builtin; 3]),
-    ] {
-        assert_eq!(export(&fixture, query, true).await.0, StatusCode::OK);
-        let mut observed = fixture.observations.lock().unwrap();
-        assert_eq!(observed.diagnostic_scopes, expected);
-        observed.diagnostic_scopes.clear();
-    }
-}
-
-#[tokio::test]
 async fn diagnostic_export_keeps_retry_evidence_and_original_errors_but_not_credentials() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -63,13 +43,17 @@ async fn diagnostic_export_keeps_retry_evidence_and_original_errors_but_not_cred
         "message": "connect failed: Bearer fixture-bearer, retry after 30 seconds",
     }).to_string());
     let mut unrelated = error.clone();
+    unrelated.event_id = "err_unrelated".into();
     unrelated.request_id = Some("another-request".into());
     unrelated.message = "unrelated evidence must not leak".into();
+    let mut event = ops_error_record();
+    event.source = "ops_event".into();
+    event.event_id = "err_related".into();
     fixture
         .ops_errors
         .lock()
         .unwrap()
-        .extend([error, unrelated]);
+        .extend([error, unrelated, event]);
     let trace = json!({"droppedEvents": 5, "droppedEvidenceEvents": 1, "stageCountOverflow": 2,
         "stageCounts": {"provider.response.parse_gap": 1}, "events": [
         {"stage": "request.routed", "data": {"accountPolicy": {"maxAccountRotations": 3}}},
@@ -160,6 +144,16 @@ async fn diagnostic_export_keeps_retry_evidence_and_original_errors_but_not_cred
         assert!(!text.contains(marker), "leaked {marker}");
     }
     assert!(text.contains("retry after 30 seconds"));
+
+    let (status, _, by_event) = export(&fixture, "?errorId=err_related", true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(by_event["error"]["id"], "err_related");
+    let request = &by_event["requests"][0];
+    assert_eq!(request["requestId"], "req_err");
+    assert_eq!(request["evidence"]["trace"], trace);
+    let errors = request["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["id"], "err_snapshot");
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
 
 use super::super::{
     observability::optional_status,
-    usage_facts::{push_provider_scope, push_record_filter},
+    usage_facts::{push_provider_scope, push_record_filter, usage_data_scope},
 };
 use super::*;
 use futures::TryStreamExt;
@@ -31,7 +31,7 @@ pub(super) async fn get(
 ) -> StoreResult<UsageRecord> {
     let mut query = QueryBuilder::new(SELECT);
     query.push(" where mr.id=").push_bind(&request.id);
-    push_provider_scope(&mut query, request.scope.as_ref())?;
+    push_provider_scope(&mut query, usage_data_scope(request.scope.as_ref()))?;
     let row = query
         .build()
         .fetch_optional(&mut **tx)

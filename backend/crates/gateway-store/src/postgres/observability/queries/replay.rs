@@ -25,7 +25,6 @@ pub(super) async fn replay_evidence(
     connection: &mut PgConnection,
     request: &admin_observability::UsageRecord,
     related: &[Value],
-    scope: &ProviderScope,
 ) -> StoreResult<Option<ReplayEvidence>> {
     if request.error_kind.as_deref() != Some("continuation_recovery_required")
         && !related.iter().any(|item| item["relation"] == "recovers")
@@ -34,8 +33,8 @@ pub(super) async fn replay_evidence(
     }
     let client = &request.client_api_key_ref;
     // 关联候选也在截取前按入口范围过滤，避免其他平台占用同 Key 的样本名额
-    let failure_scope = host_request_predicate(scope, "f");
-    let recovery_scope = host_request_predicate(scope, "r");
+    let failure_scope = builtin_request_predicate("f");
+    let recovery_scope = builtin_request_predicate("r");
     let links = sqlx::query_as::<_, Recovery>(sqlx::AssertSqlSafe(format!(
         "select f.id, f.continuation_unavailable_reason as reason, f.started_at,
                 f.continuation_affinity_hash as affinity,
@@ -62,7 +61,7 @@ pub(super) async fn replay_evidence(
         return Ok(None);
     };
 
-    let candidate_scope = host_request_predicate(scope, "mr");
+    let candidate_scope = builtin_request_predicate("mr");
     let first_id = first_replay(connection, client, link, &candidate_scope).await?;
     let (before, next) = if first_id.is_some() {
         (

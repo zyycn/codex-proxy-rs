@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
-use gateway_admin::{model::usage_data::ProviderScope, ports::store::ObservabilityStore as _};
+use gateway_admin::model::usage_data::UsageOutcome;
 use gateway_core::account::ProviderAccountId;
 use gateway_core::engine::{
     AttemptRecord, ExecutionStore, IntermediateFailure, ModelRequestFinalization, ModelRequestId,
@@ -23,10 +23,12 @@ use gateway_store::postgres::BufferedExecutionStore;
 use tokio::sync::{Notify, Semaphore};
 
 use super::{
-    TestDatabase, admin_observability_store,
+    TestDatabase,
     execution::{
         accepted_request, early_failure, endpoints::endpoint_attempt, successful_core_finalization,
+        zero_attempt_observation,
     },
+    usage_data::audit_record,
 };
 
 #[derive(Default)]
@@ -703,15 +705,10 @@ async fn zero_attempt_create_and_finalize_drain_in_order_with_trace() {
     assert_eq!(stats.dropped_total, 0);
     assert_eq!(stats.queued_items, 0);
     assert_eq!(stats.queued_bytes, 0);
-    let detail = admin_observability_store(&database.pool)
-        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
-        .await
-        .expect("queued failure detail");
-    assert_eq!(detail.request.outcome.as_str(), "failed");
-    assert_eq!(detail.request.attempt_count, 0);
-    assert_eq!(detail.request.upstream_send_state, "not_sent");
-    assert_eq!(detail.trace, Some(expected_trace));
-    assert!(detail.attempts.is_empty());
+    let detail = audit_record(&database.pool, request.id.as_str()).await;
+    assert_eq!(detail.data.outcome, UsageOutcome::Failed);
+    let row = zero_attempt_observation(&database.pool, request.id.as_str()).await;
+    assert_eq!(row["diagnostic_trace_json"], expected_trace);
     database.close().await;
 }
 
@@ -805,14 +802,13 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
         .run(WorkerDaemonContext::new(cancellation))
         .await
         .expect("drain create only");
-    let repository = admin_observability_store(&database.pool);
-    let pending = repository
-        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
-        .await
-        .expect("pending record");
-    assert_eq!(pending.request.outcome.as_str(), "running");
-    assert_eq!(pending.trace, None);
-    assert!(pending.attempts.is_empty());
+    let id = request.id.as_str();
+    assert_eq!(
+        audit_record(&database.pool, id).await.data.outcome,
+        UsageOutcome::Running
+    );
+    let pending = zero_attempt_observation(&database.pool, id).await;
+    assert!(pending["diagnostic_trace_json"].is_null());
     assert_eq!(
         store
             .recover_expired(request.deadline_at.at().unwrap())
@@ -821,18 +817,13 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
             .requests,
         1
     );
-    let recovered = repository
-        .usage_record_detail(request.id.as_str(), &ProviderScope::All)
-        .await
-        .expect("recovered record");
-    assert_eq!(recovered.request.outcome.as_str(), "incomplete");
     assert_eq!(
-        recovered.request.error_kind.as_deref(),
-        Some("process_interrupted")
+        audit_record(&database.pool, id).await.data.outcome,
+        UsageOutcome::Incomplete
     );
-    assert_eq!(recovered.request.attempt_count, 0);
-    assert_eq!(recovered.trace, None);
-    assert!(recovered.attempts.is_empty());
+    let recovered = zero_attempt_observation(&database.pool, id).await;
+    assert_eq!(recovered["error_kind"], "process_interrupted");
+    assert!(recovered["diagnostic_trace_json"].is_null());
     assert_eq!(
         store
             .recover_expired(request.deadline_at.at().unwrap())
@@ -851,10 +842,7 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
     assert_eq!(store.stats().persisted_total, 1);
     assert_eq!(store.stats().write_failure_total, 0);
     assert_eq!(
-        repository
-            .usage_record_detail(request.id.as_str(), &ProviderScope::All)
-            .await
-            .expect("unchanged recovery"),
+        zero_attempt_observation(&database.pool, id).await,
         recovered
     );
     database.close().await;
@@ -998,17 +986,14 @@ async fn zero_attempt_postgres_write_failures_are_not_retried_and_do_not_stop_th
             .requests,
         1
     );
-    let recovered = admin_observability_store(&database.pool)
-        .usage_record_detail("req_zero_attempt_finalize_rejected", &ProviderScope::All)
-        .await
-        .expect("recovered detail");
+    let id = "req_zero_attempt_finalize_rejected";
     assert_eq!(
-        recovered.request.error_kind.as_deref(),
-        Some("process_interrupted")
+        audit_record(&database.pool, id).await.data.outcome,
+        UsageOutcome::Incomplete
     );
-    assert_eq!(recovered.request.attempt_count, 0);
-    assert!(recovered.attempts.is_empty());
-    assert_eq!(recovered.trace, None);
+    let recovered = zero_attempt_observation(&database.pool, id).await;
+    assert_eq!(recovered["error_kind"], "process_interrupted");
+    assert!(recovered["diagnostic_trace_json"].is_null());
     database.close().await;
 }
 

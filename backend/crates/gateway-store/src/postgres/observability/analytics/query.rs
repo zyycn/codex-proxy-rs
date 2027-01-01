@@ -749,7 +749,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                 .iter()
                 .map(|item| item.key.clone())
                 .collect::<Vec<_>>();
-            let label_scope = host_request_predicate(&filter.scope, "mr");
+            let label_scope = builtin_request_predicate("mr");
             let statement = if dimension == DiagnosticDimension::Account {
                 format!("select requested.id, coalesce(h.provider_kind, a.provider_kind) as provider_kind,
                         a.platform_icon, h.authentication_kind, h.plan_type, h.plan_type_display,
@@ -826,12 +826,7 @@ impl<'a> AnalyticsSnapshot<'a> {
             spans,
         } = self.bucket_plan(range, true).await?;
         let (starts, ends): (Vec<_>, Vec<_>) = spans.into_iter().unzip();
-        // 日计数只维护内置 TopN，全平台查询仍合并带来源的小时桶
-        let (days, hours) = if filter.scope == ProviderScope::Builtin {
-            split_complete_buckets(hours, 86400)?
-        } else {
-            (Vec::new(), hours)
-        };
+        let (days, hours) = split_complete_buckets(hours, 86400)?;
         let mut query = QueryBuilder::<Postgres>::new("with edge_facts as materialized (");
         if starts.is_empty() {
             query.push("select null::text as key,0::bigint as request_count where false");
@@ -860,7 +855,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                 .push(" and histogram_version=").push_bind(HISTOGRAM_VERSION);
             push_summary_buckets(&mut query, &buckets);
             if table != "request_analytics_1d_counts" {
-                push_summary_scope(&mut query, collection, &filter.scope)?;
+                push_builtin_summary_filter(&mut query, collection)?;
             }
             if let Some(outcome) = &filter.outcome {
                 query.push(" and outcome=").push_bind(outcome);
@@ -879,7 +874,7 @@ impl<'a> AnalyticsSnapshot<'a> {
             };
             query.push(format!(" union all select dimensions[{index}] as key,coalesce((counts->>'request_count')::bigint,0) as request_count from request_analytics_1h where collection='usage_contribution' and dimensions[{index}]<>'' and bucket_start >= "))
                 .push_bind(range.start).push(" and bucket_start < ").push_bind(range.end);
-            contributions::push_contribution_scope(&mut query, &filter.scope);
+            push_builtin_contribution_filter(&mut query);
             if let Some(reference) = reference {
                 query
                     .push(format!(" and dimensions[{index}]="))
@@ -1115,7 +1110,7 @@ impl<'a> AnalyticsSnapshot<'a> {
         }
         query.push(format!(
             "select mr.*,coalesce(({}),false) as is_completed_usage,",
-            completed_usage_fact_predicate("mr")
+            completed_builtin_usage_predicate("mr")
         ));
         aggregate::push_output_bucket(
             &mut query,
@@ -1469,7 +1464,6 @@ pub(crate) fn push_analytics_filter(
 ) {
     let mut typed = filter.clone();
     let text = UsageRecordFilter {
-        scope: typed.scope.clone(),
         client_api_key_name: typed.client_api_key_name.take(),
         provider_account_search: typed.provider_account_search.take(),
         search: typed.search.take(),
@@ -1490,15 +1484,13 @@ pub(super) fn model_positions(collection: &str) -> (usize, usize) {
     }
 }
 
-pub(super) fn push_summary_scope(
+pub(super) fn push_builtin_summary_filter(
     query: &mut QueryBuilder<Postgres>,
     collection: &str,
-    scope: &ProviderScope,
 ) -> StoreResult<()> {
-    if *scope == ProviderScope::Builtin {
-        let dimensions = worker::collection_columns(collection)?.len();
-        query.push(format!(" and cardinality(dimensions)={dimensions}"));
-    }
+    // 插件与未选定平台的汇总键均额外保留一维来源
+    let dimensions = worker::collection_columns(collection)?.len();
+    query.push(format!(" and cardinality(dimensions)={dimensions}"));
     Ok(())
 }
 
@@ -1507,7 +1499,7 @@ pub(super) fn push_collection_filter(
     collection: &str,
     filter: &UsageRecordFilter,
 ) -> StoreResult<()> {
-    push_summary_scope(query, collection, &filter.scope)?;
+    push_builtin_summary_filter(query, collection)?;
     let (dimension_filter, either_filter, either_positions) = match collection {
         "provider_model" => (
             filter.provider_kind.clone(),

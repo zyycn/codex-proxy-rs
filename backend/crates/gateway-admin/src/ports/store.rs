@@ -578,7 +578,8 @@ pub trait UsageBillingProjector: Send + Sync {
     ) -> Result<UsageBillingProjection, crate::model::AdminError>;
 }
 
-/// 用量、趋势、诊断与运维错误的只读能力
+/// 原生管理和 Key 自助页的只读查询
+/// 请求、用量和关联诊断限于内置平台，运维错误另含独立系统事件
 #[async_trait]
 pub trait ObservabilityStore: Send + Sync {
     /// 读取实现声明的总预算，缓存等待沿用同一配置，避免外层提前截断
@@ -641,11 +642,7 @@ pub trait ObservabilityStore: Send + Sync {
 
     async fn list_usage_records(&self, query: UsageQuery) -> AdminStoreResult<UsagePage>;
 
-    async fn usage_record_detail(
-        &self,
-        request_id: &str,
-        scope: &crate::model::usage_data::ProviderScope,
-    ) -> AdminStoreResult<UsageDetail>;
+    async fn usage_record_detail(&self, request_id: &str) -> AdminStoreResult<UsageDetail>;
 
     async fn usage_summary(
         &self,
@@ -667,7 +664,6 @@ pub trait ObservabilityStore: Send + Sync {
     async fn diagnostic_errors(
         &self,
         target: &crate::model::diagnostics::DiagnosticTarget,
-        scope: &crate::model::usage_data::ProviderScope,
         limit: u16,
     ) -> AdminStoreResult<Vec<crate::model::observability::OpsError>>;
 }

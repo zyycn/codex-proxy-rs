@@ -1,4 +1,4 @@
-//! `model_requests` 完成用量事实的 PostgreSQL 语义
+//! 请求、尝试与外部贡献的平台归属及完成用量条件
 
 use crate::StoreResult;
 use std::sync::LazyLock;
@@ -26,7 +26,11 @@ pub(crate) fn completed_usage_fact_predicate(alias: &str) -> String {
     completed_usage_in_scope(alias, &ProviderScope::All)
 }
 
-pub(super) fn completed_usage_in_scope(alias: &str, scope: &ProviderScope) -> String {
+pub(super) fn completed_builtin_usage_predicate(alias: &str) -> String {
+    completed_usage_in_scope(alias, &ProviderScope::Builtin)
+}
+
+fn completed_usage_in_scope(alias: &str, scope: &ProviderScope) -> String {
     // 内置平台保持 delivered 部分索引的条件，避免分页和账号查询扫描未交付的请求
     let plugin_handshake = if *scope == ProviderScope::Builtin {
         String::new()
@@ -66,13 +70,10 @@ fn usage_evidence_predicate(alias: &str) -> String {
     )
 }
 
-pub(crate) fn push_completed_usage_fact_filter(
-    query: &mut QueryBuilder<Postgres>,
-    scope: &ProviderScope,
-) {
+pub(crate) fn push_completed_usage_fact_filter(query: &mut QueryBuilder<Postgres>) {
     query
         .push(" and ")
-        .push(completed_usage_in_scope("mr", scope));
+        .push(completed_builtin_usage_predicate("mr"));
 }
 
 /// 排除已由后续成功请求恢复的会话续接中间失败
@@ -82,41 +83,62 @@ pub(crate) fn push_unrecovered_request_filter(query: &mut QueryBuilder<Postgres>
     query.push(format!(" and {alias}.recovered_at is null"));
 }
 
-/// 明细和外部贡献都必须明确归属内置平台，已冻结的插件来源不能凭同名平台进入。
-pub(crate) fn builtin_provider_predicate(provider: &str, origin: Option<&str>) -> String {
+// 列名和别名只取自查询代码，调用方的筛选值一律绑定
+pub(super) fn builtin_provider_predicate(provider: &str) -> String {
     // 只展开编译期注册名，保持原有 IN 谓词及查询计划，不在请求路径读取动态目录
     static KINDS: LazyLock<String> = LazyLock::new(|| BuiltinProviders::KINDS.join("','"));
-    let by_platform = format!("{provider} in ('{}')", KINDS.as_str());
-    match origin {
-        Some(column) => format!("({by_platform} and ({column} is null or {column}='builtin'))"),
-        None => by_platform,
-    }
+    format!("{provider} in ('{}')", KINDS.as_str())
+}
+
+// 无执行身份的历史请求按平台 ID 判断，冻结的插件来源不能凭同名平台进入
+pub(super) fn builtin_request_predicate(alias: &str) -> String {
+    let platform = builtin_provider_predicate(&format!("{alias}.provider_kind"));
+    format!(
+        "({platform} and ({alias}.provider_origin is null or {alias}.provider_origin='builtin'))"
+    )
+}
+
+pub(super) fn push_builtin_request_filter(query: &mut QueryBuilder<Postgres>, alias: &str) {
+    query.push(" and ").push(builtin_request_predicate(alias));
+}
+
+// 仅用于已核对主请求归属的关联事件，旧事件可能没有单独记录尝试平台
+pub(super) fn builtin_attempt_predicate(alias: &str) -> String {
+    let column = format!("{alias}.provider_kind");
+    let platform = builtin_provider_predicate(&column);
+    format!("({column} is null or {platform})")
+}
+
+pub(super) fn push_builtin_contribution_filter(query: &mut QueryBuilder<Postgres>) {
+    query
+        .push(" and ")
+        .push(builtin_provider_predicate("dimensions[1]"));
+}
+
+// 通用用量服务在入口按主体填入默认范围，直接调用该端口时沿用全平台语义
+pub(super) fn usage_data_scope(scope: Option<&ProviderScope>) -> &ProviderScope {
+    scope.unwrap_or(&ProviderScope::All)
 }
 
 pub(super) fn push_provider_scope(
     query: &mut QueryBuilder<Postgres>,
-    scope: Option<&ProviderScope>,
+    scope: &ProviderScope,
 ) -> StoreResult<()> {
     match scope {
-        Some(ProviderScope::Builtin) => {
-            query.push(" and ").push(builtin_provider_predicate(
-                "mr.provider_kind",
-                Some("mr.provider_origin"),
-            ));
-        }
-        Some(ProviderScope::PluginInstance(id)) => {
+        ProviderScope::Builtin => push_builtin_request_filter(query, "mr"),
+        ProviderScope::PluginInstance(id) => {
             let instance = uuid::Uuid::parse_str(id)
                 .map_err(|_| super::usage_data::invalid("invalid provider instance"))?;
             query
                 .push(" and mr.provider_origin='plugin' and mr.provider_instance_id=")
                 .push_bind(instance);
         }
-        Some(ProviderScope::Provider(provider)) => {
+        ProviderScope::Provider(provider) => {
             query
                 .push(" and mr.provider_kind=")
                 .push_bind(provider.clone());
         }
-        None | Some(ProviderScope::All) => {}
+        ProviderScope::All => {}
     }
     Ok(())
 }
@@ -126,7 +148,7 @@ pub(super) fn push_record_filter(
     filter: &UsageRecordFilter,
     model_column: &str,
 ) -> StoreResult<()> {
-    push_provider_scope(query, filter.scope.as_ref())?;
+    push_provider_scope(query, usage_data_scope(filter.scope.as_ref()))?;
     for (column, value) in [
         ("mr.provider_kind", &filter.provider),
         ("mr.provider_operation", &filter.provider_operation),
@@ -161,22 +183,23 @@ pub(super) fn push_contribution_filter(
     query: &mut QueryBuilder<Postgres>,
     filter: &UsageRecordFilter,
 ) {
-    // 贡献中的 operation 是网关操作，不能推断插件操作或所属实例。
-    if filter.provider_operation.is_some()
-        || matches!(filter.scope, Some(ProviderScope::PluginInstance(_)))
-    {
+    // 贡献中的 operation 是网关操作，不能推断插件操作或所属实例
+    if filter.provider_operation.is_some() {
         query.push(" and false");
         return;
     }
-    if matches!(filter.scope, Some(ProviderScope::Builtin)) {
-        query
-            .push(" and ")
-            .push(builtin_provider_predicate("a.dimensions[1]", None));
-    }
-    if let Some(ProviderScope::Provider(provider)) = &filter.scope {
-        query
-            .push(" and a.dimensions[1]=")
-            .push_bind(provider.clone());
+    match usage_data_scope(filter.scope.as_ref()) {
+        ProviderScope::Builtin => push_builtin_contribution_filter(query),
+        ProviderScope::PluginInstance(_) => {
+            query.push(" and false");
+            return;
+        }
+        ProviderScope::Provider(provider) => {
+            query
+                .push(" and a.dimensions[1]=")
+                .push_bind(provider.clone());
+        }
+        ProviderScope::All => {}
     }
     for (index, value) in [
         (1, &filter.provider),

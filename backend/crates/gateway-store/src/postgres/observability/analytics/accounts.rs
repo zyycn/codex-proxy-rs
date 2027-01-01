@@ -1,6 +1,6 @@
 //! 账号用量复用汇总并补齐未投影源版本，保持同步查询的精确窗口口径
 
-use super::query::{push_summary_buckets, push_summary_scope};
+use super::query::{push_builtin_summary_filter, push_summary_buckets};
 use super::*;
 use gateway_admin::model::{
     account_groups::AccountGroupUsage,
@@ -137,7 +137,7 @@ impl AnalyticsSnapshot<'_> {
                 .push_bind(account_ids)
                 .push("::text[])");
             push_summary_buckets(&mut query, &buckets);
-            push_summary_scope(&mut query, collection, &ProviderScope::Builtin)?;
+            push_builtin_summary_filter(&mut query, collection)?;
             push_account_summary_totals(&mut query, by_model);
             let rows = query
                 .build()
@@ -211,8 +211,8 @@ impl AnalyticsSnapshot<'_> {
         }
         merge_account_states(&mut states, current)?;
         // 撤销最大值不能用减法；只对发生源版本替换的账号模型做索引定位
-        let completed = completed_usage_in_scope("mr", &ProviderScope::Builtin);
-        let builtin = builtin_provider_predicate("mr.provider_kind", Some("mr.provider_origin"));
+        let completed = completed_builtin_usage_predicate("mr");
+        let builtin = builtin_request_predicate("mr");
         for (account, model) in repair {
             let state = states
                 .get_mut(&(account.clone(), model.clone()))
@@ -332,7 +332,7 @@ impl AnalyticsSnapshot<'_> {
                 .push(table).push(" a where collection='account' and schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and histogram_version=").push_bind(HISTOGRAM_VERSION).push(" and dimensions[1]=any(").push_bind(account_ids).push("::text[])");
             push_summary_buckets(&mut query, &buckets);
-            push_summary_scope(&mut query, "account", &ProviderScope::Builtin)?;
+            push_builtin_summary_filter(&mut query, "account")?;
             query.push(" group by dimensions[1],bucket_index");
             let rows = query
                 .build()
@@ -402,8 +402,8 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(range.start)
             .push(" and mr.started_at < ")
             .push_bind(range.end);
-        push_provider_scope(&mut query, Some(&ProviderScope::Builtin))?;
-        push_completed_usage_fact_filter(&mut query, &ProviderScope::Builtin);
+        push_builtin_request_filter(&mut query, "mr");
+        push_completed_usage_fact_filter(&mut query);
         query.push(" group by mr.provider_account_ref,bucket_index");
         query
             .build()
@@ -439,9 +439,9 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(range.start)
             .push(" and mr.started_at < ")
             .push_bind(range.end);
-        push_provider_scope(&mut query, Some(&ProviderScope::Builtin))?;
+        push_builtin_request_filter(&mut query, "mr");
         if !by_model {
-            push_completed_usage_fact_filter(&mut query, &ProviderScope::Builtin);
+            push_completed_usage_fact_filter(&mut query);
         }
         push_unrecovered_request_filter(&mut query, "mr");
         query.push(" group by mr.provider_account_ref,mr.cost_currency");
@@ -601,7 +601,7 @@ pub(super) fn usage_fact_aggregate_sql(table: &str, by_model: bool, group: &str)
     }
     // 排序与分组费用已在 WHERE 限定完整交付，只在模型健康查询中按指标分别筛选
     let completed = if by_model {
-        completed_usage_in_scope("mr", &ProviderScope::Builtin)
+        completed_builtin_usage_predicate("mr")
     } else {
         "true".to_owned()
     };

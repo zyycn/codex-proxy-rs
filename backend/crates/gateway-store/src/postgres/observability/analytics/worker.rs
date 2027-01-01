@@ -398,10 +398,7 @@ async fn publish_generation(
 }
 
 fn project_request(columns: &str) -> String {
-    let builtin = crate::postgres::usage_facts::builtin_provider_predicate(
-        "source.provider_kind",
-        Some("source.provider_origin"),
-    );
+    let builtin = builtin_request_predicate("source");
     format!("insert into request_analytics_facts as mr (
     id, started_at, completed_at, client_api_key_ref, provider_account_ref, routing_group_refs,
     operation, provider_kind, requested_model_id, upstream_model_id, outcome, client_status_code,

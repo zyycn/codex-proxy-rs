@@ -221,7 +221,7 @@ fn push_fact_counts(
     } else {
         push_unrecovered_request_filter(query, "mr");
     }
-    push_usage_record_status(query, page.status, &filter.scope);
+    push_usage_record_status(query, page.status);
     push_usage_filter(query, filter, "mr");
     query.push(" group by bucket_start");
 }

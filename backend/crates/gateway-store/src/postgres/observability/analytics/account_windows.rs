@@ -87,7 +87,7 @@ impl AnalyticsSnapshot<'_> {
             and a.bucket_start >= w.lo and a.bucket_start < w.hi where a.collection=",
         )
         .push_bind(AGGREGATE_COLLECTION);
-        contributions::push_contribution_scope(&mut q, &ProviderScope::Builtin);
+        push_builtin_contribution_filter(&mut q);
         push_contribution_totals(&mut q, None, true, true, false);
         for row in q
             .build()
@@ -154,7 +154,7 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(SCHEMA_VERSION)
             .push(" and histogram_version=")
             .push_bind(HISTOGRAM_VERSION);
-            query::push_summary_scope(&mut q, "account_model", &ProviderScope::Builtin)?;
+            query::push_builtin_summary_filter(&mut q, "account_model")?;
             q.push(" offset 0) a");
             push_account_summary_totals(&mut q, true);
             for row in q
@@ -229,7 +229,7 @@ impl AnalyticsSnapshot<'_> {
         // 极值和实际零费用币种不能靠减法恢复，只回查发生撤销的窗口和模型
         let (slots, models): (Vec<_>, Vec<_>) = repairs.into_iter().unzip();
         let mut q = ranges.query();
-        let completed = completed_usage_in_scope("mr", &ProviderScope::Builtin);
+        let completed = completed_builtin_usage_predicate("mr");
         q.push(
             "select r.slot,r.model,max(mr.started_at) as last_used_at,
                 array_agg(distinct mr.cost_currency) filter(
@@ -246,7 +246,7 @@ impl AnalyticsSnapshot<'_> {
              and mr.completed_at >= w.lo and mr.completed_at < w.hi
              and mr.recovered_at is null and {completed}"
         ));
-        push_provider_scope(&mut q, Some(&ProviderScope::Builtin))?;
+        push_builtin_request_filter(&mut q, "mr");
         q.push(" group by r.slot,r.model");
         for row in q
             .build()
@@ -281,7 +281,7 @@ enum WindowFacts {
 
 impl WindowFacts {
     fn push_matching(self, query: &mut QueryBuilder<Postgres>, complete_projection: bool) {
-        let builtin = builtin_provider_predicate("mr.provider_kind", Some("mr.provider_origin"));
+        let builtin = builtin_request_predicate("mr");
         let started = match self {
             Self::Incoming => "mr.started_at < w.lo",
             _ => "mr.started_at >= w.lo and mr.started_at < w.hi",

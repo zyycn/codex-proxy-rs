@@ -35,6 +35,64 @@ fn filter() -> UsageRecordFilter {
         client_key_ref: None,
     }
 }
+pub(super) async fn audit_record(pool: &sqlx::PgPool, id: &str) -> UsageRecord {
+    PgUsageDataStore::new(pool.clone(), observability_query_budget())
+        .get_record(GetUsageRecord {
+            id: id.to_owned(),
+            scope: Some(ProviderScope::All),
+        })
+        .await
+        .unwrap()
+}
+
+pub(super) async fn audit_ids(pool: &sqlx::PgPool, range: ObservabilityRange) -> Vec<String> {
+    let store = PgUsageDataStore::new(pool.clone(), observability_query_budget());
+    let mut ids = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = store
+            .list_records(UsagePageQuery {
+                filter: UsageRecordFilter {
+                    start_ms: range.start.timestamp_millis(),
+                    end_ms: range.end.timestamp_millis(),
+                    scope: Some(ProviderScope::All),
+                    ..filter()
+                },
+                limit: gateway_admin::model::PageSize::new(1).unwrap(),
+                cursor,
+            })
+            .await
+            .unwrap();
+        assert!(page.items.len() <= 1);
+        ids.extend(page.items.into_iter().map(|record| record.id));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return ids;
+        }
+    }
+}
+
+pub(super) async fn totals(
+    pool: &sqlx::PgPool,
+    range: ObservabilityRange,
+    scope: ProviderScope,
+) -> UsageStatisticsMetrics {
+    let store = PgUsageDataStore::new(pool.clone(), observability_query_budget());
+    let filter = UsageReadFilter {
+        records: UsageRecordFilter {
+            start_ms: range.start.timestamp_millis(),
+            end_ms: range.end.timestamp_millis(),
+            scope: Some(scope),
+            ..filter()
+        },
+        routing_group_ref: None,
+    };
+    read::statistics(&store, filter, UsageGrouping::Key)
+        .await
+        .remove(0)
+        .metrics
+}
+
 fn audit() -> AdminAuditEvent {
     AdminAuditEvent {
         id: uuid::Uuid::new_v4().to_string(),
@@ -589,40 +647,30 @@ async fn unassigned_correction_changes_global_totals_only() {
     let UsageAggregateChange::Put { aggregate } = &mut correction else {
         unreachable!()
     };
-    aggregate.identity.dimensions = UsageDimensions::default();
+    aggregate.identity.dimensions.provider = None;
     store
         .write_aggregates(aggregates(vec![correction]))
         .await
         .unwrap();
     let repo = observability_repository(&db.pool);
     let range = ObservabilityRange::new(start(), start() + TimeDelta::days(1)).unwrap();
-    for (scope, expected) in [
-        (ProviderScope::Builtin, (2, 200)),
-        (ProviderScope::All, (1, 150)),
-    ] {
-        let summary = repo
-            .usage_insights_observation(
-                range,
-                NativeFilter {
-                    scope,
-                    ..Default::default()
-                },
-                gateway_admin::model::observability::Granularity::Hour,
-                true,
-            )
-            .await
-            .map(|snapshot| snapshot.overview)
-            .unwrap();
-        assert_eq!(
-            (
-                summary.requests.request_count,
-                summary.requests.total_tokens
-            ),
-            expected
-        );
-        assert_eq!(summary.providers.len(), 1);
-        assert_eq!(summary.providers[0].request_count, 2);
-    }
+    let summary = repo
+        .usage_insights_observation(
+            range,
+            NativeFilter::default(),
+            gateway_admin::model::observability::Granularity::Hour,
+            true,
+        )
+        .await
+        .unwrap()
+        .overview;
+    assert_eq!(summary.requests.request_count, 2);
+    assert_eq!(summary.requests.total_tokens, 200);
+    assert_eq!(summary.providers.len(), 1);
+    assert_eq!(summary.providers[0].request_count, 2);
+    let all = totals(&db.pool, range, ProviderScope::All).await;
+    assert_eq!(all.values[&UsageMetric::RequestCount].get(), 1);
+    assert_eq!(all.values[&UsageMetric::TotalTokens].get(), 150);
     db.close().await;
 }
 

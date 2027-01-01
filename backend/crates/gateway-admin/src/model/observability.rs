@@ -154,11 +154,9 @@ impl OtherRequestOutcome {
     }
 }
 
-/// 用量记录过滤条件
+/// 原生管理和 Key 自助查询的筛选条件，仅在内置平台范围内生效
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct UsageFilter {
-    /// 原生管理和 Key 自助查询限定内置平台，查询范围参与缓存键
-    pub scope: crate::model::usage_data::ProviderScope,
     pub client_api_key_name: Option<String>,
     pub provider_account_search: Option<String>,
     pub client_api_key_ref: Option<String>,

@@ -14,7 +14,6 @@ use crate::model::{
     AdminError, AdminErrorKind,
     diagnostics::{DiagnosticBundle, DiagnosticGap, DiagnosticRequest, DiagnosticTarget},
     observability::OpsError,
-    usage_data::ProviderScope,
 };
 use crate::use_case::map_store_error;
 
@@ -56,14 +55,10 @@ impl DefaultObservabilityService {
             gaps: Vec::new(),
         };
         let mut remaining_errors = MAX_ERRORS;
-        // 错误事件和请求 ID 都来自原生入口，补充证据沿用同一范围
-        let scope = ProviderScope::Builtin;
         let first_id = match &bundle.target {
             DiagnosticTarget::Request(id) => Some(id.clone()),
             DiagnosticTarget::Operation(_) => {
-                let mut errors = self
-                    .export_errors(&bundle.target, &scope, 1, deadline)
-                    .await?;
+                let mut errors = self.export_errors(&bundle.target, 1, deadline).await?;
                 let error = errors
                     .pop()
                     .ok_or_else(|| AdminError::not_found("错误记录不存在或已过期"))?;
@@ -92,8 +87,8 @@ impl DefaultObservabilityService {
             // 事件导出已经持有选中记录，额外读取一个槽位用于去重后判断是否超限
             let read_limit = remaining_errors + 1 + u16::from(selected.is_some());
             let (detail, errors) = tokio::join!(
-                timeout_at(deadline, self.load_usage_detail(&id, &scope)),
-                self.export_errors(&target, &scope, read_limit, deadline),
+                timeout_at(deadline, self.load_usage_detail(&id)),
+                self.export_errors(&target, read_limit, deadline),
             );
             let (detail, detail_error) = match detail {
                 Ok(Ok(detail)) => (Some(detail), None),
@@ -180,11 +175,10 @@ impl DefaultObservabilityService {
     async fn export_errors(
         &self,
         target: &DiagnosticTarget,
-        scope: &ProviderScope,
         limit: u16,
         deadline: Instant,
     ) -> Result<Vec<OpsError>, AdminError> {
-        timeout_at(deadline, self.store.diagnostic_errors(target, scope, limit))
+        timeout_at(deadline, self.store.diagnostic_errors(target, limit))
             .await
             .map_err(|_| AdminError::new(AdminErrorKind::Unavailable, "诊断采集超时"))?
             .map_err(|error| map_store_error(error, "diagnostic errors"))

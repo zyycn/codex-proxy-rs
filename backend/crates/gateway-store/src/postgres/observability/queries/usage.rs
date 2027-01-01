@@ -21,33 +21,11 @@ pub(crate) fn push_either_contains(
     query.push(" escape '\\')");
 }
 
-// 只接受查询代码中的表别名；请求参数一律通过绑定值传入
-pub(crate) fn host_request_predicate(scope: &ProviderScope, alias: &str) -> String {
-    match scope {
-        ProviderScope::Builtin => builtin_provider_predicate(
-            &format!("{alias}.provider_kind"),
-            Some(&format!("{alias}.provider_origin")),
-        ),
-        ProviderScope::All => "true".to_owned(),
-        ProviderScope::PluginInstance(_) | ProviderScope::Provider(_) => "false".to_owned(),
-    }
-}
-
 // 恢复目标有独立的平台归属，不能只凭主请求的可见性展示目标 ID 与恢复信息
-pub(super) fn push_recovery_join(query: &mut QueryBuilder<Postgres>, scope: &ProviderScope) {
+pub(super) fn push_recovery_join(query: &mut QueryBuilder<Postgres>) {
     query
         .push(" left join model_requests recovery on recovery.id = mr.recovery_request_id and ")
-        .push(host_request_predicate(scope, "recovery"));
-}
-
-fn push_attempt_scope(query: &mut QueryBuilder<Postgres>, scope: &ProviderScope, alias: &str) {
-    if *scope == ProviderScope::Builtin {
-        let column = format!("{alias}.provider_kind");
-        query
-            .push(format!(" and ({column} is null or "))
-            .push(builtin_provider_predicate(&column, None))
-            .push(")");
-    }
+        .push(builtin_request_predicate("recovery"));
 }
 
 pub(crate) fn push_usage_filter(
@@ -55,9 +33,7 @@ pub(crate) fn push_usage_filter(
     filter: &UsageRecordFilter,
     alias: &str,
 ) {
-    query
-        .push(" and ")
-        .push(host_request_predicate(&filter.scope, alias));
+    push_builtin_request_filter(query, alias);
     if let Some(value) = &filter.client_api_key_name {
         query.push(format!(" and {alias}.client_api_key_name_snapshot like "));
         query.push_bind(literal_contains_pattern(value));
@@ -137,7 +113,9 @@ pub(crate) fn push_usage_filter(
                             and attempt_event.attempt_index = "
         ));
         query.push_bind(i32::try_from(value).unwrap_or(i32::MAX));
-        push_attempt_scope(query, &filter.scope, "attempt_event");
+        query
+            .push(" and ")
+            .push(builtin_attempt_predicate("attempt_event"));
         query.push("))");
     }
     if let Some(value) = &filter.response_id {
@@ -186,7 +164,7 @@ pub(crate) const USAGE_LIST_RECORD_SELECT: &str =
                  then mr.provider_observation_json -> 'rateLimitHeaders' end as rate_limit_headers,
             mr.provider_account_name_snapshot as provider_account_name,
             mr.provider_account_email_snapshot as provider_account_email,
-            (select a.platform_icon from provider_accounts a where a.id = mr.provider_account_ref) as platform_icon,
+            (select a.platform_icon from builtin_provider_accounts a where a.id = mr.provider_account_ref) as platform_icon,
             mr.provider_account_notes_snapshot as provider_account_notes,
             mr.provider_account_plan_type_snapshot as provider_account_plan_type,
             mr.provider_account_plan_type_display_snapshot as provider_account_plan_type_display,
@@ -408,7 +386,7 @@ async fn list_usage_record_items_at<'e, E: sqlx::Executor<'e, Database = Postgre
     statement.push_bind(page.range.start);
     statement.push(" and mr.started_at < ");
     statement.push_bind(page.range.end);
-    push_usage_record_status(&mut statement, query.status, &query.filter.scope);
+    push_usage_record_status(&mut statement, query.status);
     push_usage_filter(&mut statement, &query.filter, "mr");
     if !model_hints.is_empty() {
         statement
@@ -430,7 +408,7 @@ async fn list_usage_record_items_at<'e, E: sqlx::Executor<'e, Database = Postgre
     statement
         .push(USAGE_LIST_RECORD_SELECT)
         .push(USAGE_TIMINGS_FROM);
-    push_recovery_join(&mut statement, &query.filter.scope);
+    push_recovery_join(&mut statement);
     statement
         .push(" cross join lateral ")
         .push(SAVED_ERROR_FACTS);
@@ -593,14 +571,9 @@ fn usage_counts_query(
                 } else {
                     status
                 },
-                &filter.scope,
             );
         }
-        if branch > 0 || matches!(status, UsageRecordStatus::Error(_)) {
-            push_non_success_count_filter(&mut statement, filter);
-        } else {
-            push_usage_filter(&mut statement, filter, "mr");
-        }
+        push_usage_filter(&mut statement, filter, "mr");
         if by_minute {
             statement.push(" group by bucket_start");
         }
@@ -617,74 +590,18 @@ fn usage_counts_query(
     statement
 }
 
-fn push_non_success_count_filter(
-    statement: &mut QueryBuilder<Postgres>,
-    filter: &UsageRecordFilter,
-) {
-    // 内置范围判断来源时必须回表，直接比较同一行的模型，避免再探测两份模型索引
-    if filter.scope == ProviderScope::Builtin {
-        push_usage_filter(statement, filter, "mr");
-        return;
-    }
-    let model_filter = UsageRecordFilter {
-        scope: filter.scope.clone(),
-        provider_kind: filter.provider_kind.clone(),
-        model: filter.model.clone(),
-        outcome: filter.outcome.clone(),
-        ..Default::default()
-    };
-    let Some(model) = filter.model.as_ref().filter(|_| *filter == model_filter) else {
-        push_usage_filter(statement, filter, "mr");
-        return;
-    };
-    let outcome_only = UsageRecordFilter {
-        scope: filter.scope.clone(),
-        outcome: filter.outcome.clone(),
-        ..Default::default()
-    };
-    push_usage_filter(statement, &outcome_only, "mr");
-    // outcome 索引没有模型或供应方字段；用同一记录的三列等值探测现有索引，避免大批错误回宽表
-    // 其他筛选仍需读取源行，继续使用原谓词；两个 EXISTS 的 OR 不会重复计算双模型匹配
-    statement.push(" and (");
-    for (index, column) in ["requested_model_id", "upstream_model_id"]
-        .iter()
-        .enumerate()
-    {
-        if index > 0 {
-            statement.push(" or ");
-        }
-        statement.push(format!(
-            "exists(select 1 from model_requests modeled where modeled.{column}="
-        ));
-        statement.push_bind(model.clone());
-        statement.push(" and modeled.started_at=mr.started_at and modeled.id=mr.id");
-        if let Some(provider) = &filter.provider_kind {
-            // 放在模型候选内，避免外层同表 EXISTS 被合并为 mr.provider_kind 而重新回宽表
-            statement.push(
-                " and exists(select 1 from model_requests provided where provided.provider_kind=",
-            );
-            statement.push_bind(provider.clone());
-            statement
-                .push(" and provided.started_at=modeled.started_at and provided.id=modeled.id)");
-        }
-        statement.push(")");
-    }
-    statement.push(")");
-}
-
 pub(crate) async fn usage_record_detail(
     connection: &mut PgConnection,
     request_id: &str,
-    scope: &ProviderScope,
 ) -> StoreResult<UsageRecordDetail> {
     require_nonempty("model request", "id", request_id)?;
     validate_text(request_id, MAX_FILTER_BYTES, "request ID")?;
     let mut statement = QueryBuilder::<Postgres>::new(USAGE_RECORD_DETAIL_SELECT);
     statement.push(USAGE_TIMINGS_FROM);
-    push_recovery_join(&mut statement, scope);
+    push_recovery_join(&mut statement);
     statement.push(" where mr.id = ");
     statement.push_bind(request_id.to_owned());
-    push_provider_scope(&mut statement, Some(scope))?;
+    push_builtin_request_filter(&mut statement, "mr");
     let row = statement
         .build()
         .fetch_optional(&mut *connection)
@@ -709,7 +626,9 @@ pub(crate) async fn usage_record_detail(
          from ops_events oe where model_request_id = ",
     );
     attempts_query.push_bind(request_id);
-    push_attempt_scope(&mut attempts_query, scope, "oe");
+    attempts_query
+        .push(" and ")
+        .push(builtin_attempt_predicate("oe"));
     let rows = attempts_query
         .push(" order by attempt_index, created_at, id")
         .build()
@@ -735,15 +654,14 @@ pub(crate) async fn usage_record_detail(
          where current.id = "
     );
     related.push_bind(request_id);
-    push_provider_scope(&mut related, Some(scope))?;
+    push_builtin_request_filter(&mut related, "mr");
     let related_requests = related
         .push(" order by mr.started_at limit 20")
         .build_query_scalar::<Value>()
         .fetch_all(&mut *connection)
         .await
         .map_err(|source| postgres_unavailable("load related recovery requests", source))?;
-    let replay =
-        super::replay::replay_evidence(connection, &request, &related_requests, scope).await?;
+    let replay = super::replay::replay_evidence(connection, &request, &related_requests).await?;
     Ok(UsageRecordDetail {
         replay,
         request,
@@ -856,11 +774,10 @@ pub(crate) fn push_diagnostic_dimension_filter(
 pub(crate) fn push_usage_record_status(
     statement: &mut QueryBuilder<Postgres>,
     status: admin_observability::UsageRecordStatus,
-    scope: &ProviderScope,
 ) {
     use admin_observability::UsageRecordStatus;
     match status {
-        UsageRecordStatus::Success => push_completed_usage_fact_filter(statement, scope),
+        UsageRecordStatus::Success => push_completed_usage_fact_filter(statement),
         UsageRecordStatus::Error(origin) => {
             statement.push(" and mr.outcome in ('failed', 'incomplete')");
             if let Some(origin) = origin {
@@ -871,7 +788,7 @@ pub(crate) fn push_usage_record_status(
             // 成功沿用用量边界，未成功记录保留真实生命周期，不把取消与执行中标为错误
             statement
                 .push(" and (")
-                .push(completed_usage_in_scope("mr", scope))
+                .push(completed_builtin_usage_predicate("mr"))
                 .push(" or mr.outcome <> 'succeeded')");
         }
     }

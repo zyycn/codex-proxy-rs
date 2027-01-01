@@ -212,3 +212,57 @@ async fn proxy_management_counts_builtin_accounts_and_preserves_plugin_bindings(
         .unwrap();
     f.db.close().await;
 }
+
+#[tokio::test]
+async fn historical_builtin_usage_does_not_inherit_a_plugin_account_icon() {
+    use crate::postgres::{analytics::seed, drain_analytics, observability_repository};
+    use chrono::{TimeDelta, Utc};
+    use gateway_admin::model::observability::UsageRecordStatus;
+    use gateway_store::postgres::{
+        DiagnosticDimension, ObservabilityPageSize, ObservabilityRange, UsageRecordQuery,
+    };
+
+    let Some(f) = Fixture::new("historical_account_icon").await else {
+        return;
+    };
+    let account = f.account("remote").await;
+    let pool = &f.db.pool;
+    let start = Utc::now();
+    seed(pool, "historical", start, &[]).await;
+    // 旧请求或导入记录可能持有与现插件账号相同的引用
+    let changed = sqlx::query("update provider_accounts set platform_icon='remote' where id=$1")
+        .bind(&account.account_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    sqlx::query("update model_requests set provider_account_ref=$1 where id='historical'")
+        .bind(&account.account_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    drain_analytics(pool).await;
+    let repo = observability_repository(pool);
+    let range =
+        ObservabilityRange::new(start - TimeDelta::minutes(1), start + TimeDelta::minutes(2))
+            .unwrap();
+    let page = repo
+        .list_usage_records(UsageRecordQuery {
+            range,
+            filter: Default::default(),
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(1).unwrap(),
+            status: UsageRecordStatus::All,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].id, "historical");
+    assert!(page.items[0].platform_icon.is_none());
+    let accounts = repo
+        .usage_diagnostics(range, Default::default(), DiagnosticDimension::Account, 1)
+        .await
+        .unwrap();
+    assert_eq!(accounts.items[0].key, account.account_id);
+    assert!(accounts.items[0].platform_icon.is_none());
+    f.db.close().await;
+}

@@ -26,7 +26,7 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(range.start)
             .push(" and bucket_start < ")
             .push_bind(range.end);
-        contributions::push_contribution_scope(&mut sql, &ProviderScope::Builtin);
+        push_builtin_contribution_filter(&mut sql);
 
         let spans = if boundaries
             .iter()
@@ -58,7 +58,7 @@ impl AnalyticsSnapshot<'_> {
                 .push_bind(HISTOGRAM_VERSION)
                 .push(" and dimensions[1]=")
                 .push_bind(key.to_owned());
-                query::push_summary_scope(&mut sql, "key_model", &ProviderScope::Builtin)?;
+                query::push_builtin_summary_filter(&mut sql, "key_model")?;
                 push_summary_buckets(&mut sql, &buckets);
             }
             spans
@@ -72,7 +72,7 @@ impl AnalyticsSnapshot<'_> {
                 " union all select bucket_start,name,counts,costs,false from (with matching as (
                 select mr.*,",
             )
-            .push(completed_usage_fact_predicate("mr"))
+            .push(completed_builtin_usage_predicate("mr"))
             .push(" as is_completed_usage,");
             aggregate::push_output_bucket(
                 &mut sql,
@@ -96,10 +96,7 @@ impl AnalyticsSnapshot<'_> {
                 .push_bind(key.to_owned())
                 .push(" and f.started_at >= span.start_at and f.started_at < span.end_at");
             push_unrecovered_request_filter(&mut sql, "f");
-            sql.push(" and ").push(builtin_provider_predicate(
-                "f.provider_kind",
-                Some("f.provider_origin"),
-            ));
+            push_builtin_request_filter(&mut sql, "f");
             sql.push(" offset 0) mr)");
             aggregate::push_fact_aggregation_selected(
                 &mut sql,

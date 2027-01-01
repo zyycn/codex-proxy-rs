@@ -7,7 +7,7 @@ use gateway_admin::{
         ClientKeyBudgetMutationOrigin, ClientKeyBudgetWindowPeriod, ExplicitClientKeyBudgetWindow,
         SetClientKeyBudgetWindow,
     },
-    model::usage_data::ProviderScope,
+    model::usage_data::{ProviderScope, UsageMetric},
     ports::store::{AdminStoreErrorKind, ClientKeyStore as _},
 };
 use gateway_core::engine::budget::ClientBudgetPort as _;
@@ -20,7 +20,9 @@ use std::{process::Stdio, sync::Arc};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::client_budgets::{charge, context, key_id};
-use super::{TestDatabase, analytics::seed, drain_analytics, observability_repository};
+use super::{
+    TestDatabase, analytics::seed, drain_analytics, observability_repository, usage_data::totals,
+};
 
 #[tokio::test]
 async fn business_backup_restores_core_state_and_usage_without_request_history() {
@@ -51,18 +53,11 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         .execute(&database.pool).await.unwrap();
     drain_analytics(&database.pool).await;
     let range = ObservabilityRange::new(hour, hour + TimeDelta::hours(1)).unwrap();
-    let all = UsageRecordFilter {
-        scope: ProviderScope::All,
-        ..Default::default()
-    };
-    let before = observability_repository(&database.pool)
-        .usage_summary(range, all.clone())
-        .await
-        .unwrap();
-    assert_eq!(before.requests.request_count, 10);
-    assert_eq!(before.requests.total_tokens, 1260);
-    assert_eq!(before.attempts.costs[0].currency, "USD");
-    assert_eq!(before.attempts.costs[0].amount.as_str(), "2.75");
+    let before = totals(&database.pool, range, ProviderScope::All).await;
+    assert_eq!(before.values[&UsageMetric::RequestCount].get(), 10);
+    assert_eq!(before.values[&UsageMetric::TotalTokens].get(), 1260);
+    assert_eq!(before.costs[0].currency, "USD");
+    assert_eq!(before.costs[0].amount, "2.75");
     let directory = tempfile::tempdir().unwrap();
     let staging =
         Arc::new(StagingArea::open(directory.path().to_owned(), 8 * 1024 * 1024).unwrap());
@@ -239,13 +234,18 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
                 .unwrap();
         assert_eq!(retention_days, 3);
         drain_analytics(&database.pool).await;
-        let restored = observability_repository(&database.pool)
-            .usage_summary(range, all.clone())
-            .await
-            .unwrap();
-        assert_eq!(restored.requests.request_count, expected_requests);
-        assert_eq!(restored.requests.total_tokens, expected_tokens);
-        assert_eq!(restored.attempts.costs, before.attempts.costs);
+        let restored = totals(&database.pool, range, ProviderScope::All).await;
+        assert_eq!(
+            restored.values[&UsageMetric::RequestCount].get(),
+            expected_requests
+        );
+        assert_eq!(
+            restored.values[&UsageMetric::TotalTokens].get(),
+            expected_tokens
+        );
+        assert_eq!(restored.costs.len(), 1);
+        assert_eq!(restored.costs[0].currency, before.costs[0].currency);
+        assert_eq!(restored.costs[0].amount, before.costs[0].amount);
         // 再次归档仍保留未选平台请求与插件用量，原生统计只计入明确归属的内置请求。
         let builtin = observability_repository(&database.pool)
             .usage_summary(range, UsageRecordFilter::default())
@@ -255,24 +255,29 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         assert_eq!(builtin.requests.total_tokens, 120);
         assert_eq!(builtin.attempts.costs[0].amount.as_str(), "0.5");
         for (provider, requests, cost) in [("openai", 1, "0.5"), ("p-video", 2, "1")] {
-            let by_platform = observability_repository(&database.pool)
-                .usage_summary(
-                    range,
-                    UsageRecordFilter {
-                        provider_kind: Some(provider.into()),
-                        ..all.clone()
-                    },
-                )
-                .await
-                .unwrap();
-            assert_eq!(by_platform.requests.request_count, requests, "{provider}");
-            assert_eq!(by_platform.requests.success_count, requests, "{provider}");
-            assert_eq!(by_platform.requests.input_tokens, 100 * requests);
-            assert_eq!(by_platform.requests.output_tokens, 20 * requests);
-            assert_eq!(by_platform.attempts.costs[0].amount.as_str(), cost);
+            let by_platform = totals(
+                &database.pool,
+                range,
+                ProviderScope::Provider(provider.into()),
+            )
+            .await;
+            let counts = by_platform.values;
+            assert_eq!(
+                counts[&UsageMetric::RequestCount].get(),
+                requests,
+                "{provider}"
+            );
+            assert_eq!(
+                counts[&UsageMetric::SuccessCount].get(),
+                requests,
+                "{provider}"
+            );
+            assert_eq!(counts[&UsageMetric::InputTokens].get(), 100 * requests);
+            assert_eq!(counts[&UsageMetric::OutputTokens].get(), 20 * requests);
+            assert_eq!(by_platform.costs[0].amount, cost);
             if provider == "p-video" {
-                assert_eq!(by_platform.requests.cached_input_tokens, 30);
-                assert_eq!(by_platform.requests.reasoning_output_tokens, 7);
+                assert_eq!(counts[&UsageMetric::CachedInputTokens].get(), 30);
+                assert_eq!(counts[&UsageMetric::ReasoningOutputTokens].get(), 7);
             }
         }
         if first {

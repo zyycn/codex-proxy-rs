@@ -1,7 +1,7 @@
 //! 验证数据库拒绝不完整请求事实、缺失快照与无效时间关系
 
 use super::TestDatabase;
-use gateway_admin::{model::usage_data::ProviderScope, ports::store::ObservabilityStore as _};
+use gateway_admin::ports::store::ObservabilityStore as _;
 
 async fn seed_request(pool: &sqlx::PgPool) {
     sqlx::query(
@@ -251,7 +251,7 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
         .execute(&db.pool)
         .await
         .expect_err("invalid IP");
-    sqlx::query("update model_requests set request_observation_json = request_observation_json || $1::jsonb")
+    sqlx::query("update model_requests set provider_kind='openai', request_observation_json = request_observation_json || $1::jsonb")
         .bind(sqlx::types::Json(json!({"timings": {
             "local": {"latencyMs": 1, "firstTokenMs": 0},
             "upstream": {
@@ -275,7 +275,7 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
     ).fetch_one(&db.pool).await.unwrap();
     assert_eq!(metrics, (2.450638, 0.0, None));
     let detail = super::admin_observability_store(&db.pool)
-        .usage_record_detail("req_integrity", &ProviderScope::All)
+        .usage_record_detail("req_integrity")
         .await
         .unwrap();
     assert_eq!(detail.request.upstream_model_ttft_ms, Some(0.0));

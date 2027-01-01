@@ -249,7 +249,7 @@ impl AnalyticsSnapshot<'_> {
             .push("::timestamptz[]) else ")
             .push_bind(cutoffs.len() as i32)
             .push(" end as slot,coalesce((")
-            .push(completed_usage_fact_predicate("mr"))
+            .push(completed_builtin_usage_predicate("mr"))
             .push("),false) and mr.completed_at is not null and mr.outcome <> 'running'");
         if matches!(selection, FactSelection::Source) {
             query.push(" and not ").push(USES_QUOTA_CREDITS);
@@ -270,7 +270,7 @@ impl AnalyticsSnapshot<'_> {
             .push(" where mr.provider_account_ref=")
             .push_bind(account)
             .push(" and ")
-            .push(host_request_predicate(&ProviderScope::Builtin, "mr"))
+            .push(builtin_request_predicate("mr"))
             .push(" and mr.started_at >= ")
             .push_bind(range.start)
             .push(" and mr.started_at < ")
@@ -387,7 +387,7 @@ fn usage(state: &MetricState) -> StoreResult<QuotaForecastUsage> {
 
 // 微秒边界向上取整，最后一槽包含观测时刻；文档采样与累计量补差共用读事务
 fn documents_query() -> String {
-    let builtin = host_request_predicate(&ProviderScope::Builtin, "mr");
+    let builtin = builtin_request_predicate("mr");
     format!("select mr.started_at,mr.completed_at,mr.provider_observation_json as document
     from generate_series(0,$4-1) b(bucket) cross join lateral (
         select mr.started_at,mr.completed_at,mr.provider_observation_json

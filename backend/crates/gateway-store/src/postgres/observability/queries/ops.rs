@@ -70,30 +70,31 @@ const RECOVERY_SELECT: &str = "recovery.id as recovery_request_id,
      case when mr.recovery_request_id is null or recovery.id is not null
           then mr.recovery_total_latency_ms end as recovery_total_latency_ms ";
 
-fn push_request_error_select(query: &mut QueryBuilder<Postgres>, scope: &ProviderScope) {
+fn push_request_error_select(query: &mut QueryBuilder<Postgres>) {
     query
         .push(REQUEST_ERROR_SELECT)
         .push(RECOVERY_SELECT)
         .push("from model_request_observations mr");
-    push_recovery_join(query, scope);
+    push_recovery_join(query);
     query.push(" where true");
 }
 
-fn push_event_select(query: &mut QueryBuilder<Postgres>, scope: &ProviderScope) {
+fn push_event_select(query: &mut QueryBuilder<Postgres>) {
     query.push(OPS_EVENT_SELECT).push(RECOVERY_SELECT).push(
         "from ops_events oe left join model_request_observations mr on mr.id = oe.model_request_id",
     );
-    push_recovery_join(query, scope);
+    push_recovery_join(query);
     query.push(" where true");
 }
 
 // 有请求的事件要同时核对请求与事件归属，独立系统故障只认宿主实际写入的组件
 fn push_builtin_event_filter(query: &mut QueryBuilder<Postgres>) {
-    let request = host_request_predicate(&ProviderScope::Builtin, "mr");
-    let event = builtin_provider_predicate("oe.provider_kind", None);
+    let request = builtin_request_predicate("mr");
+    let event = builtin_provider_predicate("oe.provider_kind");
+    let attempt = builtin_attempt_predicate("oe");
     query.push(format!(
         " and ((oe.model_request_id is not null and ({request})
-                 and (oe.provider_kind is null or ({event})))
+                 and {attempt})
             or (oe.model_request_id is null and (({event}) or (
                   oe.component in ('admin','health','worker','system_update','core','store')
                   and (oe.provider_kind, oe.provider_account_ref, oe.provider_account_name_snapshot,
@@ -145,7 +146,6 @@ pub(crate) async fn list_ops_errors(
 pub(crate) async fn diagnostic_errors(
     connection: &mut PgConnection,
     target: &gateway_admin::model::diagnostics::DiagnosticTarget,
-    scope: &ProviderScope,
     limit: u16,
 ) -> StoreResult<Vec<OpsErrorRecord>> {
     use gateway_admin::model::diagnostics::DiagnosticTarget;
@@ -154,23 +154,19 @@ pub(crate) async fn diagnostic_errors(
     let mut statement = QueryBuilder::<Postgres>::new("select * from (");
     match target {
         DiagnosticTarget::Request(id) => {
-            push_request_error_select(&mut statement, scope);
+            push_request_error_select(&mut statement);
             statement.push(" and mr.id = ").push_bind(id);
-            push_provider_scope(&mut statement, Some(scope))?;
+            push_builtin_request_filter(&mut statement, "mr");
             statement.push(" and mr.error_kind is not null union all ");
-            push_event_select(&mut statement, scope);
+            push_event_select(&mut statement);
             statement.push(" and oe.model_request_id = ").push_bind(id);
         }
         DiagnosticTarget::Operation(id) => {
-            push_event_select(&mut statement, scope);
+            push_event_select(&mut statement);
             statement.push(" and oe.id = ").push_bind(id);
         }
     }
-    if *scope == ProviderScope::Builtin {
-        push_builtin_event_filter(&mut statement);
-    } else {
-        push_provider_scope(&mut statement, Some(scope))?;
-    }
+    push_builtin_event_filter(&mut statement);
     statement
         .push(") errors order by (source = 'model_request') desc, occurred_at desc, stable_sort_id desc limit ")
         .push_bind(i64::from(limit));
@@ -229,9 +225,9 @@ async fn list_ops_error_items_at(
         .push(" offset ")
         .push_bind(offset);
     statement.push(") select details.* from candidate_page page cross join lateral (");
-    push_request_error_select(&mut statement, &ProviderScope::Builtin);
+    push_request_error_select(&mut statement);
     statement.push(" and page.source='model_request' and mr.id=page.event_id union all ");
-    push_event_select(&mut statement, &ProviderScope::Builtin);
+    push_event_select(&mut statement);
     statement.push(" and page.source='ops_event' and oe.id=page.event_id) details order by page.occurred_at desc,page.stable_sort_id desc");
     let rows = statement
         .build()
@@ -301,9 +297,7 @@ fn push_request_error_predicates(
     // 错误事实独立于请求结束状态；主动取消不属于需要排查的错误
     // 列表和总数共用此条件，避免流式响应中的错误因 outcome 被漏掉
     statement.push(" and mr.error_kind is not null and mr.error_kind <> 'cancelled'");
-    statement
-        .push(" and ")
-        .push(host_request_predicate(&ProviderScope::Builtin, "mr"));
+    push_builtin_request_filter(statement, "mr");
     push_range(statement, "mr.completed_at", range);
     for (column, value) in [
         ("mr.client_api_key_ref", &filter.client_api_key_ref),

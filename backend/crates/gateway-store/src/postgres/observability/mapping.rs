@@ -18,7 +18,6 @@ pub(crate) fn store_range(
 
 pub(crate) fn store_usage_filter(filter: admin_observability::UsageFilter) -> UsageRecordFilter {
     UsageRecordFilter {
-        scope: filter.scope,
         model_contains: filter.model_contains,
         client_api_key_name: filter.client_api_key_name,
         provider_account_search: filter.provider_account_search,

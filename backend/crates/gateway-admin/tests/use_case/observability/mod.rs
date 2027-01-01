@@ -130,13 +130,8 @@ impl ObservabilityStore for FixtureObservabilityStore {
     async fn diagnostic_errors(
         &self,
         _target: &gateway_admin::model::diagnostics::DiagnosticTarget,
-        scope: &gateway_admin::model::usage_data::ProviderScope,
         _limit: u16,
     ) -> AdminStoreResult<Vec<gateway_admin::model::observability::OpsError>> {
-        assert_eq!(
-            *scope,
-            gateway_admin::model::usage_data::ProviderScope::Builtin
-        );
         Ok(Vec::new())
     }
 
@@ -273,16 +268,8 @@ impl ObservabilityStore for FixtureObservabilityStore {
         })
     }
 
-    async fn usage_record_detail(
-        &self,
-        _: &str,
-        scope: &gateway_admin::model::usage_data::ProviderScope,
-    ) -> AdminStoreResult<UsageDetail> {
+    async fn usage_record_detail(&self, _: &str) -> AdminStoreResult<UsageDetail> {
         use gateway_admin::ports::store::{AdminStoreError, AdminStoreErrorKind};
-        assert_eq!(
-            *scope,
-            gateway_admin::model::usage_data::ProviderScope::Builtin
-        );
         Err(AdminStoreError::new(
             AdminStoreErrorKind::NotFound,
             "request",

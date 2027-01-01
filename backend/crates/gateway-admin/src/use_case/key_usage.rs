@@ -105,7 +105,6 @@ impl DefaultKeyUsageService {
 
 fn usage_filter(id: &ClientApiKeyId, model: Option<String>) -> UsageFilter {
     UsageFilter {
-        scope: crate::model::usage_data::ProviderScope::Builtin,
         client_api_key_ref: Some(id.as_str().to_owned()),
         model_contains: model,
         ..UsageFilter::default()

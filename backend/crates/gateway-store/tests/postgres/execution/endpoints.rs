@@ -1,10 +1,11 @@
 //! 无账号和模型的插件端点仍然保留尝试、交付、计费与客户端 Key
 
 use super::{
-    TestDatabase, accepted_request, admin_observability_store, early_failure,
-    observability_repository, stored_row, successful_core_finalization, zero_attempt_range,
+    TestDatabase, accepted_request, early_failure, observability_repository, stored_row,
+    successful_core_finalization, zero_attempt_range,
 };
-use gateway_admin::{model::usage_data::ProviderScope, ports::store::ObservabilityStore as _};
+use crate::postgres::usage_data::{audit_record, totals};
+use gateway_admin::model::usage_data::{ProviderScope, UsageCost, UsageCostSource};
 use gateway_core::{
     engine::{
         AttemptRecord, AttemptTrigger, ExecutionStore, NewModelRequest, ProviderExecutionIdentity,
@@ -14,7 +15,6 @@ use gateway_core::{
     routing::{ProviderKind, ProviderOrigin, UpstreamModelId},
     upstream::UpstreamSendState,
 };
-use gateway_store::postgres::UsageRecordFilter;
 use std::num::NonZeroU32;
 
 pub(in crate::postgres) fn endpoint_attempt(
@@ -56,7 +56,6 @@ async fn accountless_endpoint_preserves_zero_reported_and_unknown_costs() {
     request.client_transport = "http_json".into();
     request.requested_model = None;
     let repository = observability_repository(&db.pool);
-    let admin = admin_observability_store(&db.pool);
     for (id, ticks) in [
         ("req_paid", Some(12_500_000_000)),
         ("req_free", Some(0)),
@@ -110,29 +109,38 @@ async fn accountless_endpoint_preserves_zero_reported_and_unknown_costs() {
             completed["provider_instance_id"],
             running["provider_instance_id"]
         );
-        let detail = admin
-            .usage_record_detail(id, &ProviderScope::All)
-            .await
-            .unwrap();
-        let row = detail.request;
-        assert_eq!(row.client_api_key_ref, request.client_api_key_ref.as_str());
+        assert!(matches!(
+            repository.usage_record_detail(id).await,
+            Err(gateway_store::StoreError::NotFound { .. })
+        ));
+        let row = audit_record(&db.pool, id).await.data;
+        assert_eq!(row.client_key_ref, request.client_api_key_ref.as_str());
         assert_eq!(row.operation, "provider_http");
-        assert_eq!(row.attempt_count, 1);
-        assert_eq!(row.provider_kind.as_deref(), Some("p-sample"));
-        assert!(row.requested_model_id.is_none());
-        assert!(row.upstream_model_id.is_none());
-        assert!(row.provider_account_ref.is_none());
-        if let Some(amount) = ticks {
-            assert_eq!(row.cost_source, "provider_reported");
-            assert_eq!(row.cost_currency.as_deref(), Some("USD"));
+        assert_eq!(completed["attempt_count"], 1);
+        assert_eq!(row.provider.as_deref(), Some("p-sample"));
+        assert!(row.requested_model.is_none());
+        assert!(row.model.is_none());
+        assert!(row.account_ref.is_none());
+        if let Some(ticks) = ticks {
+            let UsageCost::Known {
+                source,
+                currency,
+                amount,
+            } = row.cost
+            else {
+                panic!("missing reported endpoint cost");
+            };
+            assert_eq!(source, UsageCostSource::ProviderReported);
+            assert_eq!(currency, "USD");
             assert_eq!(
-                row.cost_amount.unwrap().as_str(),
-                if amount == 0 { "0" } else { "1.25" }
+                amount
+                    .parse::<gateway_core::metering::Decimal>()
+                    .unwrap()
+                    .canonical(),
+                if ticks == 0 { "0" } else { "1.25" }
             );
         } else {
-            assert_eq!(row.cost_source, "unavailable");
-            assert!(row.cost_amount.is_none());
-            assert!(row.cost_currency.is_none());
+            assert_eq!(row.cost, UsageCost::Unavailable);
         }
     }
     crate::postgres::drain_analytics(&db.pool).await;
@@ -145,21 +153,15 @@ async fn accountless_endpoint_preserves_zero_reported_and_unknown_costs() {
     .await
     .unwrap();
     assert_eq!(projected, 3);
-    let summary = repository
-        .usage_summary(
-            zero_attempt_range(&request),
-            UsageRecordFilter {
-                scope: ProviderScope::All,
-                client_api_key_ref: Some(request.client_api_key_ref.as_str().into()),
-                provider_kind: Some("p-sample".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(summary.attempts.cost_coverage.provider_reported_count, 2);
-    assert_eq!(summary.attempts.costs.len(), 1);
-    assert_eq!(summary.attempts.costs[0].amount.as_str(), "1.25");
+    let summary = totals(
+        &db.pool,
+        zero_attempt_range(&request),
+        ProviderScope::Provider("p-sample".into()),
+    )
+    .await;
+    assert_eq!(summary.cost_coverage.provider_reported.get(), 2);
+    assert_eq!(summary.costs.len(), 1);
+    assert_eq!(summary.costs[0].amount, "1.25");
     db.close().await;
 }
 
@@ -209,14 +211,10 @@ async fn accountless_endpoint_with_a_model_keeps_both_model_identifiers() {
     result.upstream_transport = Some("http_json".into());
     result.downstream_committed_at = Some(result.completed_at);
     store.finalize_model_request(result).await.unwrap();
-    let row = admin_observability_store(&db.pool)
-        .usage_record_detail(id, &ProviderScope::All)
-        .await
-        .unwrap()
-        .request;
-    assert_eq!(row.requested_model_id.as_deref(), Some("coding"));
-    assert_eq!(row.upstream_model_id.as_deref(), Some("upstream"));
-    assert!(row.provider_account_ref.is_none());
+    let row = audit_record(&db.pool, id).await.data;
+    assert_eq!(row.requested_model.as_deref(), Some("coding"));
+    assert_eq!(row.model.as_deref(), Some("upstream"));
+    assert!(row.account_ref.is_none());
     db.close().await;
 }
 
