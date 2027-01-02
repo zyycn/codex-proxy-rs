@@ -258,6 +258,7 @@ fix_runtime_permissions() {
 check_health() {
   local status
 
+  info "验证健康检查接口"
   status="$(curl \
     --silent \
     --output /dev/null \
@@ -346,8 +347,8 @@ main() {
     docker compose -f deploy/compose.yaml ps
   )
 
-  info "验证健康检查接口"
-  if ! check_health; then
+  # 重跑沿用现有 Compose 的健康检查和端口映射，up --wait 已等待服务就绪
+  if [[ "$existing_config" -eq 0 ]] && ! check_health; then
     warn "Compose 已启动，但 http://127.0.0.1:8080/healthz 未返回 204。"
     warn "最近日志："
     (
@@ -362,12 +363,12 @@ main() {
   printf '%b%s%b\n' "$GREEN" ' 部署完成' "$NC"
   printf '%b%s%b\n' "$GREEN" '=============================================' "$NC"
   printf '\n'
-  printf '访问地址：      http://127.0.0.1:8080\n'
-  printf '管理员用户名：  admin@cpr.local\n'
   if [[ "$existing_config" -eq 0 ]]; then
+    printf '访问地址：      http://127.0.0.1:8080\n'
+    printf '管理员用户名：  admin@cpr.local\n'
     printf '管理员密码：    %s\n' "$ADMIN_PASSWORD"
   else
-    printf '管理员密码：    未更改\n'
+    printf '端口映射见上方容器状态，请使用现有管理员账号和密码登录。\n'
   fi
   printf '安装目录：      %s\n' "$INSTALL_DIR"
   printf '配置文件：      %s\n' "$CONFIG_FILE"
@@ -382,8 +383,7 @@ main() {
   if [[ "$existing_config" -eq 0 ]]; then
     printf '%b请立即保存管理员密码。%b\n' "$YELLOW" "$NC"
   fi
-  printf '%b%s%b\n' "$YELLOW" \
-    'Compose 默认只把 8080 绑定到 127.0.0.1；公网访问请配置 HTTPS 反向代理。' "$NC"
+  printf '%b%s%b\n' "$YELLOW" '公网访问请配置 HTTPS 反向代理。' "$NC"
   printf '\n'
 }
 

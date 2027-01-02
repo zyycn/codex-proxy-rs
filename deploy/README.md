@@ -49,7 +49,7 @@ flowchart LR
 INSTALL_DIR="$HOME/services/codex-proxy-rs" bash install.sh
 ```
 
-重复运行时使用同一安装目录。检测到 `deploy/config.yaml` 后，[脚本](install.sh)会保留现有配置与部署文件，忽略传入的管理员密码。版本升级见[镜像升级与源码构建](#镜像升级与源码构建)
+重复运行时使用同一安装目录。检测到 `deploy/config.yaml` 后，[脚本](install.sh)会保留现有配置与部署文件，忽略传入的管理员密码。脚本按已有 Compose 配置等待服务启动，端口映射见输出的容器状态。版本升级见[镜像升级与源码构建](#镜像升级与源码构建)
 
 ## 手动安装
 
