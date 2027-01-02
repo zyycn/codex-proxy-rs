@@ -13,12 +13,12 @@
 
 ## 类型化作者入口
 
-启用 `io` 后，优先用 `client::PluginBuilder` 组合处理器
+启用 `io` 后，优先用 `client::PluginBuilder` 组合处理器。本文示例将入口放在 `backend/src/main.rs`，清单放在插件根目录的 `plugin.json`
 
 ```rust,ignore
 use gateway_plugin_sdk::client::{PluginBuilder, methods};
 
-let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
+let plugin = PluginBuilder::from_json(include_bytes!("../../plugin.json"))?
     .management(management_registration(), handle_management)?
     .command_line(command_registration(), handle_command)?
     .on(methods::ROUTE_MODEL, route_model)?
@@ -36,7 +36,7 @@ session.run(plugin).await?;
 
 ## 请求上下文
 
-`call.context().request` 是中间件改写前的入口快照。认证、中间件、路由、调度、重试、适配、观察、管理 HTTP、公开回调及内部派生调用共用。WebSocket 沿用握手快照。注册、维护、命令行等无入口时为 `None`
+入口快照在中间件改写前生成。`TypedCall` 通过 `call.context.request` 访问，`MiddlewareCall` 通过 `call.context().request` 访问。认证、中间件、路由、调度、重试、适配、观察、管理 HTTP、公开回调及内部派生调用共用。WebSocket 沿用握手快照。注册、维护、命令行等无入口时为 `None`
 
 | `RequestContext` 字段 | 含义 |
 | --- | --- |
@@ -771,7 +771,7 @@ restore_and_validate_response(response).await
 
 ```rust,ignore
 use gateway_plugin_sdk::call::catalog::{ModelAlias, ModelCatalogRegistrationV2};
-let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
+let plugin = PluginBuilder::from_json(include_bytes!("../../plugin.json"))?
     .model_catalog(ModelCatalogRegistrationV2 {
         aliases: vec![ModelAlias {
             id: "team-default".into(), provider: "openai".into(), model: "gpt-target".into(),
@@ -816,7 +816,7 @@ Core 处理建立响应流前与流中的失败，并在策略返回后再次检
 
 ```rust,ignore
 use gateway_plugin_sdk::{client::TypedReply, call::policy::RetryDecision};
-let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
+let plugin = PluginBuilder::from_json(include_bytes!("../../plugin.json"))?
     .on(methods::RETRY_DECISION, |call| async move {
         let decision = if call.request.upstream_status == Some(429) {
             RetryDecision::Stop
@@ -912,7 +912,7 @@ middleware 的 `next` 最多调用一次，重试与额外模型执行通过独�
 
 ```rust,ignore
 use gateway_plugin_sdk::call::observation::Event;
-let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
+let plugin = PluginBuilder::from_json(include_bytes!("../../plugin.json"))?
     .on(methods::OBSERVE, |call| async move {
         match call.request {
             Event::RequestCompleted(request) => record_completion(&request),

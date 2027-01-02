@@ -630,7 +630,7 @@ duration 使用 `500ms`、`1m30s` 等带单位形式。参数可能进入 shell 
 模型执行 Key 由具体调用选择，不在实例中预绑定。
 部分保存后失败或取消不会自动重放，先核对账号和审计记录，再决定是否重新执行
 
-独立仓库 `codex-proxy-plugins` 的 `examples/workbench` 提供命令行、请求处理与管理页面示例；模型相关操作会产生真实上游用量
+命令注册与调用约定见 [SDK 命令行文档](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#命令行)。调用模型会产生真实上游用量
 
 ### 密码语义
 

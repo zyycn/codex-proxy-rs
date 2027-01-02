@@ -6,7 +6,7 @@
 | --- | --- |
 | `backend/crates/gateway-plugin/sdk/` | Rust 合同、会话与能力文档 |
 | `backend/apps/plugin-cli/` | `cpr-plugin package` 仅校验打包，不编译源码 |
-| [codex-proxy-plugins](https://github.com/zyycn/codex-proxy-plugins) | `examples/workbench/` 能力与文本工作流示例 |
+| [codex-proxy-plugins](https://github.com/zyycn/codex-proxy-plugins) | `examples/` 下的管理页回显、账号调度与请求改写示例 |
 | [codex-proxy-ui](https://github.com/zyycn/codex-proxy-ui) | 可选 Vue 库、组件文档及 playground |
 
 - **定位**　依次查用户工程、`modules/plugins`、同级仓库。遵循目标仓库约定、README、锁文件及指定工具链，按需取用示例。CLI 等能力从 SDK 合同起步
@@ -15,13 +15,13 @@
 
 ## 复用示例
 
-查 `codex-proxy-plugins` 根目录约定及 `examples/workbench/README.md` 对应章节。核准插件路径与平台后用 `bash scripts/package` 构建页面、Rust 二进制并打包。Node 工程位于示例 `frontend/`
+查 `codex-proxy-plugins` 根目录约定及所选示例的 README。管理页用 `echo`，账号调度用 `scheduler`，中间件用 `uppercase`。在插件仓库根目录运行 `bash tools/check echo` 检查 Echo，核准 CLI 路径与目标平台后用 `bash tools/package echo` 构建并打包。默认使用当前平台和 PATH 中的 `cpr-plugin`，可用第二个参数指定目标平台、用 `PLUGIN_CLI` 指定可执行文件
 
-| 用途 | 相对 `examples/workbench/` |
+| 用途 | 相对 `examples/echo/` |
 | --- | --- |
 | 身份、声明、资源 | `plugin.json` |
-| 会话与注册 | `backend/src/main.rs`、`backend/src/app.rs` |
-| 管理接口 | `backend/src/management/` |
+| 会话与处理器绑定 | `backend/src/main.rs` |
+| 注册与管理接口 | `backend/src/echo.rs` |
 | 页面、主题、请求 | `frontend/src/`、`frontend/src/api/modules/` |
 | 静态资源构建 | `frontend/vite.config.ts` |
 

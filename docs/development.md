@@ -118,7 +118,7 @@ cd codex-proxy-rs
 ```bash
 pnpm --dir modules/ui install --frozen-lockfile
 pnpm --dir frontend install --frozen-lockfile
-pnpm --dir modules/plugins/examples/workbench/frontend install --frozen-lockfile
+pnpm --dir modules/plugins/examples/echo/frontend install --frozen-lockfile
 ```
 
 ### 启动与检查
@@ -127,7 +127,7 @@ pnpm --dir modules/plugins/examples/workbench/frontend install --frozen-lockfile
 
 ```bash
 pnpm --dir frontend dev:source                            # 管理端，引用本地 UI
-pnpm --dir modules/plugins/examples/workbench/frontend dev:source  # 插件页面，引用本地 UI
+pnpm --dir modules/plugins/examples/echo/frontend dev:source  # Echo 管理页面，引用本地 UI
 pnpm --dir modules/ui dev                                 # 组件库交互示例
 ```
 
@@ -137,10 +137,10 @@ pnpm --dir modules/ui dev                                 # 组件库交互示�
 
 ```bash
 pnpm --dir frontend build:source
-pnpm --dir modules/plugins/examples/workbench/frontend build:source
+pnpm --dir modules/plugins/examples/echo/frontend build:source
 ```
 
-`build:source` 用 `tsconfig.source.json` 查类型。管理端输出到 `frontend/node_modules/.vite/source-dist`，示例输出到其前端的 `.vite/source-dist`，不改正式依赖、锁文件及 `dist`
+`build:source` 用 `tsconfig.source.json` 查类型。管理端与 Echo 均输出到各自前端目录下的 `node_modules/.vite/source-dist`，不改正式依赖、锁文件及 `dist`
 
 ### 本地 SDK 验证
 
@@ -152,16 +152,16 @@ pnpm --dir modules/plugins/examples/workbench/frontend build:source
   cpr_sdk_check_dir=$(mktemp -d)
   trap 'rm -rf "$cpr_sdk_check_dir"' EXIT
   mkdir "$cpr_sdk_check_dir/backend"
-  cp modules/plugins/examples/workbench/backend/Cargo.{toml,lock} "$cpr_sdk_check_dir/backend/"
-  cp -R modules/plugins/examples/workbench/backend/{src,tests} "$cpr_sdk_check_dir/backend/"
-  cp modules/plugins/examples/workbench/plugin.json "$cpr_sdk_check_dir/"
+  cp modules/plugins/examples/echo/backend/Cargo.{toml,lock} "$cpr_sdk_check_dir/backend/"
+  cp -R modules/plugins/examples/echo/backend/{src,tests} "$cpr_sdk_check_dir/backend/"
+  cp modules/plugins/examples/echo/plugin.json "$cpr_sdk_check_dir/"
   RUST_MIN_STACK=16777216 CARGO_TARGET_DIR="$PWD/backend/target/plugin-development" \
     cargo +1.99.1 test --manifest-path "$cpr_sdk_check_dir/backend/Cargo.toml" \
     --config "patch.\"https://github.com/zyycn/codex-proxy-rs.git\".gateway-plugin-sdk.path=\"$PWD/backend/crates/gateway-plugin/sdk\""
 )
 ```
 
-独立插件的静态检查、测试、模拟调用与打包见 [插件开发 CLI](../backend/apps/plugin-cli/README.md)。管理页面与安装后功能验证见 [Workbench 示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md)。
+独立插件的静态检查、测试、模拟调用与打包见 [插件开发 CLI](../backend/apps/plugin-cli/README.md)。管理页面与安装后功能验证见 [Echo 管理页回显示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/echo/README.md)。
 
 ## 编辑与提交
 

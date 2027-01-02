@@ -76,10 +76,10 @@ Core、数据库和插件管道基准各有独立入口。中间件测试程序�
 ```
 
 - `quick` 采用 [小规模方案](profiles/quick.toml)，Core 和 Store 各采样 5 次，普通请求场景预热 2 次、测量 16 次，任务创建跳过预热。只用来验证能否正常运行。
-- 命令自带 [Core](profiles/core.toml)、[数据库](profiles/database.toml)、[插件管道](profiles/stdio.toml)、[请求](profiles/request.toml)和[持续运行](profiles/soak.toml)方案。用 `--config <路径>` 提供完整 TOML 替换对应方案，命令行参数最后生效。TOML 的 `duration` 单位为秒，命令行还接受 `30s`、`10m`、`6h`。修改内置文件后重新构建工具。
+- 命令自带 [Core](profiles/core.toml)、[数据库](profiles/database.toml)、[插件管道](profiles/stdio.toml)、[中间件](profiles/middleware.toml)、[请求](profiles/request.toml)和[持续运行](profiles/soak.toml)方案。用 `--config <路径>` 提供完整 TOML 替换对应方案，命令行参数最后生效。TOML 的 `duration` 单位为秒，命令行还接受 `30s`、`10m`、`6h`。修改内置文件后重新构建工具。
 - `--requests` 和 `--duration` 二选一，每个场景独立计算。默认各并发客户端等待响应后发下一次。指定 `--rps` 后按计划时间发起，驱动单独记录调度等待和漏发。先用并发 1 确认结果，再按机器能力递增。
 - 除单独运行的双账号 `retry` 外，同一轮共用一个内置账号。含 `ws` 或 `mixed` 时整轮使用 WebSocket 上游，其余默认使用 HTTP 上游。要固定协议，可在 TOML 中设 `websocket_upstream`。测量 HTTP 上游时单独运行 `http,sse`，跨版本保持一致。
-- `request`、`quick`、`soak` 可用 `--gateway-bin <可执行文件>` 指定本机网关。报告将其标为 `external`，自行保存对应版本和构建参数。
+- `request`、`quick`、`soak`、`middleware` 可用 `--gateway-bin <可执行文件>` 指定本机网关。报告将其标为 `external`，自行保存对应版本和构建参数。
 
 ### 换号重试
 
@@ -91,7 +91,9 @@ Core、数据库和插件管道基准各有独立入口。中间件测试程序�
 
 ### 插件与混合请求
 
-传入与当前平台匹配的[示例 Provider](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/provider/README.md)安装包。启动器将实例配置为 `p-bench`，仅访问回环上游。示例包会作为本机程序执行。
+运行 `plugin-*` 场景需自备兼容[请求场景](src/scenarios/README.md#场景与请求单位)的 Provider 安装包。当前 `modules/plugins/examples/` 未提供此包。插件会作为本机程序执行，只使用可信且匹配当前平台的包。
+
+[启动器](src/environment/admin.rs)设置 `provider_id=p-bench`、指向回环上游的 `base_url` 和 `transport=http`，再通过插件管理接口 `api/accounts/create`、`api/overview` 和 `api/groups/change` 创建账号、读取版本并分组。
 
 ```sh
 "$bench" request --plugin "$PACKAGE" --scenarios plugin-generate,plugin-http,plugin-sse,plugin-ws,plugin-job --requests 16 --concurrency 2
@@ -104,7 +106,7 @@ Core、数据库和插件管道基准各有独立入口。中间件测试程序�
 
 ## 报告与判定
 
-`revision` 记录基准工具所在源码的 Git 版本。Core、数据库和插件管道测量另记 `backend_revision`，请求层记录 `gateway`，版本对照记录 `comparison.base` 和 `comparison.head`。各目录有未提交变化时，对应版本附加 `+dirty`。正式对照请使用可复现的提交。
+`revision` 记录基准工具所在源码的 Git 版本。Core、数据库、插件管道和中间件测量另记 `backend_revision`，请求层记录 `gateway`，版本对照记录 `comparison.base` 和 `comparison.head`。各目录有未提交变化时，对应版本附加 `+dirty`。正式对照请使用可复现的提交。
 
 1. **先看正确性**。响应校验失败、漏发、上游重放、传输不符或收尾异常会以非零状态退出。检查 `warmups`、`results` 中的 `errors`、`problems`，以及 `totals` 下的运行中请求、请求租约、逐笔账本差异。账本含预热，任务下载、管理查询和 WebSocket 连接的计数单位与驱动操作数有区别。
 2. **再看性能**。`compare` 用本地 Git 提交或显式的 `WORKTREE`，默认目标为 `HEAD`。用 `git archive` 取出提交的后端与版本文件，各自构建，保留当前分支和工作树。每次运行使用新环境，按 A/B、B/A 交替。每个指标先取各轮中位数，再计算相对变化。对照限于请求层，Core 和 SQL 需分别固定版本、规模与参数运行。

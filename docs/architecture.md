@@ -93,7 +93,7 @@ Gateway 与 Worker 分别订阅变更并[核对配置版本](#7-控制面与-rev
 | `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、体验与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | 内置平台业务管理、全局资源管理与 Key 用量页。独立平台的业务页面由插件提供 |
 | 独立仓库 `codex-proxy-ui` | 管理端与插件页面共用的 Vue 基础组件、纯主题算法和样式，不依赖宿主业务状态、路由或 API |
-| 独立仓库 `codex-proxy-plugins` | 官方维护综合示例，依赖公开 SDK，Rust 处理器和已构建页面合成一个可安装包，不随宿主构建发版 |
+| 独立仓库 `codex-proxy-plugins` | 管理页回显、账号调度和请求改写示例各自依赖公开 SDK，独立构建和打包，不随宿主发版 |
 
 依赖方向遵守四条规则：
 

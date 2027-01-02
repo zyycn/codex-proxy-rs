@@ -100,7 +100,7 @@ ID 默认 `<publisher>.<name>.<capability-kebab>`。除 `middleware` 外，工�
 
 `middleware` 须指定 `http`、`websocket`、`service`、`request`、`attempt` 或 `outbound`，可多选。协议格式等业务选项须明示。安装时拒绝与固定阶段不符的声明
 
-以下 `contributes.middleware` 仅匹配 `/v1/compress` 及子路径。`request` 读正文，`attempt` 仅读元数据，WebSocket 只收排队超时错误
+以下示例仅在 `http` 阶段按路径筛选，匹配 `/v1/compress` 及子路径。其他阶段不受 `httpPaths` 限制。`request` 读正文，`attempt` 仅读元数据，WebSocket 只收排队超时错误
 
 ```json
 {

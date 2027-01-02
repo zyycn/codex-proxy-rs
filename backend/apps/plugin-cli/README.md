@@ -9,7 +9,7 @@
 | 接入新平台、模型或 HTTP 端点 | [Provider 合同](../../crates/gateway-plugin/sdk/docs/providers.md) | 注册、请求、计费、失败、取消。需要账号绑定时验证交付时机 |
 | 修改已有请求处理逻辑 | [中间件](../../crates/gateway-plugin/sdk/docs/capabilities.md#洋葱中间件) | 适用阶段、请求放行和中止、流式响应 |
 | 调整候选账号优先级 | [路由、调度与观察](../../crates/gateway-plugin/sdk/docs/capabilities.md#路由调度与观察) | 空候选、并列、结果来自宿主候选集 |
-| 增加管理页面 | [管理扩展](../../crates/gateway-plugin/sdk/docs/capabilities.md#管理页面公开入口与-cli)和[工作台](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md) | 模拟桥预览、构建、包内资源、安装后的页面和权限分别确认 |
+| 增加管理页面 | [管理扩展](../../crates/gateway-plugin/sdk/docs/capabilities.md#管理页面公开入口与-cli)和[Echo 管理页回显示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/echo/README.md) | 模拟桥预览、构建、包内资源、安装后的页面和权限分别确认 |
 
 先读目标工程的协作约定、`plugin.json` 和依赖锁文件。只声明所需能力。分别核对作者清单、SDK 提交、[RPC 版本](../../crates/gateway-plugin/sdk/README.md#帧与会话)、[能力版本](../../crates/gateway-plugin/sdk/docs/manifest.md#扩展项简写)和目标宿主的[支持清单](../../crates/gateway-plugin/runtime/plugin-host-compatibility.json)。遇到不一致先报告差异，勿扩大版本范围或改写已有锁文件。
 
@@ -85,7 +85,7 @@ ARCHIVE="acme.demo-0.1.0-$TARGET.tar.gz"
 
 ## 发布
 
-优先沿用插件仓库已有的[发行流程](https://github.com/zyycn/codex-proxy-plugins/blob/main/README.md#构建安装包)。仅需本地校验时，沿用上一步的 `ARCHIVE`，将仓库名替换为实际的 GitHub.com 仓库。
+优先沿用插件仓库已有的发行流程。仅需本地校验时，沿用上一步的 `ARCHIVE`，将仓库名替换为实际的 GitHub.com 仓库。
 
 ```bash
 cpr-plugin publish --repo acme/demo --tag v0.1.0 --artifact "dist/$ARCHIVE" --dry-run --json

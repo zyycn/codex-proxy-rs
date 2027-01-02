@@ -42,7 +42,7 @@
 | `plugin-job` | 创建任务并按返回的 ID 下载内容，核对任务状态、平台、大小与原始字节。每个样例实例最多保留 64 条，预热与正式批次合计须留足空间，显式指定 `--requests` |
 | `mixed` | 默认每 15 次交错发送 8 次 SSE、4 次 HTTP、3 次 WS |
 
-插件示例需要安装并授权样例 Provider，`--provider` 默认为 `p-bench`。自定义入口均在 `/v1/sample/<provider>` 下。样例插件使用上游根地址，额度端点为 `/quota`。
+插件场景需要安装并授权[兼容的 Provider](../../README.md#插件与混合请求)。独立驱动 `request-driver` 的 `--provider` 默认为 `p-bench`。自定义入口均在 `/v1/sample/<provider>` 下。样例插件使用上游根地址，额度端点为 `/quota`。
 
 使用 `mixed --with-plugin` 时，每 20 次依次穿插 8 次 SSE、4 次 HTTP、3 次 WS、2 次插件生成、2 次插件 HTTP 回显和 1 次只读管理查询。按发包序号分配，最后不足一轮时取前面的序号。管理查询为 `GET /api/admin/dashboard/summary`，仅携带 `CPR_BENCH_COOKIE` 的 `cpr_session`，由启动器单独提供临时管理员会话。管理流量单列为 `by_scenario.admin`，核对上游生成量和业务计费时均应排除。
 
