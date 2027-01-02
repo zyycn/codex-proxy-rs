@@ -92,19 +92,6 @@ jobs:
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           base_manifest="$(git show "${BASE_SHA}:backend/migrations/.frozen-sha256")"
           : "${base_manifest:?empty migration baseline}"
-          # 仅此次 main 推送将 RC2 之后的三份 SQL 合为 0070。逐字节核对原文和完整清单。
-          if [[ "$GITHUB_EVENT_NAME" == push && "$BASE_SHA" == a67fd74fcdde4a4bb0446ccf4c3a2bc30c1a37a2 ]]; then
-            merged=0070_request_diagnostics_proxy_policy_and_task_cursors.sql
-            {
-              git show "${BASE_SHA}:backend/migrations/0070_diagnostic_trace_zstd.sql"
-              echo
-              git show "${BASE_SHA}:backend/migrations/0071_proxy_disabled_policy.sql"
-              echo
-              git show "${BASE_SHA}:backend/migrations/0072_provider_task_cursors.sql"
-            } | cmp - "$merged"
-            base_manifest="$(head -n 69 <<< "$base_manifest"; sha256sum "$merged")"
-            cmp - .frozen-sha256 <<< "$base_manifest"
-          fi
           while IFS= read -r line; do
             [ -z "$line" ] && continue
             if ! grep -Fxq -- "$line" .frozen-sha256; then
