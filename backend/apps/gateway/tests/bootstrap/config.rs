@@ -70,6 +70,20 @@ fn installer_should_reject_padded_weak_passwords_before_writing_configuration() 
 
 #[cfg(unix)]
 #[test]
+fn installer_should_limit_the_untrimmed_password_by_utf8_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let password = "测".repeat(1365) + "a";
+    assert!(!render_installer_config(
+        directory.path(),
+        &format!("{password} "),
+        false,
+    ));
+    assert!(!directory.path().join("deploy/config.yaml").exists());
+    assert!(render_installer_config(directory.path(), &password, false));
+}
+
+#[cfg(unix)]
+#[test]
 fn installer_should_publish_only_complete_configuration_and_allow_retry_after_write_failure() {
     let directory = tempfile::tempdir().unwrap();
     let deploy = directory.path().join("deploy");

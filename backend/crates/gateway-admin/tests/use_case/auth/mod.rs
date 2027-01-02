@@ -239,6 +239,35 @@ async fn successful_login_should_create_expiring_session_and_audit() {
 }
 
 #[tokio::test]
+async fn initial_password_limits_apply_only_when_creating_the_administrator() {
+    let store = std::sync::Arc::new(MemoryAuthStore::default());
+    let services = super::AdminHarness::new().auth(store.clone()).build().await;
+    let auth = services.auth();
+    let password = "测".repeat(1365) + "a";
+    let too_long = format!("{password} ");
+    assert!(!auth.ensure_default_admin(&too_long).await.unwrap());
+
+    // 模拟管理员尚未创建，校验失败不能留下无法登录的账号
+    *store.password_hash.lock().unwrap() = None;
+    for invalid in ["测试用短口令", "long-password\n", &too_long] {
+        let error = auth.ensure_default_admin(invalid).await.unwrap_err();
+        assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+        assert!(store.password_hash.lock().unwrap().is_none());
+    }
+    assert!(auth.ensure_default_admin(&password).await.unwrap());
+    auth.login(
+        LoginCommand::Admin {
+            username: None,
+            password,
+        },
+        std::net::Ipv4Addr::LOCALHOST.into(),
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn repeated_default_initialization_should_not_replace_password() {
     let store = std::sync::Arc::new(MemoryAuthStore::default());
     super::AdminHarness::new()
@@ -248,7 +277,8 @@ async fn repeated_default_initialization_should_not_replace_password() {
         .await;
     let services = super::AdminHarness::new()
         .auth(store)
-        .default_password("second-strong-password")
+        // 旧配置满足字节下限，重启时仍应使用已保存的密码
+        .default_password("测试用短口令")
         .build()
         .await;
 

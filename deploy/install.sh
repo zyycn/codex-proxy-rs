@@ -133,6 +133,9 @@ validate_admin_password() {
   local normalized space characters
   local continuation=$'[\x80-\xbf]'
 
+  if (( ${#password} > 4096 )); then
+    die "ADMIN_PASSWORD 含首尾空白最多 4096 字节。"
+  fi
   if [[ "$password" == *'$'* ]]; then
     die 'ADMIN_PASSWORD 不能包含 $ 字符。'
   fi

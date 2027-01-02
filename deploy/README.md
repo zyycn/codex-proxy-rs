@@ -41,7 +41,7 @@ flowchart LR
 | --- | --- | --- |
 | `INSTALL_DIR` | 安装目录，建议使用绝对路径 | 当前目录下的 `codex-proxy-rs/` |
 | `CPR_RELEASE_TAG` | 指定发布标签 | 最新正式版本 |
-| `ADMIN_PASSWORD` | 管理员初始密码，去除首尾空白后至少 12 个字符，不含 `$` 或控制字符，不能使用常见弱口令 | 随机生成 |
+| `ADMIN_PASSWORD` | 管理员初始密码，须符合[初始密码要求](#设置密码) | 随机生成 |
 
 例如，将服务安装到指定目录：
 
@@ -103,7 +103,7 @@ openssl rand -hex 24
 
 把两个 48 位十六进制密码分别写入 `deploy/config.yaml` 的 `store.database.password` 和 `store.redis.password`
 
-另行设置 `admin.default_password`，去除首尾空白后至少 12 个字符，不能使用常见弱口令或包含 `$`
+另行设置 `admin.default_password`。创建管理员时，初始密码去除首尾空白后至少 12 个字符，原文按 UTF-8 计算最多 4096 字节，不能包含 `$` 或控制字符，也不能使用常见弱口令。登录时须保留原始空白
 
 PostgreSQL 与 Redis 密码统一接受 16–128 字节，不能全为空白或包含控制字符；仍须满足
 各自服务端的密码策略。托管服务可使用服务商允许的高强度密码，安装脚本默认生成 48 位随机十六进制密码
@@ -634,9 +634,9 @@ duration 使用 `500ms`、`1m30s` 等带单位形式。参数可能进入 shell 
 
 ### 密码语义
 
-- **管理员**：`admin.default_password` 只在创建首个管理员时使用。已有管理员在「系统设置 → 通用设置 → 管理员密码」验证当前密码后修改，所有管理员会话须重新登录
-- **PostgreSQL**：镜像只在空数据目录初始化时设置 `database.password`。轮换须先修改数据库用户密码，再同步更新 `config.yaml`，否则应用无法连接
-- **Redis**：容器创建时读取 `redis.password`。在维护窗口更新配置并重新创建 Redis 和应用容器，保留数据目录
+- **管理员**　启动时按 `admin.default_username` 查找账号。账号不存在时用 `admin.default_password` 创建，修改配置不会重置同名账号的密码。已有管理员在「系统设置 → 通用设置 → 管理员密码」验证当前密码后修改，所有管理员会话须重新登录
+- **PostgreSQL**　镜像只在空数据目录初始化时设置 `store.database.password`。轮换须先修改数据库用户密码，再同步更新 `config.yaml`，否则应用无法连接
+- **Redis**　容器创建时读取 `store.redis.password`。在维护窗口更新配置并重新创建 Redis 和应用容器，保留数据目录
 
 ## 配置归属
 

@@ -74,7 +74,7 @@ admin:
   session_ttl_minutes: 10080
   session_absolute_ttl_minutes: 43200
   default_username: 'admin@cpr.local'
-  # 仅首次创建管理员时使用；至少 12 个字符且不能包含 `$`。
+  # 仅创建上述账号时使用。去除首尾空白后至少 12 个字符，原文最多 4096 字节，不含 `$` 或控制字符。
   default_password: ''
 
 client:

@@ -29,6 +29,7 @@ use crate::{
 const LOGIN_WINDOW: StdDuration = StdDuration::from_secs(60);
 const LOGIN_ATTEMPTS_PER_SOURCE: u32 = 10;
 const LOGIN_ATTEMPTS_GLOBAL: u32 = 200;
+const MAX_LOGIN_PASSWORD_BYTES: usize = 4096;
 
 impl DefaultAuthService {
     fn auth_audit(&self, action: &str, admin_user_id: &str) -> AdminAuditEvent {
@@ -61,7 +62,7 @@ impl DefaultAuthService {
                     .await
                     .map_err(|_| LoginError::Unavailable)?
                     .ok_or(LoginError::InvalidCredentials)?;
-                if password.len() > 4096
+                if password.len() > MAX_LOGIN_PASSWORD_BYTES
                     || !verify_admin_password(&password, &password_hash)
                         .map_err(|_| LoginError::Unavailable)?
                 {
@@ -126,7 +127,9 @@ impl AuthService for DefaultAuthService {
             }
             .into());
         }
-        validate_new_password(&command.new_password)?;
+        if !valid_new_password(&command.new_password, 1024) {
+            return Err(AuthError::PasswordPolicy.into());
+        }
         let password_hash = self
             .store
             .load_password_hash(&admin_user_id)
@@ -134,7 +137,7 @@ impl AuthService for DefaultAuthService {
             .map_err(|error| map_store_error(error, "administrator"))?
             .filter(|hash| password_fingerprint(hash) == credential_fingerprint)
             .ok_or(AuthError::PasswordChanged)?;
-        if command.current_password.len() > 4096
+        if command.current_password.len() > MAX_LOGIN_PASSWORD_BYTES
             || !verify_admin_password(&command.current_password, &password_hash)?
         {
             return Err(AuthError::CurrentPasswordInvalid.into());
@@ -159,6 +162,20 @@ impl AuthService for DefaultAuthService {
     }
 
     async fn ensure_default_admin(&self, password: &str) -> Result<bool, AdminError> {
+        if self
+            .store
+            .load_password_hash(&self.default_admin_user_id)
+            .await
+            .map_err(|error| map_store_error(error, "administrator"))?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        if !valid_new_password(password, MAX_LOGIN_PASSWORD_BYTES) {
+            return Err(AdminError::invalid(
+                crate::AdminConfigError::WeakInitialPassword.to_string(),
+            ));
+        }
         let hash = hash_admin_password(password)?;
         self.store
             .create_password_hash_if_absent(&self.default_admin_user_id, &hash)
@@ -354,15 +371,11 @@ impl AuthService for DefaultAuthService {
     }
 }
 
-fn validate_new_password(password: &str) -> Result<(), AdminError> {
-    if password.trim().chars().count() < 12
-        || password.len() > 1024
-        || password.chars().any(char::is_control)
-        || crate::WEAK_ADMIN_PASSWORDS.contains(&password.trim().to_ascii_lowercase().as_str())
-    {
-        return Err(AuthError::PasswordPolicy.into());
-    }
-    Ok(())
+fn valid_new_password(password: &str, max_bytes: usize) -> bool {
+    password.len() <= max_bytes
+        && password.trim().chars().count() >= 12
+        && !password.chars().any(char::is_control)
+        && !crate::WEAK_ADMIN_PASSWORDS.contains(&password.trim().to_ascii_lowercase().as_str())
 }
 
 fn hash_admin_password(password: &str) -> Result<String, AdminError> {

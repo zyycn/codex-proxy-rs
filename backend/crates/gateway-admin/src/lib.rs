@@ -160,6 +160,7 @@ impl AdminConfig {
                 "admin.session_absolute_ttl_minutes",
             ));
         }
+        // 兼容已有配置的字节下限。创建账号时再按字符数和登录上限校验
         let password = self.default_password.expose().trim();
         if password.len() < MINIMUM_INITIAL_PASSWORD_BYTES
             || password.contains('$')
