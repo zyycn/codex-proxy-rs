@@ -13,7 +13,7 @@ use super::{AdminTestFixture, AdminTestState};
 use crate::support::assert_no_content;
 
 fn app(state: AdminTestState) -> Router {
-    settings::router::<AdminTestState>().with_state(state)
+    crate::support::with_contract(settings::router::<AdminTestState>().with_state(state))
 }
 
 fn request(method: Method, path: &str, body: Option<Value>) -> Request<Body> {
@@ -706,6 +706,7 @@ async fn settings_get_should_preserve_global_model_mappings() {
         .oneshot(request(Method::GET, "/api/admin/settings", None))
         .await
         .expect("settings response");
+    assert_eq!(response.status(), StatusCode::OK);
     let data = response_json(response).await;
 
     assert_eq!(
@@ -730,6 +731,7 @@ async fn settings_post_should_replace_global_model_mappings() {
         ))
         .await
         .expect("settings update response");
+    assert_eq!(response.status(), StatusCode::OK);
     let data = response_json(response).await;
 
     assert_eq!(data["configRevision"], 8);
@@ -976,7 +978,9 @@ async fn settings_should_require_admin_auth() {
 async fn admin_key_should_return_secret_only_on_regenerate() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let response = app(fixture.state())
+    let router = app(fixture.state());
+    let response = router
+        .clone()
         .oneshot(request(
             Method::POST,
             "/api/admin/settings/admin-api-key/regenerate",
@@ -991,6 +995,17 @@ async fn admin_key_should_return_secret_only_on_regenerate() {
             .as_str()
             .is_some_and(|key| key.starts_with("admin-") && key.len() == 70)
     );
+    let status = router
+        .oneshot(request(
+            Method::GET,
+            "/api/admin/settings/admin-api-key",
+            None,
+        ))
+        .await
+        .expect("admin key status");
+    assert_eq!(status.status(), StatusCode::OK);
+    let status = response_json(status).await;
+    assert!(status == json!({"exists": true}));
 }
 
 #[tokio::test]
@@ -1032,13 +1047,17 @@ async fn settings_should_accept_admin_api_key_header() {
 
 #[tokio::test]
 async fn admin_auth_should_accept_a_configured_request_id_header_name() {
-    use axum::http::HeaderName;
-    use tower_http::request_id::{MakeRequestUuid, SetRequestIdLayer};
-
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let custom = HeaderName::from_static("x-trace-id");
-    let app = app(fixture.state()).layer(SetRequestIdLayer::new(custom, MakeRequestUuid));
+    let app = crate::data_plane::api_router_with_config(
+        fixture.services,
+        gateway_api::ApiConfig {
+            asset_directory: std::env::temp_dir(),
+            cors_allowed_origins: Vec::new(),
+            request_timeout_seconds: None,
+            request_id_header: "x-trace-id".into(),
+        },
+    );
     let unlabelled = Request::builder()
         .method(Method::GET)
         .uri("/api/admin/settings")
@@ -1049,6 +1068,9 @@ async fn admin_auth_should_accept_a_configured_request_id_header_name() {
     let response = app.oneshot(unlabelled).await.expect("settings response");
 
     assert_eq!(response.status(), StatusCode::OK);
+    let id = &response.headers()["x-trace-id"];
+    assert!(!id.is_empty());
+    assert_eq!(response.headers()["x-request-id"], id);
 }
 
 #[test]
@@ -1777,9 +1799,14 @@ async fn pricing_endpoints_require_administrator_authentication() {
 async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let read = || app(fixture.state()).oneshot(request(Method::GET, "/api/admin/settings", None));
+    let router = app(fixture.state());
+    let read = || {
+        router
+            .clone()
+            .oneshot(request(Method::GET, "/api/admin/settings", None))
+    };
     let save = |body| {
-        app(fixture.state()).oneshot(request(
+        router.clone().oneshot(request(
             Method::POST,
             "/api/admin/settings/update",
             Some(body),

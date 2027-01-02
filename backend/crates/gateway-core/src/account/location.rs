@@ -2,12 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RequestLocation {
     pub country: String,
     pub region: String,
     pub city: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub timezone: chrono_tz::Tz,
 }
 

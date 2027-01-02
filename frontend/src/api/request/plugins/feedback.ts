@@ -1,4 +1,4 @@
-import type { RequestContext, RequestNext } from '../types'
+import type { RequestContext, RequestNext } from '../contracts/request'
 import { t } from '@/i18n'
 import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { ApiError, isSessionRequired } from './error'

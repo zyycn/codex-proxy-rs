@@ -1,42 +1,30 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
-import type { AccountIdParam, DaybreakTier } from './types'
+import { adminRoutes } from '../../generated/admin'
 import request from '../../request'
 
-export interface AccountModelsResponse {
-  models: Array<{ id: string, label: string, daybreak?: DaybreakTier[] }>
-  observedAt?: string | null
-  observedAtDisplay?: string
-}
+export type AccountModelsResponse = Contract.AccountModelsResponse
+export type AccountModelCatalogResponse = Contract.AccountModelCatalogResponse
 
-export interface AccountModelCatalogResponse {
-  modelCount: number
-  observedAt: string
-  /** Codex `model_catalog_json` 的文件正文，原样落盘即可被客户端加载。 */
-  catalog: unknown
-}
-
-export function getAccountModels(data: AccountIdParam, options: RequestOptions = {}) {
+export function getAccountModels(params: Contract.AccountModelsQuery, options: RequestOptions = {}) {
   return request<AccountModelsResponse>({
-    url: '/api/admin/accounts/models',
-    method: 'GET',
-    params: data,
+    ...adminRoutes.account_models,
+    params,
     ...options,
   })
 }
 
-export function getAccountModelCatalog(data: AccountIdParam, options: RequestOptions = {}) {
+export function getAccountModelCatalog(params: Contract.AccountModelCatalogQuery, options: RequestOptions = {}) {
   return request<AccountModelCatalogResponse>({
-    url: '/api/admin/accounts/models/catalog',
-    method: 'GET',
-    params: data,
+    ...adminRoutes.account_model_catalog,
+    params,
     ...options,
   })
 }
 
-export function refreshAccountModels(data: AccountIdParam, options: RequestOptions = {}) {
-  return request<AccountModelsResponse>({
-    url: '/api/admin/accounts/models/refresh',
-    method: 'POST',
+export function refreshAccountModels(data: Contract.RefreshAccountModelsBody, options: RequestOptions = {}) {
+  return request<Contract.RefreshAccountModelsResponse>({
+    ...adminRoutes.refresh_account_models,
     data,
     ...options,
   })

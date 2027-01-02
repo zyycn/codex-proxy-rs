@@ -20,24 +20,39 @@ use super::{
 };
 use crate::{SessionState, time::TimePresenter};
 
+const LIST_KEY_BUDGET_REFERENCE_ACCOUNTS_PATH: &str =
+    "/api/admin/client-keys/budget-reference-accounts";
+const GET_KEY_STATISTICS_PATH: &str = "/api/admin/client-keys/statistics";
+const GET_KEY_MODEL_TOTALS_PATH: &str = "/api/admin/client-keys/statistics/models";
+const KEY_BUDGET_ALIGNMENT_PATH: &str = "/api/admin/client-keys/budget-alignment";
+const STATISTICS_PERIODS: [&str; 2] = ["7d", "30d"];
+
 pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
+        .route(LIST_KEY_BUDGET_REFERENCE_ACCOUNTS_PATH, get(accounts::<S>))
+        .route(GET_KEY_STATISTICS_PATH, get(statistics::<S>))
+        .route(GET_KEY_MODEL_TOTALS_PATH, get(models::<S>))
         .route(
-            "/api/admin/client-keys/budget-reference-accounts",
-            get(accounts::<S>),
-        )
-        .route("/api/admin/client-keys/statistics", get(statistics::<S>))
-        .route("/api/admin/client-keys/statistics/models", get(models::<S>))
-        .route(
-            "/api/admin/client-keys/budget-alignment",
+            KEY_BUDGET_ALIGNMENT_PATH,
             get(preview::<S>).post(align::<S>),
         )
 }
 
+#[cfg(feature = "openapi")]
+fn statistics_period_schema() -> utoipa::openapi::Object {
+    use utoipa::openapi::{ObjectBuilder, Type};
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(STATISTICS_PERIODS))
+        .build()
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StatisticsQuery {
     id: String,
+    #[cfg_attr(feature = "openapi", param(schema_with = statistics_period_schema))]
     period: Option<String>,
     #[serde(default)]
     metric: KeyUsageMetric,
@@ -48,8 +63,9 @@ fn key_id(value: String) -> Result<ClientApiKeyId, AdminError> {
     ClientApiKeyId::new(value).map_err(|_| AdminError::invalid_field("id"))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
-struct Statistics {
+struct KeyStatistics {
     budget: ClientBudgetView,
     dates: Vec<chrono::NaiveDate>,
     #[serde(rename = "asOf")]
@@ -58,6 +74,11 @@ struct Statistics {
     overview: KeyStatisticsOverview,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = GET_KEY_STATISTICS_PATH, operation_id = "get_key_statistics",
+    params(StatisticsQuery),
+    responses((status = 200, body = KeyStatistics))
+))]
 async fn statistics<S: SessionState>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -81,7 +102,7 @@ async fn statistics<S: SessionState>(
         .collect();
     Ok(AdminResponse::new(
         StatusCode::OK,
-        Statistics {
+        KeyStatistics {
             budget: ClientBudgetView::new(&budget, TimePresenter::new(tz)),
             dates,
             as_of: range.end.timestamp_millis(),
@@ -95,7 +116,7 @@ fn statistics_range(
     tz: gateway_core::time::DeploymentTimeZone,
 ) -> Result<TimeRange, AdminError> {
     let period = query.period.as_deref().unwrap_or("7d");
-    if !matches!(period, "7d" | "30d") {
+    if !STATISTICS_PERIODS.contains(&period) {
         return Err(InputError::StatisticsPeriodInvalid.into());
     }
     crate::time::query_range(
@@ -109,6 +130,11 @@ fn statistics_range(
     .map_err(|_| CommonError::InvalidTimeRange.into())
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = GET_KEY_MODEL_TOTALS_PATH, operation_id = "get_key_model_totals",
+    params(StatisticsQuery),
+    responses((status = 200, body = Vec<gateway_admin::model::observability::KeyModelRow>))
+))]
 async fn models<S: SessionState>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -125,6 +151,7 @@ async fn models<S: SessionState>(
     Ok(AdminResponse::new(StatusCode::OK, items))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AccountSearch {
@@ -135,6 +162,11 @@ struct AccountSearch {
     cursor: String,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_KEY_BUDGET_REFERENCE_ACCOUNTS_PATH, operation_id = "list_key_budget_reference_accounts",
+    params(AccountSearch),
+    responses((status = 200, body = gateway_admin::model::client_keys::BudgetReferenceAccountPage))
+))]
 async fn accounts<S: SessionState>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -148,6 +180,7 @@ async fn accounts<S: SessionState>(
     Ok(AdminResponse::new(StatusCode::OK, page))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReferenceQuery {
@@ -155,22 +188,24 @@ struct ReferenceQuery {
     account_id: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ReferenceWindow {
+struct KeyReferenceWindow {
     key: String,
     label: String,
-    period: &'static str,
+    period: ClientKeyBudgetWindowPeriod,
     starts_at: DateTime<Utc>,
     ends_at: DateTime<Utc>,
     starts_at_display: String,
     ends_at_display: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
-struct Preview {
+struct KeyAlignmentPreview {
     revision: u64,
-    windows: Vec<ReferenceWindow>,
+    windows: Vec<KeyReferenceWindow>,
 }
 
 async fn reference_windows(
@@ -188,6 +223,11 @@ async fn reference_windows(
         .map_err(AdminError::from)
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = KEY_BUDGET_ALIGNMENT_PATH, operation_id = "preview_key_alignment",
+    params(ReferenceQuery),
+    responses((status = 200, body = KeyAlignmentPreview))
+))]
 async fn preview<S: SessionState>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -205,10 +245,10 @@ async fn preview<S: SessionState>(
                  label,
                  period,
                  bounds,
-             }| ReferenceWindow {
+             }| KeyReferenceWindow {
                 key,
                 label,
-                period: period.as_str(),
+                period,
                 starts_at: bounds.starts_at,
                 ends_at: bounds.ends_at,
                 starts_at_display: time.datetime(&bounds.starts_at),
@@ -224,13 +264,14 @@ async fn preview<S: SessionState>(
         .revision;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        Preview { revision, windows },
+        KeyAlignmentPreview { revision, windows },
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AlignRequest {
+struct AlignKeyBudgetRequest {
     id: String,
     account_id: String,
     window_key: String,
@@ -239,10 +280,15 @@ struct AlignRequest {
     revision: u64,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = KEY_BUDGET_ALIGNMENT_PATH, operation_id = "align_key_budget",
+    request_body = AlignKeyBudgetRequest,
+    responses((status = 200, body = u64, content_type = "application/json"))
+))]
 async fn align<S: SessionState>(
     auth: AdminAuth,
     State(state): State<S>,
-    AdminJson(input): AdminJson<AlignRequest>,
+    AdminJson(input): AdminJson<AlignKeyBudgetRequest>,
 ) -> Result<impl IntoResponse, AdminError> {
     let services = state.admin_services();
     let id = key_id(input.id)?;
@@ -269,4 +315,15 @@ async fn align<S: SessionState>(
         )
         .await?;
     Ok(AdminResponse::new(StatusCode::OK, revision))
+}
+
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(
+        paths(accounts, statistics, models, preview, align),
+        components(schemas(KeyUsageMetric))
+    )]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }

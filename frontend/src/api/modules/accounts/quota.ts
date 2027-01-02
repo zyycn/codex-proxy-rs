@@ -1,63 +1,31 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
-import type { Account, AccountIdParam } from './types'
+import { adminRoutes } from '../../generated/admin'
 import request from '../../request'
 
-export interface AccountQuotaForecast {
-  period: 'weekly' | 'monthly'
-  targetDays: number
-  extrapolated: boolean
-  source: {
-    label: string
-    usedPercent: number | null
-    usedPercentDisplay: string
-    observedAt: string | null
-    observedAtDisplay: string
-    resetAt: string
-    tokensDisplay: string
-    usdDisplay: string
-  } | null
-  unavailableReason: string | null
-  lowSample: boolean
-  incompleteCost: boolean
-  incompleteTokens: boolean
-  estimatedTokens: number | null
-  estimatedTokensDisplay: string
-  estimatedUsd: number | null
-  estimatedUsdDisplay: string
-}
+export type AccountQuotaForecast = Contract.AccountQuotaForecastView
+export type AccountQuotaForecastResponse = Contract.AccountQuotaForecastResponse
+export type AccountQuotaResponse = Contract.AccountQuotaResponse
 
-export interface AccountQuotaForecastResponse {
-  accountId: string
-  generatedAt: string
-  forecasts: AccountQuotaForecast[]
-}
-
-export interface AccountQuotaResponse {
-  account: Account
-}
-
-export function getAccountQuotaForecast(data: AccountIdParam, options: RequestOptions = {}) {
+export function getAccountQuotaForecast(params: Contract.AccountQuotaForecastQuery, options: RequestOptions = {}) {
   return request<AccountQuotaForecastResponse>({
-    url: '/api/admin/accounts/quota-forecast',
-    method: 'GET',
-    params: data,
+    ...adminRoutes.account_quota_forecast,
+    params,
     ...options,
   })
 }
 
-export function getAccountQuota(data: AccountIdParam, options: RequestOptions = {}) {
+export function getAccountQuota(params: Contract.AccountQuotaQuery, options: RequestOptions = {}) {
   return request<AccountQuotaResponse>({
-    url: '/api/admin/accounts/quota',
-    method: 'GET',
-    params: data,
+    ...adminRoutes.account_quota,
+    params,
     ...options,
   })
 }
 
-export function refreshAccountQuota(data: AccountIdParam, options: RequestOptions = {}) {
-  return request<AccountQuotaResponse>({
-    url: '/api/admin/accounts/quota/refresh',
-    method: 'POST',
+export function refreshAccountQuota(data: Contract.RefreshAccountQuotaBody, options: RequestOptions = {}) {
+  return request<Contract.RefreshAccountQuotaResponse>({
+    ...adminRoutes.refresh_account_quota,
     data,
     ...options,
   })

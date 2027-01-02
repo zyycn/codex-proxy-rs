@@ -15,6 +15,10 @@ use serde_json::json;
 
 use super::{AdminTestFixture, AdminTestState};
 
+fn app(state: AdminTestState) -> axum::Router {
+    crate::support::with_contract(client_keys::router::<AdminTestState>().with_state(state))
+}
+
 #[test]
 fn batch_key_form_preserves_omissions_and_accepts_explicit_zero_false_and_inheritance() {
     use gateway_api::admin::client_keys::BatchUpdateClientKeysRequest;
@@ -112,8 +116,7 @@ async fn reset_budget_route_requires_admin_and_maps_missing_keys() {
         ("", StatusCode::UNAUTHORIZED),
         ("cpr_session=valid-session", StatusCode::NOT_FOUND),
     ] {
-        let response = client_keys::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = app(fixture.state())
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -638,8 +641,7 @@ async fn reveal_route_should_use_query_id_and_no_store_response() {
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let response = client_keys::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/client-keys/reveal?id=key_1")
@@ -684,7 +686,7 @@ async fn client_key_options_require_admin_and_only_return_selection_fields() {
         .record;
     let expected = json!({"id": record.id.as_str(), "name": record.name, "prefix": record.prefix, "enabled": record.enabled});
     *fixture.client_key.lock().unwrap() = Some(record);
-    let app = client_keys::router::<AdminTestState>().with_state(fixture.state());
+    let app = app(fixture.state());
     let wrong_sort = encode_client_key_cursor(&ClientKeyCursorData {
         sort: ClientKeySort {
             field: ClientKeySortField::Name,
@@ -737,17 +739,65 @@ async fn client_key_options_require_admin_and_only_return_selection_fields() {
 }
 
 #[tokio::test]
-async fn list_route_should_accept_the_full_nonzero_u16_page_size() {
+async fn key_writes_return_mutation_data_and_listing_keeps_plaintext_private() {
+    use crate::support::{json_request, response_json};
     use axum::{
         body::Body,
-        http::{Request, StatusCode, header},
+        http::{Method, Request, StatusCode, header},
     };
     use tower::ServiceExt as _;
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let response = client_keys::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let router = crate::data_plane::api_router_with_admin(fixture.services);
+    let mut create = json_request(
+        Method::POST,
+        "/api/admin/client-keys/create",
+        json!({
+            "name": "contract",
+            "groupIds": [],
+            "maxConcurrency": 2,
+            "requestsPerMinute": 60,
+            "dailyLimitUsd": "1.25"
+        }),
+    );
+    create
+        .headers_mut()
+        .insert(header::COOKIE, "cpr_session=valid-session".parse().unwrap());
+    let created = router.clone().oneshot(create).await.unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = response_json(created).await;
+    let plaintext = created["plaintextKey"].as_str().expect("created plaintext");
+    assert!(!plaintext.is_empty());
+    let id = &created["id"];
+    for (action, body) in [
+        (
+            "update",
+            json!({"id":id,"name":"updated","groupIds":[],"maxConcurrency":1,"requestsPerMinute":60,"dailyLimitUsd":"1.25"}),
+        ),
+        ("disable", json!({"id":id})),
+        ("enable", json!({"id":id})),
+        ("batch-update", json!({"ids":[id],"enabled":false})),
+    ] {
+        let mut request = json_request(
+            Method::POST,
+            &format!("/api/admin/client-keys/{action}"),
+            body,
+        );
+        request
+            .headers_mut()
+            .insert(header::COOKIE, "cpr_session=valid-session".parse().unwrap());
+        let result = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(result.status(), StatusCode::OK, "{action}");
+        let mutation = response_json(result).await;
+        assert!(!mutation.to_string().contains(plaintext));
+        if action == "batch-update" {
+            assert_eq!(mutation["updated"], 1);
+        } else {
+            assert_eq!(mutation["id"], *id);
+        }
+    }
+    let response = router
         .oneshot(
             Request::builder()
                 .uri("/api/admin/client-keys?limit=65535")
@@ -760,6 +810,12 @@ async fn list_route_should_accept_the_full_nonzero_u16_page_size() {
         .expect("client key list response");
 
     assert_eq!(response.status(), StatusCode::OK);
+    let listed = response_json(response).await;
+    assert!(!listed.to_string().contains(plaintext));
+    assert_eq!(listed["items"][0]["id"], created["id"]);
+    assert_eq!(listed["items"][0]["name"], "updated");
+    assert_eq!(listed["items"][0]["enabled"], false);
+    assert_eq!(listed["items"][0]["dailyLimitUsd"], "1.25");
 }
 
 #[test]
@@ -873,7 +929,7 @@ async fn key_statistics_route_returns_calendar_days_and_shared_budget_only_to_ad
         explicit: true,
     });
     *fixture.client_key.lock().unwrap() = Some(record);
-    let app = client_keys::router::<AdminTestState>().with_state(fixture.state());
+    let app = app(fixture.state());
     for (query, cookie, status, days) in [
         ("id=key-42", "", StatusCode::UNAUTHORIZED, 0),
         (
@@ -957,7 +1013,10 @@ async fn batch_delete_stops_after_a_key_with_task_bindings() {
     for (payload, expected) in [
         (json!([]), StatusCode::BAD_REQUEST),
         (json!(["key-42", "key-42"]), StatusCode::BAD_REQUEST),
-        (json!(["key-41", ""]), StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            json!(["key-41", "key-42", ""]),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (json!(keys), StatusCode::BAD_REQUEST),
         (json!(keys[..1000]), StatusCode::OK),
     ] {
@@ -967,6 +1026,15 @@ async fn batch_delete_stops_after_a_key_with_task_bindings() {
             .insert(header::COOKIE, "cpr_session=valid-admin".parse().unwrap());
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), expected);
+        if expected == StatusCode::UNPROCESSABLE_ENTITY {
+            let problem = response_json(response).await;
+            assert_eq!(problem["errors"][0]["pointer"], "/2");
+            assert_eq!(
+                problem["errors"][0]["type"],
+                "/problems/validation/required"
+            );
+            continue;
+        }
         if expected == StatusCode::OK {
             let data = response_json(response).await;
             assert_eq!(data["items"].as_array().unwrap().len(), 1000);

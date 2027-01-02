@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::Decimal;
 
 /// 每百万 Token 的 USD 价格，保留四位小数以对齐单 Token 的金额精度
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(value_type = String))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TokenPrice(Decimal);
@@ -38,6 +39,7 @@ impl From<TokenPrice> for String {
 }
 
 /// 一档完整 Token 单价；零价格与未覆盖的档位有不同含义
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TokenPriceOverride {
@@ -48,6 +50,7 @@ pub struct TokenPriceOverride {
 }
 
 /// 一个精确模型的覆盖项；倍率使用基点，10000 表示 1 倍
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelPriceOverride {

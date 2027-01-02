@@ -15,6 +15,7 @@ import {
   usageClientIp,
   usageLatencyDetails,
   usageModelDisplay,
+  usageMultiplierText,
   usageReasoningEffort,
   usageTransportType,
   usageUserAgent,
@@ -309,7 +310,7 @@ const billingItems = computed(() => {
     },
     {
       label: t('settings.pricing.multiplier'),
-      value: value.multiplierDisplay,
+      value: usageMultiplierText(value.multiplierDisplay),
       mono: true,
     },
   ]

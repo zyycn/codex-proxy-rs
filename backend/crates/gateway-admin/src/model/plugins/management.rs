@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 /// 页面和业务调用绑定同一实例版本；制品摘要单独作为不可变资源身份
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginManagementTarget {
@@ -13,11 +14,13 @@ pub struct PluginManagementTarget {
     pub revision: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManagementView {
     pub target: PluginManagementTarget,
     pub name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::BTreeMap<String, serde_json::Value>))]
     pub configuration_schema: serde_json::Value,
     pub pages: Vec<PluginManagementPage>,
     pub routes: Vec<PluginManagementRoute>,
@@ -25,6 +28,7 @@ pub struct PluginManagementView {
     pub callbacks: Vec<PluginManagementCallback>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManagementCallback {
@@ -32,14 +36,17 @@ pub struct PluginManagementCallback {
     pub response_content_types: Vec<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartPluginManagementCallback {
     pub path: String,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 600))]
     pub ttl_seconds: u32,
 }
 
 /// state 是短期一次性秘密，只交给发起登录的管理员，不进入 Debug 或日志
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManagementCallbackTicket {
@@ -47,16 +54,20 @@ pub struct PluginManagementCallbackTicket {
     pub expires_at_ms: i64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManagementPage {
     pub id: String,
     pub title: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub description: Option<String>,
     pub entry: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub icon: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManagementRoute {
@@ -66,6 +77,7 @@ pub struct PluginManagementRoute {
     pub response_content_types: Vec<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManagementResource {

@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta,
-    accounts::AccountGroupRefView,
-    wire::{BatchView, batch_response},
+    account_groups::AccountGroupRefView,
+    wire::{BatchView, ConfigRevisionData, batch_response},
 };
 
 #[derive(Debug)]
@@ -40,6 +40,7 @@ impl<'de> Deserialize<'de> for ProxyUrl {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListQuery {
@@ -48,6 +49,7 @@ struct ListQuery {
     search: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AccountsQuery {
@@ -57,37 +59,43 @@ struct AccountsQuery {
     search: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RemoveAccountRequest {
+struct RemoveProxyAccountRequest {
     proxy_id: String,
     account_id: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CreateRequest {
+struct CreateProxyRequest {
     #[serde(default)]
     max_websocket_connections: u32,
     #[serde(default)]
     auto_location: bool,
     location: Option<gateway_core::account::RequestLocation>,
     name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     proxy_url: ProxyUrl,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UpdateRequest {
+struct UpdateProxyRequest {
     max_websocket_connections: Option<u32>,
     enabled: Option<bool>,
     disabled_policy: Option<ProxyDisabledPolicy>,
     auto_location: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_location_update")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<gateway_core::account::RequestLocation>))]
     location: Option<Option<gateway_core::account::RequestLocation>>,
     id: String,
     revision: u64,
     name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     proxy_url: Option<ProxyUrl>,
 }
 
@@ -100,40 +108,48 @@ where
     Option::deserialize(deserializer).map(Some)
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DeleteRequest {
+struct DeleteProxyRequest {
     id: String,
     revision: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TestRequest {
+struct TestProxyRequest {
     id: String,
     revision: u64,
     #[serde(default)]
     detect_location: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProbeRequest {
+struct ProbeProxyRequest {
     #[serde(default)]
     use_deployment_proxy: bool,
     #[serde(default)]
     detect_location: bool,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     proxy_url: ProxyUrl,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyTestView {
     location: gateway_admin::model::proxies::ProxyLocationDetection,
     success: bool,
     latency_ms: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     exit_ip: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     exit_ipv4: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     exit_ipv6: Option<String>,
     message: String,
 }
@@ -152,22 +168,29 @@ impl From<ProxyTestResult> for ProxyTestView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyAccountView {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     platform_icon: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     upstream: Option<super::accounts::AccountUpstreamInfoView>,
     id: String,
     name: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     email: Option<String>,
     provider: String,
     authentication_kind: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     plan_type: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     plan_type_display: Option<String>,
     groups: Vec<AccountGroupRefView>,
     enabled: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyView {
@@ -175,7 +198,9 @@ struct ProxyView {
     enabled: bool,
     disabled_policy: ProxyDisabledPolicy,
     auto_location: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     detected_location: Option<gateway_admin::model::proxies::DetectedProxyLocation>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     location: Option<gateway_core::account::RequestLocation>,
     id: String,
     name: String,
@@ -183,8 +208,11 @@ struct ProxyView {
     has_authentication: bool,
     revision: u64,
     account_count: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     last_test_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     last_test_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     last_test: Option<ProxyTestView>,
     created_at: String,
     created_at_display: String,
@@ -222,26 +250,29 @@ impl From<(ProxyRecord, crate::time::TimePresenter)> for ProxyView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 struct ProxyPageView {
     items: Vec<ProxyView>,
     page: PageMeta,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 struct ProxyAccountPageView {
     items: Vec<ProxyAccountView>,
     page: PageMeta,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MutationView {
+struct ProxyMutationView {
     record: ProxyView,
     config_revision: u64,
 }
 
-impl From<(ProxyMutation, crate::time::TimePresenter)> for MutationView {
+impl From<(ProxyMutation, crate::time::TimePresenter)> for ProxyMutationView {
     fn from((value, time): (ProxyMutation, crate::time::TimePresenter)) -> Self {
         Self {
             record: ProxyView::from((value.record, time)),
@@ -250,27 +281,35 @@ impl From<(ProxyMutation, crate::time::TimePresenter)> for MutationView {
     }
 }
 
+const LIST_PROXIES_PATH: &str = "/api/admin/proxies";
+const LIST_PROXY_ACCOUNTS_PATH: &str = "/api/admin/proxies/accounts";
+const REMOVE_PROXY_ACCOUNT_PATH: &str = "/api/admin/proxies/accounts/remove";
+const CREATE_PROXIES_PATH: &str = "/api/admin/proxies/create";
+const UPDATE_PROXY_PATH: &str = "/api/admin/proxies/update";
+const DELETE_PROXIES_PATH: &str = "/api/admin/proxies/delete";
+const TEST_PROXIES_PATH: &str = "/api/admin/proxies/test";
+const PROBE_PROXY_PATH: &str = "/api/admin/proxies/probe";
+const PROXY_TEST_TARGETS_PATH: &str = "/api/admin/proxies/targets";
+const TEST_PROXY_TARGETS_PATH: &str = "/api/admin/proxies/targets/test";
+
 pub fn router<S>() -> Router<S>
 where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route("/api/admin/proxies", get(list::<S>))
-        .route("/api/admin/proxies/accounts", get(list_accounts::<S>))
+        .route(LIST_PROXIES_PATH, get(list::<S>))
+        .route(LIST_PROXY_ACCOUNTS_PATH, get(list_accounts::<S>))
+        .route(REMOVE_PROXY_ACCOUNT_PATH, post(remove_account::<S>))
+        .route(CREATE_PROXIES_PATH, post(create::<S>))
+        .route(UPDATE_PROXY_PATH, post(update::<S>))
+        .route(DELETE_PROXIES_PATH, post(delete::<S>))
+        .route(TEST_PROXIES_PATH, post(test_proxies::<S>))
+        .route(PROBE_PROXY_PATH, post(probe::<S>))
         .route(
-            "/api/admin/proxies/accounts/remove",
-            post(remove_account::<S>),
-        )
-        .route("/api/admin/proxies/create", post(create::<S>))
-        .route("/api/admin/proxies/update", post(update::<S>))
-        .route("/api/admin/proxies/delete", post(delete::<S>))
-        .route("/api/admin/proxies/test", post(test::<S>))
-        .route("/api/admin/proxies/probe", post(probe::<S>))
-        .route(
-            "/api/admin/proxies/targets",
+            PROXY_TEST_TARGETS_PATH,
             get(test_targets::<S>).post(replace_test_targets::<S>),
         )
-        .route("/api/admin/proxies/targets/test", post(test_target::<S>))
+        .route(TEST_PROXY_TARGETS_PATH, post(test_proxy_targets::<S>))
 }
 
 fn revision(value: u64) -> Result<Revision, InputError> {
@@ -280,6 +319,11 @@ fn revision(value: u64) -> Result<Revision, InputError> {
     Revision::new(value).map_err(|_| InputError::ProxyRevisionInvalid)
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_PROXIES_PATH, operation_id = "list_proxies",
+    params(ListQuery),
+    responses((status = 200, body = ProxyPageView))
+))]
 async fn list<S>(
     _: AdminAuth,
     State(state): State<S>,
@@ -317,6 +361,11 @@ where
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_PROXY_ACCOUNTS_PATH, operation_id = "list_proxy_accounts",
+    params(AccountsQuery),
+    responses((status = 200, body = ProxyAccountPageView))
+))]
 async fn list_accounts<S>(
     _: AdminAuth,
     State(state): State<S>,
@@ -376,6 +425,7 @@ where
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateOptions {
@@ -383,14 +433,21 @@ struct CreateOptions {
     test_after_create: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
-struct CreatedView {
+struct CreatedProxyView {
     #[serde(flatten)]
-    mutation: MutationView,
+    mutation: ProxyMutationView,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     test: Option<BatchView<ProxyView>>,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = CREATE_PROXIES_PATH, operation_id = "create_proxies",
+    params(CreateOptions), request_body = Vec<CreateProxyRequest>,
+    responses((status = 200, body = super::wire::BatchResponse<CreatedProxyView>))
+))]
 async fn create<S>(
     auth: AdminAuth,
     AdminQuery(options): AdminQuery<CreateOptions>,
@@ -405,7 +462,7 @@ where
         .into_iter()
         .map(|value| {
             // 每项单独解码，格式错误只拒绝当前项，错误文案不能回显代理认证
-            let request: CreateRequest =
+            let request: CreateProxyRequest =
                 serde_json::from_value(value).map_err(|_| InputError::ProxyFormatInvalid)?;
             let proxy = request.proxy_url.0.ok_or(InputError::ProxyUrlRequired)?;
             Ok(NewProxy {
@@ -426,18 +483,23 @@ where
             &auth.context().mutation_context(),
         )
         .await?;
-    Ok(batch_response(results, |created| CreatedView {
-        mutation: MutationView::from((created.mutation, time)),
+    Ok(batch_response(results, |created| CreatedProxyView {
+        mutation: ProxyMutationView::from((created.mutation, time)),
         test: created
             .test
             .map(|test| BatchView::project(test, |record| ProxyView::from((record, time)))),
     }))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = REMOVE_PROXY_ACCOUNT_PATH, operation_id = "remove_proxy_account",
+    request_body = RemoveProxyAccountRequest,
+    responses((status = 200, body = ConfigRevisionData))
+))]
 async fn remove_account<S>(
     auth: AdminAuth,
     State(state): State<S>,
-    AdminJson(request): AdminJson<RemoveAccountRequest>,
+    AdminJson(request): AdminJson<RemoveProxyAccountRequest>,
 ) -> Result<impl IntoResponse, AdminError>
 where
     S: SessionState + Send + Sync,
@@ -453,14 +515,21 @@ where
         .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        serde_json::json!({"configRevision": revision.get()}),
+        ConfigRevisionData {
+            config_revision: revision,
+        },
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPDATE_PROXY_PATH, operation_id = "update_proxy",
+    request_body = UpdateProxyRequest,
+    responses((status = 200, body = ProxyMutationView))
+))]
 async fn update<S>(
     auth: AdminAuth,
     State(state): State<S>,
-    AdminJson(request): AdminJson<UpdateRequest>,
+    AdminJson(request): AdminJson<UpdateProxyRequest>,
 ) -> Result<impl IntoResponse, AdminError>
 where
     S: SessionState + Send + Sync,
@@ -495,7 +564,7 @@ where
         .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        MutationView::from((result, time)),
+        ProxyMutationView::from((result, time)),
     ))
 }
 
@@ -525,6 +594,11 @@ fn decode_targets<T: serde::de::DeserializeOwned, C>(
         .collect())
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DELETE_PROXIES_PATH, operation_id = "delete_proxies",
+    request_body = Vec<DeleteProxyRequest>,
+    responses((status = 200, body = super::wire::BatchResponse<ConfigRevisionData>))
+))]
 async fn delete<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -533,7 +607,7 @@ async fn delete<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let commands = decode_targets(requests, |request: DeleteRequest| {
+    let commands = decode_targets(requests, |request: DeleteProxyRequest| {
         Ok(DeleteProxy {
             id: request.id,
             revision: revision(request.revision)?,
@@ -544,12 +618,15 @@ where
         .proxies()
         .delete_batch(commands, &auth.context().mutation_context())
         .await?;
-    Ok(batch_response(
-        results,
-        |revision| serde_json::json!({"configRevision": revision.get()}),
-    ))
+    Ok(batch_response(results, |config_revision| {
+        ConfigRevisionData { config_revision }
+    }))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = PROXY_TEST_TARGETS_PATH, operation_id = "get_proxy_test_targets",
+    responses((status = 200, body = ProxyTestTargets))
+))]
 async fn test_targets<S>(
     _: AdminAuth,
     State(state): State<S>,
@@ -561,6 +638,11 @@ where
     Ok(AdminResponse::new(StatusCode::OK, targets))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PROXY_TEST_TARGETS_PATH, operation_id = "save_proxy_test_targets",
+    request_body = ProxyTestTargets,
+    responses((status = 200, body = ProxyTestTargets))
+))]
 async fn replace_test_targets<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -577,34 +659,53 @@ where
     Ok(AdminResponse::new(StatusCode::OK, targets))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TargetTestRequest {
+struct ProxyTargetTestRequest {
     proxy_ids: Vec<String>,
     target_name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = u64, minimum = 1))]
     revision: Revision,
 }
 
-async fn test_target<S: SessionState + Send + Sync>(
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyTargetTestView {
+    proxy_name: String,
+    result: gateway_admin::model::proxies::TargetProbeResult,
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = TEST_PROXY_TARGETS_PATH,
+    request_body = ProxyTargetTestRequest,
+    responses((status = 200, body = super::wire::BatchResponse<ProxyTargetTestView>))
+))]
+async fn test_proxy_targets<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
-    AdminJson(request): AdminJson<TargetTestRequest>,
+    AdminJson(request): AdminJson<ProxyTargetTestRequest>,
 ) -> Result<impl IntoResponse, AdminError> {
     let results = state
         .admin_services()
         .proxies()
         .test_target_batch(request.proxy_ids, &request.target_name, request.revision)
         .await?;
-    Ok(batch_response(
-        results,
-        |(proxy_name, result)| serde_json::json!({"proxyName":proxy_name,"result":result}),
-    ))
+    Ok(batch_response(results, |(proxy_name, result)| {
+        ProxyTargetTestView { proxy_name, result }
+    }))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PROBE_PROXY_PATH, operation_id = "probe_proxy",
+    request_body = ProbeProxyRequest,
+    responses((status = 200, body = ProxyTestView))
+))]
 async fn probe<S>(
     _: AdminAuth,
     State(state): State<S>,
-    AdminJson(request): AdminJson<ProbeRequest>,
+    AdminJson(request): AdminJson<ProbeProxyRequest>,
 ) -> Result<impl IntoResponse, AdminError>
 where
     S: SessionState + Send + Sync,
@@ -629,7 +730,12 @@ where
     ))
 }
 
-async fn test<S>(
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = TEST_PROXIES_PATH,
+    request_body = Vec<TestProxyRequest>,
+    responses((status = 200, body = super::wire::BatchResponse<ProxyView>))
+))]
+async fn test_proxies<S>(
     auth: AdminAuth,
     State(state): State<S>,
     AdminJson(requests): AdminJson<Vec<serde_json::Value>>,
@@ -638,7 +744,7 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let commands = decode_targets(requests, |request: TestRequest| {
+    let commands = decode_targets(requests, |request: TestProxyRequest| {
         Ok(TestProxy {
             id: request.id,
             revision: revision(request.revision)?,
@@ -653,4 +759,24 @@ where
     Ok(batch_response(results, |value| {
         ProxyView::from((value, time))
     }))
+}
+
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(
+        list,
+        list_accounts,
+        remove_account,
+        create,
+        update,
+        delete,
+        test_proxies,
+        probe,
+        test_targets,
+        replace_test_targets,
+        test_proxy_targets
+    ))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }

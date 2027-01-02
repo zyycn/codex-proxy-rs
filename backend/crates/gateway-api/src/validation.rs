@@ -1,8 +1,9 @@
 //! HTTP 输入校验仅记录公开字段与校验规则，不保存表单值
 
 use gateway_admin::model::{
-    AdminError as ServiceError, PageSize, observability::ObservabilityPageSize,
-    problem::FieldViolation,
+    AdminError as ServiceError, PageSize,
+    observability::ObservabilityPageSize,
+    problem::{ArrayItem, FieldViolation},
 };
 
 /// 同一表单可返回多个字段错误。业务失败则单独返回原 Problem
@@ -45,6 +46,15 @@ impl WireValidationError {
             field,
             failure: Failure::Problem(error.into()),
         }
+    }
+
+    pub(crate) fn at_item(mut self, item: ArrayItem) -> Self {
+        if let Failure::Fields(fields) = &mut self.failure {
+            for field in fields {
+                field.at_item(item);
+            }
+        }
+        self
     }
 
     /// 第一个未通过校验的字段名

@@ -1,16 +1,19 @@
-import type { BatchResult } from '../types/batch'
-import type { RawResponse, RawResponseOptions, RequestConfig, RequestContext, RequestNext, RequestPlugin } from './types'
+import type { BatchResult } from './contracts/batch'
+import type { RawResponse, RawResponseOptions, RequestConfig, RequestContext, RequestNext, RequestPlugin } from './contracts/request'
 import axios from 'axios'
 import { API_BASE_URL, API_TIMEOUT_MS } from '../constants'
+import { isBatchResponse } from './contracts/batch'
 import { errorPlugin } from './plugins/error'
 import { feedbackPlugin } from './plugins/feedback'
 import { rawPlugin } from './plugins/raw'
 import { retryPlugin } from './plugins/retry'
 import { sessionPlugin } from './plugins/session'
 
+export type { BatchResult } from './contracts/batch'
+export type { FieldViolation } from './contracts/problem'
+export type { RawResponse, RawResponseMeta, RawResponseOptions, RequestConfig, RequestOptions } from './contracts/request'
 export { ApiError, fieldMessage, problemMessage } from './plugins/error'
 export { resetUnauthorizedHandling, setSessionRecoveryHandler, setUnauthorizedHandler } from './plugins/session'
-export type { RawResponse, RawResponseMeta, RawResponseOptions, RequestConfig, RequestOptions } from './types'
 
 const http = axios.create({
   baseURL: API_BASE_URL,
@@ -45,13 +48,19 @@ export default async function request<T = unknown>(config: RequestConfig): Promi
     : data) as T
 }
 
-// 整批操作可能已部分提交，只允许用户核对结果后显式重试。
+// 整批操作可能已部分提交。与普通请求共享续期，但只允许用户显式重试。
 export function requestOnce<T>(config: RequestConfig): Promise<T> {
-  return request<T>({ ...config, retry: false, skipSessionRecovery: true })
+  return request<T>({ ...config, retry: false, replayAfterSessionRecovery: false })
 }
 
 export async function requestBatch<T>(config: RequestConfig) {
-  const { items } = await requestOnce<{ items: BatchResult<T>[] }>(config)
+  const size = Array.isArray(config.data)
+    ? config.data.length
+    : undefined
+  const { items } = await requestOnce<{ items: BatchResult<T>[] }>({
+    ...config,
+    validateResult: value => isBatchResponse(value, size),
+  })
   return items
 }
 

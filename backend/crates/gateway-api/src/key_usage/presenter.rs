@@ -17,6 +17,7 @@ use crate::admin::observability::{
     health_timeline_view, usage_list_token_details,
 };
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = KeyUsageVersionView))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct VersionView {
@@ -32,6 +33,7 @@ pub(super) fn version(version: SystemVersion) -> VersionView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = KeyUsageConfigView))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ConfigView {
@@ -47,6 +49,7 @@ pub(super) fn config(secret: ClientKeySecret) -> ConfigView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = KeyUsageOverviewView))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct OverviewView {
@@ -61,6 +64,7 @@ pub(super) struct OverviewView {
     health_timeline: HealthTimelineView,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = KeyUsageKeyView))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct KeyView {
@@ -72,6 +76,7 @@ struct KeyView {
     budget: ClientBudgetView,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = KeyUsageMetricsView))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MetricsView {
@@ -82,6 +87,7 @@ struct MetricsView {
     cache_write_input_tokens: u64,
     reasoning_output_tokens: u64,
     total_tokens: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     cost_usd: Option<String>,
     cost_incomplete: bool,
 }
@@ -106,6 +112,7 @@ fn metrics(value: &RequestMetrics, costs: &[CurrencyCost], coverage: &CostCovera
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = KeyUsageTrendPointView))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TrendPointView {
@@ -164,50 +171,86 @@ pub(super) fn overview(value: KeyUsageOverview, time: crate::time::TimePresenter
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = KeyUsageRecordView))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RecordView {
     id: String,
     created_at: DateTime<Utc>,
     created_at_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     model: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     route: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     reasoning_effort: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     reasoning_preset: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     client_transport: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     upstream_transport: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     token_details: Option<TokenDetailsView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     billing: Option<BillingView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     latency_ms: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     first_token_latency_ms: Option<u64>,
     latency_details: OutputTimingView,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     client_ip: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     user_agent: Option<String>,
-    status: &'static str,
+    status: KeyUsageRecordStatus,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     status_code: Option<u16>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum KeyUsageRecordStatus {
+    Success,
+    Error,
+    Incomplete,
+    Cancelled,
+    Running,
+    Unknown,
+}
+
 // Key 只查看自身请求的输出时间，不包含账号容量、调度等待等管理侧观测
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = KeyUsageOutputTimingView))]
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OutputTimingView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     upstream_response_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     upstream_api_overhead_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     upstream_engine_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     upstream_model_ttft_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     upstream_model_generation_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     upstream_pre_visible_inference_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     first_event_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     first_reasoning_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     first_text_ms: Option<u64>,
 }
 
@@ -257,12 +300,12 @@ fn usage_record(value: UsageListRecord, time: crate::time::TimePresenter) -> Rec
         client_ip: value.client_ip,
         user_agent: value.user_agent,
         status: match value.outcome {
-            RequestOutcome::Succeeded => "success",
-            RequestOutcome::Failed => "error",
-            RequestOutcome::Incomplete => "incomplete",
-            RequestOutcome::Cancelled => "cancelled",
-            RequestOutcome::Running => "running",
-            RequestOutcome::Other(_) => "unknown",
+            RequestOutcome::Succeeded => KeyUsageRecordStatus::Success,
+            RequestOutcome::Failed => KeyUsageRecordStatus::Error,
+            RequestOutcome::Incomplete => KeyUsageRecordStatus::Incomplete,
+            RequestOutcome::Cancelled => KeyUsageRecordStatus::Cancelled,
+            RequestOutcome::Running => KeyUsageRecordStatus::Running,
+            RequestOutcome::Other(_) => KeyUsageRecordStatus::Unknown,
         },
         status_code: value.client_status_code,
     }

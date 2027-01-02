@@ -10,8 +10,7 @@ async fn catalog_separates_list_detail_history_and_runtime_projections() {
     use tower::ServiceExt as _;
     let fixture = super::super::AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let router =
-        gateway_api::admin::router::<super::super::AdminTestState>().with_state(fixture.state());
+    let router = fixture.router();
     for path in ["catalog", "catalog/test.icon", "instances/runtime"] {
         let response = router
             .clone()

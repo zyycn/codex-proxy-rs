@@ -1,174 +1,70 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
+import { adminRoutes } from '../../generated/admin'
 import request from '../../request'
 
-export interface BackupSettingsView {
-  storageRevision: number
-  endpoint: string | null
-  region: string | null
-  bucket: string | null
-  accessKeyId: string | null
-  secretConfigured: boolean
-  prefix: string | null
-  forcePathStyle: boolean
-  verified: boolean
-  scheduleEnabled: boolean
-  cronExpression: string | null
-  retentionDays: number
-  retentionCount: number
-  nextRunAt: string | null
-  nextRunAtDisplay: string | null
-  lastVerifiedAt: string | null
-  lastVerifiedAtDisplay: string | null
-  updatedAt: string
-  updatedAtDisplay: string
-}
-
-export interface UpdateBackupStoragePayload {
-  storageRevision: number
-  endpoint: string
-  region: string
-  bucket: string
-  accessKeyId: string
-  secretAccessKey?: string
-  prefix: string
-  forcePathStyle: boolean
-}
-
-export interface UpdateBackupSchedulePayload {
-  storageRevision: number
-  scheduleEnabled: boolean
-  cronExpression: string
-  retentionDays: number
-  retentionCount: number
-}
-
-export interface ConnectionTestResult {
-  storageRevision: number
-  ok: boolean
-  stage: string
-  code: string | null
-  message: string
-}
-
-export type BackupTriggerKind = 'manual' | 'scheduled'
-export type BackupStatus
-  = | 'queued'
-    | 'dumping'
-    | 'uploading'
-    | 'completed'
-    | 'failed'
-    | 'deleting'
-
-export interface BackupRecord {
-  id: string
-  triggerKind: BackupTriggerKind
-  status: BackupStatus
-  scheduledAt: string | null
-  scheduledAtDisplay: string | null
-  objectKey: string
-  sizeBytes: number | null
-  sha256: string | null
-  attemptCount: number
-  errorCode: string | null
-  errorMessage: string | null
-  startedAt: string | null
-  startedAtDisplay: string | null
-  completedAt: string | null
-  completedAtDisplay: string | null
-  expiresAt: string | null
-  expiresAtDisplay: string | null
-  createdAt: string
-  createdAtDisplay: string
-  updatedAt: string
-  updatedAtDisplay: string
-}
-
-export interface BackupRecordPage {
-  items: BackupRecord[]
-  page: {
-    page: number
-    pageSize: number
-    total: number
-    totalPages: number
-  }
-}
-
-export interface BackupRecordsParams {
-  page: number
-  pageSize: number
-  status?: BackupStatus
-  trigger?: BackupTriggerKind
-}
-
-export interface DownloadUrlResult {
-  url: string
-  fileName: string
-  expiresInSeconds: number
-}
-
-interface BackupIdParam {
-  backupId: string
-}
+export type BackupSettingsView = Contract.BackupSettingsResponse
+export type UpdateBackupStoragePayload = Contract.UpdateBackupStorageBody
+export type UpdateBackupSchedulePayload = Contract.UpdateBackupScheduleBody
+export type ConnectionTestResult = Contract.TestBackupStorageResponse
+export type BackupTriggerKind = Contract.BackupTriggerKind
+export type BackupStatus = Contract.BackupStatus
+export type BackupRecord = Contract.BackupRecordView
+export type BackupRecordPage = Contract.BackupRecordsResponse
+export type BackupRecordsParams = Contract.BackupRecordsQuery
+export type DownloadUrlResult = Contract.DownloadBackupUrlResponse
 
 export function getBackupSettings() {
   return request<BackupSettingsView>({
-    url: '/api/admin/settings/backups',
-    method: 'GET',
+    ...adminRoutes.backup_settings,
   })
 }
 
 export function updateBackupStorage(data: UpdateBackupStoragePayload) {
-  return request<BackupSettingsView>({
-    url: '/api/admin/settings/backups/storage/update',
-    method: 'POST',
+  return request<Contract.UpdateBackupStorageResponse>({
+    ...adminRoutes.update_backup_storage,
     data,
   })
 }
 
-export function testBackupStorage(data: { storageRevision: number }) {
+export function testBackupStorage(data: Contract.TestBackupStorageBody) {
   return request<ConnectionTestResult>({
-    url: '/api/admin/settings/backups/storage/test',
+    ...adminRoutes.test_backup_storage,
     data,
-    method: 'POST',
   })
 }
 
 export function updateBackupSchedule(data: UpdateBackupSchedulePayload) {
-  return request<BackupSettingsView>({
-    url: '/api/admin/settings/backups/schedule/update',
-    method: 'POST',
+  return request<Contract.UpdateBackupScheduleResponse>({
+    ...adminRoutes.update_backup_schedule,
     data,
   })
 }
 
 export function getBackupRecords(data: BackupRecordsParams, options: RequestOptions = {}) {
   return request<BackupRecordPage>({
-    url: '/api/admin/settings/backups/records',
-    method: 'GET',
+    ...adminRoutes.backup_records,
     params: data,
     ...options,
   })
 }
 
 export function createBackup() {
-  return request<BackupRecord>({
-    url: '/api/admin/settings/backups/create',
-    method: 'POST',
+  return request<Contract.CreateBackupResponse>({
+    ...adminRoutes.create_backup,
   })
 }
 
-export function getBackupDownloadUrl(data: BackupIdParam) {
+export function getBackupDownloadUrl(data: Contract.DownloadBackupUrlBody) {
   return request<DownloadUrlResult>({
-    url: '/api/admin/settings/backups/download-url',
-    method: 'POST',
+    ...adminRoutes.download_backup_url,
     data,
   })
 }
 
-export function deleteBackup(data: BackupIdParam) {
-  return request<BackupRecord>({
-    url: '/api/admin/settings/backups/delete',
-    method: 'POST',
+export function deleteBackup(data: Contract.DeleteBackupBody) {
+  return request<Contract.DeleteBackupResponse>({
+    ...adminRoutes.delete_backup,
     data,
   })
 }

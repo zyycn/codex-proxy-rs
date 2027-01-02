@@ -3,25 +3,38 @@ import { computed, shallowRef } from 'vue'
 
 const maxRangeMs = 366 * 24 * 60 * 60 * 1000
 
-export interface UsageTimeRangeParams {
-  startTime: string
-  endTime: string
-}
+export type UsageDateRange = [Date, Date] | null
 
 function dateStart(date: Date, offset = 0) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset)
 }
 
+export function usageTimeRangeParams(dates: UsageDateRange, asOf: number) {
+  // 默认今日由服务端按部署时区划分。显式选择的日期按浏览器本地日界换算。
+  if (!dates)
+    return { period: 'today' as const, asOf }
+
+  const [start, end] = dates
+  // 按日历推进到结束日期的次日零点，避免夏令时切换时漏计或多计一小时
+  const from = dateStart(start)
+  const until = Math.min(dateStart(end, 1).getTime(), asOf)
+  return {
+    startTime: from.toISOString(),
+    // 显式范围要求起点早于终点，恰好在本地零点选当天时保留首毫秒
+    endTime: new Date(Math.max(from.getTime() + 1, until)).toISOString(),
+  }
+}
+
 export function useUsageTimeRange() {
-  const now = new Date()
   const pendingDate = shallowRef<Date | null>(null)
-  const selectedDates = shallowRef<[Date, Date]>([
-    dateStart(now),
-    dateStart(now),
-  ])
-  const timeRange = computed<DatePickerValue>({
+  const selectedDates = shallowRef<UsageDateRange>(null)
+  const timeRange = computed<UsageDateRange, DatePickerValue>({
     get: () => selectedDates.value,
     set: (value) => {
+      if (value == null) {
+        selectedDates.value = null
+        return
+      }
       if (!Array.isArray(value) || value.length !== 2)
         return
       const [start, end] = value
@@ -29,8 +42,6 @@ export function useUsageTimeRange() {
         selectedDates.value = [start, end]
     },
   })
-  const rangeEnd = shallowRef(now.getTime())
-  const timeRangeParams = computed(() => rangeParams(rangeEnd.value))
 
   function handlePickerVisibility(visible: boolean) {
     if (!visible)
@@ -56,30 +67,10 @@ export function useUsageTimeRange() {
       : !canSelectRange(first, date)
   }
 
-  function rangeParams(asOf: number): UsageTimeRangeParams {
-    const [start, end] = selectedDates.value
-    // 按日历推进到结束日期的次日零点，避免夏令时切换时漏计或多计一小时
-    return {
-      startTime: dateStart(start).toISOString(),
-      endTime: new Date(Math.min(dateStart(end, 1).getTime(), asOf)).toISOString(),
-    }
-  }
-
-  function refreshTimeRangeEnd() {
-    rangeEnd.value = Date.now()
-  }
-
-  function latestTimeRangeParams() {
-    return rangeParams(Date.now())
-  }
-
   return {
     timeRange,
-    timeRangeParams,
     disabledDate,
     handleCalendarChange,
     handlePickerVisibility,
-    refreshTimeRangeEnd,
-    latestTimeRangeParams,
   }
 }

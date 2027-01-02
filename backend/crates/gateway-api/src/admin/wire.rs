@@ -4,7 +4,7 @@ use std::fmt;
 
 use axum::{
     Json,
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use gateway_admin::model::{
@@ -15,7 +15,14 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::WireValidationError;
 
+/// 上传、图片和归档均以原始字节传输
+#[cfg(feature = "openapi")]
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+pub(crate) struct BinaryBody(());
+
 /// 页码分页元数据
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageMeta {
@@ -94,6 +101,9 @@ impl AdminError {
     }
 }
 
+/// 控制面 Problem 401 的认证挑战
+pub const AUTH_CHALLENGE: &str = r#"CPR realm="cpr""#;
+
 impl IntoResponse for AdminError {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.error.problem().status)
@@ -104,6 +114,13 @@ impl IntoResponse for AdminError {
             Json(self.error.problem()),
         )
             .into_response();
+        if status == StatusCode::UNAUTHORIZED {
+            // 控制面通过登录会话或管理 Key 认证，不向浏览器声明 Basic 或 Bearer
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static(AUTH_CHALLENGE),
+            );
+        }
         if let Some(seconds) = self.error.problem().retry_seconds() {
             response
                 .headers_mut()
@@ -140,6 +157,7 @@ impl<T: Serialize> IntoResponse for AdminResponse<T> {
 }
 
 /// 页码分页响应数据
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminPageData<T> {
@@ -173,6 +191,7 @@ impl<T> AdminPageData<T> {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub(super) enum BatchView<T> {
@@ -195,6 +214,12 @@ impl<V> BatchView<V> {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Serialize)]
+pub(super) struct BatchResponse<T> {
+    items: Vec<BatchView<T>>,
+}
+
 pub(super) fn batch_response<T, V: Serialize>(
     results: Vec<BatchResult<T>>,
     project: impl Fn(T) -> V,
@@ -205,17 +230,22 @@ pub(super) fn batch_response<T, V: Serialize>(
         }
         _ => None,
     });
-    #[derive(Serialize)]
-    struct Results<T> {
-        items: Vec<BatchView<T>>,
-    }
     let items: Vec<BatchView<V>> = results
         .into_iter()
         .map(|result| BatchView::project(result, &project))
         .collect();
-    let mut response = AdminResponse::new(StatusCode::OK, Results { items }).into_response();
+    let mut response = AdminResponse::new(StatusCode::OK, BatchResponse { items }).into_response();
     if let Some(diagnostic) = diagnostic {
         response.extensions_mut().insert(diagnostic);
     }
     response
+}
+
+/// 只返回新配置版本的管理操作
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConfigRevisionData {
+    #[cfg_attr(feature = "openapi", schema(value_type = u64, minimum = 1))]
+    pub(super) config_revision: gateway_admin::model::Revision,
 }

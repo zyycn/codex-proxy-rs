@@ -4,11 +4,10 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use gateway_api::admin;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use super::super::{AdminTestFixture, AdminTestState};
+use super::super::AdminTestFixture;
 
 async fn send(
     fixture: &AdminTestFixture,
@@ -20,14 +19,20 @@ async fn send(
     let mut request = Request::builder()
         .method(method)
         .uri(uri)
-        .header("x-request-id", "import-task-contract")
-        .header(header::CONTENT_TYPE, "application/json");
+        .header("x-request-id", "import-task-contract");
     if authenticated {
         request = request.header(header::COOKIE, "cpr_session=valid-session");
     }
-    let response = admin::router::<AdminTestState>()
-        .with_state(fixture.state())
-        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+    let body = if method == "GET" {
+        assert!(body.is_null());
+        Body::empty()
+    } else {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+        Body::from(body.to_string())
+    };
+    let response = fixture
+        .router()
+        .oneshot(request.body(body).unwrap())
         .await
         .unwrap();
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");

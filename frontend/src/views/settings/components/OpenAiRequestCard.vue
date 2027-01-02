@@ -67,7 +67,7 @@ function setMode(mode: OpenAiRequestCountry['mode'] | undefined) {
         : 'items-end'"
     >
       <div class="grid min-w-0 gap-4.5 @min-[46rem]:contents">
-        <ZFormItem :label="t('settings.location.requestCountry')">
+        <ZFormItem prop="openaiRequestSettings.requestCountry" :label="t('settings.location.requestCountry')">
           <template #label-extra>
             <HelpPopover :label="t('settings.location.countryHelp')">
               <p class="mb-2 font-emphasis text-z-text">
@@ -94,19 +94,19 @@ function setMode(mode: OpenAiRequestCountry['mode'] | undefined) {
           @update:model-value="requestCountry = { mode: 'custom', country: $event }"
         />
       </div>
-      <ZFormItem :label="t('settings.requestOptions.residency')">
+      <ZFormItem prop="openaiRequestSettings.residency" :label="t('settings.requestOptions.residency')">
         <template #label-extra>
           <HelpPopover :label="t('common.form.fieldHelp', { label: t('settings.requestOptions.residency') })" :content="t('settings.requestOptions.residencyHelp')" />
         </template>
         <ZInput v-model="residency" :aria-label="t('settings.requestOptions.residency')" :placeholder="t('settings.requestOptions.residencyPlaceholder')" :disabled="disabled" clearable />
       </ZFormItem>
-      <ZFormItem :label="t('settings.requestOptions.accountRoutingOverride')">
+      <ZFormItem prop="openaiRequestSettings.accountRoutingOverride" :label="t('settings.requestOptions.accountRoutingOverride')">
         <template #label-extra>
           <HelpPopover :label="t('common.form.fieldHelp', { label: t('settings.requestOptions.accountRoutingOverride') })" :content="t('settings.requestOptions.accountRoutingOverrideHelp')" />
         </template>
         <ZInput v-model="accountRoutingOverride" :aria-label="t('settings.requestOptions.accountRoutingOverride')" :placeholder="t('settings.requestOptions.accountRoutingPlaceholder')" :disabled="disabled" clearable />
       </ZFormItem>
-      <ZFormItem :label="t('settings.requestOptions.correlationScope')">
+      <ZFormItem prop="openaiRequestSettings.correlationScope" :label="t('settings.requestOptions.correlationScope')">
         <template #label-extra>
           <HelpPopover wide :label="t('common.form.fieldHelp', { label: t('settings.requestOptions.correlationScope') })">
             <dl class="grid gap-2">

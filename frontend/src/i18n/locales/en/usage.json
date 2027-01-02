@@ -27,6 +27,7 @@
     },
     "billing": {
       "serviceLevel": "Service tier",
+      "tierAndCustomMultiplier": "Tier {tier} · Custom {custom}",
       "totalCost": "Total cost",
       "standardFee": "Standard cost",
       "textInputCost": "Text input cost",
@@ -196,6 +197,7 @@
       "requestHealthTimeline": "Request health",
       "updated": "Updated {asOfDisplay}",
       "description": "Usage, performance, and errors",
+      "now": "Now",
       "dateRangeLabel": "Statistics date range, up to 366 days per selection",
       "requestDetails": "Request log",
       "recordsDescription": "Successful and failed requests",

@@ -1,5 +1,6 @@
 //! OpenAI WebSocket 连接池的平台设置与边界校验
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenAiWebSocketPoolSettings {

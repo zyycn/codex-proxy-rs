@@ -74,6 +74,11 @@ impl UpstreamConnection {
 }
 
 /// 可展示的受控同步原因，不保存上游正文、URL 或凭据
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "snake_case")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpstreamInfoFailure {
     Unauthorized,

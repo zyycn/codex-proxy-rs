@@ -3,6 +3,7 @@
     "errors": {
       "deletionUnconfirmed": "刪除結果未知，請重新整理核對",
       "canceled": "請求已取消",
+      "sessionRestored": "工作階段已恢復，請重試",
       "timeout": "請求超時",
       "network": "無法連線至服務",
       "unsupportedFormat": "請求格式不受支持",

@@ -583,16 +583,17 @@ async fn request(
         builder = builder.header(header::COOKIE, "cpr_session=valid-session");
     }
     let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
-    let response = gateway_api::admin::proxies::router::<AdminTestState>()
-        .with_state(fixture.state())
-        .oneshot(
-            builder
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(body)
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let response = crate::support::with_contract(
+        gateway_api::admin::proxies::router::<AdminTestState>().with_state(fixture.state()),
+    )
+    .oneshot(
+        builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
     let status = response.status();
     let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
     let text = std::str::from_utf8(&body).unwrap();

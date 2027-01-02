@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { problems } from '../src/api/types/problemCatalog.ts'
+import { problems } from '../src/api/generated/problems.ts'
 import { localeOptions } from '../src/i18n/locale.ts'
 
 type ErrorMessages = Record<string, Record<string, unknown>>

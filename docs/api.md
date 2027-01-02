@@ -74,6 +74,8 @@ Responses 与 Chat 低版本错误示例
 
 ### 管理接口
 
+[管理端 OpenAPI 3.2.1 契约](development.md#管理接口契约)由当前 Rust 源码导出，涵盖管理、登录、Key 自助用量及宿主提供的插件入口。插件透传接口只约定方法、路径和传输格式，具体业务字段由各插件定义。管理端与服务端应同步升级，切换版本后刷新已打开的页面。账号冷却与计费倍率的展示字段已改用结构化数据
+
 `/api/admin/*` 接受身份为 `admin` 的 `cpr_session` Cookie 或 `x-api-key: <admin-api-key>`。非空管理 Key 优先，无效时返回 HTTP 401 和 `/problems/auth/invalid-api-key`，不回退 Cookie
 
 [插件主动分派](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#调用宿主管理接口)由内部路由传入实例身份，写入走系统审计，外部 HTTP 头不能声明
@@ -81,12 +83,12 @@ Responses 与 Chat 低版本错误示例
 | 项目 | 规则 |
 | --- | --- |
 | 登录与退出 | 同源 Cookie 始终有 `HttpOnly`、`SameSite=Lax`。仅 HTTP `Origin` 省略 `Secure`，HTTPS、缺失、`null` 或非法来源均保留。忽略 `X-Forwarded-Proto` 等转发头及回源协议。见[公网访问](../deploy/README.md#公网访问) |
-| 请求标识 | `x-request-id` 缺失自动生成 UUID，响应头原值回传。`api.request_id_header` 可改名，不影响鉴权 |
+| 请求标识 | `x-request-id` 缺失自动生成 UUID，响应头原值回传。设置 `api.request_id_header` 后按该头读取和回传，控制面另以 `x-request-id` 返回同一个值 |
 | 缓存 | JSON 和动态响应带 `Cache-Control: no-store`，插件静态资源用私有缓存 |
 | 压缩 | 已知长度 ≥ 1 KiB、未编码的非流式 `application/json` 按 `Accept-Encoding` 协商，带 `Vary: accept-encoding`。压缩后带 `Content-Encoding: gzip`。SSE 与模型执行除外 |
 
 配置了 CORS 白名单 origin 时，跨域请求以凭据模式放行，仅允许 `GET`/`POST` 方法和
-`authorization`、`content-type`、`x-api-key`、`x-goog-api-key`、`anthropic-version`、`anthropic-beta` 和 request ID 请求头，不使用通配符
+`authorization`、`content-type`、`x-api-key`、`x-goog-api-key`、`anthropic-version`、`anthropic-beta` 和配置的请求 ID 头。允许的来源可读取控制面的请求 ID 头、`x-request-id`、`Retry-After` 和 `WWW-Authenticate`
 
 #### 管理响应与错误
 
@@ -111,7 +113,7 @@ Responses 与 Chat 低版本错误示例
 | `outcome` | `"unknown"` 表示操作结果无法确认。先核对状态，禁止自动重放 |
 | `errors` | `/problems/validation` 的非空字段错误数组，每项有 JSON Pointer、规则类型和可选参数 |
 
-例如表单一次返回两个字段问题，HTTP 状态为 422。
+字段错误的 `pointer` 相对请求根节点，数组从 0 起算。删除第二个 Key 或分组时，ID 无效指向 `/1`。删除第二个账号时，账号 ID 无效指向 `/1/accountId`。以下表单一次返回两个字段问题，HTTP 状态为 422。
 
 ```json
 {
@@ -128,8 +130,10 @@ Responses 与 Chat 低版本错误示例
 }
 ```
 
+管理端、登录和 Key 会话的 401 Problem 响应带 `WWW-Authenticate: CPR realm="cpr"`。CPR 是本项目的认证挑战，仍按接口要求使用 Cookie 或管理 Key。只有 `/problems/auth/session-required` 触发会话恢复。逐项操作续期后须由用户重新确认，已接收数据的连接测试不会自动重新开始
+
 未知管理路径返回 404，方法不匹配返回 405 并保留 `Allow`。限流返回 429，有等待时间时读取 `Retry-After` 秒数。排障时保留响应头中的请求 ID。
-在 `backend/` 运行 `cargo run --locked -p gateway-admin --example admin_problems` 输出 OpenAPI 3.1 错误组件，覆盖所有公开类型、状态和参数。
+公开错误的类型、状态和参数见契约中的 `Problem` 和 `FieldViolation` 分支。
 
 手动刷新令牌时，按错误类型处理：
 
@@ -154,7 +158,9 @@ Codex PAT 验证服务不可用和身份响应无效分别返回 `503`、`502` �
 | 账号、模型用量和 Key 列表 | 用 `lastUsedAt` 动态显示本地化相对时间，悬停显示 `lastUsedAtFullDisplay` |
 | Dashboard | `lastUsedRelative` 相对查询锚点 |
 | 账号额度 | `refreshedAtRelative` 相对服务端当前时间，原值 `quota.refreshedAt` |
-| 账号冷却 | `rateLimitedUntil` 为截止时间，`rateLimitRecoveryDisplay` 随账号刷新，直显剩余时长、到期时间或等待探测提示 |
+| 账号冷却 | `rateLimitedUntil` 为截止时间，`quota.rateLimitRecoveryDisplay` 随账号刷新，未冷却时为 `null` |
+
+冷却到期后需要探测时返回 `{ "kind": "waiting_for_probe" }`。剩余秒数按分钟四舍五入后返回 `{ "kind": "remaining", "hours": 0, "minutes": 30 }`，小时非负，分钟为 0 至 59。舍入结果为零时返回 `kind=absolute` 和部署时区的完整截止时间 `value`。界面按当前语言拼接提示
 
 后端相对时间随查询刷新。前端只译分类与单位，勿按浏览器时钟或时区重算
 
@@ -163,6 +169,8 @@ Codex PAT 验证服务不可用和身份响应无效分别返回 `503`、`502` �
 - `kind=absolute` 表示按整秒判定的未来时间，`value` 为部署时区完整日期文本
 
 `period=today|7d|30d` 按自然日计算，截止 `asOf`（Unix 毫秒，默认服务端当前时刻）。近 7 / 30 天含当天及前 6 / 29 天。汇总、趋势、列表和分页共用锚点，刷新再更新。日初允许今日快照为空
+
+管理端用量页打开或清空日期时显式请求部署时区的 `period=today`。切换平台或日期时，统计与明细共用一次取时。手动刷新明细仅推进明细锚点，翻页与筛选沿用明细锚点，指标切换沿用统计锚点。自选日期按浏览器时区的日界生成显式范围
 
 显式 `startTime` / `endTime` 须用带偏移的 RFC3339，起点早于终点，遵守接口范围上限。不得混用 `period` 或 `asOf`
 
@@ -1554,7 +1562,7 @@ sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关�
 
 汇总、趋势、健康时间线和请求记录只含当前 Key 的[内置平台用量](#用量查询范围)。预算按内置与插件平台的消费合计，不能用页面统计推算余额。持有明文 Key 的客户端可通过 [`/v1/usage`](#api-key-额度查询) 查询已结算金额和余额
 
-用量查询支持[页面时间合同](#页面时间合同)，默认 `period=7d`，一次最多 31 天。模型按字面量包含匹配，区分大小写，通配符按普通字符处理
+用量查询支持[页面时间合同](#页面时间合同)，默认 `period=today`，一次最多 31 天。模型按字面量包含匹配，区分大小写，通配符按普通字符处理
 不接受 Key ID、账号、Provider 等范围参数或其他未知字段。页码默认 1，每页默认 20，允许 1–100 条；
 `kind` 为 `success`（默认）、`error` 或 `all`，沿用使用统计的请求结果筛选：错误包括失败和未完成请求，
 全部还包括取消与进行中的请求；一次请求只占一条记录。分页响应为 `{ items, currentPage, pageSize, total }`
@@ -2836,7 +2844,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 `routingScope: "groups"`。`all` 只覆盖内置平台。独立 Provider 账号须由管理员在插件页加入 Key 绑定的启用分组。列表项返回分组引用 `groups`，以及从当前有效内置账号池派生的 `providerKinds`。该字段仅供展示，不能据此判断插件授权
 
 创建成功返回 `201`，正文为 `{ id, prefix, plaintextKey }`；reveal 返回 `{ id, plaintextKey }`。
-这两个响应包含完整明文 Key，调用方须安全保存。单个 Key 的更新、启用、禁用和删除返回 `{ id }`，完整配置通过列表查询读取
+这两个响应包含完整明文 Key，调用方须安全保存。单个 Key 的更新、启用和禁用返回 `{ id }`，完整配置通过列表查询读取。删除始终提交 ID 数组，即使只有一项也返回 `{ items }`，按输入顺序读取各项结果
 
 `peerSharing` 为 `{ enabled, sharePool, shareQuota, sharePlans }`，各项均为布尔值且默认 `false`。
 创建时省略保持关闭；更新时省略或 `null` 保留整个配置，提交对象时替换完整配置，对象内省略项为 `false`。
@@ -2873,7 +2881,7 @@ OpenAI Key 的 `installationSeed` 接受带连字符的 UUID，保存时规范�
 
 `customKey` 仅用于创建：省略、`null` 或空字符串时继续自动生成；非空时按原值保存，不追加前缀、
 不截断、不修剪空白，也不要求固定长度。Key 须为 HTTP Bearer 可传输的非空可见 ASCII 字符，
-支持标点，空格、控制字符和非 ASCII 文本会返回 `400`。重复 Key 返回 `409`，包括并发创建时。
+支持标点，空格、控制字符和非 ASCII 文本会返回 `422`。重复 Key 返回 `409`，包括并发创建时。
 应用不另设 Key 长度上限；创建请求和 `Authorization` 头仍受 Web 服务器及反向代理的通用大小限制。
 更新接口不接受 `customKey`，防止修改策略时意外替换正在使用的凭据。
 列表仅展示最多前 10 个字符，且至少隐藏一半字符；单字符 Key 的可见前缀为空。
@@ -2982,6 +2990,8 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | `POST` | `/api/admin/settings/admin-api-key/regenerate` | 重新生成并一次性返回完整管理 API Key |
 
 更新须带读取时的 `configRevision`，版本校验、替换与审计原子提交。设置已修改或版本超前时返回 `409`，重读并确认差异后再提交。独立调价或轮换管理密钥只推进发布版本，不使草稿失效。成功返回新版本，新请求使用发布快照
+
+保存冲突或写入结果不确定时，保留原始设置与草稿，重新读取最新配置。回读已与目标一致时无需再次提交。仍有差异时，核对同一字段的冲突，保留其他人的独立变更，再以最新 `configRevision` 显式保存。回读失败时继续保留草稿
 
 位置检测忽略进程代理，沿用代理探测的超时与并发限制。成功返回 `status: detected` 与 `location`，双栈时区不一致返回 `conflict`，出口或位置不可得返回 `failed` 与 `message`。保存后生效
 
@@ -3968,7 +3978,7 @@ Dashboard 返回原始 `asOf` 及 `asOfDisplay`，作为当前数据的查询锚
 汇总和洞察接受时间范围与 `provider`；性能和成本另要求 `metric`，诊断另接受 `dimension`、`model` 和 `statusCode`。
 各接口拒绝未知参数，明细筛选不改变顶部统计范围
 
-请求列表的 `status` 可取 `success`、`error`、`all`，默认 `success`；未知值返回 `400`。
+请求列表的 `status` 可取 `success`、`error`、`all`，默认 `success`，未知值返回 `422`。
 `success` 沿用成功用量记录范围，`error` 包含最终 `failed`、`incomplete` 的请求，
 `all` 合并成功用量记录及全部非成功请求，包括执行中和已取消请求。每个请求只返回一行，
 重试中间错误不改变请求最终分类；`logicalOutcome` 保留真实结果。状态筛选只影响明细列表，
@@ -3976,7 +3986,7 @@ Dashboard 返回原始 `asOf` 及 `asOfDisplay`，作为当前数据的查询锚
 
 当 `status=error` 时，可传 `errorOrigin=upstream|proxy|connection|unknown` 筛选错误来源。
 省略时包含全部来源。筛选与列表、详情共用下述来源规则，并在统计总数和分页前与其他明细条件一同生效。
-其他状态携带 `errorOrigin` 或来源值无效时返回 `400`
+`status=error` 时来源值无效返回 `422`。在 `success`、`all` 或省略状态时携带 `errorOrigin` 返回 `400`
 
 #### 请求错误与来源
 
@@ -4358,6 +4368,8 @@ OpenAI Responses 的 `serviceTier` 与本地估价取最终出站 `service_tier`
 本地计价使用[模型定价](#模型定价)的生效规则。缺少内置、同步及人工价格时不生成估价。本地
 费用明细、有效单价、服务档位与自定义倍率随终态记录持久化，后续改价和清除覆盖不重算历史明细。
 记录没有费用快照时，按内置规则核对总额后补充拆分，核对失败只显示原总额。
+管理端、概览与 Key 用量共用 `billing.multiplierDisplay`。只有总额时为 `null`，有明细时形如 `{ "tier": "1.00x", "custom": "1.2345x" }`。无额外倍率时 `custom` 为 `null`。服务端确定精度，界面翻译档位与自定义倍率标签
+
 `billing.longContextBillingApplied` 表示已应用长上下文价格区间，与服务档位、自定义倍率独立；
 费用快照未记录该事实或只有总额时返回 `false`，不按当前价格倒推历史标识。图像明细通过可选的
 `billing.image` 返回 `inputAmountDisplay`、`cacheReadAmountDisplay`、`inputPriceDisplay` 和

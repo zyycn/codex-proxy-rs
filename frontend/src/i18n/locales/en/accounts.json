@@ -763,6 +763,10 @@
       "clickOrFocusToViewDetails": "{title}, {description}{retry}, click or focus to view details",
       "resumeDetection": "Resume detection",
       "expectedToRecover": "Expected to recover",
+      "waitingForProbe": "Awaiting success",
+      "minutesRemaining": "{count} min left",
+      "hoursRemaining": "{count} h left",
+      "hoursMinutesRemaining": "{hours} h {minutes} min left",
       "errorProtection": "Error protection",
       "protectionFailuresHelp": "Failures matching your rules reached the threshold, scheduling is paused for this account",
       "matchedProtectionRules": "Rules matched when protection started"

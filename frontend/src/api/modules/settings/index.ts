@@ -1,8 +1,6 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
-import type { RequestLocation, RequestLocationDetection } from '../../types/location'
-import type { ProviderRequestProfiles, ProviderRequestProfileUpdates } from '../../types/request-profile'
-import type { CodexPrivacyPolicy } from './privacy'
-import type { AccountErrorProtection, SessionErrorProtection } from './protection'
+import { adminRoutes } from '../../generated/admin'
 import request from '../../request'
 
 export * from './backups'
@@ -13,215 +11,77 @@ export * from './protection'
 export * from './system'
 
 export function detectRequestLocation() {
-  return request<RequestLocationDetection>({
-    url: '/api/admin/settings/location/detect',
-    method: 'POST',
+  return request<Contract.DetectLocationResponse>({
+    ...adminRoutes.detect_location,
     timeout: 25000,
   })
 }
 
-export type AccountAffinity = 'preferred' | 'strict'
+export type AccountAffinity = Contract.AccountAffinity
+export type OverloadWaitAction = Contract.OverloadWaitAction
+export type RotationStrategy = Contract.RotationStrategy
+export type SmartSchedulingConfig = Contract.SmartSchedulingConfigOutput
+export type ResetWindowWeights = SmartSchedulingConfig['resetWindowWeights']
+export type QuotaResetConfig = Contract.QuotaResetConfig
+export type OpenAiCorrelationScope = Contract.OpenAiCorrelationScope
+export type OpenAiRequestCountry = Contract.OpenAiRequestCountry
+export type OpenAiWebSocketPoolSettings = Contract.OpenAiWebSocketPoolSettings
+export type PromptRewriteRule = Contract.PromptRewriteRuleOutput
 
-export type OverloadWaitAction = 'return_error' | 'switch_account' | 'retry_same_account'
+export type PromptRewritePreviewResult = Contract.PreviewPromptRewriteResponse
 
-export type RotationStrategy = 'smart' | 'quota_reset_priority' | 'round_robin' | 'sticky'
-
-export interface ResetWindowWeights {
-  fiveHour: number
-  weekly: number
-  monthly: number
-}
-
-export interface QuotaResetConfig extends ResetWindowWeights {
-  toleranceMinutes: number
-}
-
-export interface SmartSchedulingConfig {
-  loadWeight: number
-  quotaWeight: number
-  healthWeight: number
-  latencyWeight: number
-  resetWeight: number
-  queueWeight: number
-  resetWindowWeights: ResetWindowWeights
-}
-
-export type OpenAiCorrelationScope = 'client_account' | 'client_key'
-
-export type OpenAiRequestCountry
-  = | { mode: 'default' | 'passthrough' | 'follow_location' }
-    | { mode: 'custom', country: string }
-
-export interface OpenAiWebSocketPoolSettings {
-  maxAgeMs: number
-  maxConnecting: number
-  fastPathBudgetMs: number
-  idleTimeoutMs: number
-  streamIdleTimeoutMs: number
-}
-
-export interface PromptRewriteRule {
-  name: string
-  providers: string[]
-  matchMode: 'prefix' | 'regex'
-  pattern: string
-  replacement: string
-}
-
-export interface PromptRewritePreviewResult {
-  matched: boolean
-  output: string
-}
-
-export function previewPromptRewrite(data: { rule: PromptRewriteRule, text: string }, options: RequestOptions = {}) {
+export function previewPromptRewrite(data: Contract.PreviewPromptRewriteBody, options: RequestOptions = {}) {
   return request<PromptRewritePreviewResult>({
-    url: '/api/admin/settings/prompt-rewrite/preview',
-    method: 'POST',
+    ...adminRoutes.preview_prompt_rewrite,
     data,
     ...options,
   })
 }
 
-export interface RuntimeSettings {
-  providerSettings: Record<string, Record<string, unknown>>
-  openaiWebsocketPool: OpenAiWebSocketPoolSettings
-  configRevision: number
-  smartScheduling: SmartSchedulingConfig
-  smartSchedulingDefaults: SmartSchedulingConfig
-  quotaResetWindowWeights: QuotaResetConfig
-  quotaResetWindowWeightsDefaults: QuotaResetConfig
-  providerRequestProfiles: ProviderRequestProfiles
-
-  codexPrivacyPolicy: CodexPrivacyPolicy
-  openaiRequestSettings: {
-    requestCountry: OpenAiRequestCountry
-    correlationScope: OpenAiCorrelationScope
-    oauthGuardianReviewModel: boolean
-    residency: string | null
-    accountRoutingOverride: string | null
-  }
-  requestLocationEnabled: boolean
-  requestLocation: RequestLocation
-  modelMappings: Record<string, string>
-  refreshMarginSeconds: number
-  refreshConcurrency: number
-  maxConcurrentPerAccount: number
-  maxRpmPerAccount: number
-  openaiGuardianReservedConcurrency: number
-  accountAffinity: AccountAffinity
-  migrateSessionOnAccountLoss: boolean
-  maxAccountRotations: number
-  maxSameAccountRetries: number
-  sessionAffinityTtlHours: number
-  maxWaitingPerKey: number
-  maxWaitingPerAccount: number
-  keyQueueTimeoutSeconds: number
-  accountQueueTimeoutSeconds: number
-  switchAccountOnQueueFailure: boolean
-  maxRetryAfterSeconds: number
-  overloadWaitAction: OverloadWaitAction
-  overloadRetryDelaysSeconds: number[]
-  responsesMaxDecompressedBodyBytes: number
-  rotationStrategy: RotationStrategy
-  requireCodexClient: boolean
-  minCodexDesktopVersion: string | null
-  minCodexCliVersion: string | null
-  usageRetentionDays: number
-  opsEventRetentionDays: number
-  auditRetentionDays: number
-  promptRewriteRules: PromptRewriteRule[]
-  accountErrorProtection: AccountErrorProtection
-  sessionErrorProtection: SessionErrorProtection
-  accountWarmupEnabled: boolean
-  accountWarmupCron: string
-  accountWarmupModel: string | null
-  resetCreditOnLowWeeklyQuota: boolean
-  resetCreditAlsoOnExpiry: boolean
-  resetCreditLeadMinutes: number
-  resetCreditMaxWeeklyRemainingPercent: number | null
-  updatedAt: string
-  updatedAtDisplay: string
-}
-
-export type ClientArchitecture = 'x64' | 'arm64'
-export type ClientDownloadSource = 'microsoft_store' | 'official_openai'
-
-export interface ClientDownloadPackage {
-  architecture: ClientArchitecture
-  source: ClientDownloadSource
-  version: string | null
-  fileName: string
-  sizeBytes: number | null
-  downloadUrl: string
-  expiresAt: string | null
-  expiresAtDisplay: string | null
-}
-
-export interface CodexDesktopWindowsDownloads {
-  resolvedAt: string
-  resolvedAtDisplay: string
-  cached: boolean
-  warning: string | null
-  packages: ClientDownloadPackage[]
-}
-
-export interface AdminApiKeyStatus {
-  exists: boolean
-}
-
-export interface RegeneratedAdminApiKey {
-  key: string
-}
+export type RuntimeSettings = Contract.SettingsResponse
+export type ClientArchitecture = Contract.ClientArchitecture
+export type ClientDownloadSource = Contract.ClientDownloadSource
+export type ClientDownloadPackage = Contract.ClientDownloadPackageView
+export type CodexDesktopWindowsDownloads = Contract.CodexDesktopWindowsDownloadsResponse
+export type AdminApiKeyStatus = Contract.AdminApiKeyStatusResponse
+export type RegeneratedAdminApiKey = Contract.RegenerateAdminApiKeyResponse
 
 export function getSettings(options: RequestOptions = {}) {
   return request<RuntimeSettings>({
-    url: '/api/admin/settings',
-    method: 'GET',
+    ...adminRoutes.settings,
     ...options,
   })
 }
 
-type UpdateSettingsParam = Omit<RuntimeSettings, 'updatedAt' | 'updatedAtDisplay' | 'smartSchedulingDefaults' | 'quotaResetWindowWeightsDefaults' | 'providerRequestProfiles'> & {
-  providerRequestProfiles: ProviderRequestProfileUpdates
-}
-
-export function updateSettings(data: UpdateSettingsParam) {
-  return request<RuntimeSettings>({
-    url: '/api/admin/settings/update',
-    method: 'POST',
+export function updateSettings(data: Contract.UpdateSettingsBody, options: RequestOptions = {}) {
+  return request<Contract.UpdateSettingsResponse>({
+    ...adminRoutes.update_settings,
     data,
+    ...options,
   })
 }
 
 export function getAdminApiKeyStatus() {
   return request<AdminApiKeyStatus>({
-    url: '/api/admin/settings/admin-api-key',
-    method: 'GET',
+    ...adminRoutes.admin_api_key_status,
   })
 }
 
 export function regenerateAdminApiKey() {
   return request<RegeneratedAdminApiKey>({
-    url: '/api/admin/settings/admin-api-key/regenerate',
-    method: 'POST',
+    ...adminRoutes.regenerate_admin_api_key,
   })
 }
 
 export function deleteAdminApiKey() {
   return request<void>({
-    url: '/api/admin/settings/admin-api-key/delete',
-    method: 'POST',
+    ...adminRoutes.delete_admin_api_key,
   })
 }
 
-interface CodexDesktopWindowsDownloadsParams {
-  refresh?: boolean
-}
-
-export function getCodexDesktopWindowsDownloads(data: CodexDesktopWindowsDownloadsParams = {}) {
+export function getCodexDesktopWindowsDownloads(data: Contract.CodexDesktopWindowsDownloadsQuery = {}) {
   return request<CodexDesktopWindowsDownloads>({
-    url: '/api/admin/settings/client-downloads/codex-desktop/windows',
-    method: 'GET',
+    ...adminRoutes.codex_desktop_windows_downloads,
     params: data,
   })
 }

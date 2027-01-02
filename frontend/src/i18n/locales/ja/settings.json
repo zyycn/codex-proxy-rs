@@ -753,6 +753,28 @@
       },
       "testPlaceholder": "テストを実行すると結果が表示されます"
     },
+    "review": {
+      "positions": "変更した行 {positions}",
+      "changed": "サーバーの設定が変更されました",
+      "unknown": "保存結果を確認してください",
+      "title": "設定を確認",
+      "description": "競合した項目の値を選んでください。確認後は下書きのみが更新され、変更の適用には保存が必要です",
+      "original": "変更前",
+      "draft": "下書き",
+      "latest": "サーバー",
+      "keepDraft": "下書きを保持",
+      "useLatest": "サーバーの値を使用",
+      "apply": "下書きを更新",
+      "matches": "下書きとサーバーの設定は一致しています",
+      "items": "{count} 件",
+      "configured": "設定済み",
+      "source": {
+        "draft": "下書きを保持",
+        "latest": "サーバーの値を使用",
+        "both": "一致",
+        "conflict": "値を選択"
+      }
+    },
     "form": {
       "enterStandardSemverForExample": "標準の SemVer 形式で入力してください（例 0.152.0）",
       "exitLocationFilledIn": "出口の所在地を入力しました",

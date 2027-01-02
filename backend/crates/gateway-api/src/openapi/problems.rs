@@ -1,27 +1,12 @@
-//! 从管理端错误目录导出 OpenAPI 3.1 组件，生成或校验前端类型清单
+//! 按错误目录细化 Problem Details 与字段校验参数
 
-use std::fs;
-
-use gateway_admin::model::{AdminErrorKind, problem::ProblemSpec};
-use problem_catalog::{entries, parameter_type};
+use gateway_admin::model::{AdminErrorKind, problem::catalog};
 use serde_json::{Value, json};
 
-mod problem_catalog;
-
-fn main() {
-    match std::env::args().nth(1).as_deref() {
-        Some("--write") => fs::write(problem_catalog::target(), problem_catalog::typescript())
-            .expect("写入前端错误类型清单"),
-        Some("--check") => problem_catalog::check(),
-        None => println!("{}", openapi(entries())),
-        _ => panic!("只支持 --check、--write 或无参数输出 OpenAPI"),
-    }
-}
-
-fn openapi(entries: impl Iterator<Item = &'static ProblemSpec>) -> Value {
+pub(super) fn add_variants(schemas: &mut Value) {
     let mut problems = Vec::new();
     let mut violations = Vec::new();
-    for spec in entries {
+    for spec in catalog() {
         let field = spec.type_uri.starts_with("/problems/validation/");
         let mut properties = json!({"type": {"const": spec.type_uri}});
         if field {
@@ -39,12 +24,14 @@ fn openapi(entries: impl Iterator<Item = &'static ProblemSpec>) -> Value {
         if !spec.parameters.is_empty() {
             let mut params = json!({});
             for &(name, ty) in spec.parameters {
-                params[name] = match parameter_type(ty) {
-                    "number" => json!({"type":"integer","minimum":0}),
-                    _ => json!({"type":"string"}),
+                params[name] = match ty {
+                    "usize" | "u64" => json!({"type":"integer","minimum":0}),
+                    "String" => json!({"type":"string"}),
+                    _ => panic!("未声明的公开参数类型 {ty}"),
                 };
             }
             properties["params"] = object(params);
+            properties["params"]["additionalProperties"] = json!(false);
         }
         if field {
             violations.push(object(properties));
@@ -52,16 +39,8 @@ fn openapi(entries: impl Iterator<Item = &'static ProblemSpec>) -> Value {
             problems.push(object(properties));
         }
     }
-    json!({
-        "openapi":"3.1.0",
-        "info":{"title":"Admin API problems","version":"1"},
-        "components":{
-            "schemas":{"ApiProblem":{"oneOf":problems},"FieldViolation":{"oneOf":violations}},
-            "responses":{"Problem":{"description":"Admin request failed","content":{
-                "application/problem+json":{"schema":{"$ref":"#/components/schemas/ApiProblem"}}
-            }}}
-        }
-    })
+    schemas["Problem"]["oneOf"] = Value::Array(problems);
+    schemas["FieldViolation"]["oneOf"] = Value::Array(violations);
 }
 
 fn object(properties: Value) -> Value {

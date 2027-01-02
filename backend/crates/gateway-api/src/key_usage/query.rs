@@ -6,12 +6,13 @@ use gateway_admin::model::problem::CommonError;
 use gateway_admin::model::problem::InputError;
 use serde::Deserialize;
 
-use crate::admin::AdminError;
+use crate::admin::{AdminError, observability::UsageRecordKind};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EmptyQuery {}
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct OverviewQuery {
@@ -57,15 +58,7 @@ impl OverviewQuery {
     }
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum RecordKind {
-    #[default]
-    Success,
-    Error,
-    All,
-}
-
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RecordsQuery {
@@ -77,7 +70,7 @@ pub(super) struct RecordsQuery {
     current_page: Option<u32>,
     page_size: Option<u16>,
     #[serde(default)]
-    kind: RecordKind,
+    kind: UsageRecordKind,
 }
 
 impl RecordsQuery {
@@ -99,9 +92,9 @@ impl RecordsQuery {
             }
             .into_domain(timezone)?,
             kind: match self.kind {
-                RecordKind::Success => KeyUsageRecordKind::Success,
-                RecordKind::Error => KeyUsageRecordKind::Error,
-                RecordKind::All => KeyUsageRecordKind::All,
+                UsageRecordKind::Success => KeyUsageRecordKind::Success,
+                UsageRecordKind::Error => KeyUsageRecordKind::Error,
+                UsageRecordKind::All => KeyUsageRecordKind::All,
             },
             current_page,
             page_size,

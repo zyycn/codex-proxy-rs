@@ -11,9 +11,8 @@ autotests = false
 name = "main"
 path = "tests/main.rs"
 
-[[example]]
-name = "admin_problems"
-path = "tasks/admin_problems.rs"
+[features]
+openapi = ["dep:utoipa", "gateway-core/openapi"]
 
 [dependencies]
 argon2 = "0.6.0"
@@ -37,6 +36,7 @@ subtle = "2.6.1"
 thiserror = "2.0.18"
 tracing = "0.1.44"
 url = "2.5.8"
+utoipa = { version = "6.0.0", optional = true, features = ["chrono"] }
 uuid = { version = "1.23.3", features = ["v4", "v7"] }
 cron = "0.17"
 chrono-tz = "0.10"

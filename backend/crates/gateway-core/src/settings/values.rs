@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::identity::ProviderKind;
 
 /// Provider 明确支持的过载等待超限处理方式
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverloadWaitAction {

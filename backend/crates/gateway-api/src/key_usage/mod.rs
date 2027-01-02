@@ -19,21 +19,40 @@ use crate::{
 mod presenter;
 mod query;
 
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(
+        components(schemas(crate::admin::observability::UsageRecordKind)),
+        paths(version, config, overview, records)
+    )]
+    struct Api;
+
+    <Api as utoipa::OpenApi>::openapi()
+}
+
 pub(crate) fn router<S>() -> Router<S>
 where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route("/api/key-usage/version", get(version::<S>))
-        .route("/api/key-usage/config", get(config::<S>))
-        .route("/api/key-usage/overview", get(overview::<S>))
-        .route("/api/key-usage/records", get(records::<S>))
+        .route(VERSION_PATH, get(version::<S>))
+        .route(CONFIG_PATH, get(config::<S>))
+        .route(OVERVIEW_PATH, get(overview::<S>))
+        .route(RECORDS_PATH, get(records::<S>))
         .route("/api/key-usage", any(not_found))
         .route("/api/key-usage/{*path}", any(not_found))
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::map_response(crate::no_store))
 }
 
+const VERSION_PATH: &str = "/api/key-usage/version";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = VERSION_PATH, operation_id = "key_usage_version",
+    security(("session" = [])),
+    responses((status = 200, body = presenter::VersionView))
+))]
 async fn version<S>(
     State(state): State<S>,
     headers: HeaderMap,
@@ -54,6 +73,13 @@ where
     ))
 }
 
+const CONFIG_PATH: &str = "/api/key-usage/config";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = CONFIG_PATH, operation_id = "key_usage_config",
+    security(("session" = [])),
+    responses((status = 200, body = presenter::ConfigView))
+))]
 async fn config<S>(
     State(state): State<S>,
     headers: HeaderMap,
@@ -74,6 +100,13 @@ where
     ))
 }
 
+const OVERVIEW_PATH: &str = "/api/key-usage/overview";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = OVERVIEW_PATH, operation_id = "key_usage_overview", params(query::OverviewQuery),
+    security(("session" = [])),
+    responses((status = 200, body = presenter::OverviewView))
+))]
 async fn overview<S>(
     State(state): State<S>,
     headers: HeaderMap,
@@ -98,6 +131,13 @@ where
     ))
 }
 
+const RECORDS_PATH: &str = "/api/key-usage/records";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = RECORDS_PATH, operation_id = "key_usage_records", params(query::RecordsQuery),
+    security(("session" = [])),
+    responses((status = 200, body = crate::admin::observability::PageData<presenter::RecordView>))
+))]
 async fn records<S>(
     State(state): State<S>,
     headers: HeaderMap,

@@ -49,41 +49,52 @@ const PLUGIN_RESPONSE_HEADER: &str = "x-cpr-plugin-response";
 // HTML/SVG 即使被直接导航打开也不能获得管理端 origin；执行入口由隔离 iframe 的消息桥承载
 const RESOURCE_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
+const VIEWS_PATH: &str = "/api/admin/plugins/extensions";
+const START_CALLBACK_PATH: &str =
+    "/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/callback-tickets";
+const HANDLE_PATH: &str =
+    "/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/api/{*path}";
+const RESOURCES_PATH: &str =
+    "/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/resources";
+const RESOURCE_PATH: &str =
+    "/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/resources/{*path}";
+const PUBLIC_RESOURCE_PATH: &str =
+    "/plugins/resources/{instance_id}/{artifact_sha256}/{revision}/{*path}";
+const CALLBACK_PATH: &str = "/plugins/callbacks/{instance_id}/{artifact_sha256}/{revision}/{*path}";
+const MODEL_RESPONSES_PATH: &str =
+    "/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/models/responses";
+
 pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
-        .route("/api/admin/plugins/extensions", get(views::<S>))
-        .route("/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/callback-tickets", post(start_callback::<S>))
-        .route("/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/api/{*path}", any(handle::<S>))
-        .route("/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/resources",post(resources::<S>))
-        .route("/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/resources/{*path}", get(resource::<S>))
+        .route(VIEWS_PATH, get(views::<S>))
+        .route(START_CALLBACK_PATH, post(start_callback::<S>))
+        .route(HANDLE_PATH, any(handle::<S>))
+        .route(RESOURCES_PATH, post(resources::<S>))
+        .route(RESOURCE_PATH, get(resource::<S>))
 }
 
 pub(in crate::admin) fn public_router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S>
 {
     Router::new()
-        .route(
-            "/plugins/resources/{instance_id}/{artifact_sha256}/{revision}/{*path}",
-            get(public_resource::<S>),
-        )
-        .route(
-            "/plugins/callbacks/{instance_id}/{artifact_sha256}/{revision}/{*path}",
-            get(callback::<S>),
-        )
+        .route(PUBLIC_RESOURCE_PATH, get(public_resource::<S>))
+        .route(CALLBACK_PATH, get(callback::<S>))
 }
 
 pub(in crate::admin) fn model_router() -> Router<crate::ApiState> {
     Router::new().route(
-        "/api/admin/plugins/extensions/{instance_id}/{artifact_sha256}/{revision}/models/responses",
+        MODEL_RESPONSES_PATH,
         post(model_responses).layer(DefaultBodyLimit::max(MAXIMUM_MODEL_BODY_BYTES)),
     )
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ModelResponsesQuery {
     client_key_id: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Path))]
 #[derive(Deserialize)]
 struct TargetPath {
     instance_id: String,
@@ -92,15 +103,21 @@ struct TargetPath {
 }
 
 impl TargetPath {
-    fn target(&self) -> PluginManagementTarget {
+    fn into_target(self) -> PluginManagementTarget {
         PluginManagementTarget {
-            instance_id: self.instance_id.clone(),
-            artifact_sha256: self.artifact_sha256.clone(),
+            instance_id: self.instance_id,
+            artifact_sha256: self.artifact_sha256,
             revision: self.revision,
         }
     }
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = MODEL_RESPONSES_PATH, operation_id = "call_plugin_model_responses",
+    params(TargetPath, ModelResponsesQuery),
+    request_body(content = std::collections::BTreeMap<String, serde_json::Value>, content_type = "application/json"),
+    responses((status = 200, content((std::collections::BTreeMap<String, serde_json::Value> = "application/json"), ("text/event-stream"))), (status = "default", content_type = "*/*"))
+))]
 async fn model_responses(
     _: AdminAuth,
     State(state): State<crate::ApiState>,
@@ -110,7 +127,7 @@ async fn model_responses(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, AdminError> {
     let body = body.map_err(super::body_error)?;
-    let target = path.target();
+    let target = path.into_target();
     state
         .admin_services()
         .plugin_management()
@@ -194,17 +211,19 @@ fn plugin_model_authorization_error(error: gateway_admin::model::AdminError) -> 
     GatewayError::new(kind, message)
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = START_CALLBACK_PATH, operation_id = "create_plugin_management_callback_ticket",
+    params(TargetPath),
+    request_body = StartPluginManagementCallback,
+    responses((status = 200, body = gateway_admin::model::plugins::management::PluginManagementCallbackTicket))
+))]
 async fn start_callback<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
-    AdminPath((instance_id, artifact_sha256, revision)): AdminPath<(String, String, u64)>,
+    AdminPath(path): AdminPath<TargetPath>,
     AdminJson(command): AdminJson<StartPluginManagementCallback>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let target = PluginManagementTarget {
-        instance_id,
-        artifact_sha256,
-        revision,
-    };
+    let target = path.into_target();
     let ticket = state
         .admin_services()
         .plugin_management()
@@ -213,6 +232,12 @@ async fn start_callback<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, ticket))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = openapi_path(CALLBACK_PATH), operation_id = "get_plugin_management_callback",
+    params(ResourcePath, ("state" = String, Query)),
+    security(()),
+    responses((status = 200, content_type = "*/*"), (status = "default", content_type = "*/*"))
+))]
 async fn callback<S: SessionState + Send + Sync>(
     State(state): State<S>,
     AdminPath(path): AdminPath<ResourcePath>,
@@ -259,11 +284,13 @@ async fn callback<S: SessionState + Send + Sync>(
     raw_response(result)
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Path))]
 #[derive(Deserialize)]
 struct ResourcePath {
     instance_id: String,
     artifact_sha256: String,
     revision: u64,
+    /// 斜杠分隔的相对路径，每段单独编码
     path: String,
 }
 
@@ -277,6 +304,10 @@ impl ResourcePath {
     }
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = VIEWS_PATH, operation_id = "get_plugin_management_views",
+    responses((status = 200, body = Vec<gateway_admin::model::plugins::management::PluginManagementView>))
+))]
 async fn views<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -285,6 +316,12 @@ async fn views<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, views))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    method(get, head, post, put, patch, delete), path = openapi_path(HANDLE_PATH), operation_id = "call_plugin_management_route",
+    params(ResourcePath),
+    request_body(content_type = "*/*"),
+    responses((status = 200, content_type = "*/*"), (status = "default", content_type = "*/*"))
+))]
 async fn handle<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -333,6 +370,7 @@ async fn handle<S: SessionState + Send + Sync>(
     raw_response(result)
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginResourceData))]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ResourceData {
@@ -340,17 +378,19 @@ struct ResourceData {
     body: String,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = RESOURCES_PATH, operation_id = "get_plugin_management_resources",
+    params(TargetPath),
+    request_body = Vec<String>,
+    responses((status = 200, body = Vec<ResourceData>))
+))]
 async fn resources<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
-    AdminPath((instance_id, artifact_sha256, revision)): AdminPath<(String, String, u64)>,
+    AdminPath(path): AdminPath<TargetPath>,
     AdminJson(paths): AdminJson<Vec<String>>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let target = PluginManagementTarget {
-        instance_id,
-        artifact_sha256,
-        revision,
-    };
+    let target = path.into_target();
     let items = state
         .admin_services()
         .plugin_management()
@@ -366,6 +406,11 @@ async fn resources<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = openapi_path(RESOURCE_PATH), operation_id = "get_plugin_management_resource",
+    params(ResourcePath, ("If-None-Match" = Option<String>, Header)),
+    responses((status = 200, content_type = "*/*"), (status = 304), (status = "default", content_type = "*/*"))
+))]
 async fn resource<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -375,6 +420,12 @@ async fn resource<S: SessionState + Send + Sync>(
     load_resource(&state, path, false, &headers).await
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = openapi_path(PUBLIC_RESOURCE_PATH), operation_id = "get_public_plugin_resource",
+    params(ResourcePath, ("If-None-Match" = Option<String>, Header)),
+    security(()),
+    responses((status = 200, content_type = "*/*"), (status = 304), (status = "default", content_type = "*/*"))
+))]
 async fn public_resource<S: SessionState + Send + Sync>(
     State(state): State<S>,
     AdminPath(path): AdminPath<ResourcePath>,
@@ -463,4 +514,41 @@ fn plugin_response(mut response: Response) -> Response {
         .headers_mut()
         .insert(PLUGIN_RESPONSE_HEADER, HeaderValue::from_static("1"));
     response
+}
+
+// Axum 的 {*path} 可匹配多段，OpenAPI 以同名模板参数和分段编码说明表示。
+#[cfg(feature = "openapi")]
+fn openapi_path(path: &str) -> String {
+    path.replace("{*path}", "{path}")
+}
+
+#[cfg(feature = "openapi")]
+pub(super) fn describe_bridge(api: &mut utoipa::openapi::OpenApi) {
+    // 透明转发的宿主支持方法由注册校验约束，插件自行定义请求和响应内容。
+    let bridge = api
+        .paths
+        .paths
+        .get_mut(&openapi_path(HANDLE_PATH))
+        .expect("插件管理桥路径");
+    for (method, operation) in [
+        ("get", &mut bridge.get),
+        ("head", &mut bridge.head),
+        ("post", &mut bridge.post),
+        ("put", &mut bridge.put),
+        ("patch", &mut bridge.patch),
+        ("delete", &mut bridge.delete),
+    ] {
+        let operation = operation.as_mut().expect("插件管理桥方法");
+        operation.operation_id = Some(format!("{method}_plugin_management_route"));
+        if matches!(method, "get" | "head") {
+            operation.request_body = None;
+        }
+        if method == "head" {
+            for response in operation.responses.responses.values_mut() {
+                if let utoipa::openapi::RefOr::T(response) = response {
+                    response.content.clear();
+                }
+            }
+        }
+    }
 }

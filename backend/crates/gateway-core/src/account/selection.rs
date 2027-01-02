@@ -19,6 +19,7 @@ use super::{
 };
 
 /// `runtime_settings.rotation_strategy` 的稳定值
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RotationStrategy {
@@ -84,6 +85,7 @@ impl AccountRelation {
 }
 
 /// 通用会话账号亲和；请求身份和账号迁移资格由 Provider 解释
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountAffinity {

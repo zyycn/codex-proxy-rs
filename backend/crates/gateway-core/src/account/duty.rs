@@ -8,11 +8,14 @@ use crate::time::DeploymentTimeZone;
 
 use super::{ProviderAccountId, scope::RuntimeAccount};
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DailyShift {
     pub id: String,
+    #[cfg_attr(feature = "openapi", schema(maximum = 1439))]
     pub start: u16,
+    #[cfg_attr(feature = "openapi", schema(maximum = 1439))]
     pub end: u16,
 }
 
@@ -26,6 +29,7 @@ impl DailyShift {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OffShiftSession {
@@ -34,12 +38,14 @@ pub enum OffShiftSession {
     Keep,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SchedulePolicy {
     pub enabled: bool,
     pub off_shift_session: OffShiftSession,
     pub early_finish: bool,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 100))]
     pub limit_percent: u8,
 }
 
@@ -54,6 +60,7 @@ impl Default for SchedulePolicy {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScheduleDuty {

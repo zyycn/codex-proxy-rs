@@ -18,6 +18,7 @@ use gateway_admin::model::client_distribution::{
 use gateway_admin::model::settings::{
     ModelMappings as DomainModelMappings, ReplaceRuntimeSettings, RotationStrategy, RuntimeSettings,
 };
+use gateway_core::metering::{ModelPriceOverride, PricingOverrides};
 use gateway_core::routing::{PublicModelId, UpstreamModelId};
 use serde::{Deserialize, Serialize};
 
@@ -32,10 +33,12 @@ pub type ProviderRequestProfileUpdates =
     BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>;
 
 /// HTTP 读写共用的设置字段；仅保留 wire 数值类型与命名
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSettingsFields {
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, BTreeMap<String, serde_json::Value>>))]
     pub provider_settings: gateway_admin::model::settings::ProviderSettings,
     pub openai_websocket_pool: gateway_core::settings::OpenAiWebSocketPoolSettings,
     pub openai_request_settings: gateway_core::settings::OpenAiRequestSettings,
@@ -82,6 +85,7 @@ pub struct RuntimeSettingsFields {
 }
 
 /// 运行配置投影与设置页字段的聚合响应
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSettingsView {
@@ -90,14 +94,18 @@ pub struct RuntimeSettingsView {
     pub config_revision: u64,
     pub smart_scheduling_defaults: gateway_core::account::SmartSchedulingConfig,
     pub quota_reset_window_weights_defaults: gateway_core::account::QuotaResetConfig,
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, BTreeMap<String, serde_json::Value>>))]
     pub provider_request_profiles: ProviderRequestProfiles,
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, String>))]
     pub model_mappings: ModelMappings,
+    #[cfg_attr(feature = "openapi", schema(value_type = gateway_core::account::RotationStrategy))]
     pub rotation_strategy: String,
     pub updated_at: DateTime<Utc>,
     pub updated_at_display: String,
 }
 
 /// 原子替换全局运行参数的请求
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateRuntimeSettingsRequest {
@@ -105,8 +113,11 @@ pub struct UpdateRuntimeSettingsRequest {
     pub values: RuntimeSettingsFields,
     pub config_revision: u64,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, Option<BTreeMap<String, serde_json::Value>>>))]
     pub provider_request_profiles: ProviderRequestProfileUpdates,
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, String>))]
     pub model_mappings: ModelMappings,
+    #[cfg_attr(feature = "openapi", schema(value_type = gateway_core::account::RotationStrategy))]
     pub rotation_strategy: String,
 }
 
@@ -158,6 +169,7 @@ impl From<(RuntimeSettings, crate::time::TimePresenter)> for RuntimeSettingsView
 }
 
 /// 管理 API Key 状态；状态读取不回显完整值
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminApiKeyStatus {
@@ -165,6 +177,7 @@ pub struct AdminApiKeyStatus {
 }
 
 /// 管理 API Key 重新生成响应
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 pub struct RegeneratedAdminApiKey {
     pub key: String,
@@ -179,22 +192,31 @@ impl fmt::Debug for RegeneratedAdminApiKey {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ClientDownloadsQuery {
+    #[cfg_attr(feature = "openapi", param(required = false, default = false))]
     refresh: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClientDownloadPackageView {
+    #[cfg_attr(feature = "openapi", schema(value_type = gateway_admin::model::client_distribution::ClientArchitecture))]
     architecture: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = gateway_admin::model::client_distribution::ClientDownloadSource))]
     source: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     version: Option<String>,
     file_name: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     size_bytes: Option<u64>,
     download_url: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     expires_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     expires_at_display: Option<String>,
 }
 
@@ -216,12 +238,14 @@ impl From<(ClientDownloadPackage, crate::time::TimePresenter)> for ClientDownloa
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CodexDesktopWindowsDownloadsView {
     resolved_at: DateTime<Utc>,
     resolved_at_display: String,
     cached: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     warning: Option<String>,
     packages: Vec<ClientDownloadPackageView>,
 }
@@ -244,62 +268,75 @@ impl From<(CodexDesktopWindowsDownloads, crate::time::TimePresenter)>
     }
 }
 
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(
+        pricing,
+        update_pricing,
+        preview_pricing_sync,
+        sync_pricing,
+        settings,
+        detect_location,
+        client_profile_options,
+        preview_client_profile,
+        preview_privacy,
+        update_settings,
+        preview_prompt_rewrite,
+        codex_desktop_windows_downloads,
+        admin_api_key_status,
+        delete_admin_api_key,
+        regenerate_admin_api_key
+    ))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
+}
+
 /// 构造固定 GET/POST 设置路由
 pub fn router<S>() -> Router<S>
 where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route("/api/admin/settings/pricing", get(pricing::<S>))
+        .route(PRICING_PATH, get(pricing::<S>))
+        .route(UPDATE_PRICING_PATH, post(update_pricing::<S>))
+        .route(PREVIEW_PRICING_SYNC_PATH, post(preview_pricing_sync::<S>))
+        .route(SYNC_PRICING_PATH, post(sync_pricing::<S>))
+        .route(SETTINGS_PATH, get(settings::<S>))
+        .route(DETECT_LOCATION_PATH, post(detect_location::<S>))
         .route(
-            "/api/admin/settings/pricing/update",
-            post(update_pricing::<S>),
-        )
-        .route(
-            "/api/admin/settings/pricing/sync/preview",
-            post(preview_pricing_sync::<S>),
-        )
-        .route("/api/admin/settings/pricing/sync", post(sync_pricing::<S>))
-        .route("/api/admin/settings", get(settings::<S>))
-        .route(
-            "/api/admin/settings/location/detect",
-            post(detect_location::<S>),
-        )
-        .route(
-            "/api/admin/settings/client-profiles/{provider}",
+            CLIENT_PROFILE_OPTIONS_PATH,
             get(client_profile_options::<S>),
         )
         .route(
-            "/api/admin/settings/client-profiles/{provider}/preview",
+            PREVIEW_CLIENT_PROFILE_PATH,
             post(preview_client_profile::<S>),
         )
+        .route(PREVIEW_PRIVACY_PATH, post(preview_privacy::<S>))
+        .route(UPDATE_SETTINGS_PATH, post(update_settings::<S>))
         .route(
-            "/api/admin/settings/privacy/preview",
-            post(preview_privacy::<S>),
-        )
-        .route("/api/admin/settings/update", post(update_settings::<S>))
-        .route(
-            "/api/admin/settings/prompt-rewrite/preview",
+            PREVIEW_PROMPT_REWRITE_PATH,
             post(preview_prompt_rewrite::<S>),
         )
         .route(
-            "/api/admin/settings/client-downloads/codex-desktop/windows",
+            CODEX_DESKTOP_WINDOWS_DOWNLOADS_PATH,
             get(codex_desktop_windows_downloads::<S>),
         )
+        .route(ADMIN_API_KEY_STATUS_PATH, get(admin_api_key_status::<S>))
+        .route(DELETE_ADMIN_API_KEY_PATH, post(delete_admin_api_key::<S>))
         .route(
-            "/api/admin/settings/admin-api-key",
-            get(admin_api_key_status::<S>),
-        )
-        .route(
-            "/api/admin/settings/admin-api-key/delete",
-            post(delete_admin_api_key::<S>),
-        )
-        .route(
-            "/api/admin/settings/admin-api-key/regenerate",
+            REGENERATE_ADMIN_API_KEY_PATH,
             post(regenerate_admin_api_key::<S>),
         )
 }
 
+const CODEX_DESKTOP_WINDOWS_DOWNLOADS_PATH: &str =
+    "/api/admin/settings/client-downloads/codex-desktop/windows";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = CODEX_DESKTOP_WINDOWS_DOWNLOADS_PATH, params(ClientDownloadsQuery),
+    responses((status = 200, body = CodexDesktopWindowsDownloadsView))
+))]
 async fn codex_desktop_windows_downloads<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -320,6 +357,7 @@ where
     )
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PricingUpdateRequest {
@@ -328,11 +366,12 @@ struct PricingUpdateRequest {
     change: PricingChangeRequest,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 enum PricingChangeRequest {
     Replace {
-        pricing: gateway_core::metering::ModelPriceOverride,
+        pricing: ModelPriceOverride,
     },
     Multiplier {
         #[serde(rename = "multiplierBps")]
@@ -342,6 +381,29 @@ enum PricingChangeRequest {
     Delete {},
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PricingCatalogView {
+    supported_bands: BTreeMap<String, Vec<String>>,
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, BTreeMap<String, ModelPriceOverride>>))]
+    defaults: PricingOverrides,
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, BTreeMap<String, ModelPriceOverride>>))]
+    overrides: PricingOverrides,
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, BTreeMap<String, ModelPriceOverride>>))]
+    synced: PricingOverrides,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    synced_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    synced_at_display: Option<String>,
+}
+
+const PRICING_PATH: &str = "/api/admin/settings/pricing";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = PRICING_PATH,
+    responses((status = 200, body = PricingCatalogView))
+))]
 async fn pricing<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -350,16 +412,26 @@ where
     S: SessionState + Send + Sync,
 {
     let pricing = state.admin_services().settings().builtin_pricing().await?;
+    let time = crate::time::TimePresenter::new(state.admin_services().timezone());
     Ok(AdminResponse::new(
         StatusCode::OK,
-        serde_json::json!({
-            "supportedBands": pricing.supported_bands, "defaults": pricing.defaults, "overrides": pricing.overrides,
-            "synced": pricing.synced, "syncedAt": pricing.synced_at,
-            "syncedAtDisplay": pricing.synced_at.as_ref().map(|value| crate::time::TimePresenter::new(state.admin_services().timezone()).datetime(value)),
-        }),
+        PricingCatalogView {
+            supported_bands: pricing.supported_bands,
+            defaults: pricing.defaults,
+            overrides: pricing.overrides,
+            synced: pricing.synced,
+            synced_at_display: pricing.synced_at.as_ref().map(|value| time.datetime(value)),
+            synced_at: pricing.synced_at,
+        },
     ))
 }
 
+const PREVIEW_PRICING_SYNC_PATH: &str = "/api/admin/settings/pricing/sync/preview";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PREVIEW_PRICING_SYNC_PATH,
+    responses((status = 200, body = gateway_admin::model::pricing::PricingSyncPreview))
+))]
 async fn preview_pricing_sync<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -375,6 +447,13 @@ where
     Ok(AdminResponse::new(StatusCode::OK, preview))
 }
 
+const SYNC_PRICING_PATH: &str = "/api/admin/settings/pricing/sync";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = SYNC_PRICING_PATH,
+    request_body = gateway_admin::model::pricing::SyncPricing,
+    responses((status = 204))
+))]
 async fn sync_pricing<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -391,6 +470,13 @@ where
     Ok(StatusCode::NO_CONTENT)
 }
 
+const UPDATE_PRICING_PATH: &str = "/api/admin/settings/pricing/update";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPDATE_PRICING_PATH,
+    request_body = PricingUpdateRequest,
+    responses((status = 204))
+))]
 async fn update_pricing<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -423,6 +509,12 @@ where
     Ok(StatusCode::NO_CONTENT)
 }
 
+const SETTINGS_PATH: &str = "/api/admin/settings";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = SETTINGS_PATH,
+    responses((status = 200, body = RuntimeSettingsView))
+))]
 async fn settings<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -438,6 +530,16 @@ where
     ))
 }
 
+const UPDATE_SETTINGS_PATH: &str = "/api/admin/settings/update";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPDATE_SETTINGS_PATH,
+    request_body = UpdateRuntimeSettingsRequest,
+    responses(
+        (status = 200, body = RuntimeSettingsView),
+        (status = 409, description = "运行设置版本冲突", body = gateway_admin::model::problem::Problem, content_type = "application/problem+json")
+    )
+))]
 async fn update_settings<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -459,6 +561,12 @@ where
     ))
 }
 
+const ADMIN_API_KEY_STATUS_PATH: &str = "/api/admin/settings/admin-api-key";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ADMIN_API_KEY_STATUS_PATH,
+    responses((status = 200, body = AdminApiKeyStatus))
+))]
 async fn admin_api_key_status<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -477,6 +585,12 @@ where
     ))
 }
 
+const REGENERATE_ADMIN_API_KEY_PATH: &str = "/api/admin/settings/admin-api-key/regenerate";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = REGENERATE_ADMIN_API_KEY_PATH,
+    responses((status = 200, body = RegeneratedAdminApiKey))
+))]
 async fn regenerate_admin_api_key<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -497,6 +611,12 @@ where
     ))
 }
 
+const DELETE_ADMIN_API_KEY_PATH: &str = "/api/admin/settings/admin-api-key/delete";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DELETE_ADMIN_API_KEY_PATH,
+    responses((status = 204))
+))]
 async fn delete_admin_api_key<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -560,6 +680,12 @@ fn normalize_request_profile_updates(
         .collect()
 }
 
+const DETECT_LOCATION_PATH: &str = "/api/admin/settings/location/detect";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DETECT_LOCATION_PATH,
+    responses((status = 200, body = gateway_admin::model::proxies::ProxyLocationDetection))
+))]
 async fn detect_location<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -575,6 +701,13 @@ where
     Ok(AdminResponse::new(StatusCode::OK, result.location))
 }
 
+const CLIENT_PROFILE_OPTIONS_PATH: &str = "/api/admin/settings/client-profiles/{provider}";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = CLIENT_PROFILE_OPTIONS_PATH,
+    params(("provider" = String, Path)),
+    responses((status = 200, body = BTreeMap<String, serde_json::Value>))
+))]
 async fn client_profile_options<S>(
     _auth: AdminAuth,
     AdminPath(provider): AdminPath<String>,
@@ -597,12 +730,22 @@ where
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClientProfilePreviewRequest {
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<BTreeMap<String, serde_json::Value>>))]
     configuration: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
+const PREVIEW_CLIENT_PROFILE_PATH: &str = "/api/admin/settings/client-profiles/{provider}/preview";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PREVIEW_CLIENT_PROFILE_PATH,
+    params(("provider" = String, Path)),
+    request_body = ClientProfilePreviewRequest,
+    responses((status = 200, body = BTreeMap<String, serde_json::Value>))
+))]
 async fn preview_client_profile<S>(
     _auth: AdminAuth,
     AdminPath(provider): AdminPath<String>,
@@ -804,6 +947,13 @@ fn settings_validation_error(field: &'static str) -> WireValidationError {
     })
 }
 
+const PREVIEW_PRIVACY_PATH: &str = "/api/admin/settings/privacy/preview";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PREVIEW_PRIVACY_PATH,
+    request_body = gateway_core::settings::privacy::PrivacyPreviewRequest,
+    responses((status = 200, body = gateway_core::settings::privacy::PrivacyPreviewResult))
+))]
 async fn preview_privacy<S>(
     State(state): State<S>,
     _auth: AdminAuth,
@@ -820,6 +970,13 @@ where
     Ok(AdminResponse::new(StatusCode::OK, result))
 }
 
+const PREVIEW_PROMPT_REWRITE_PATH: &str = "/api/admin/settings/prompt-rewrite/preview";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PREVIEW_PROMPT_REWRITE_PATH,
+    request_body = gateway_core::settings::prompt_rewrite::PromptRewritePreviewRequest,
+    responses((status = 200, body = gateway_core::settings::prompt_rewrite::PromptRewritePreviewResult))
+))]
 async fn preview_prompt_rewrite<S>(
     State(state): State<S>,
     _auth: AdminAuth,

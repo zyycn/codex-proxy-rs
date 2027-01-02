@@ -1,89 +1,25 @@
+import type * as Contract from '../generated/admin'
 import type { RequestOptions } from '../request'
-import type { AnalyticsMetadata } from '../types/analytics'
-import type { DashboardHealthTimeline } from './dashboard'
-import type { ApiKeyBudget } from './keys'
-import type { UsageBilling, UsageLatencyDetails, UsageTokenDetails } from './usage'
+import { adminRoutes } from '../generated/admin'
 import request from '../request'
 
-export interface KeyUsageConfig {
-  name: string
-  plaintextKey: string
-}
+export type KeyUsageConfig = Contract.KeyUsageConfigResponse
+export type KeyUsageOverview = Contract.KeyUsageOverviewResponse
+export type KeyUsageMetrics = KeyUsageOverview['summary']
+export type KeyUsageBudget = KeyUsageOverview['key']
+export type KeyUsageTrendPoint = KeyUsageOverview['trend'][number]
+export type KeyUsageRecordKind = Contract.UsageRecordKind
+export type KeyUsagePage = Contract.KeyUsageRecordsResponse
+export type KeyUsageRecord = KeyUsagePage['items'][number]
 
-export interface KeyUsageMetrics {
-  requests: number
-  inputTokens: number
-  outputTokens: number
-  cachedInputTokens: number
-  cacheWriteInputTokens: number
-  reasoningOutputTokens: number
-  totalTokens: number
-  costUsd: string | null
-  costIncomplete: boolean
-}
-
-export interface KeyUsageBudget extends ApiKeyBudget {
-  name: string
-  prefix: string
-  maxConcurrency: number
-  requestsPerMinute: number
-}
-
-export interface KeyUsageTrendPoint extends KeyUsageMetrics {
-  time: string
-  bucketSeconds: number
-  label: string
-}
-
-export interface KeyUsageOverview {
-  analytics: AnalyticsMetadata
-  asOf: string
-  asOfDisplay: string
-  startTime: string
-  endTime: string
-  key: KeyUsageBudget
-  summary: KeyUsageMetrics
-  trend: KeyUsageTrendPoint[]
-  healthTimeline: DashboardHealthTimeline
-}
-
-export type KeyUsageRecordKind = 'success' | 'error' | 'all'
-
-export interface KeyUsageRecord {
-  id: string
-  createdAt: string
-  createdAtDisplay: string
-  model: string | null
-  route: string | null
-  reasoningEffort: string | null
-  reasoningPreset: string | null
-  clientTransport: string | null
-  upstreamTransport: string | null
-  tokenDetails: UsageTokenDetails | null
-  billing: UsageBilling | null
-  latencyMs: number | null
-  firstTokenLatencyMs: number | null
-  latencyDetails: Pick<UsageLatencyDetails, 'firstEventMs' | 'firstReasoningMs' | 'firstTextMs'>
-  clientIp: string | null
-  userAgent: string | null
-  status: 'success' | 'error' | 'incomplete' | 'cancelled' | 'running' | 'unknown'
-  statusCode: number | null
-}
-
-export interface KeyUsagePage {
-  items: KeyUsageRecord[]
-  currentPage: number
-  pageSize: number
-  total: number
-}
-
-export interface KeyUsageQuery {
+export type KeyUsageQuery = Contract.KeyUsageOverviewQuery & {
   period: 'today' | '7d' | '30d'
   asOf: number
-  model?: string
+  startTime?: never
+  endTime?: never
 }
 
-interface KeyUsageRecordsQuery extends KeyUsageQuery {
+type KeyUsageRecordsQuery = Contract.KeyUsageRecordsQuery & KeyUsageQuery & {
   kind: KeyUsageRecordKind
   currentPage: number
   pageSize: number
@@ -91,8 +27,7 @@ interface KeyUsageRecordsQuery extends KeyUsageQuery {
 
 export function getKeyUsageOverview(data: KeyUsageQuery, options: RequestOptions = {}) {
   return request<KeyUsageOverview>({
-    url: '/api/key-usage/overview',
-    method: 'GET',
+    ...adminRoutes.key_usage_overview,
     params: data,
     ...options,
   })
@@ -100,16 +35,14 @@ export function getKeyUsageOverview(data: KeyUsageQuery, options: RequestOptions
 
 export function getKeyUsageConfig(options: RequestOptions = {}) {
   return request<KeyUsageConfig>({
-    url: '/api/key-usage/config',
-    method: 'GET',
+    ...adminRoutes.key_usage_config,
     ...options,
   })
 }
 
 export function getKeyUsageRecords(data: KeyUsageRecordsQuery, options: RequestOptions = {}) {
   return request<KeyUsagePage>({
-    url: '/api/key-usage/records',
-    method: 'GET',
+    ...adminRoutes.key_usage_records,
     params: data,
     ...options,
   })

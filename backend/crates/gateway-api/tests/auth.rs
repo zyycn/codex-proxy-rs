@@ -320,6 +320,8 @@ async fn login_rejects_missing_mode_and_unknown_fields_without_replacing_the_ses
         json!({"mode": "key", "unknownField": true, "apiKey": RAW_KEY}),
         json!({"mode": "admin", "unknownField": true, "password": "strong-admin-password"}),
     ] {
+        #[cfg(feature = "openapi")]
+        crate::support::openapi::assert_invalid_post("/api/auth/login", &body);
         let response = login(&app, body, Some(&cookie)).await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");

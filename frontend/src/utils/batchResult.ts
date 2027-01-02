@@ -1,4 +1,4 @@
-import type { BatchResult } from '@/api/types/batch'
+import type { BatchResult } from '@/api/request'
 import { ApiError, problemMessage } from '@/api/request'
 import { t } from '@/i18n'
 

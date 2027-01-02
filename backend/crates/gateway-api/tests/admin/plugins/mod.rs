@@ -131,8 +131,8 @@ async fn artifact_icon_is_admin_only_digest_bound_and_hardened() {
     let fixture = super::AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let digest = "f".repeat(64);
-    let response = gateway_api::admin::router::<super::AdminTestState>()
-        .with_state(fixture.state())
+    let response = fixture
+        .router()
         .oneshot(
             Request::builder()
                 .uri(format!(
@@ -161,8 +161,8 @@ async fn artifact_icon_is_admin_only_digest_bound_and_hardened() {
     );
     assert_eq!(body.as_ref(), b"icon fixture");
 
-    let response = gateway_api::admin::router::<super::AdminTestState>()
-        .with_state(fixture.state())
+    let response = fixture
+        .router()
         .oneshot(
             Request::builder()
                 .uri(format!(
@@ -192,8 +192,8 @@ async fn artifact_icon_is_admin_only_digest_bound_and_hardened() {
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"/>"#
     );
 
-    let response = gateway_api::admin::router::<super::AdminTestState>()
-        .with_state(fixture.state())
+    let response = fixture
+        .router()
         .oneshot(
             Request::builder()
                 .uri(format!(
@@ -207,8 +207,8 @@ async fn artifact_icon_is_admin_only_digest_bound_and_hardened() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
-    let response = gateway_api::admin::router::<super::AdminTestState>()
-        .with_state(fixture.state())
+    let response = fixture
+        .router()
         .oneshot(
             Request::builder()
                 .uri(format!(
@@ -253,8 +253,8 @@ async fn distribution_rate_limit_exposes_consistent_retry_seconds() {
         direct.kind(),
         gateway_admin::model::AdminErrorKind::RateLimited
     );
-    let response = gateway_api::admin::router::<super::AdminTestState>()
-        .with_state(fixture.state())
+    let response = fixture
+        .router()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -306,8 +306,8 @@ async fn instance_list_serializes_safe_runtime_diagnostics() {
         .await
         .expect("direct plugin instance projection");
     assert_eq!(direct.len(), 1);
-    let response = gateway_api::admin::router::<super::AdminTestState>()
-        .with_state(fixture.state())
+    let response = fixture
+        .router()
         .oneshot(
             Request::builder()
                 .uri("/api/admin/plugins/instances")
@@ -371,8 +371,8 @@ async fn plugin_upload_endpoints_require_admin_and_bound_raw_bodies() {
             if authenticated {
                 request = request.header("cookie", "cpr_session=valid-session");
             }
-            let response = gateway_api::admin::router::<super::AdminTestState>()
-                .with_state(fixture.state())
+            let response = fixture
+                .router()
                 .oneshot(
                     request
                         .body(Body::from(vec![0_u8; 32 * 1024 * 1024 + 1]))
@@ -403,8 +403,8 @@ async fn artifact_acceptance_returns_installed_artifact_and_configuration_status
 
     let fixture = super::AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let response = gateway_api::admin::router::<super::AdminTestState>()
-        .with_state(fixture.state())
+    let response = fixture
+        .router()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -459,11 +459,7 @@ async fn artifact_delete_and_uninstall_return_no_content() {
         request
             .headers_mut()
             .insert("x-request-id", "req_plugin_remove".parse().unwrap());
-        let response = gateway_api::admin::router::<super::AdminTestState>()
-            .with_state(fixture.state())
-            .oneshot(request)
-            .await
-            .unwrap();
+        let response = fixture.router().oneshot(request).await.unwrap();
         crate::support::assert_no_content(response).await;
     }
 }
@@ -497,8 +493,8 @@ async fn plugin_mutations_reject_unknown_fields() {
         ),
     ] {
         body["unknownField"] = serde_json::json!(true);
-        let response = gateway_api::admin::router::<super::AdminTestState>()
-            .with_state(fixture.state())
+        let response = fixture
+            .router()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -555,8 +551,8 @@ async fn plugin_mutations_require_admin_and_validate_json_on_static_post_routes(
             if authenticated {
                 request = request.header("cookie", "cpr_session=valid-session");
             }
-            let response = gateway_api::admin::router::<super::AdminTestState>()
-                .with_state(fixture.state())
+            let response = fixture
+                .router()
                 .oneshot(request.body(Body::from("{}")).unwrap())
                 .await
                 .unwrap();
@@ -1157,8 +1153,8 @@ async fn version_plan_requires_admin_and_an_explicit_target() {
         if authenticated {
             request = request.header("cookie", "cpr_session=valid-session");
         }
-        let response = gateway_api::admin::router::<super::AdminTestState>()
-            .with_state(fixture.state())
+        let response = fixture
+            .router()
             .oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap();

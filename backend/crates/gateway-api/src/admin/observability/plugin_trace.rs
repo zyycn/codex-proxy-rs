@@ -5,12 +5,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 pub(super) struct PluginTraceView {
     entries: Vec<Entry>,
     truncated: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceEntry))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
@@ -21,6 +23,7 @@ struct Entry {
     detail: Detail,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceDetail))]
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Detail {
@@ -29,9 +32,10 @@ enum Detail {
     Selected(Selected),
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceCallFacts))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Call {
+struct CallFacts {
     span_id: String,
     plugin_id: String,
     instance_id: String,
@@ -46,14 +50,26 @@ struct Call {
     callbacks: u64,
     request_bytes: u64,
     response_bytes: u64,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+}
+
+// 分阶段数据只从经过校验的 phases 投影，不从原始调用记录反序列化
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceCall))]
+#[derive(Serialize)]
+struct Call {
+    #[serde(flatten)]
+    facts: CallFacts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     policy: Option<Policy>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     stream: Option<Stream>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     middleware: Option<MiddlewareDecision>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceStage))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Stage {
@@ -77,6 +93,7 @@ enum Stage {
     Maintenance,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceOutcome))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Outcome {
@@ -96,17 +113,22 @@ enum Outcome {
     Remote,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTracePolicy))]
 #[derive(Deserialize, Serialize)]
 struct Policy {
     decision: Decision,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     excluded: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     delayed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     scored: Option<u64>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceMiddlewareDecision))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum MiddlewareDecision {
@@ -118,6 +140,7 @@ enum MiddlewareDecision {
     Invalid,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceDecision))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Decision {
@@ -131,6 +154,7 @@ enum Decision {
     Invalid,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceStream))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Stream {
@@ -139,24 +163,47 @@ struct Stream {
     duration_us: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceSelectionFacts))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Selection {
+struct SelectionFacts {
     strategy: RotationStrategy,
     candidate_count: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     selected_account_id: Option<String>,
-    #[serde(skip_deserializing)]
-    smart_score: Option<f64>,
-    #[serde(skip_deserializing)]
-    preferred_result: Option<&'static str>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceSelection))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Selection {
+    #[serde(flatten)]
+    facts: SelectionFacts,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    smart_score: Option<f64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    preferred_result: Option<PreferredResult>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTracePreferredResult))]
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PreferredResult {
+    Hit,
+    Missing,
+    OverriddenByPolicy,
+    Blocked,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginTraceSelected))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Selected {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     account_id: Option<String>,
     provider: String,
     transport: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     selection_ms: Option<u64>,
 }
 
@@ -168,22 +215,23 @@ fn identifier(value: &str) -> bool {
 }
 
 fn selection(data: &Value) -> Option<Selection> {
-    let mut selection = Selection::deserialize(data).ok()?;
-    if let Some(id) = &selection.selected_account_id {
+    let facts = SelectionFacts::deserialize(data).ok()?;
+    let mut smart_score = None;
+    if let Some(id) = &facts.selected_account_id {
         if !identifier(id) {
             return None;
         }
-        selection.smart_score = data
+        smart_score = data
             .get("candidates")
             .and_then(Value::as_array)
             .and_then(|items| items.iter().find(|item| item["accountId"] == *id))
             .and_then(|item| item["smartScore"].as_f64());
     }
     // 旧快照用 Debug 文本保存优先账号结果，只返回已知类别
-    selection.preferred_result = match data.get("preferredResult").and_then(Value::as_str) {
-        Some("Hit") => Some("hit"),
-        Some("Missing") => Some("missing"),
-        Some("OverriddenByPolicy") => Some("overridden_by_policy"),
+    let preferred_result = match data.get("preferredResult").and_then(Value::as_str) {
+        Some("Hit") => Some(PreferredResult::Hit),
+        Some("Missing") => Some(PreferredResult::Missing),
+        Some("OverriddenByPolicy") => Some(PreferredResult::OverriddenByPolicy),
         Some(
             "Blocked(OutsideClientScope)"
             | "Blocked(LocalAvailability)"
@@ -191,10 +239,14 @@ fn selection(data: &Value) -> Option<Selection> {
             | "Blocked(ConcurrencyLimit)"
             | "Blocked(PolicyDelay)"
             | "Blocked(LowerWeight)",
-        ) => Some("blocked"),
+        ) => Some(PreferredResult::Blocked),
         _ => None,
     };
-    Some(selection)
+    Some(Selection {
+        facts,
+        smart_score,
+        preferred_result,
+    })
 }
 
 pub(super) fn project(trace: &Value) -> Option<PluginTraceView> {
@@ -205,18 +257,24 @@ pub(super) fn project(trace: &Value) -> Option<PluginTraceView> {
             let data = &event["data"];
             let detail = match event["stage"].as_str()? {
                 "plugin.call" => {
-                    let mut call = Call::deserialize(data).ok()?;
-                    Uuid::try_parse(&call.span_id).ok()?;
-                    if !identifier(&call.plugin_id)
-                        || !identifier(&call.instance_id)
-                        || !identifier(&call.version)
+                    let facts = CallFacts::deserialize(data).ok()?;
+                    Uuid::try_parse(&facts.span_id).ok()?;
+                    if !identifier(&facts.plugin_id)
+                        || !identifier(&facts.instance_id)
+                        || !identifier(&facts.version)
                     {
                         return None;
                     }
+                    let mut call = Call {
+                        facts,
+                        policy: None,
+                        stream: None,
+                        middleware: None,
+                    };
                     for phase in event["phases"].as_array().into_iter().flatten() {
                         let facts = &phase["data"];
                         match phase["stage"].as_str() {
-                            Some("plugin.decision") => match call.stage {
+                            Some("plugin.decision") => match call.facts.stage {
                                 Stage::Routing | Stage::Scheduling | Stage::Retry => {
                                     call.policy = Policy::deserialize(facts).ok();
                                 }
@@ -226,7 +284,9 @@ pub(super) fn project(trace: &Value) -> Option<PluginTraceView> {
                                 }
                                 _ => {}
                             },
-                            Some("plugin.stream") if matches!(call.outcome, Outcome::Streaming) => {
+                            Some("plugin.stream")
+                                if matches!(call.facts.outcome, Outcome::Streaming) =>
+                            {
                                 call.stream = Stream::deserialize(facts)
                                     .ok()
                                     .filter(|stream| !matches!(stream.outcome, Outcome::Streaming));

@@ -1,10 +1,11 @@
 import type { ProtectionDraft, SessionProtectionDraft } from '../components/error-protection/policy'
 import type { rotationOptions } from '../constants'
 import type { AccountAffinity, CodexPrivacyPolicy, OpenAiCorrelationScope, OpenAiRequestCountry, OverloadWaitAction, PromptRewriteRule, ProviderRequestProfiles, QuotaResetConfig, SmartSchedulingConfig } from '@/api'
+import type { FieldViolation } from '@/api/request'
 import { cloneDeep, isEqual } from 'es-toolkit'
 import { computed, reactive, ref, shallowRef } from 'vue'
-import { detectRequestLocation, getSettings, updateSettings } from '@/api'
 
+import { detectRequestLocation, getSettings, updateSettings } from '@/api'
 import { ApiError } from '@/api/request'
 import { requestProfileChanges } from '@/components/request-profile/changes'
 import { useAsyncAction } from '@/composables/useAsyncAction'
@@ -13,6 +14,7 @@ import { notification as ZNotification } from '@/plugins/notification'
 import { normalizeRequestLocation } from '@/utils/location'
 import { errorMessage } from '@/utils/operation'
 import { trimProtectionText } from '../components/error-protection/policy'
+import { compareSettings } from '../utils/settingsReview'
 
 export type ResetCreditMode = 'expiry' | 'weekly' | 'combined'
 type RotationStrategy = (typeof rotationOptions.value)[number]['value']
@@ -111,20 +113,25 @@ export function useSettingsForm() {
     resetCreditMaxWeeklyRemainingPercent: null as number | null,
   })
 
-  function snapshot() {
-    return cloneDeep({ form, mappings: mappings.value })
+  type Draft = typeof form & { modelMappings: typeof mappings.value }
+
+  function restoreDraft(draft: Draft) {
+    const { modelMappings, ...values } = cloneDeep(draft)
+    Object.assign(form, values)
+    mappings.value = modelMappings
   }
 
-  const saved = shallowRef<ReturnType<typeof snapshot>>()
+  const saved = shallowRef<Draft>()
+  const reviewPending = shallowRef<'changed' | 'unknown'>()
+  const review = shallowRef<ReturnType<typeof compareSettings<Draft>> & { data: Awaited<ReturnType<typeof getSettings>> }>()
+  const formModel = computed(() => ({ ...form, modelMappings: mappings.value }))
   const hasChanges = computed(() => saved.value !== undefined
-    && !isEqual({ form, mappings: mappings.value }, saved.value))
+    && !isEqual(formModel.value, saved.value))
 
   function resetSettings() {
     if (!saved.value || saving.value || detectingLocation.value)
       return
-    const initial = cloneDeep(saved.value)
-    Object.assign(form, initial.form)
-    mappings.value = initial.mappings
+    restoreDraft(saved.value)
   }
 
   function numericModel(key: 'resetCreditMaxWeeklyRemainingPercent' | 'resetCreditLeadMinutes' | 'refreshMarginSeconds' | 'refreshConcurrency' | 'maxConcurrentPerAccount' | 'maxRpmPerAccount' | 'openaiGuardianReservedConcurrency' | 'maxAccountRotations' | 'maxSameAccountRetries' | 'sessionAffinityTtlHours' | 'maxWaitingPerKey' | 'maxWaitingPerAccount' | 'keyQueueTimeoutSeconds' | 'accountQueueTimeoutSeconds' | 'maxRetryAfterSeconds' | 'responsesMaxDecompressedBodyMiB' | 'usageRetentionDays') {
@@ -163,71 +170,105 @@ export function useSettingsForm() {
   const accountQueueTimeoutSecondsValue = numericModel('accountQueueTimeoutSeconds')
   const maxRetryAfterSecondsValue = numericModel('maxRetryAfterSeconds')
 
-  function applySettings(data: Awaited<ReturnType<typeof getSettings>>) {
-    form.codexPrivacyPolicy = cloneDeep(data.codexPrivacyPolicy)
-    form.configRevision = data.configRevision
-    form.antigravityBackgroundRefresh = data.providerSettings.antigravity?.backgroundRefresh !== false
-    form.openaiWebsocketPool = { ...data.openaiWebsocketPool }
-    form.openaiRequestSettings = {
-      ...cloneDeep(data.openaiRequestSettings),
-      residency: data.openaiRequestSettings.residency ?? '',
-      accountRoutingOverride: data.openaiRequestSettings.accountRoutingOverride ?? '',
+  function settingsDraft(data: Awaited<ReturnType<typeof getSettings>>): Draft {
+    return {
+      codexPrivacyPolicy: cloneDeep(data.codexPrivacyPolicy),
+      configRevision: data.configRevision,
+      antigravityBackgroundRefresh: data.providerSettings.antigravity?.backgroundRefresh !== false,
+      openaiWebsocketPool: { ...data.openaiWebsocketPool },
+      openaiRequestSettings: {
+        ...cloneDeep(data.openaiRequestSettings),
+        residency: data.openaiRequestSettings.residency ?? '',
+        accountRoutingOverride: data.openaiRequestSettings.accountRoutingOverride ?? '',
+      },
+      requestLocationEnabled: data.requestLocationEnabled,
+      requestLocation: { ...data.requestLocation },
+      refreshMarginSeconds: data.refreshMarginSeconds,
+      refreshConcurrency: data.refreshConcurrency,
+      maxConcurrentPerAccount: data.maxConcurrentPerAccount,
+      maxRpmPerAccount: data.maxRpmPerAccount,
+      openaiGuardianReservedConcurrency: data.openaiGuardianReservedConcurrency,
+      accountAffinity: data.accountAffinity,
+      migrateSessionOnAccountLoss: data.migrateSessionOnAccountLoss,
+      maxAccountRotations: data.maxAccountRotations,
+      maxSameAccountRetries: data.maxSameAccountRetries,
+      sessionAffinityTtlHours: data.sessionAffinityTtlHours,
+      maxWaitingPerKey: data.maxWaitingPerKey,
+      maxWaitingPerAccount: data.maxWaitingPerAccount,
+      keyQueueTimeoutSeconds: data.keyQueueTimeoutSeconds,
+      accountQueueTimeoutSeconds: data.accountQueueTimeoutSeconds,
+      switchAccountOnQueueFailure: data.switchAccountOnQueueFailure,
+      maxRetryAfterSeconds: data.maxRetryAfterSeconds,
+      overloadWaitAction: data.overloadWaitAction,
+      overloadRetryDelaysSeconds: data.overloadRetryDelaysSeconds.map(String),
+      responsesMaxDecompressedBodyMiB: data.responsesMaxDecompressedBodyBytes / MIB,
+      smartScheduling: { ...data.smartScheduling },
+      quotaResetWindowWeights: { ...data.quotaResetWindowWeights },
+      rotationStrategy: data.rotationStrategy,
+      requireCodexClient: data.requireCodexClient,
+      minCodexDesktopVersion: data.minCodexDesktopVersion ?? '',
+      providerRequestProfiles: cloneDeep(data.providerRequestProfiles),
+      minCodexCliVersion: data.minCodexCliVersion ?? '',
+      usageRetentionDays: data.usageRetentionDays,
+      opsEventRetentionDays: data.opsEventRetentionDays,
+      auditRetentionDays: data.auditRetentionDays,
+      promptRewriteRules: cloneDeep(data.promptRewriteRules ?? []),
+      sessionErrorProtection: cloneDeep(data.sessionErrorProtection),
+      accountErrorProtection: {
+        ...cloneDeep(data.accountErrorProtection),
+        probeModel: data.accountErrorProtection.probeModel ?? '',
+      },
+      accountWarmupEnabled: data.accountWarmupEnabled,
+      accountWarmupCron: data.accountWarmupCron
+        ? data.accountWarmupCron.split(';')
+        : [],
+      accountWarmupModel: data.accountWarmupModel ?? '',
+      resetCreditMode: data.resetCreditAlsoOnExpiry
+        ? 'combined'
+        : data.resetCreditOnLowWeeklyQuota ? 'weekly' : 'expiry',
+      resetCreditLeadMinutes: data.resetCreditLeadMinutes,
+      resetCreditMaxWeeklyRemainingPercent: data.resetCreditMaxWeeklyRemainingPercent,
+      modelMappings: Object.entries(data.modelMappings).map(([requestedModel, upstreamModel]) => ({
+        requestedModel,
+        upstreamModel,
+      })),
     }
-    form.requestLocationEnabled = data.requestLocationEnabled
-    form.requestLocation = { ...data.requestLocation }
-    form.refreshMarginSeconds = data.refreshMarginSeconds
-    form.refreshConcurrency = data.refreshConcurrency
-    form.maxConcurrentPerAccount = data.maxConcurrentPerAccount
-    form.maxRpmPerAccount = data.maxRpmPerAccount
-    form.openaiGuardianReservedConcurrency = data.openaiGuardianReservedConcurrency
-    form.accountAffinity = data.accountAffinity
-    form.migrateSessionOnAccountLoss = data.migrateSessionOnAccountLoss
-    form.maxAccountRotations = data.maxAccountRotations
-    form.maxSameAccountRetries = data.maxSameAccountRetries
-    form.sessionAffinityTtlHours = data.sessionAffinityTtlHours
-    form.maxWaitingPerKey = data.maxWaitingPerKey
-    form.maxWaitingPerAccount = data.maxWaitingPerAccount
-    form.keyQueueTimeoutSeconds = data.keyQueueTimeoutSeconds
-    form.accountQueueTimeoutSeconds = data.accountQueueTimeoutSeconds
-    form.switchAccountOnQueueFailure = data.switchAccountOnQueueFailure
-    form.maxRetryAfterSeconds = data.maxRetryAfterSeconds
-    form.overloadWaitAction = data.overloadWaitAction
-    form.overloadRetryDelaysSeconds = data.overloadRetryDelaysSeconds.map(String)
-    form.responsesMaxDecompressedBodyMiB = data.responsesMaxDecompressedBodyBytes / MIB
+  }
 
-    form.smartScheduling = { ...data.smartScheduling }
-    form.quotaResetWindowWeights = { ...data.quotaResetWindowWeights }
+  function applySettings(data: Awaited<ReturnType<typeof getSettings>>, merged?: Draft) {
     quotaResetWindowWeightsDefaults.value = { ...data.quotaResetWindowWeightsDefaults }
     smartSchedulingDefaults.value = { ...data.smartSchedulingDefaults }
-    form.rotationStrategy = data.rotationStrategy
-    form.requireCodexClient = data.requireCodexClient
-    form.minCodexDesktopVersion = data.minCodexDesktopVersion ?? ''
-    form.providerRequestProfiles = cloneDeep(data.providerRequestProfiles)
-    form.minCodexCliVersion = data.minCodexCliVersion ?? ''
-    form.usageRetentionDays = data.usageRetentionDays
-    form.opsEventRetentionDays = data.opsEventRetentionDays
-    form.auditRetentionDays = data.auditRetentionDays
-    form.promptRewriteRules = cloneDeep(data.promptRewriteRules ?? [])
-    form.sessionErrorProtection = cloneDeep(data.sessionErrorProtection)
-    form.accountErrorProtection = {
-      ...cloneDeep(data.accountErrorProtection),
-      probeModel: data.accountErrorProtection.probeModel ?? '',
+    saved.value = settingsDraft(data)
+    restoreDraft(merged ?? saved.value)
+    reviewPending.value = undefined
+    review.value = undefined
+  }
+
+  function confirmReview(choices: Record<string, string>) {
+    const current = review.value
+    const merged = current?.resolve(choices)
+    if (current && merged)
+      applySettings(current.data, merged)
+  }
+
+  // 核对只读取新版本。取消或读取失败时保留草稿，下次操作仍须核对，不能直接重放写入。
+  async function reviewSettings() {
+    if (!saved.value)
+      return
+    const data = await getSettings()
+    const latest = settingsDraft(data)
+    const local = cloneDeep(formModel.value)
+    if (isEqual({ ...local, configRevision: latest.configRevision }, latest)) {
+      applySettings(data)
+      ZNotification.success({
+        message: t('settings.review.matches'),
+      })
+      return
     }
-    form.accountWarmupEnabled = data.accountWarmupEnabled
-    form.accountWarmupCron = data.accountWarmupCron
-      ? data.accountWarmupCron.split(';')
-      : []
-    form.accountWarmupModel = data.accountWarmupModel ?? ''
-    form.resetCreditMode = data.resetCreditAlsoOnExpiry
-      ? 'combined'
-      : data.resetCreditOnLowWeeklyQuota ? 'weekly' : 'expiry'
-    form.resetCreditLeadMinutes = data.resetCreditLeadMinutes
-    form.resetCreditMaxWeeklyRemainingPercent = data.resetCreditMaxWeeklyRemainingPercent
-    mappings.value = Object.entries(data.modelMappings).map(([requestedModel, upstreamModel]) => ({
-      requestedModel,
-      upstreamModel,
-    }))
-    saved.value = snapshot()
+    review.value = {
+      data,
+      ...compareSettings(saved.value, local, latest),
+    }
   }
 
   async function loadSettings(silent = false) {
@@ -294,7 +335,7 @@ export function useSettingsForm() {
     mappings.value = rows
   }
 
-  async function saveSettings() {
+  async function saveSettings(onValidationError: (errors: readonly FieldViolation[]) => void) {
     const smartScheduling = form.smartScheduling
     const quotaResetWindowWeights = form.quotaResetWindowWeights
     if (!smartScheduling || !quotaResetWindowWeights)
@@ -302,22 +343,26 @@ export function useSettingsForm() {
     const savedSettings = saved.value
     if (saving.value || loading.value || detectingLocation.value || !savedSettings)
       return
+    if (reviewPending.value) {
+      await saveAction.run(reviewSettings)
+      return
+    }
     const { refreshMarginSeconds, refreshConcurrency, maxConcurrentPerAccount, maxRpmPerAccount, openaiGuardianReservedConcurrency, accountAffinity, maxAccountRotations, maxSameAccountRetries, sessionAffinityTtlHours, rotationStrategy, maxWaitingPerKey, maxWaitingPerAccount, keyQueueTimeoutSeconds, accountQueueTimeoutSeconds, maxRetryAfterSeconds, responsesMaxDecompressedBodyMiB } = form
     const { resetCreditMaxWeeklyRemainingPercent, resetCreditLeadMinutes, usageRetentionDays } = form
     // 关闭时保留已保存的自定义值，未完成的草稿不阻止停止覆盖。
     const requestLocation = form.requestLocationEnabled
       ? normalizeRequestLocation(form.requestLocation)
-      : savedSettings.form.requestLocation
+      : savedSettings.requestLocation
     await saveAction.run(async () => {
       const result = await updateSettings({
-        configRevision: savedSettings.form.configRevision,
-        providerSettings: form.antigravityBackgroundRefresh === savedSettings.form.antigravityBackgroundRefresh
+        configRevision: savedSettings.configRevision,
+        providerSettings: form.antigravityBackgroundRefresh === savedSettings.antigravityBackgroundRefresh
           ? {}
           : {
               antigravity: { backgroundRefresh: form.antigravityBackgroundRefresh },
             },
         providerRequestProfiles: requestProfileChanges(
-          savedSettings.form.providerRequestProfiles,
+          savedSettings.providerRequestProfiles,
           form.providerRequestProfiles,
         ),
         codexPrivacyPolicy: cloneDeep(form.codexPrivacyPolicy),
@@ -396,23 +441,31 @@ export function useSettingsForm() {
         resetCreditOnLowWeeklyQuota: form.resetCreditMode !== 'expiry',
         resetCreditAlsoOnExpiry: form.resetCreditMode === 'combined',
         resetCreditLeadMinutes: (form.resetCreditMode === 'weekly'
-          ? savedSettings.form.resetCreditLeadMinutes
+          ? savedSettings.resetCreditLeadMinutes
           : resetCreditLeadMinutes)!,
         resetCreditMaxWeeklyRemainingPercent,
-      })
+      }, { silent: true })
       applySettings(result)
       ZNotification.success({
         message: t('settings.form.settingsSaved'),
       })
     }, {
       onError: (cause) => {
-        // 明确拒绝的请求保留草稿，执行结果未知时仍回读设置以同步已提交的版本
-        if (cause instanceof ApiError && cause.status !== 409
-          && (cause.kind !== 'api' || cause.status < 400 || cause.status >= 500)) {
-          void loadSettings(true)
-        }
+        // 根据回读结果只反馈一次，避免已提交的写入同时出现成功和失败提示。
+        if (!(cause instanceof ApiError) || cause.kind === 'cancelled')
+          return
+        if (cause.problem?.type === '/problems/validation')
+          onValidationError(cause.problem.errors)
+        else if (cause.status === 409)
+          reviewPending.value = 'changed'
+        else if (cause.status >= 500 || cause.kind === 'timeout' || cause.kind === 'network' || cause.outcomeUnknown)
+          reviewPending.value = 'unknown'
+        else
+          ZNotification.error({ message: cause.message })
       },
     })
+    if (reviewPending.value)
+      await saveAction.run(reviewSettings)
   }
 
   return {
@@ -421,9 +474,13 @@ export function useSettingsForm() {
     detectingLocation,
     detectLocation,
     hasChanges,
+    reviewPending,
+    review,
+    confirmReview,
     resetSettings,
     error,
     form,
+    formModel,
     smartSchedulingDefaults,
     quotaResetWindowWeightsDefaults,
     mappings,

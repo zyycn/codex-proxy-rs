@@ -1,4 +1,4 @@
-import type { UsageListRecord, UsageRecordDetail, UsageTokenDetails } from '@/api'
+import type { UsageBilling, UsageListRecord, UsageRecordDetail, UsageTokenDetails } from '@/api'
 import { t } from '@/i18n'
 import { formatCompactNumber, formatDuration, formatInteger, formatPercent, numberLocale } from '@/utils/format'
 
@@ -337,6 +337,15 @@ function latencySeverity(ms: number | null, thresholds: readonly [number, number
 
 export function usageBillingText(record: Pick<UsageCommonRecord, 'billing'>) {
   return record.billing?.totalAmountDisplay || '—'
+}
+
+export function usageMultiplierText(multiplier: UsageBilling['multiplierDisplay']) {
+  if (!multiplier)
+    return '—'
+  const { tier, custom } = multiplier
+  return custom === null
+    ? tier
+    : t('usage.billing.tierAndCustomMultiplier', { tier, custom })
 }
 
 function durationValue(value: unknown) {

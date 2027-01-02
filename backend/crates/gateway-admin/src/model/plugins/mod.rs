@@ -165,6 +165,7 @@ pub struct PluginCompatibilityRequirements {
 }
 
 /// 一次下载使用的非敏感出站代理身份；地址与认证由受管代理记录持有
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginSourceEgress {
@@ -173,6 +174,7 @@ pub struct PluginSourceEgress {
 }
 
 /// 安装来源只保存公开定位信息，下载凭据和出站代理通过独立记录引用
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PluginSource {
@@ -219,16 +221,20 @@ impl PluginSource {
 }
 
 /// 管理端保留的单项贡献声明；map key 是能力标识，`id` 是实例绑定引用的扩展项身份
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginContribution {
     pub id: String,
     pub version: u32,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub stages: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub input_formats: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub output_formats: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub omit_body_at: Vec<String>,
@@ -239,6 +245,7 @@ pub struct PluginContribution {
 }
 
 /// 制品清单中的展示图标；路径只用于选择已校验的包资源
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PluginArtifactIcon {
@@ -246,6 +253,7 @@ pub enum PluginArtifactIcon {
     Themed(PluginArtifactIconVariants),
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginArtifactIconVariants {
     pub light: String,
@@ -267,6 +275,7 @@ pub struct PluginArtifactIconResource {
 
 /// 已校验制品的持久化投影；读取时忽略未知字段，可选字段缺省沿用清单语义
 /// 身份与执行所需事实仍为必填，包清单及协议版本由 Runtime 独立校验
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginArtifactMetadata {
@@ -275,19 +284,24 @@ pub struct PluginArtifactMetadata {
     pub name: String,
     pub display_name: String,
     pub publisher: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub author: Option<String>,
     pub description: String,
     pub license: String,
     pub sha256: String,
     pub platforms: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub icon: Option<PluginArtifactIcon>,
     pub contributes: BTreeMap<String, PluginContribution>,
     #[serde(default = "empty_configuration_schema")]
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, serde_json::Value>, required = true))]
     pub configuration_schema: serde_json::Value,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub secret_fields: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub state_namespaces: Vec<state::PluginStateSchema>,
 }
 

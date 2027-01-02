@@ -1,23 +1,10 @@
+import type * as Contract from '../generated/admin'
+import { adminRoutes } from '../generated/admin'
 import request from '../request'
 
-export interface AuthSession {
-  role: 'admin' | 'key'
-  expiresAt: string
-}
-
-export type LoginParam
-  = | { mode: 'admin', username: string, password: string }
-    | { mode: 'key', apiKey: string }
-
-export interface AuthStatusResponse {
-  authenticated: boolean
-  session: AuthSession | null
-}
-
-interface ChangeAdminPasswordParam {
-  currentPassword: string
-  newPassword: string
-}
+export type AuthSession = Contract.LoginResponse
+export type LoginParam = Contract.LoginBody
+export type AuthStatusResponse = Contract.SessionStatusResponse
 
 let pendingMutation: Promise<unknown> = Promise.resolve()
 
@@ -33,8 +20,7 @@ function withSessionLock<T>(operation: () => Promise<T>): Promise<T> {
 
 export function login(data: LoginParam) {
   return withSessionLock(() => request<AuthSession>({
-    url: '/api/auth/login',
-    method: 'POST',
+    ...adminRoutes.login,
     data,
     skipSessionRecovery: true,
   }))
@@ -42,8 +28,7 @@ export function login(data: LoginParam) {
 
 export function getAuthStatus() {
   return request<AuthStatusResponse>({
-    url: '/api/auth/status',
-    method: 'GET',
+    ...adminRoutes.session_status,
     skipSessionRecovery: true,
     silent: true,
     timeout: 10_000,
@@ -51,9 +36,8 @@ export function getAuthStatus() {
 }
 
 export function refreshAuthSession() {
-  return withSessionLock(() => request<AuthStatusResponse>({
-    url: '/api/auth/refresh',
-    method: 'POST',
+  return withSessionLock(() => request<Contract.RefreshSessionResponse>({
+    ...adminRoutes.refresh_session,
     skipSessionRecovery: true,
     retry: true,
     silent: true,
@@ -63,16 +47,14 @@ export function refreshAuthSession() {
 
 export function logout() {
   return withSessionLock(() => request<void>({
-    url: '/api/auth/logout',
-    method: 'POST',
+    ...adminRoutes.logout,
     skipSessionRecovery: true,
   }))
 }
 
-export function changeAdminPassword(data: ChangeAdminPasswordParam) {
+export function changeAdminPassword(data: Contract.ChangePasswordBody) {
   return withSessionLock(() => request<void>({
-    url: '/api/auth/password',
-    method: 'POST',
+    ...adminRoutes.change_password,
     data,
     skipSessionRecovery: true,
   }))

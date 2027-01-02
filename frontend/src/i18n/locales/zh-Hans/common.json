@@ -3,6 +3,7 @@
     "errors": {
       "deletionUnconfirmed": "删除结果未知，请刷新核对",
       "canceled": "请求已取消",
+      "sessionRestored": "会话已恢复，请重试",
       "timeout": "请求超时",
       "network": "连接服务失败",
       "unsupportedFormat": "请求格式不受支持",

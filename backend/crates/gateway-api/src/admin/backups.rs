@@ -19,29 +19,42 @@ use gateway_admin::model::backup::{
 };
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "openapi")]
+use utoipa::{ToSchema, openapi::Ref};
 
 use super::{AdminAuth, AdminError, AdminJson, AdminPageData, AdminQuery, AdminResponse, PageMeta};
 
 /// 读写响应只公开 Secret 的配置状态
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupSettingsView {
     pub storage_revision: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub endpoint: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub region: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub bucket: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub access_key_id: Option<String>,
     pub secret_configured: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub prefix: Option<String>,
     pub force_path_style: bool,
     pub verified: bool,
     pub schedule_enabled: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub cron_expression: Option<String>,
     pub retention_days: u32,
     pub retention_count: u32,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub next_run_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub next_run_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub last_verified_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub last_verified_at_display: Option<String>,
     pub updated_at: DateTime<Utc>,
     pub updated_at_display: String,
@@ -81,6 +94,7 @@ impl From<(BackupSettings, crate::time::TimePresenter)> for BackupSettingsView {
 }
 
 /// 更新 S3 存储配置请求；`secretAccessKey` 缺省表示保留旧值
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateBackupStorageRequest {
@@ -96,6 +110,7 @@ pub struct UpdateBackupStorageRequest {
 }
 
 /// 更新调度配置请求
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateBackupScheduleRequest {
@@ -107,25 +122,40 @@ pub struct UpdateBackupScheduleRequest {
 }
 
 /// 备份记录 wire 视图
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupRecordView {
     pub id: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = BackupTriggerKind))]
     pub trigger_kind: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = BackupStatus))]
     pub status: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub scheduled_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub scheduled_at_display: Option<String>,
     pub object_key: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub size_bytes: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub sha256: Option<String>,
     pub attempt_count: u32,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub error_code: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub error_message: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub started_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub started_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub completed_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub completed_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub expires_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub expires_at_display: Option<String>,
     pub created_at: DateTime<Utc>,
     pub created_at_display: String,
@@ -168,16 +198,22 @@ impl From<(BackupRecord, crate::time::TimePresenter)> for BackupRecordView {
 }
 
 /// 记录列表查询参数
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupRecordsQuery {
+    #[cfg_attr(feature = "openapi", param(default = 1, minimum = 1))]
     pub page: Option<u32>,
+    #[cfg_attr(feature = "openapi", param(default = 20, minimum = 1, maximum = 200))]
     pub page_size: Option<u16>,
+    #[cfg_attr(feature = "openapi", param(value_type = Option<BackupStatus>))]
     pub status: Option<String>,
+    #[cfg_attr(feature = "openapi", param(value_type = Option<BackupTriggerKind>))]
     pub trigger: Option<String>,
 }
 
 /// 下载地址请求
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackupIdRequest {
@@ -185,6 +221,7 @@ pub struct BackupIdRequest {
 }
 
 /// 下载地址响应
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadUrlView {
@@ -203,6 +240,7 @@ impl From<gateway_admin::model::backup::DownloadUrlResult> for DownloadUrlView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TestBackupStorageRequest {
@@ -210,12 +248,14 @@ struct TestBackupStorageRequest {
 }
 
 /// 连接测试响应
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionTestView {
     pub storage_revision: u64,
     pub ok: bool,
     pub stage: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub code: Option<String>,
     pub message: String,
 }
@@ -232,43 +272,52 @@ impl From<(u64, ConnectionTestResult)> for ConnectionTestView {
     }
 }
 
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    // 请求体可省略，若提供 JSON 则须为对象，使用 Option<T> 会额外允许 null
+    #[openapi(
+        components(schemas(CreateBackupRequest)),
+        paths(
+            backup_settings,
+            update_backup_storage,
+            test_backup_storage,
+            update_backup_schedule,
+            backup_records,
+            create_backup,
+            download_backup_url,
+            delete_backup
+        )
+    )]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
+}
+
 /// 构造固定 GET/POST 备份路由
 pub fn router<S>() -> Router<S>
 where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route("/api/admin/settings/backups", get(backup_settings::<S>))
+        .route(BACKUP_SETTINGS_PATH, get(backup_settings::<S>))
+        .route(UPDATE_BACKUP_STORAGE_PATH, post(update_backup_storage::<S>))
+        .route(TEST_BACKUP_STORAGE_PATH, post(test_backup_storage::<S>))
         .route(
-            "/api/admin/settings/backups/storage/update",
-            post(update_backup_storage::<S>),
-        )
-        .route(
-            "/api/admin/settings/backups/storage/test",
-            post(test_backup_storage::<S>),
-        )
-        .route(
-            "/api/admin/settings/backups/schedule/update",
+            UPDATE_BACKUP_SCHEDULE_PATH,
             post(update_backup_schedule::<S>),
         )
-        .route(
-            "/api/admin/settings/backups/records",
-            get(backup_records::<S>),
-        )
-        .route(
-            "/api/admin/settings/backups/create",
-            post(create_backup::<S>),
-        )
-        .route(
-            "/api/admin/settings/backups/download-url",
-            post(download_backup_url::<S>),
-        )
-        .route(
-            "/api/admin/settings/backups/delete",
-            post(delete_backup::<S>),
-        )
+        .route(BACKUP_RECORDS_PATH, get(backup_records::<S>))
+        .route(CREATE_BACKUP_PATH, post(create_backup::<S>))
+        .route(DOWNLOAD_BACKUP_URL_PATH, post(download_backup_url::<S>))
+        .route(DELETE_BACKUP_PATH, post(delete_backup::<S>))
 }
 
+const BACKUP_SETTINGS_PATH: &str = "/api/admin/settings/backups";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = BACKUP_SETTINGS_PATH,
+    responses((status = 200, body = BackupSettingsView))
+))]
 async fn backup_settings<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -284,6 +333,13 @@ where
     ))
 }
 
+const UPDATE_BACKUP_STORAGE_PATH: &str = "/api/admin/settings/backups/storage/update";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPDATE_BACKUP_STORAGE_PATH,
+    request_body = UpdateBackupStorageRequest,
+    responses((status = 200, body = BackupSettingsView))
+))]
 async fn update_backup_storage<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -314,6 +370,13 @@ where
     ))
 }
 
+const TEST_BACKUP_STORAGE_PATH: &str = "/api/admin/settings/backups/storage/test";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = TEST_BACKUP_STORAGE_PATH,
+    request_body = TestBackupStorageRequest,
+    responses((status = 200, body = ConnectionTestView))
+))]
 async fn test_backup_storage<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -333,6 +396,13 @@ where
     ))
 }
 
+const UPDATE_BACKUP_SCHEDULE_PATH: &str = "/api/admin/settings/backups/schedule/update";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPDATE_BACKUP_SCHEDULE_PATH,
+    request_body = UpdateBackupScheduleRequest,
+    responses((status = 200, body = BackupSettingsView))
+))]
 async fn update_backup_schedule<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -360,6 +430,13 @@ where
     ))
 }
 
+const BACKUP_RECORDS_PATH: &str = "/api/admin/settings/backups/records";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = BACKUP_RECORDS_PATH,
+    params(BackupRecordsQuery),
+    responses((status = 200, body = AdminPageData<BackupRecordView>))
+))]
 async fn backup_records<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -414,6 +491,13 @@ where
     ))
 }
 
+const CREATE_BACKUP_PATH: &str = "/api/admin/settings/backups/create";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = CREATE_BACKUP_PATH,
+    request_body = ref(Ref::from_schema_name(CreateBackupRequest::name()).ref_location),
+    responses((status = 202, body = BackupRecordView))
+))]
 async fn create_backup<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -436,12 +520,20 @@ where
 }
 
 /// 创建备份请求；`expiresInDays` 为 0 或缺省表示不设置过期时间
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateBackupRequest {
     pub expires_in_days: Option<u32>,
 }
 
+const DOWNLOAD_BACKUP_URL_PATH: &str = "/api/admin/settings/backups/download-url";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DOWNLOAD_BACKUP_URL_PATH,
+    request_body = BackupIdRequest,
+    responses((status = 200, body = DownloadUrlView))
+))]
 async fn download_backup_url<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -461,6 +553,13 @@ where
     ))
 }
 
+const DELETE_BACKUP_PATH: &str = "/api/admin/settings/backups/delete";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DELETE_BACKUP_PATH,
+    request_body = BackupIdRequest,
+    responses((status = 200, body = BackupRecordView))
+))]
 async fn delete_backup<S>(
     auth: AdminAuth,
     State(state): State<S>,

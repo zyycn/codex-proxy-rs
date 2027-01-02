@@ -26,7 +26,8 @@ export function useUsageInsights(scopedParams: () => UsageRange) {
   watch(costMetric, () => void cost.load(scopedParams()))
   watch(diagnosticDimension, () => void diagnostics.load(scopedParams()))
 
-  function loadUsageAnalytics(params: UsageRange = scopedParams()) {
+  function loadUsageAnalytics() {
+    const params = scopedParams()
     // 各查询收到结果即发布，慢指标不会阻塞其他卡片
     return Promise.all([
       summary,

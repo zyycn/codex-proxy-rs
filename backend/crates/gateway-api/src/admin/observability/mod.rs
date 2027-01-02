@@ -25,3 +25,29 @@ pub(crate) use presenter::*;
 pub use query::*;
 pub use routes::*;
 pub use wire::*;
+
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(
+        components(schemas(UsageRecordKind, UsagePerformanceMetricKind, UsageCostMetricKind)),
+        paths(
+            queues::read,
+            routes::dashboard_summary,
+            routes::dashboard_trend,
+            routes::usage_records,
+            routes::usage_record_detail,
+            routes::usage_records_summary,
+            routes::usage_insights_overview,
+            routes::usage_health,
+            routes::usage_performance,
+            routes::usage_cost,
+            routes::usage_insights_diagnostics,
+            routes::ops_errors,
+            export::download
+        )
+    )]
+    struct Api;
+
+    <Api as utoipa::OpenApi>::openapi()
+}

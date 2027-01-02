@@ -5,6 +5,7 @@ use std::{fmt, sync::Arc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CodexPrivacyPolicy {
@@ -23,6 +24,7 @@ impl fmt::Debug for CodexPrivacyPolicy {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrivacyFailureMode {
@@ -31,6 +33,7 @@ pub enum PrivacyFailureMode {
     RejectRequest,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrivacyScope {
@@ -41,6 +44,7 @@ pub enum PrivacyScope {
     RequestHeader,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrivacyAction {
@@ -51,6 +55,7 @@ pub enum PrivacyAction {
     AnonymizeProject,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrivacyRule {
@@ -60,6 +65,7 @@ pub struct PrivacyRule {
     pub steps: Vec<PrivacyStep>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrivacyStep {
@@ -102,12 +108,14 @@ pub struct PrivacyError {
     pub reason: &'static str,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrivacyRuleOutcome {
     pub rule_id: String,
     pub matches: usize,
     pub status: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub reason: Option<String>,
 }
 
@@ -173,6 +181,7 @@ pub trait PrivacyPolicyCompiler: fmt::Debug + Send + Sync {
 }
 
 /// 预览只接受管理员主动提供的受限样本，不读取实际请求记录
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrivacyPreviewRequest {
@@ -182,11 +191,13 @@ pub struct PrivacyPreviewRequest {
     pub turn_metadata: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrivacyPreviewResult {
     pub body: Value,
     pub headers: std::collections::BTreeMap<String, Vec<String>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub turn_metadata: Option<String>,
     pub outcomes: Vec<PrivacyRuleOutcome>,
 }

@@ -1,170 +1,77 @@
+import type * as Contract from '../generated/admin'
 import type { RequestOptions } from '../request'
-import type { AccountModelAccess } from './accounts'
+import { adminRoutes } from '../generated/admin'
 import request, { requestBatch } from '../request'
 
 export const MAX_ACCOUNT_GROUP_BATCH_SIZE = 1000
 
-export type FastMode = 'default' | 'enabled' | 'disabled' | 'ultrafast'
+export type FastMode = Contract.FastMode
+export type AccountGroupRef = Contract.AccountGroupRefView
+export type AccountGroup = Contract.AccountGroupView
+export type AccountGroupPermissions = Pick<AccountGroup, Extract<keyof AccountGroup, `allow${string}`>>
+export type AccountGroupAccountSummary = AccountGroup['accountSummary']
+export type AccountGroupCapacity = AccountGroup['capacity']
+export type AccountGroupUsage = AccountGroup['usage']
+export type AccountGroupListResponse = Contract.ListAccountGroupsResponse
+export type AccountGroupPageMeta = AccountGroupListResponse['page']
+export type AccountGroupOptionsResponse = Contract.ListAccountGroupOptionsResponse
+export type AccountGroupMutationResponse = Contract.AccountGroupMutationData
 
-export interface AccountGroupRef {
-  id: string
-  name: string
-  color: string
-  enabled: boolean
-}
-
-export interface AccountGroupAccountSummary {
-  available: number
-  limited: number
-  total: number
-}
-
-export interface AccountGroupCapacity {
-  usedSlots: number | null
-  totalSlots: number | null
-}
-
-export interface AccountGroupUsage {
-  todayUsd: string
-  retainedTotalUsd: string
-}
-
-export interface AccountGroupPermissions {
-  allowImageGeneration: boolean
-  allowSubagents: boolean
-  allowSound: boolean
-  allowVideoUnderstanding: boolean
-  allowLive: boolean
-  allowTranscription: boolean
-}
-
-export interface AccountGroup extends AccountGroupRef, AccountGroupPermissions {
-  fastMode: FastMode
-  modelAccess: AccountModelAccess
-  description: string | null
-  memberCount: number
-  providerCounts: Record<string, number>
-  clientKeyCount: number
-  accountSummary: AccountGroupAccountSummary
-  capacity: AccountGroupCapacity
-  usage: AccountGroupUsage
-  createdAt: string
-  createdAtDisplay: string
-  updatedAt: string
-  updatedAtDisplay: string
-}
-
-export interface AccountGroupPageMeta {
-  page: number
-  pageSize: number
-  total: number
-  totalPages: number
-}
-
-export interface AccountGroupListResponse {
-  items: AccountGroup[]
-  page: AccountGroupPageMeta
-  configRevision: number
-}
-
-export interface AccountGroupOptionsResponse {
-  items: AccountGroupRef[]
-  page: AccountGroupPageMeta
-  configRevision: number
-}
-
-export interface AccountGroupMutationResponse {
-  id: string
-  record: AccountGroup | null
-  configRevision: number
-}
-
-interface AccountGroupListParams {
-  page: number
-  pageSize: number
-  search?: string
-  enabled?: boolean
-}
-
-interface AccountGroupCreateParam extends Partial<AccountGroupPermissions> {
-  fastMode?: FastMode
-  modelAccess?: AccountModelAccess
-  name: string
-  description: string | null
-  color: string
-}
-
-interface AccountGroupUpdateParam extends AccountGroupCreateParam {
-  id: string
-}
-
-interface AccountGroupIdParam {
-  id: string
-}
-
-export function getAccountGroups(params: AccountGroupListParams, options: RequestOptions = {}) {
+export function getAccountGroups(params: Contract.ListAccountGroupsQuery, options: RequestOptions = {}) {
   return request<AccountGroupListResponse>({
-    url: '/api/admin/account-groups',
-    method: 'GET',
+    ...adminRoutes.list_account_groups,
     params,
     ...options,
   })
 }
 
-export function getAccountGroupOptions(params: AccountGroupListParams, options: RequestOptions = {}) {
+export function getAccountGroupOptions(params: Contract.ListAccountGroupOptionsQuery, options: RequestOptions = {}) {
   return request<AccountGroupOptionsResponse>({
-    url: '/api/admin/account-groups/options',
-    method: 'GET',
+    ...adminRoutes.list_account_group_options,
     params,
     ...options,
   })
 }
 
-export function getAccountGroupModels(params: AccountGroupIdParam, options: RequestOptions = {}) {
-  return request<{ models: Array<{ id: string, label: string }> }>({
-    url: '/api/admin/account-groups/models',
-    method: 'GET',
+export function getAccountGroupModels(params: Contract.GetAccountGroupModelsQuery, options: RequestOptions = {}) {
+  return request<Contract.GetAccountGroupModelsResponse>({
+    ...adminRoutes.get_account_group_models,
     params,
     ...options,
   })
 }
 
-export function createAccountGroup(data: AccountGroupCreateParam) {
-  return request<AccountGroupMutationResponse>({
-    url: '/api/admin/account-groups/create',
-    method: 'POST',
+export function createAccountGroup(data: Contract.CreateAccountGroupBody) {
+  return request<Contract.CreateAccountGroupResponse>({
+    ...adminRoutes.create_account_group,
     data,
   })
 }
 
-export function updateAccountGroup(data: AccountGroupUpdateParam) {
-  return request<AccountGroupMutationResponse>({
-    url: '/api/admin/account-groups/update',
-    method: 'POST',
+export function updateAccountGroup(data: Contract.UpdateAccountGroupBody) {
+  return request<Contract.UpdateAccountGroupResponse>({
+    ...adminRoutes.update_account_group,
     data,
   })
 }
 
-export function enableAccountGroup(data: AccountGroupIdParam) {
-  return request<AccountGroupMutationResponse>({
-    url: '/api/admin/account-groups/enable',
-    method: 'POST',
+export function enableAccountGroup(data: Contract.EnableAccountGroupBody) {
+  return request<Contract.EnableAccountGroupResponse>({
+    ...adminRoutes.enable_account_group,
     data,
   })
 }
 
-export function disableAccountGroup(data: AccountGroupIdParam) {
-  return request<AccountGroupMutationResponse>({
-    url: '/api/admin/account-groups/disable',
-    method: 'POST',
+export function disableAccountGroup(data: Contract.DisableAccountGroupBody) {
+  return request<Contract.DisableAccountGroupResponse>({
+    ...adminRoutes.disable_account_group,
     data,
   })
 }
 
-export function deleteAccountGroups(ids: string[], options: RequestOptions = {}) {
-  return requestBatch<{ configRevision: number }>({
-    url: '/api/admin/account-groups/delete',
-    method: 'POST',
+export function deleteAccountGroups(ids: Contract.DeleteAccountGroupsBody, options: RequestOptions = {}) {
+  return requestBatch<Contract.ConfigRevisionData>({
+    ...adminRoutes.delete_account_groups,
     data: ids,
     ...options,
   })

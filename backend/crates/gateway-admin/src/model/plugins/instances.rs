@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Revision;
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginFailurePolicy {
@@ -15,6 +16,7 @@ pub enum PluginFailurePolicy {
     Observe,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginCapabilityBinding {
@@ -38,6 +40,7 @@ pub struct PluginCapabilityBinding {
 }
 
 /// 外部 principal 到既有 Client Key 的显式宿主映射
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginFrontendIdentityBinding {
@@ -127,12 +130,14 @@ pub struct PluginInstanceRuntimeLoad {
 }
 
 /// 可继续运行的旧接口提示，与无法启用的兼容性错误分开
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginApiDeprecation {
     pub capability: String,
     pub version: u32,
     pub replacement_version: u32,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub introduced_in: Option<String>,
     pub remaining_releases: u32,
     pub migration: String,
@@ -149,6 +154,7 @@ pub struct PluginInstanceView {
     pub runtime: PluginInstanceRuntime,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfigurePluginInstance {
@@ -164,13 +170,18 @@ pub struct ConfigurePluginInstance {
     pub name: String,
     pub artifact_sha256: String,
     pub enabled: bool,
+    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::BTreeMap<String, serde_json::Value>))]
     pub configuration: serde_json::Value,
     /// 按字段更新，省略的字段保留，null 清除对应字段
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, Option<String>>, write_only))]
     pub secrets: BTreeMap<String, Option<SecretString>>,
+    // 写入时允许省略默认数组，将请求定义与始终包含这些数组的读取视图分开。
+    #[cfg_attr(feature = "openapi", schema(inline))]
     pub bindings: Vec<PluginCapabilityBinding>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginInstanceReplacement {
@@ -179,6 +190,7 @@ pub struct PluginInstanceReplacement {
 }
 
 /// 管理员确认的宿主、实例配置与目标包；不构成永久兼容豁免
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginCompatibilityConfirmation {
@@ -189,6 +201,7 @@ pub struct PluginCompatibilityConfirmation {
 }
 
 /// 恢复已安装旧版本的配置快照，并重新通过目标版本校验
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RollbackPluginInstance {
@@ -196,6 +209,7 @@ pub struct RollbackPluginInstance {
     pub expected_revision: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginRollbackTarget {
@@ -205,6 +219,7 @@ pub struct PluginRollbackTarget {
 }
 
 /// 静态候选不启动插件；实际回滚仍须复验配置、平台和私有状态兼容性
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginRollbackPlan {
@@ -222,14 +237,19 @@ pub struct PluginVersionConfiguration {
 }
 
 /// 切换版本的只读草稿，不包含密钥值，也不会启动插件或写入配置
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginVersionPlan {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub compatibility_warning: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub compatibility_confirmation: Option<PluginCompatibilityConfirmation>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub load_error: Option<String>,
     pub instance_revision: u64,
     pub artifact_sha256: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::BTreeMap<String, serde_json::Value>))]
     pub configuration: serde_json::Value,
     pub secret_fields: Vec<String>,
     pub bindings: Vec<PluginCapabilityBinding>,
@@ -237,14 +257,17 @@ pub struct PluginVersionPlan {
 }
 
 /// 卸载确认时的实例快照，防止停用或删除后来替换的配置
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UninstallInstance {
     pub id: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = u64, minimum = 1))]
     pub revision: Revision,
     pub artifact_sha256: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UninstallPlugin {

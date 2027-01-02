@@ -1,15 +1,15 @@
 import type { Ref } from 'vue'
-import type { UsageTimeRangeParams } from './useUsageTimeRange'
+import type { UsageDateRange } from './useUsageTimeRange'
 import type { UsageErrorOrigin, UsageRecordStatus } from '@/api'
 
-import { computed, onMounted, shallowRef, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { getUsageRecords } from '@/api'
 import { useStablePagedQuery } from '@/composables/useStablePagedQuery'
 import { useUsageInsights } from './useUsageInsights'
+import { usageTimeRangeParams } from './useUsageTimeRange'
 
 interface UseUsageRecordsTableOptions {
-  timeRangeParams: Readonly<Ref<UsageTimeRangeParams>>
-  latestTimeRangeParams: () => UsageTimeRangeParams
+  timeRange: Readonly<Ref<UsageDateRange>>
   status: Readonly<Ref<UsageRecordStatus>>
   errorOrigin: Readonly<Ref<UsageErrorOrigin | 'all'>>
 }
@@ -34,23 +34,24 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     }
   })
   const providerQuery = shallowRef('')
-  let tableParams = snapshot()
+  let analyticsScope: ReturnType<typeof snapshot>
+  let tableScope: ReturnType<typeof snapshot>
+  let tableFilter = filterParams.value
   const table = useStablePagedQuery({
     tableId: 'usage-records',
     initialPageSize: 10,
     load: (pagination, requestOptions) => getUsageRecords({
       ...pagination,
-      ...tableParams,
+      ...tableScope,
+      ...tableFilter,
+      status: options.status.value,
+      errorOrigin: options.status.value === 'error' && options.errorOrigin.value !== 'all'
+        ? options.errorOrigin.value
+        : undefined,
     }, requestOptions),
   })
   const { currentPage, pageSize, loading, items: records, total: totalRecords } = table
-  const scopedParams = () => ({
-    ...options.timeRangeParams.value,
-    ...(providerQuery.value
-      ? { provider: providerQuery.value }
-      : {}),
-  })
-  const { loadUsageAnalytics, ...insights } = useUsageInsights(scopedParams)
+  const { loadUsageAnalytics, ...insights } = useUsageInsights(() => analyticsScope)
   const usagePagination = computed(() => ({
     currentPage: currentPage.value,
     pageSize: pageSize.value,
@@ -59,51 +60,40 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
 
   function snapshot() {
     return {
-      ...options.latestTimeRangeParams(),
+      ...usageTimeRangeParams(options.timeRange.value, Date.now()),
       provider: providerQuery.value || undefined,
-      ...filterParams.value,
-      status: options.status.value,
-      errorOrigin: options.status.value === 'error' && options.errorOrigin.value !== 'all'
-        ? options.errorOrigin.value
-        : undefined,
     }
   }
 
   function filterChanged() {
     const filter = filterParams.value
-    return tableParams.clientApiKeyName !== filter.clientApiKeyName
-      || tableParams.accountSearch !== filter.accountSearch
-      || tableParams.model !== filter.model
+    return tableFilter.clientApiKeyName !== filter.clientApiKeyName
+      || tableFilter.accountSearch !== filter.accountSearch
+      || tableFilter.model !== filter.model
   }
 
-  function reloadLatestTable() {
-    tableParams = snapshot()
+  function reloadTable() {
+    tableFilter = filterParams.value
     return table.reloadFromStart()
   }
 
-  async function loadUsageRecords() {
-    await Promise.all([
-      reloadLatestTable(),
-      loadUsageAnalytics(scopedParams()),
-    ])
-  }
-
   async function refreshUsageRecords() {
-    if (filterChanged())
-      return reloadLatestTable()
-
-    const previous = tableParams
+    // 明细的刷新按钮只推进明细快照，不改变卡片的统计范围。
+    const previous = tableScope
     const latest = snapshot()
-    tableParams = latest
+    tableScope = latest
+    if (filterChanged())
+      return reloadTable()
+
     const refreshed = await table.execute(currentPage.value, { background: true })
     // 刷新失败后翻页仍沿用原时间范围，已接管查询的筛选或翻页不回退。
-    if (!refreshed && !loading.value && tableParams === latest)
-      tableParams = previous
+    if (!refreshed && !loading.value && tableScope === latest)
+      tableScope = previous
   }
 
   function handlePageChange(nextPage: number) {
     if (filterChanged()) {
-      void reloadLatestTable()
+      void reloadTable()
       return
     }
     void table.execute(nextPage)
@@ -111,23 +101,18 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
 
   function handlePageSizeChange(nextPageSize: number) {
     pageSize.value = nextPageSize
-    if (filterChanged()) {
-      void reloadLatestTable()
-      return
-    }
-    void table.reloadFromStart()
+    void reloadTable()
   }
 
-  onMounted(() => {
-    loadUsageRecords()
-  })
-
-  watch(providerQuery, () => {
-    void loadUsageRecords()
-  })
+  watch([options.timeRange, providerQuery], () => {
+    analyticsScope = snapshot()
+    tableScope = analyticsScope
+    void reloadTable()
+    void loadUsageAnalytics()
+  }, { immediate: true })
 
   watch([options.status, options.errorOrigin], () => {
-    void reloadLatestTable()
+    void reloadTable()
   })
 
   watch(filterField, () => {
@@ -137,7 +122,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   watch(filterParams, (_value, _previous, onCleanup) => {
     const timer = setTimeout(() => {
       if (filterChanged())
-        void reloadLatestTable()
+        void reloadTable()
     }, 250)
     onCleanup(() => clearTimeout(timer))
   })
@@ -150,7 +135,6 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     loading,
     records,
     ...insights,
-    loadUsageRecords,
     refreshUsageRecords,
     handlePageChange,
     handlePageSizeChange,

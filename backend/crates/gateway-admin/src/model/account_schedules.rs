@@ -7,6 +7,7 @@ use gateway_core::time::DeploymentTimeZone;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleAccount {
@@ -17,27 +18,33 @@ pub struct ScheduleAccount {
     #[serde(skip)]
     pub has_cached_quota: bool,
     pub authentication_kind: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub plan_type: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub plan_type_display: Option<String>,
     pub group_ids: Vec<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 pub struct ScheduleGroup {
     pub id: String,
     pub name: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleChange {
     #[serde(default)]
     pub clear: bool,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub revision: u64,
     pub policy: Option<SchedulePolicy>,
     pub targets: Vec<TargetChange>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TargetKind {
@@ -45,6 +52,7 @@ pub enum TargetKind {
     Group,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetChange {
@@ -53,6 +61,7 @@ pub struct TargetChange {
     pub action: ScheduleAction,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScheduleAction {
@@ -109,6 +118,7 @@ fn validate_targets(changes: &[TargetChange]) -> Result<(), AdminError> {
     Ok(())
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ScheduleScope {
@@ -117,11 +127,14 @@ pub enum ScheduleScope {
     Group,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleQuery {
     pub scope: ScheduleScope,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub page: u32,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 100))]
     pub page_size: u32,
     pub revision: Option<u64>,
     #[serde(default)]
@@ -132,6 +145,7 @@ pub struct ScheduleQuery {
     pub targets: Vec<TargetChange>,
     #[serde(default)]
     pub clear: bool,
+    #[cfg_attr(feature = "openapi", schema(maximum = 1439))]
     pub summary_minute: Option<u16>,
     #[serde(default)]
     pub include_summary: bool,
@@ -149,21 +163,25 @@ impl ScheduleQuery {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ScheduleItem {
     Account {
         #[serde(flatten)]
         account: ScheduleAccount,
+        #[cfg_attr(feature = "openapi", schema(required = true))]
         shifts: Option<Vec<DailyShift>>,
     },
     Group {
         #[serde(flatten)]
         group: ScheduleGroup,
+        #[cfg_attr(feature = "openapi", schema(required = true))]
         shifts: Option<Vec<DailyShift>>,
     },
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ScheduleBand {
     pub start: u16,
@@ -171,12 +189,14 @@ pub struct ScheduleBand {
     pub count: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleSummary {
     pub target_count: u64,
     pub pool_count: u64,
     pub available: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub off_duty: Option<String>,
     pub visible: u64,
     pub current: u64,
@@ -184,15 +204,18 @@ pub struct ScheduleSummary {
     pub editing: ScheduleEditingBasis,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleEditingBasis {
     pub bands: Vec<ScheduleBand>,
     pub available: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub off_duty: Option<String>,
     pub cohorts: Vec<ScheduleCohort>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ScheduleCohort {
     pub targets: Vec<String>,
@@ -201,6 +224,7 @@ pub struct ScheduleCohort {
     pub example: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 pub struct ScheduleList {
     pub revision: u64,
@@ -208,19 +232,24 @@ pub struct ScheduleList {
     pub items: Vec<ScheduleItem>,
     pub total: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub groups: Option<Vec<ScheduleGroup>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub summary: Option<ScheduleSummary>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 pub struct ScheduleQueryResult {
     #[serde(flatten)]
     pub page: ScheduleList,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub clock: Option<ScheduleClock>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleClock {

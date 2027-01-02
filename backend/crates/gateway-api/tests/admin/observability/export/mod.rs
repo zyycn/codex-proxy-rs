@@ -25,11 +25,12 @@ pub(super) async fn export(
     if authenticated {
         request = request.header(header::COOKIE, "cpr_session=valid-session");
     }
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
-        .oneshot(request.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let response = crate::support::with_contract(
+        observability::router::<AdminTestState>().with_state(fixture.state()),
+    )
+    .oneshot(request.body(Body::empty()).unwrap())
+    .await
+    .unwrap();
     let status = response.status();
     let headers = response.headers().clone();
     let body = to_bytes(response.into_body(), 20 * 1024 * 1024)

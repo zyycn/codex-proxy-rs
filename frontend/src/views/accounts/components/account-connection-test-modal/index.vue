@@ -56,6 +56,7 @@ function connectionLogClass(tone: string) {
     :description="t('accounts.connectionTest.description')"
     type="info"
     width="48rem"
+    @close="open = false"
   >
     <div v-if="account" class="flex flex-col gap-4">
       <section

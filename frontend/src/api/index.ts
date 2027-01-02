@@ -1,3 +1,7 @@
+import type { SettingsResponse, UpdateSettingsBody } from './generated/admin'
+
+export type { RelativeTimeView, RequestLocation, ProxyLocationDetection as RequestLocationDetection } from './generated/admin'
+
 // 账号管理
 export * from './modules/accounts'
 
@@ -25,10 +29,9 @@ export * from './modules/proxies'
 // 设置管理
 export * from './modules/settings'
 
+// 共享的请求配置按实际读写合同区分空值和省略
+export type ProviderRequestProfiles = SettingsResponse['providerRequestProfiles']
+export type ProviderRequestProfile = ProviderRequestProfiles[string]
+export type ProviderRequestProfileUpdates = NonNullable<UpdateSettingsBody['providerRequestProfiles']>
 // 使用记录
 export * from './modules/usage'
-
-// 跨模块共享的接口类型
-export type { RequestLocation, RequestLocationDetection } from './types/location'
-export type { ProviderRequestProfile, ProviderRequestProfiles, ProviderRequestProfileUpdates } from './types/request-profile'
-export type { RelativeTimeView } from './types/time'

@@ -645,6 +645,7 @@ pub struct AttemptMetrics {
 }
 
 /// 管理员按当前指标排列模型与趋势，值只来自固定的聚合列
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum KeyUsageMetric {
@@ -654,16 +655,20 @@ pub enum KeyUsageMetric {
     Requests,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyUsageTotals {
     pub requests: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub tokens: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub cost_usd: Option<String>,
     pub has_missing_cost: bool,
     pub has_estimated_cost: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyModelRow {
@@ -673,19 +678,24 @@ pub struct KeyModelRow {
     pub active_days: u32,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct KeyTrendPoint {
     pub date: chrono::NaiveDate,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub value: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct KeyTrendSeries {
     /// 空字符串表示未记录模型，None 表示合并的其他模型
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub model: Option<String>,
     pub points: Vec<KeyTrendPoint>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct KeyStatisticsOverview {
     pub totals: KeyUsageTotals,
@@ -929,6 +939,11 @@ pub struct DashboardObservation {
 
 /// 根据已记录事实推导的错误位置，不表示责任归属
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "lowercase")
+)]
 pub enum UsageErrorOrigin {
     Proxy,
     Upstream,

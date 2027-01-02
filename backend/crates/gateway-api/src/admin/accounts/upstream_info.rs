@@ -4,21 +4,29 @@ use gateway_admin::model::upstream_info::{ProviderUpstreamInfo, UpstreamQuotaAmo
 
 use super::*;
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountUpstreamInfoView {
     pub discovered: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub observed_at: Option<String>,
     pub observed_at_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub observed_at_relative: Option<crate::time::RelativeTimeView>,
     pub stale: bool,
     pub connection_revision: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<gateway_core::account::UpstreamInfoFailure>, required = true))]
     pub last_error: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub max_concurrency: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub requests_per_minute: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub pool: Option<UpstreamPoolView>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamPoolView {
@@ -27,6 +35,7 @@ pub struct UpstreamPoolView {
     pub plans: Vec<UpstreamPlanView>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct UpstreamPoolStatesView {
     pub ready: u32,
@@ -37,12 +46,14 @@ pub struct UpstreamPoolStatesView {
     pub unknown: u32,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct UpstreamPlanView {
     pub name: String,
     pub count: u32,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountQuotaAmountView {

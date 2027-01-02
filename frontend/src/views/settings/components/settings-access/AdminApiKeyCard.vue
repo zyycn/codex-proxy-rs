@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { AdminApiKeyStatus } from '@/api'
 import { ZButton, ZCard, ZMotionIcon } from '@codex-proxy/ui'
 
 import { KeyRound, Trash2 } from '@lucide/vue'
@@ -18,10 +19,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-
-interface AdminApiKeyStatus {
-  exists: boolean
-}
 </script>
 
 <template>

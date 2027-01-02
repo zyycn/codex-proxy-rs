@@ -14,7 +14,7 @@
 ## 环境与依赖
 
 - 后端　[Rust 工具链](../backend/rust-toolchain.toml)、PostgreSQL 16+、Redis。根目录运行 Cargo 须指定工具链和 `--manifest-path backend/Cargo.toml`
-- 前端　Node.js 见 [Dockerfile](../deploy/Dockerfile)，pnpm 见各项目 `packageManager`
+- 前端　Node.js 见 [Dockerfile](../deploy/Dockerfile)，pnpm 见各项目 `packageManager`。本地生成[管理接口契约](#管理接口契约)使用后端 Rust 工具链
 
 ```bash
 git clone https://github.com/zyycn/codex-proxy-rs.git
@@ -53,6 +53,28 @@ pnpm --dir frontend dev
 - 后端配置[专用测试库](../backend/migrations/README.md#本地测试库)，运行[格式、Clippy 与测试](architecture.md#验证命令)。加 `-p gateway-store` 可单测该包
 - 前端按[验证](../CONTRIBUTING.md#验证)执行，页面另做[界面验证](../CONTRIBUTING.md#界面验证)
 - 需要测量性能时，单独运行 [Rust 基准工具](../benchmarks/README.md)。基准使用 `benchmarks/Cargo.toml` 和独立锁文件，后端常规测试与打包不会运行它。先跑 `quick` 检查环境和计费，再按变动选择 Core、Store、请求链路或持续负载。跨版本对照使用 `compare`
+
+### 管理接口契约
+
+维护[管理接口](api.md#管理接口)时，在所属模块更新 Rust 路由、请求与响应类型、状态码及[契约测试](../backend/crates/gateway-api/tests/support/openapi.rs)。页面从相应 API 模块调用生成的操作。新增错误时同步四套 `errors.json`
+
+前端开发、类型检查、格式检查和构建命令会先从 Rust 导出契约，再由 Kubb 生成 `frontend/src/api/generated/`。首次运行需要编译导出工具，无需启动服务。开发服务器运行期间修改 Rust 契约后，执行以下命令刷新类型。OpenAPI JSON 通过标准输出传递，生成目录由 Git 忽略
+
+```bash
+pnpm --dir frontend contract:generate
+```
+
+单独查看 [OpenAPI 3.2.1](https://spec.openapis.org/oas/v3.2.1.html)、核对现有前端产物或运行控制面契约测试时，分别执行
+
+```bash
+cargo +1.99.1 run --manifest-path backend/Cargo.toml --locked -p gateway-api --features openapi --example admin_openapi
+pnpm --dir frontend contract:check
+RUST_MIN_STACK=16777216 cargo +1.99.1 test --manifest-path backend/Cargo.toml --locked -p gateway-api --features openapi --test main
+```
+
+CI 保留 `gateway-admin` 的 `admin_problems --check` 入口，运行启用 OpenAPI 的管理接口测试。前端构建同时检查四套语言的错误目录。Docker 通过 `ADMIN_OPENAPI_PATH` 传入同一份源码导出的临时 JSON，单独构建前端时也可使用该变量
+
+核对破坏性变更时，分别从基线和待验提交导出契约，执行 `oasdiff breaking --fail-on ERR --allow-external-refs=false base.json revision.json`。基线尚无导出工具时无法比较
 
 ## 源码入口
 

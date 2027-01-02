@@ -3,6 +3,7 @@
     "errors": {
       "deletionUnconfirmed": "削除結果不明、再読み込みで確認",
       "canceled": "リクエストをキャンセルしました",
+      "sessionRestored": "再認証しました。再度お試しください",
       "timeout": "リクエストがタイムアウトしました",
       "network": "接続できません",
       "unsupportedFormat": "サポートされていないリクエスト形式です",

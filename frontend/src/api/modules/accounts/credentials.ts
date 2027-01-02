@@ -1,172 +1,76 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
-import type { ApiProblem } from '../../types/problem'
-import type { AccountIdParam, AccountModelAccess, AccountRefreshResponse } from './types'
+import { adminRoutes } from '../../generated/admin'
 import request, { requestOnce } from '../../request'
 
 export const MAX_ACCOUNT_EXPORT = 200
 export const MAX_ACCOUNT_IMPORT_ITEMS = 200
 export const MAX_ACCOUNT_IMPORT_BYTES = 4 * 1024 * 1024
 
-export interface AccountImportResponse {
-  importedCount: number
-  accountIds: string[]
-}
+export type AccountImportResponse = Contract.ImportAccountsResponse
+export type AccountImportParam = Contract.ImportAccountsBody
+export type AccountImportSettings = Contract.AccountImportSettingsRequest
+export type AccountImportTask = Contract.CreateAccountImportTaskResponse
+export type AccountImportTaskDetail = Contract.GetAccountImportTaskResponse
+export type AccountImportTaskItem = AccountImportTaskDetail['items'][number]
+export type ImportItemStatus = AccountImportTaskItem['status']
+export type AccountOAuthStartResponse = Contract.StartAccountAuthorizationResponse
+export type AccountOAuthCompleteResponse = Contract.CompleteAccountAuthorizationResponse
 
-export type ImportItemStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'unknown' | 'skipped'
-
-export interface AccountImportTask {
-  taskId: string
-  createdAt: string
-  createdAtDisplay: string
-  finishedAt: string | null
-  finishedAtDisplay: string | null
-  stopRequested: boolean
-  total: number
-  counts: Record<ImportItemStatus, number> & { importedAccounts: number }
-}
-
-export interface AccountImportTaskItem {
-  index: number
-  provider: string
-  status: ImportItemStatus
-  accountIds: string[]
-  problem?: ApiProblem
-}
-
-export interface AccountImportTaskDetail extends AccountImportTask {
-  items: AccountImportTaskItem[]
-}
-
-export interface AccountOAuthCompleteResponse {
-  accountId: string
-}
-
-export interface AccountOAuthStartResponse {
-  flowId: string
-  authorizationUrl: string
-  expiresAt: string
-}
-
-export interface AccountImportSettings {
-  platformIcon?: string
-  name?: string
-  notes?: string
-  enabled: boolean
-  concurrencyLimit: number | null
-  rpmLimit: number | null
-  weight: number
-  modelAccess?: AccountModelAccess
-  groupIds: string[]
-}
-
-export interface AccountImportParam {
-  outboundProxyId?: string
-  settings?: AccountImportSettings
-  provider: string
-  data: unknown
-}
-
-interface AccountImportTaskIdParam {
-  taskId: string
-}
-
-interface CreateAccountImportTaskParam {
-  submissionId: string
-  items: AccountImportParam[]
-}
-
-interface AccountOAuthStartParam {
-  outboundProxyId?: string
-  provider: string
-  name: string
-  accountId?: string
-}
-
-interface AccountOAuthCompleteParam {
-  settings?: AccountImportSettings
-  provider: string
-  flowId: string
-  callbackUrl: string
-}
-
-interface AccountExportParam {
-  accountIds: string
-  confirm: string
-}
-
-interface AccountExportResponse {
-  version: 1
-  exportedAt: string
-  fileName: string
-  documents: unknown[]
-}
-
-interface AccountImportTaskListResponse {
-  items: AccountImportTask[]
-}
-
-export function exportAccounts(data: AccountExportParam) {
-  return requestOnce<AccountExportResponse>({
-    url: '/api/admin/accounts/export',
-    method: 'GET',
+export function exportAccounts(data: Contract.ExportAccountsQuery) {
+  return requestOnce<Contract.ExportAccountsResponse>({
+    ...adminRoutes.export_accounts,
     params: data,
   })
 }
 
-export function refreshAccount(data: AccountIdParam) {
-  return request<AccountRefreshResponse>({
-    url: '/api/admin/accounts/refresh',
-    method: 'POST',
+export function refreshAccount(data: Contract.RefreshAccountBody) {
+  return request<Contract.RefreshAccountResponse>({
+    ...adminRoutes.refresh_account,
     data,
   })
 }
 
 export function importAccounts(data: AccountImportParam, options: RequestOptions = {}) {
   return requestOnce<AccountImportResponse>({
-    url: '/api/admin/accounts/import',
-    method: 'POST',
+    ...adminRoutes.import_accounts,
     ...providerInputBody(data),
     ...options,
   })
 }
 
-export function createAccountImportTask(data: CreateAccountImportTaskParam) {
+export function createAccountImportTask(data: Contract.CreateAccountImportTaskBody) {
   return requestOnce<AccountImportTask>({
-    url: '/api/admin/accounts/import-tasks',
-    method: 'POST',
+    ...adminRoutes.create_account_import_task,
     ...providerInputBody(data),
   })
 }
 
 export function getAccountImportTasks(options: RequestOptions = {}) {
-  return request<AccountImportTaskListResponse>({
-    url: '/api/admin/accounts/import-tasks',
-    method: 'GET',
+  return request<Contract.ListAccountImportTasksResponse>({
+    ...adminRoutes.list_account_import_tasks,
     ...options,
   })
 }
 
-export function getAccountImportTask(data: AccountImportTaskIdParam, options: RequestOptions = {}) {
+export function getAccountImportTask(data: Contract.GetAccountImportTaskQuery, options: RequestOptions = {}) {
   return request<AccountImportTaskDetail>({
-    url: '/api/admin/accounts/import-tasks/detail',
-    method: 'GET',
+    ...adminRoutes.get_account_import_task,
     params: data,
     ...options,
   })
 }
 
-export function stopAccountImportTask(data: AccountImportTaskIdParam) {
-  return request<AccountImportTaskDetail>({
-    url: '/api/admin/accounts/import-tasks/stop',
-    method: 'POST',
+export function stopAccountImportTask(data: Contract.StopAccountImportTaskBody) {
+  return request<Contract.StopAccountImportTaskResponse>({
+    ...adminRoutes.stop_account_import_task,
     data,
   })
 }
 
-export function startAccountOAuth(data: AccountOAuthStartParam, options: RequestOptions = {}) {
+export function startAccountOAuth(data: Contract.StartAccountAuthorizationBody, options: RequestOptions = {}) {
   return request<AccountOAuthStartResponse>({
-    url: '/api/admin/accounts/oauth/start',
-    method: 'POST',
+    ...adminRoutes.start_account_authorization,
     ...providerInputBody(data),
     ...options,
   })
@@ -180,10 +84,9 @@ function providerInputBody(data: object) {
   }
 }
 
-export function completeAccountOAuth(data: AccountOAuthCompleteParam, options: RequestOptions = {}) {
+export function completeAccountOAuth(data: Contract.CompleteAccountAuthorizationBody, options: RequestOptions = {}) {
   return request<AccountOAuthCompleteResponse>({
-    url: '/api/admin/accounts/oauth/complete',
-    method: 'POST',
+    ...adminRoutes.complete_account_authorization,
     data,
     ...options,
   })

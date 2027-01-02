@@ -232,17 +232,15 @@ fn update_request_should_preserve_target_version_for_domain_validation() {
 async fn update_event_stream_should_preserve_event_id_and_download_progress_percent() {
     let fixture = AdminTestFixture::with_system(Arc::new(ProgressSystem::default())).await;
     fixture.auth.insert_session("valid-session");
-    let response = gateway_api::admin::router::<AdminTestState>()
-        .with_state(fixture.state())
-        .oneshot(
-            Request::builder()
-                .uri("/api/admin/system/update/events")
-                .header(header::COOKIE, "cpr_session=valid-session")
-                .header(header::ACCEPT_ENCODING, "gzip")
-                .header("x-request-id", "req_system_update_events")
-                .body(Body::empty())
-                .expect("update event request"),
-        );
+    let response = fixture.router().oneshot(
+        Request::builder()
+            .uri("/api/admin/system/update/events")
+            .header(header::COOKIE, "cpr_session=valid-session")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .header("x-request-id", "req_system_update_events")
+            .body(Body::empty())
+            .expect("update event request"),
+    );
     let response = tokio::time::timeout(std::time::Duration::from_secs(1), response)
         .await
         .expect("SSE response must not wait for stream completion")
@@ -262,6 +260,16 @@ async fn update_event_stream_should_preserve_event_id_and_download_progress_perc
     let body = String::from_utf8(frame.into_data().expect("event data").to_vec())
         .expect("UTF-8 event stream");
 
+    #[cfg(feature = "openapi")]
+    {
+        let mut event = serde_json::json!({});
+        for line in body.lines() {
+            if let Some((key, value)) = line.split_once(':') {
+                event[key] = value.trim_start().into();
+            }
+        }
+        crate::support::openapi::assert_json_event("/api/admin/system/update/events", &event);
+    }
     assert!(
         body.contains(r#""id":"update-progress-1""#),
         "unexpected update event stream: {body}"
@@ -317,7 +325,7 @@ async fn update_should_return_accepted_and_expose_restart_status() {
 }
 
 fn app(state: AdminTestState) -> Router {
-    system::router::<AdminTestState>().with_state(state)
+    crate::support::with_contract(system::router::<AdminTestState>().with_state(state))
 }
 
 #[tokio::test]

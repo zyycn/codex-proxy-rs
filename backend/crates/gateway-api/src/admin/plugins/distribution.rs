@@ -19,26 +19,35 @@ use crate::{
     admin::{AdminAuth, AdminError, AdminJson, AdminResponse},
 };
 
+const UPDATE_SOURCES_PATH: &str = "/api/admin/plugins/update-sources";
+const QUERY_PATH: &str = "/api/admin/plugins/releases/query";
+const CHECK_UPDATE_PATH: &str = "/api/admin/plugins/updates/check";
+const INSTALL_PATH: &str = "/api/admin/plugins/artifacts/install";
+const VERIFY_PATH: &str = "/api/admin/plugins/artifacts/verify";
+const CREDENTIALS_PATH: &str = "/api/admin/plugins/source-credentials";
+const REMOVE_CREDENTIAL_PATH: &str = "/api/admin/plugins/source-credentials/delete";
+
 pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route(
-            "/api/admin/plugins/update-sources",
+            UPDATE_SOURCES_PATH,
             get(update_sources::<S>).post(change_update_source::<S>),
         )
-        .route("/api/admin/plugins/releases/query", post(query::<S>))
-        .route("/api/admin/plugins/updates/check", post(check_update::<S>))
-        .route("/api/admin/plugins/artifacts/install", post(install::<S>))
-        .route("/api/admin/plugins/artifacts/verify", post(verify::<S>))
+        .route(QUERY_PATH, post(query::<S>))
+        .route(CHECK_UPDATE_PATH, post(check_update::<S>))
+        .route(INSTALL_PATH, post(install::<S>))
+        .route(VERIFY_PATH, post(verify::<S>))
         .route(
-            "/api/admin/plugins/source-credentials",
+            CREDENTIALS_PATH,
             get(credentials::<S>).post(create_credential::<S>),
         )
-        .route(
-            "/api/admin/plugins/source-credentials/delete",
-            post(remove_credential::<S>),
-        )
+        .route(REMOVE_CREDENTIAL_PATH, post(remove_credential::<S>))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = UPDATE_SOURCES_PATH, operation_id = "get_plugin_update_sources",
+    responses((status = 200, body = Vec<gateway_admin::model::plugins::distribution::PluginSourceBinding>))
+))]
 async fn update_sources<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -47,6 +56,11 @@ async fn update_sources<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, sources))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPDATE_SOURCES_PATH, operation_id = "update_plugin_source",
+    request_body = inline(gateway_admin::model::plugins::distribution::PluginSourceBinding),
+    responses((status = 200, body = super::PluginMutationResponse))
+))]
 async fn change_update_source<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -59,10 +73,13 @@ async fn change_update_source<S: SessionState + Send + Sync>(
         .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        serde_json::json!({"configRevision":revision.get()}),
+        super::PluginMutationResponse {
+            config_revision: revision.get(),
+        },
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = QueryPluginReleaseRequest))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReleaseQueryRequest {
@@ -73,6 +90,7 @@ struct ReleaseQueryRequest {
     outbound_proxy_id: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginUpdateCheckRequest))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateCheckRequest {
@@ -81,6 +99,11 @@ struct UpdateCheckRequest {
     credential_ids: Vec<String>,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = CHECK_UPDATE_PATH, operation_id = "check_plugin_update",
+    request_body = UpdateCheckRequest,
+    responses((status = 200, body = gateway_admin::model::plugins::distribution::PluginUpdateCheck))
+))]
 async fn check_update<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -94,6 +117,7 @@ async fn check_update<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, check))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = CreatePluginSourceCredentialRequest))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CredentialRequest {
@@ -104,6 +128,11 @@ struct CredentialRequest {
     authentication: SourceAuthentication,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = QUERY_PATH, operation_id = "query_plugin_release",
+    request_body = ReleaseQueryRequest,
+    responses((status = 200, body = gateway_admin::model::plugins::distribution::PluginRelease))
+))]
 async fn query<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -121,6 +150,11 @@ async fn query<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, release))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = VERIFY_PATH, operation_id = "verify_remote_plugin",
+    request_body = RemotePluginVerify,
+    responses((status = 200, body = VerifiedArtifactView))
+))]
 async fn verify<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -137,6 +171,11 @@ async fn verify<S: SessionState + Send + Sync>(
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = INSTALL_PATH, operation_id = "install_remote_plugin",
+    request_body = RemotePluginInstall,
+    responses((status = 201, body = InstallResultView))
+))]
 async fn install<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -153,6 +192,10 @@ async fn install<S: SessionState + Send + Sync>(
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = CREDENTIALS_PATH, operation_id = "get_plugin_source_credentials",
+    responses((status = 200, body = Vec<SourceCredentialInfo>))
+))]
 async fn credentials<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -165,6 +208,11 @@ async fn credentials<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, credentials))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = CREDENTIALS_PATH, operation_id = "create_plugin_source_credential",
+    request_body = CredentialRequest,
+    responses((status = 201, body = SourceCredentialInfo))
+))]
 async fn create_credential<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -189,6 +237,11 @@ async fn create_credential<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::CREATED, info))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = REMOVE_CREDENTIAL_PATH, operation_id = "delete_plugin_source_credential",
+    request_body = super::IdRequest,
+    responses((status = 200, body = super::PluginMutationResponse))
+))]
 async fn remove_credential<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -201,6 +254,8 @@ async fn remove_credential<S: SessionState + Send + Sync>(
         .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        serde_json::json!({"configRevision":revision.get()}),
+        super::PluginMutationResponse {
+            config_revision: revision.get(),
+        },
     ))
 }

@@ -9,42 +9,33 @@ where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
+        .route(queues::PATH, axum::routing::post(super::queues::read::<S>))
+        .route(DASHBOARD_SUMMARY_PATH, get(dashboard_summary::<S>))
+        .route(DASHBOARD_TREND_PATH, get(dashboard_trend::<S>))
+        .route(USAGE_RECORDS_PATH, get(usage_records::<S>))
+        .route(USAGE_RECORD_DETAIL_PATH, get(usage_record_detail::<S>))
+        .route(USAGE_RECORDS_SUMMARY_PATH, get(usage_records_summary::<S>))
         .route(
-            "/api/admin/queues",
-            axum::routing::post(super::queues::read::<S>),
-        )
-        .route("/api/admin/dashboard/summary", get(dashboard_summary::<S>))
-        .route("/api/admin/dashboard/trend", get(dashboard_trend::<S>))
-        .route("/api/admin/usage/records", get(usage_records::<S>))
-        .route(
-            "/api/admin/usage/records/detail",
-            get(usage_record_detail::<S>),
-        )
-        .route(
-            "/api/admin/usage/records/summary",
-            get(usage_records_summary::<S>),
-        )
-        .route(
-            "/api/admin/usage/insights/overview",
+            USAGE_INSIGHTS_OVERVIEW_PATH,
             get(usage_insights_overview::<S>),
         )
-        .route("/api/admin/usage/insights/health", get(usage_health::<S>))
+        .route(USAGE_HEALTH_PATH, get(usage_health::<S>))
+        .route(USAGE_PERFORMANCE_PATH, get(usage_performance::<S>))
+        .route(USAGE_COST_PATH, get(usage_cost::<S>))
         .route(
-            "/api/admin/usage/insights/performance",
-            get(usage_performance::<S>),
-        )
-        .route("/api/admin/usage/insights/cost", get(usage_cost::<S>))
-        .route(
-            "/api/admin/usage/insights/diagnostics",
+            USAGE_INSIGHTS_DIAGNOSTICS_PATH,
             get(usage_insights_diagnostics::<S>),
         )
-        .route("/api/admin/operations/errors", get(ops_errors::<S>))
-        .route(
-            "/api/admin/diagnostics/export",
-            get(super::export::download::<S>),
-        )
+        .route(OPS_ERRORS_PATH, get(ops_errors::<S>))
+        .route(export::PATH, get(super::export::download::<S>))
 }
 
+const DASHBOARD_SUMMARY_PATH: &str = "/api/admin/dashboard/summary";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = DASHBOARD_SUMMARY_PATH, params(DashboardQuery),
+    responses((status = 200, body = DashboardDataView))
+))]
 pub(crate) async fn dashboard_summary<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -74,6 +65,12 @@ where
     ))
 }
 
+const DASHBOARD_TREND_PATH: &str = "/api/admin/dashboard/trend";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = DASHBOARD_TREND_PATH, params(DashboardQuery),
+    responses((status = 200, body = TrendData))
+))]
 pub(crate) async fn dashboard_trend<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -102,6 +99,12 @@ where
     ))
 }
 
+const USAGE_RECORDS_PATH: &str = "/api/admin/usage/records";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = USAGE_RECORDS_PATH, params(UsageQuery),
+    responses((status = 200, body = PageData<UsageListRecordView>))
+))]
 pub(crate) async fn usage_records<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -121,6 +124,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const USAGE_RECORD_DETAIL_PATH: &str = "/api/admin/usage/records/detail";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = USAGE_RECORD_DETAIL_PATH, params(DetailQuery),
+    responses((status = 200, body = UsageRecordDetailView))
+))]
 pub(crate) async fn usage_record_detail<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -142,6 +151,12 @@ where
     ))
 }
 
+const USAGE_RECORDS_SUMMARY_PATH: &str = "/api/admin/usage/records/summary";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = USAGE_RECORDS_SUMMARY_PATH, params(UsageAnalyticsQuery),
+    responses((status = 200, body = UsageSummaryView))
+))]
 pub(crate) async fn usage_records_summary<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -175,6 +190,12 @@ where
     ))
 }
 
+const USAGE_INSIGHTS_OVERVIEW_PATH: &str = "/api/admin/usage/insights/overview";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = USAGE_INSIGHTS_OVERVIEW_PATH, params(UsageAnalyticsQuery),
+    responses((status = 200, body = UsageInsightsOverviewView))
+))]
 pub(crate) async fn usage_insights_overview<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -206,6 +227,12 @@ where
     ))
 }
 
+const USAGE_HEALTH_PATH: &str = "/api/admin/usage/insights/health";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = USAGE_HEALTH_PATH, params(UsageAnalyticsQuery),
+    responses((status = 200, body = UsageMetricView))
+))]
 pub(crate) async fn usage_health<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -217,6 +244,13 @@ where
     usage_metric_response(state, query, domain::UsageInsightMetric::Health).await
 }
 
+const USAGE_PERFORMANCE_PATH: &str = "/api/admin/usage/insights/performance";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = USAGE_PERFORMANCE_PATH,
+    params(UsageAnalyticsQuery, ("metric" = UsagePerformanceMetricKind, Query)),
+    responses((status = 200, body = UsageMetricView))
+))]
 pub(crate) async fn usage_performance<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -229,6 +263,13 @@ where
     usage_metric_response(state, range, metric.into()).await
 }
 
+const USAGE_COST_PATH: &str = "/api/admin/usage/insights/cost";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = USAGE_COST_PATH,
+    params(UsageAnalyticsQuery, ("metric" = UsageCostMetricKind, Query)),
+    responses((status = 200, body = UsageMetricView))
+))]
 pub(crate) async fn usage_cost<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -272,6 +313,12 @@ where
     ))
 }
 
+const USAGE_INSIGHTS_DIAGNOSTICS_PATH: &str = "/api/admin/usage/insights/diagnostics";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = USAGE_INSIGHTS_DIAGNOSTICS_PATH, params(DiagnosticsQuery),
+    responses((status = 200, body = DiagnosticsView))
+))]
 pub(crate) async fn usage_insights_diagnostics<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -309,6 +356,12 @@ where
     ))
 }
 
+const OPS_ERRORS_PATH: &str = "/api/admin/operations/errors";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = OPS_ERRORS_PATH, params(OpsQuery),
+    responses((status = 200, body = PageData<OpsErrorView>))
+))]
 pub(crate) async fn ops_errors<S>(
     _auth: AdminAuth,
     State(state): State<S>,

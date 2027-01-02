@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// 探测失败只对外报告阶段，不透出内部地址或底层错误
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayProbeFailure {
@@ -26,6 +27,7 @@ pub struct RelayProbeResult {
 }
 
 /// 单个文件通道的进程内快照，分开统计普通额度和高严重度预留
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileLogMetrics {
@@ -41,6 +43,7 @@ pub struct FileLogMetrics {
 }
 
 /// 已预留但尚未完成批量刷新的记录，包含正在写入的批次
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogQueueMetrics {
@@ -53,6 +56,7 @@ pub struct LogQueueMetrics {
 }
 
 /// 原始日志轮转或同步的实际执行时间，单位为微秒
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogTiming {
@@ -70,6 +74,7 @@ pub enum SystemUpdateCheck {
 }
 
 /// 本次检查或安装选择的更新稳定性范围，具体版本准入由 Host 判定
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SystemUpdateChannel {
@@ -95,6 +100,7 @@ impl SystemUpdateChannel {
 }
 
 /// Host 返回的本次检查通道及当前构建允许选择的范围
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemUpdatePolicy {
@@ -141,6 +147,11 @@ pub struct SystemUpdateDetail {
 }
 
 /// 系统操作类型
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "lowercase")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemOperationKind {
     Update,
@@ -149,6 +160,11 @@ pub enum SystemOperationKind {
 }
 
 /// 系统操作状态
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "lowercase")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemOperationStatus {
     Idle,
@@ -180,6 +196,11 @@ pub struct SystemUpdateStatus {
 }
 
 /// 自更新日志级别
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "lowercase")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemUpdateEventLevel {
     Info,
@@ -233,15 +254,19 @@ impl SystemOperationAccepted {
 }
 
 /// 重启前的只读确认快照；目标发行与全局配置版本一起绑定用户确认
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SystemRestartPlan {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub target_version: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub release_manifest_sha256: Option<String>,
     pub config_revision: u64,
     pub incompatible_plugins: Vec<SystemIncompatiblePlugin>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SystemIncompatiblePlugin {

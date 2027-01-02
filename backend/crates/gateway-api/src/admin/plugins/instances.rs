@@ -8,9 +8,9 @@ use axum::{
     routing::{get, post},
 };
 use gateway_admin::model::plugins::instances::{
-    ConfigurePluginInstance, PluginCapabilityBinding, PluginInstance, PluginInstanceRuntime,
-    PluginInstanceRuntimeFailure, PluginInstanceRuntimeLoad, PluginInstanceRuntimeStatus,
-    PluginInstanceView, RollbackPluginInstance,
+    ConfigurePluginInstance, PluginCapabilityBinding, PluginInstance, PluginInstanceMutation,
+    PluginInstanceRuntime, PluginInstanceRuntimeFailure, PluginInstanceRuntimeLoad,
+    PluginInstanceRuntimeStatus, PluginInstanceView, RollbackPluginInstance,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,30 +19,28 @@ use crate::{
     admin::{AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse},
 };
 
+const LIST_PATH: &str = "/api/admin/plugins/instances";
+const CONFIGURE_PATH: &str = "/api/admin/plugins/instances/update";
+const ROLLBACK_PATH: &str = "/api/admin/plugins/instances/rollback";
+const SWITCH_VERSION_PATH: &str = "/api/admin/plugins/instances/switch-version";
+const VERSION_PLAN_PATH: &str = "/api/admin/plugins/instances/version-plan";
+const ROLLBACK_PLAN_PATH: &str = "/api/admin/plugins/instances/rollback-plan";
+const DISABLE_PATH: &str = "/api/admin/plugins/instances/disable";
+const REMOVE_PATH: &str = "/api/admin/plugins/instances/delete";
+
 pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
-        .route(
-            "/api/admin/plugins/instances",
-            get(list::<S>).post(create::<S>),
-        )
-        .route("/api/admin/plugins/instances/update", post(configure::<S>))
-        .route("/api/admin/plugins/instances/rollback", post(rollback::<S>))
-        .route(
-            "/api/admin/plugins/instances/switch-version",
-            post(switch_version::<S>),
-        )
-        .route(
-            "/api/admin/plugins/instances/version-plan",
-            get(version_plan::<S>),
-        )
-        .route(
-            "/api/admin/plugins/instances/rollback-plan",
-            get(rollback_plan::<S>),
-        )
-        .route("/api/admin/plugins/instances/disable", post(disable::<S>))
-        .route("/api/admin/plugins/instances/delete", post(remove::<S>))
+        .route(LIST_PATH, get(list::<S>).post(create::<S>))
+        .route(CONFIGURE_PATH, post(configure::<S>))
+        .route(ROLLBACK_PATH, post(rollback::<S>))
+        .route(SWITCH_VERSION_PATH, post(switch_version::<S>))
+        .route(VERSION_PLAN_PATH, get(version_plan::<S>))
+        .route(ROLLBACK_PLAN_PATH, get(rollback_plan::<S>))
+        .route(DISABLE_PATH, post(disable::<S>))
+        .route(REMOVE_PATH, post(remove::<S>))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginInstance))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct InstanceView {
@@ -51,18 +49,23 @@ pub(super) struct InstanceView {
     artifact_sha256: String,
     enabled: bool,
     configuration_required: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     compatibility_warning: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     load_error: Option<String>,
     api_deprecations: Vec<gateway_admin::model::plugins::instances::PluginApiDeprecation>,
+    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::BTreeMap<String, serde_json::Value>))]
     configuration: serde_json::Value,
     secret_fields: Vec<String>,
     bindings: Vec<PluginCapabilityBinding>,
     revision: u64,
     running: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     published_revision: Option<u64>,
     runtime: InstanceRuntimeView,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginInstanceRuntimeStatus))]
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum InstanceRuntimeStatus {
@@ -93,6 +96,7 @@ impl From<PluginInstanceRuntimeStatus> for InstanceRuntimeStatus {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginInstanceRuntimeFailure))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InstanceRuntimeFailure {
@@ -109,17 +113,23 @@ impl From<PluginInstanceRuntimeFailure> for InstanceRuntimeFailure {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginInstanceRuntime))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct InstanceRuntimeView {
     status: InstanceRuntimeStatus,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     actual_revision: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     actual_artifact_sha256: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     failure: Option<InstanceRuntimeFailure>,
     draining_revisions: Vec<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     load: Option<InstanceRuntimeLoad>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginInstanceRuntimeLoad))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InstanceRuntimeLoad {
@@ -190,6 +200,27 @@ impl From<PluginInstanceView> for InstanceView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginInstanceMutationResponse {
+    id: String,
+    config_revision: u64,
+}
+
+impl From<PluginInstanceMutation> for PluginInstanceMutationResponse {
+    fn from(result: PluginInstanceMutation) -> Self {
+        Self {
+            id: result.instance.id,
+            config_revision: result.config_revision.get(),
+        }
+    }
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_PATH, operation_id = "get_plugin_instances",
+    responses((status = 200, body = Vec<InstanceView>))
+))]
 async fn list<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -205,6 +236,11 @@ async fn list<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, instances))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = LIST_PATH, operation_id = "create_plugin_instance",
+    request_body = ConfigurePluginInstance,
+    responses((status = 201, body = PluginInstanceMutationResponse))
+))]
 async fn create<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -217,10 +253,11 @@ async fn create<S: SessionState + Send + Sync>(
         .await?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
-        serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
+        PluginInstanceMutationResponse::from(result),
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = UpdatePluginInstanceRequest))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfigureRequest {
@@ -228,6 +265,11 @@ struct ConfigureRequest {
     instance: ConfigurePluginInstance,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = CONFIGURE_PATH, operation_id = "update_plugin_instance",
+    request_body = ConfigureRequest,
+    responses((status = 200, body = PluginInstanceMutationResponse))
+))]
 async fn configure<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -244,10 +286,15 @@ async fn configure<S: SessionState + Send + Sync>(
         .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
+        PluginInstanceMutationResponse::from(result),
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DISABLE_PATH, operation_id = "disable_plugin_instance",
+    request_body = super::IdRequest,
+    responses((status = 200, body = super::PluginMutationResponse))
+))]
 async fn disable<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -260,10 +307,13 @@ async fn disable<S: SessionState + Send + Sync>(
         .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        serde_json::json!({"configRevision":result.config_revision.get()}),
+        super::PluginMutationResponse {
+            config_revision: result.config_revision.get(),
+        },
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginVersionChangeRequest))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RollbackRequest {
@@ -271,6 +321,11 @@ struct RollbackRequest {
     target: RollbackPluginInstance,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ROLLBACK_PLAN_PATH, operation_id = "get_plugin_rollback_plan",
+    params(super::IdRequest),
+    responses((status = 200, body = gateway_admin::model::plugins::instances::PluginRollbackPlan))
+))]
 async fn rollback_plan<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -284,6 +339,11 @@ async fn rollback_plan<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, plan))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = ROLLBACK_PATH, operation_id = "rollback_plugin_instance",
+    request_body = RollbackRequest,
+    responses((status = 200, body = PluginInstanceMutationResponse))
+))]
 async fn rollback<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -300,10 +360,15 @@ async fn rollback<S: SessionState + Send + Sync>(
         .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
+        PluginInstanceMutationResponse::from(result),
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = REMOVE_PATH, operation_id = "delete_plugin_instance",
+    request_body = super::IdRequest,
+    responses((status = 200, body = super::PluginMutationResponse))
+))]
 async fn remove<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -316,10 +381,13 @@ async fn remove<S: SessionState + Send + Sync>(
         .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        serde_json::json!({"configRevision":revision.get()}),
+        super::PluginMutationResponse {
+            config_revision: revision.get(),
+        },
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionPlanQuery {
@@ -327,6 +395,11 @@ struct VersionPlanQuery {
     artifact_sha256: String,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = VERSION_PLAN_PATH, operation_id = "get_plugin_version_plan",
+    params(VersionPlanQuery),
+    responses((status = 200, body = gateway_admin::model::plugins::instances::PluginVersionPlan))
+))]
 async fn version_plan<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -340,6 +413,11 @@ async fn version_plan<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, plan))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = SWITCH_VERSION_PATH, operation_id = "switch_plugin_version",
+    request_body = RollbackRequest,
+    responses((status = 200, body = PluginInstanceMutationResponse))
+))]
 async fn switch_version<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -356,6 +434,6 @@ async fn switch_version<S: SessionState + Send + Sync>(
         .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
+        PluginInstanceMutationResponse::from(result),
     ))
 }

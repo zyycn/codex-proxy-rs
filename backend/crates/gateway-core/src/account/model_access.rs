@@ -11,6 +11,7 @@ use crate::validation::validate_text;
 pub const MAX_ACCOUNT_ACCESS_MODELS: usize = 256;
 
 /// 账号模型政策的匹配方式
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountModelAccessMode {
@@ -21,6 +22,7 @@ pub enum AccountModelAccessMode {
 }
 
 /// 已校验的账号模型政策；私有字段保证所有边界使用相同的匹配规则
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AccountModelAccess {
     mode: AccountModelAccessMode,

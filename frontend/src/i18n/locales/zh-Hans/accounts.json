@@ -763,6 +763,10 @@
       "clickOrFocusToViewDetails": "{title}，{description}{retry}，点击或聚焦查看详情",
       "resumeDetection": "恢复探测",
       "expectedToRecover": "预计恢复",
+      "waitingForProbe": "等待探测成功",
+      "minutesRemaining": "剩余 {count} 分钟",
+      "hoursRemaining": "剩余 {count} 小时",
+      "hoursMinutesRemaining": "剩余 {hours} 小时 {minutes} 分",
       "errorProtection": "错误保护",
       "protectionFailuresHelp": "匹配规则的失败累计达到阈值，系统已暂停该账号的调度",
       "matchedProtectionRules": "触发时命中的规则"

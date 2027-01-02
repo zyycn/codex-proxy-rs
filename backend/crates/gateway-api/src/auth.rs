@@ -22,6 +22,21 @@ use crate::{
     session,
 };
 
+const LOGIN_PATH: &str = "/api/auth/login";
+const STATUS_PATH: &str = "/api/auth/status";
+const REFRESH_PATH: &str = "/api/auth/refresh";
+const LOGOUT_PATH: &str = "/api/auth/logout";
+const PASSWORD_PATH: &str = "/api/auth/password";
+
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(login, session_status, refresh_session, logout, change_password))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
 pub enum LoginRequest {
@@ -35,6 +50,7 @@ pub enum LoginRequest {
     },
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChangePasswordRequest {
@@ -73,10 +89,20 @@ impl From<LoginRequest> for LoginCommand {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SessionRole {
+    Admin,
+    Key,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionData {
-    role: &'static str,
+    role: SessionRole,
+    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     expires_at: String,
 }
 
@@ -84,17 +110,19 @@ impl From<&AuthSession> for SessionData {
     fn from(session: &AuthSession) -> Self {
         Self {
             role: match session.subject {
-                SessionSubject::Admin { .. } => "admin",
-                SessionSubject::Key { .. } => "key",
+                SessionSubject::Admin { .. } => SessionRole::Admin,
+                SessionSubject::Key { .. } => SessionRole::Key,
             },
             expires_at: session.expires_at.to_rfc3339(),
         }
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 struct SessionStatusData {
     authenticated: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     session: Option<SessionData>,
 }
 
@@ -103,17 +131,21 @@ where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route("/api/auth/login", post(login::<S>))
-        .route("/api/auth/status", get(session_status::<S>))
-        .route("/api/auth/refresh", post(refresh_session::<S>))
-        .route("/api/auth/logout", post(logout::<S>))
-        .route("/api/auth/password", post(change_password::<S>))
+        .route(LOGIN_PATH, post(login::<S>))
+        .route(STATUS_PATH, get(session_status::<S>))
+        .route(REFRESH_PATH, post(refresh_session::<S>))
+        .route(LOGOUT_PATH, post(logout::<S>))
+        .route(PASSWORD_PATH, post(change_password::<S>))
         .route("/api/auth", any(not_found))
         .route("/api/auth/{*path}", any(not_found))
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::map_response(crate::no_store))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = LOGIN_PATH, security(()), request_body = LoginRequest,
+    responses((status = 200, body = SessionData))
+))]
 async fn login<S>(
     State(state): State<S>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -142,6 +174,10 @@ where
     )
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = STATUS_PATH, security((), ("session" = [])),
+    responses((status = 200, body = SessionStatusData))
+))]
 async fn session_status<S>(
     State(state): State<S>,
     headers: HeaderMap,
@@ -157,6 +193,10 @@ where
     Ok(session_response(session.as_ref()))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = REFRESH_PATH, security((), ("refresh" = []), ("session" = [])),
+    responses((status = 200, body = SessionStatusData))
+))]
 async fn refresh_session<S>(
     State(state): State<S>,
     headers: HeaderMap,
@@ -253,6 +293,10 @@ fn append_cookie(
     Ok(())
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = LOGOUT_PATH, security((), ("refresh" = []), ("session" = [])),
+    responses((status = 204))
+))]
 async fn logout<S>(State(state): State<S>, headers: HeaderMap) -> Result<Response, AdminError>
 where
     S: SessionState + Send + Sync,
@@ -265,6 +309,10 @@ where
     clear_session_cookie(response, &headers)
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PASSWORD_PATH, security(("session" = [])), request_body = ChangePasswordRequest,
+    responses((status = 204))
+))]
 async fn change_password<S>(
     State(state): State<S>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

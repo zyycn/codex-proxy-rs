@@ -5,7 +5,7 @@ use gateway_admin::model::problem::CommonError;
 
 use axum::{
     Router,
-    http::{HeaderValue, header},
+    http::{HeaderName, HeaderValue, header},
     middleware,
     response::Response,
     routing::any,
@@ -22,6 +22,10 @@ mod compression;
 pub(crate) mod diagnostics;
 mod extract;
 pub mod observability;
+#[cfg(feature = "openapi")]
+pub(crate) use client_key_usage::openapi as client_key_usage_openapi;
+#[cfg(feature = "openapi")]
+pub(crate) use plugins::openapi as plugins_openapi;
 mod plugins;
 pub mod presenter;
 pub mod proxies;
@@ -33,6 +37,8 @@ pub use auth::AdminAuth;
 pub(crate) use extract::AdminPath;
 pub use extract::{AdminJson, AdminQuery};
 pub use wire::{AdminError, AdminPageData, AdminResponse, PageMeta, WireValidationError};
+
+pub(crate) const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
 pub(crate) fn model_router() -> Router<crate::ApiState> {
     plugins::model_router().layer(middleware::map_response(no_store))

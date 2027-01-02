@@ -797,6 +797,11 @@ pub enum QuotaLocalUsageAttribution {
 }
 
 /// Provider quota bucket 中窗口的官方位置语义
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "snake_case")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderQuotaWindowRole {
     Primary,

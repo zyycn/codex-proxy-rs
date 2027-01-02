@@ -4,6 +4,7 @@ use super::{AdminError, AdminErrorKind};
 use serde::{Deserialize, Serialize};
 
 /// 不从 Display、内部来源或上游载荷构造公开内容。
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Problem {
     #[serde(rename = "type")]
@@ -15,22 +16,33 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<Outcome>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
     errors: Vec<FieldViolation>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Outcome {
     Unknown,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldViolation {
+    #[cfg_attr(feature = "openapi", schema(format = "json-pointer"))]
     pointer: String,
     #[serde(rename = "type")]
     type_uri: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     params: Option<serde_json::Value>,
+}
+
+/// 标量项直接对应下标，对象项还需保留相对字段路径
+#[derive(Clone, Copy)]
+pub enum ArrayItem {
+    Scalar(usize),
+    Object(usize),
 }
 
 impl FieldViolation {
@@ -60,6 +72,13 @@ impl FieldViolation {
     #[must_use]
     pub fn range(field: &'static str, min: usize, max: usize) -> Self {
         Self::new(field, ValidationError::OutOfRange { min, max })
+    }
+
+    pub fn at_item(&mut self, item: ArrayItem) {
+        self.pointer = match item {
+            ArrayItem::Scalar(index) => format!("/{index}"),
+            ArrayItem::Object(index) => format!("/{index}{}", self.pointer),
+        };
     }
 }
 

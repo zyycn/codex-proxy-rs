@@ -56,32 +56,24 @@ pub(super) async fn api_router(execution: Arc<dyn ExecutionService>) -> axum::Ro
     api_router_with_origins(execution, Vec::new()).await
 }
 
+pub(super) fn api_config() -> gateway_api::ApiConfig {
+    gateway_api::ApiConfig {
+        asset_directory: std::env::temp_dir(),
+        cors_allowed_origins: Vec::new(),
+        request_timeout_seconds: None,
+        request_id_header: "x-request-id".to_owned(),
+    }
+}
+
 pub(super) fn api_router_with_admin(admin: gateway_admin::AdminServices) -> axum::Router {
-    api_router_with_config(
-        admin,
-        gateway_api::ApiConfig {
-            asset_directory: std::env::temp_dir(),
-            cors_allowed_origins: Vec::new(),
-            request_timeout_seconds: None,
-            request_id_header: "x-request-id".to_owned(),
-        },
-    )
+    api_router_with_config(admin, api_config())
 }
 
 pub(super) fn api_router_with_admin_and_execution(
     admin: gateway_admin::AdminServices,
     execution: Arc<dyn ExecutionService>,
 ) -> axum::Router {
-    api_router_with_config_and_execution(
-        admin,
-        gateway_api::ApiConfig {
-            asset_directory: std::env::temp_dir(),
-            cors_allowed_origins: Vec::new(),
-            request_timeout_seconds: None,
-            request_id_header: "x-request-id".to_owned(),
-        },
-        execution,
-    )
+    api_router_with_config_and_execution(admin, api_config(), execution)
 }
 
 pub(super) fn api_router_with_admin_and_client(
@@ -105,7 +97,7 @@ pub(super) fn api_router_with_config(
     admin: gateway_admin::AdminServices,
     config: gateway_api::ApiConfig,
 ) -> axum::Router {
-    api_bundle(admin, config).router()
+    crate::support::with_contract(api_bundle(admin, config).router())
 }
 
 pub(super) fn api_bundle(
@@ -151,7 +143,7 @@ fn api_router_with_config_and_execution(
     config: gateway_api::ApiConfig,
     execution: Arc<dyn ExecutionService>,
 ) -> axum::Router {
-    gateway_api::initialize(
+    let bundle = gateway_api::initialize(
         uuid::Uuid::nil(),
         config,
         execution,
@@ -161,8 +153,8 @@ fn api_router_with_config_and_execution(
         Arc::new(TestLifecycle::default()),
         Arc::new(crate::support::RecordingDiagnostics::default()),
     )
-    .expect("API bundle")
-    .router()
+    .expect("API bundle");
+    crate::support::with_contract(bundle.router())
 }
 
 pub(super) async fn api_router_with_origins(
@@ -170,23 +162,14 @@ pub(super) async fn api_router_with_origins(
     cors_allowed_origins: Vec<String>,
 ) -> axum::Router {
     let admin = crate::admin::AdminTestFixture::new().await;
-    gateway_api::initialize(
-        uuid::Uuid::nil(),
+    api_router_with_config_and_execution(
+        admin.services,
         gateway_api::ApiConfig {
-            asset_directory: std::env::temp_dir(),
             cors_allowed_origins,
-            request_timeout_seconds: None,
-            request_id_header: "x-request-id".to_owned(),
+            ..api_config()
         },
         execution,
-        admin.services,
-        Vec::new(),
-        Arc::new(EmptyWorkerHealth),
-        Arc::new(TestLifecycle::default()),
-        Arc::new(crate::support::RecordingDiagnostics::default()),
     )
-    .expect("API bundle")
-    .router()
 }
 
 pub(super) fn authenticated_client(plaintext: &str) -> AuthenticatedClient {

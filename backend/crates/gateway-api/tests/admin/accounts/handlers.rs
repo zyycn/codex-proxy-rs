@@ -30,13 +30,19 @@ fn quota_account(
     )
 }
 
+fn accounts_router(fixture: &AdminTestFixture) -> axum::Router {
+    crate::support::with_contract(
+        admin::accounts::router::<AdminTestState>().with_state(fixture.state()),
+    )
+}
+
 #[tokio::test]
 async fn delete_should_validate_the_whole_selection_before_dispatching_to_providers() {
     use serde_json::{Value, json};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let app = admin::router::<AdminTestState>().with_state(fixture.state());
+    let app = fixture.router();
     let send = async |body: Value, authenticated: bool| {
         let mut request = Request::builder()
             .method("POST")
@@ -85,14 +91,20 @@ async fn delete_should_validate_the_whole_selection_before_dispatching_to_provid
     ] {
         assert_eq!(send(invalid, true).await.0, StatusCode::BAD_REQUEST);
     }
-    for invalid in [
-        json!([items[0], {"provider":"p-example","accountId":"acct_other"}]),
-        json!([items[0], {"provider":"xai","accountId":"bad-id"}]),
+    for (invalid, value) in [
+        (
+            json!([items[0], {"provider":"p-example","accountId":"acct_other"}]),
+            "p-example",
+        ),
+        (
+            json!([items[0], items[1], {"provider":"xai","accountId":"bad-id"}]),
+            "bad-id",
+        ),
     ] {
-        assert_eq!(
-            send(invalid, true).await.0,
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
+        let (status, problem) = send(invalid.clone(), true).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let pointer = problem["errors"][0]["pointer"].as_str().unwrap();
+        assert_eq!(invalid.pointer(pointer).unwrap(), value);
     }
     let (status, response) = send(single, true).await;
     assert_eq!(status, StatusCode::OK);
@@ -118,7 +130,7 @@ async fn quota_operations_match_account_list_capabilities() {
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let app = admin::router::<AdminTestState>().with_state(fixture.state());
+    let app = fixture.router();
     let (ok, rejected) = (StatusCode::OK, StatusCode::BAD_REQUEST);
     let request = async |uri: &str, body: Option<&'static str>, expected: StatusCode| {
         let builder = Request::builder()
@@ -222,8 +234,8 @@ async fn quota_refresh_requires_admin_valid_id_and_outbound_permission() {
         if authenticated {
             request = request.header(header::COOKIE, "cpr_session=valid-session");
         }
-        let response = admin::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = fixture
+            .router()
             .oneshot(
                 request
                     .body(Body::from(serde_json::json!({"accountId":id}).to_string()))
@@ -268,7 +280,7 @@ async fn account_model_reads_and_refreshes_preserve_provider_observation_time() 
         observed_at,
         "api_key",
     ));
-    let router = admin::accounts::router::<AdminTestState>().with_state(fixture.state());
+    let router = accounts_router(&fixture);
     for observed_at in [Some(observed_at), None] {
         *fixture.provider_models.lock().unwrap() = Some(ProviderModels {
             models: vec![
@@ -366,8 +378,7 @@ async fn account_proxy_binding_is_distinct_from_the_redacted_endpoint() {
             .display_status(&Default::default(), Utc::now().into())
             .projection;
         *fixture.account.lock().unwrap() = Some(item);
-        let response = admin::accounts::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = accounts_router(&fixture)
             .oneshot(
                 Request::builder()
                     .uri("/api/admin/accounts")
@@ -409,11 +420,12 @@ async fn account_proxy_binding_is_distinct_from_the_redacted_endpoint() {
 }
 
 #[tokio::test]
-async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
+async fn account_cooldown_returns_an_instant_and_server_calculated_recovery() {
     use chrono::{DateTime, Duration, Utc};
     use gateway_core::account::{
         AccountCooldown, AccountCooldownKind, AccountStatusFacts, CredentialState, QuotaState,
     };
+    use serde_json::json;
 
     for zone in ["Asia/Shanghai", "UTC", "Asia/Kathmandu", "America/New_York"] {
         let zone = zone
@@ -425,22 +437,22 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
             (
                 Some(1200),
                 AccountCooldownKind::RateLimit,
-                Some("剩余 20 分钟"),
+                Some(json!({"kind": "remaining", "hours": 0, "minutes": 20})),
             ),
             (
                 Some(7200),
                 AccountCooldownKind::ErrorProtection,
-                Some("剩余 2 小时"),
+                Some(json!({"kind": "remaining", "hours": 2, "minutes": 0})),
             ),
             (
                 Some(7500),
                 AccountCooldownKind::ErrorProtectionProbe,
-                Some("剩余 2 小时 5 分"),
+                Some(json!({"kind": "remaining", "hours": 2, "minutes": 5})),
             ),
             (
                 Some(-60),
                 AccountCooldownKind::ErrorProtectionProbe,
-                Some("等待探测成功"),
+                Some(json!({"kind": "waiting_for_probe"})),
             ),
             (Some(20), AccountCooldownKind::RateLimit, None),
             (None, AccountCooldownKind::RateLimit, None),
@@ -480,8 +492,7 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
                 }];
             }
             *fixture.account.lock().unwrap() = Some(item);
-            let response = admin::accounts::router::<AdminTestState>()
-                .with_state(fixture.state())
+            let response = accounts_router(&fixture)
                 .oneshot(
                     Request::builder()
                         .uri("/api/admin/accounts")
@@ -523,14 +534,17 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
                             .to_utc(),
                         until
                     );
-                    let expected = expected.map(str::to_owned).unwrap_or_else(|| {
-                        zone.local(until).format("%Y-%m-%d %H:%M:%S").to_string()
+                    let expected = expected.unwrap_or_else(|| {
+                        json!({
+                            "kind": "absolute",
+                            "value": zone.local(until).format("%Y-%m-%d %H:%M:%S").to_string(),
+                        })
                     });
                     assert_eq!(quota["rateLimitRecoveryDisplay"], expected);
                 }
                 None => {
                     assert!(quota["rateLimitedUntil"].is_null());
-                    assert!(quota["rateLimitRecoveryDisplay"].is_null());
+                    assert_eq!(quota.get("rateLimitRecoveryDisplay"), Some(&json!(null)));
                 }
             }
         }
@@ -600,8 +614,7 @@ async fn account_quota_refresh_time_uses_server_clock_and_deployment_timezone() 
                 limit_reached: false,
                 provider_data: None,
             });
-            let response = admin::accounts::router::<AdminTestState>()
-                .with_state(fixture.state())
+            let response = accounts_router(&fixture)
                 .oneshot(
                     Request::builder()
                         .uri("/api/admin/accounts")
@@ -809,8 +822,7 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
                 }],
                 ..Default::default()
             });
-        let response = admin::accounts::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = accounts_router(&fixture)
             .oneshot(
                 Request::builder()
                     .uri("/api/admin/accounts")
@@ -866,8 +878,7 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
             if write.is_some() { "7" } else { "—" }
         );
         fixture.account_usage.lock().unwrap().clear();
-        let response = admin::accounts::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = accounts_router(&fixture)
             .oneshot(
                 Request::builder()
                     .uri("/api/admin/accounts")
@@ -936,8 +947,8 @@ async fn connection_update_requires_admin_and_validates_before_calling_the_servi
         if authenticated {
             request = request.header(header::COOKIE, "cpr_session=valid-session");
         }
-        let response = admin::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = fixture
+            .router()
             .oneshot(request.body(Body::from(input.to_string())).unwrap())
             .await
             .unwrap();
@@ -988,11 +999,7 @@ async fn account_icon_requires_a_known_preset_before_mutation() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))
                 .unwrap();
-            let response = admin::router::<AdminTestState>()
-                .with_state(fixture.state())
-                .oneshot(request)
-                .await
-                .unwrap();
+            let response = fixture.router().oneshot(request).await.unwrap();
             let status = response.status();
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -1039,8 +1046,8 @@ async fn personal_info_and_subscription_require_admin_and_a_valid_account_query(
             if authenticated {
                 request = request.header(header::COOKIE, "cpr_session=valid-session");
             }
-            let response = admin::router::<AdminTestState>()
-                .with_state(fixture.state())
+            let response = fixture
+                .router()
                 .oneshot(request.body(Body::empty()).unwrap())
                 .await
                 .unwrap();
@@ -1082,8 +1089,8 @@ async fn quota_forecast_requires_admin_and_valid_account_query() {
         if authenticated {
             request = request.header(header::COOKIE, "cpr_session=valid-session");
         }
-        let response = admin::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = fixture
+            .router()
             .oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -1114,7 +1121,7 @@ async fn concurrency_details_require_admin_validate_paging_and_report_lease_time
         chrono::Utc::now(),
         "api_key",
     ));
-    let router = admin::accounts::router::<AdminTestState>().with_state(fixture.state());
+    let router = accounts_router(&fixture);
     for (authenticated, query, expected) in [
         (false, "accountId=acct_cooldown", StatusCode::UNAUTHORIZED),
         (
@@ -1262,7 +1269,7 @@ async fn plugin_dispatch_reads_capacity_and_queues_and_updates_accounts_without_
 async fn native_account_directory_and_import_do_not_accept_plugin_platforms() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let app = admin::router::<AdminTestState>().with_state(fixture.state());
+    let app = fixture.router();
     for (method, path, body) in [
         ("GET", "/api/admin/accounts?provider=p-team-a", ""),
         ("GET", "/api/admin/accounts?provider=P-team-a", ""),
