@@ -273,6 +273,7 @@ pub struct UpdateClientKey {
 }
 
 /// 批量编辑只覆盖明确选择的互联选项
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientPeerSharingPatch {
@@ -379,7 +380,9 @@ impl ResetClientKeyBudget {
 }
 
 /// 显式窗口复用已有日／周金额上限，外部周期的选择归调用方
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ClientKeyBudgetWindowPeriod {
     Daily,
     Weekly,
@@ -396,20 +399,25 @@ impl ClientKeyBudgetWindowPeriod {
 }
 
 /// 手动对齐只需要账号身份，列表不读取凭据、额度或用量
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(serde::Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetReferenceAccount {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub platform_icon: Option<String>,
     pub id: String,
     pub name: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub email: Option<String>,
     pub provider: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(serde::Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetReferenceAccountPage {
     pub items: Vec<BudgetReferenceAccount>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub next_cursor: Option<String>,
 }
 

@@ -1,4 +1,6 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestConfig, RequestOptions } from '../../request'
+import { adminRoutes } from '../../generated/admin'
 import request, { requestRaw, requestStream } from '../../request'
 
 // 管理路由可能执行长任务，HTTP 与页面桥使用同一等待上限。
@@ -7,47 +9,13 @@ export const PLUGIN_MANAGEMENT_TIMEOUT_MS = 180_000
 const MAXIMUM_MANAGEMENT_BODY_BYTES = 1024 * 1024
 const PLUGIN_RESPONSE_HEADER = 'x-cpr-plugin-response'
 
-export interface PluginManagementTarget {
-  instanceId: string
-  artifactSha256: string
-  revision: number
-}
-
-export interface PluginManagementPage {
-  id: string
-  title: string
-  description: string | null
-  entry: string
-  icon: string | null
-}
-
-export interface PluginManagementRoute {
-  method: string
-  path: string
-  requestContentTypes: string[]
-  responseContentTypes: string[]
-}
-
-export interface PluginManagementResource {
-  path: string
-  contentType: string
-  public: boolean
-}
-
-export interface PluginManagementCallback {
-  path: string
-  responseContentTypes: string[]
-}
-
-export interface PluginManagementView {
-  target: PluginManagementTarget
-  name: string
-  configurationSchema: Record<string, unknown>
-  pages: PluginManagementPage[]
-  routes: PluginManagementRoute[]
-  resources: PluginManagementResource[]
-  callbacks: PluginManagementCallback[]
-}
+export type PluginManagementCallbackTicket = Contract.PluginManagementCallbackTicket
+export type PluginManagementTarget = Contract.PluginManagementTarget
+export type PluginManagementPage = Contract.PluginManagementPage
+export type PluginManagementRoute = Contract.PluginManagementRoute
+export type PluginManagementResource = Contract.PluginManagementResource
+export type PluginManagementCallback = Contract.PluginManagementCallback
+export type PluginManagementView = Contract.PluginManagementView
 
 export interface PluginManagementRawRequest {
   method: string
@@ -57,28 +25,16 @@ export interface PluginManagementRawRequest {
   body?: ArrayBuffer
 }
 
-export interface PluginManagementCallbackTicket {
-  state: string
-  expiresAtMs: number
-}
-
-interface PluginManagementCallbackTicketParam {
-  path: string
-  ttlSeconds: number
-}
-
 export function getPluginManagementViews(options: RequestOptions = {}) {
-  return request<PluginManagementView[]>({
-    url: '/api/admin/plugins/extensions',
-    method: 'GET',
+  return request<Contract.GetPluginManagementViewsResponse>({
+    ...adminRoutes.get_plugin_management_views,
     ...options,
   })
 }
 
-export function getPluginManagementResources(target: PluginManagementTarget, paths: string[], options: RequestOptions = {}) {
-  return request<{ contentType: string, body: string }[]>({
-    url: `${pluginManagementTargetPath(target)}/resources`,
-    method: 'POST',
+export function getPluginManagementResources(target: PluginManagementTarget, paths: Contract.GetPluginManagementResourcesBody, options: RequestOptions = {}) {
+  return request<Contract.GetPluginManagementResourcesResponse>({
+    ...adminRoutes.get_plugin_management_resources(targetParams(target)),
     data: paths,
     ...options,
   })
@@ -89,11 +45,16 @@ export function callPluginManagementRoute(
   call: PluginManagementRawRequest,
   options: RequestOptions = {},
 ) {
+  // 所有桥接方法共享路径模板，实际方法来自宿主校验过的插件路由声明。
+  const { url } = adminRoutes.get_plugin_management_route({
+    ...targetParams(target),
+    path: call.path,
+  })
   const query = call.query
     ? `?${call.query}`
     : ''
   return requestPluginManagementRaw({
-    url: `${pluginManagementTargetPath(target)}/api/${encodePluginPath(call.path)}${query}`,
+    url: `${url}${query}`,
     method: call.method,
     data: call.body?.byteLength ? call.body : undefined,
     headers: call.contentType
@@ -110,10 +71,11 @@ export function callPluginModelResponses(
   body: string,
   signal: AbortSignal,
 ) {
-  const query = new URLSearchParams({ clientKeyId })
+  const route = adminRoutes.call_plugin_model_responses(targetParams(target))
+  const query = new URLSearchParams({ clientKeyId } satisfies Contract.CallPluginModelResponsesQuery)
   return requestStream({
-    url: `${pluginManagementTargetPath(target)}/models/responses?${query}`,
-    method: 'POST',
+    ...route,
+    url: `${route.url}?${query}`,
     data: body,
     timeout: 0,
     silent: true,
@@ -131,12 +93,11 @@ export function callPluginModelResponses(
 
 export function createPluginManagementCallbackTicket(
   target: PluginManagementTarget,
-  data: PluginManagementCallbackTicketParam,
+  data: Contract.CreatePluginManagementCallbackTicketBody,
   options: RequestOptions = {},
 ) {
-  return request<PluginManagementCallbackTicket>({
-    url: `${pluginManagementTargetPath(target)}/callback-tickets`,
-    method: 'POST',
+  return request<Contract.CreatePluginManagementCallbackTicketResponse>({
+    ...adminRoutes.create_plugin_management_callback_ticket(targetParams(target)),
     data,
     ...options,
   })
@@ -147,15 +108,19 @@ export function pluginManagementCallbackPath(
   path: string,
   state: string,
 ) {
-  return `/plugins/callbacks/${encodeURIComponent(target.instanceId)}/${encodeURIComponent(target.artifactSha256)}/${target.revision}/${encodePluginPath(path)}?state=${encodeURIComponent(state)}`
+  const { url } = adminRoutes.get_plugin_management_callback({
+    ...targetParams(target),
+    path,
+  })
+  return `${url}?state=${encodeURIComponent(state)}`
 }
 
-function pluginManagementTargetPath(target: PluginManagementTarget) {
-  return `/api/admin/plugins/extensions/${encodeURIComponent(target.instanceId)}/${encodeURIComponent(target.artifactSha256)}/${target.revision}`
-}
-
-function encodePluginPath(path: string) {
-  return path.split('/').map(segment => encodeURIComponent(segment)).join('/')
+function targetParams(target: PluginManagementTarget) {
+  return {
+    instance_id: target.instanceId,
+    artifact_sha256: target.artifactSha256,
+    revision: target.revision,
+  }
 }
 
 function requestPluginManagementRaw(config: RequestConfig) {

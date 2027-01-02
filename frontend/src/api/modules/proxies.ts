@@ -1,250 +1,107 @@
-import type { RequestOptions } from '../request'
-import type { BatchResult } from '../types/batch'
-import type { RequestLocation, RequestLocationDetection } from '../types/location'
-import type { AccountUpstream } from './accounts'
-import type { AccountGroupRef } from './groups'
+import type * as Contract from '../generated/admin'
+import type { BatchResult, RequestOptions } from '../request'
+import { adminRoutes } from '../generated/admin'
 import request, { requestBatch } from '../request'
 
-export interface DetectedProxyLocation {
-  location: RequestLocation
-  exitIpv4: string | null
-  exitIpv6: string | null
-  detectedAt: string
-}
+export const MAX_PROXY_BATCH_SIZE = 100
 
-export interface OutboundProxyTest {
-  location: RequestLocationDetection
-  success: boolean
-  latencyMs: number
-  exitIp: string | null
-  exitIpv4: string | null
-  exitIpv6: string | null
-  message: string
-}
+export type DetectedProxyLocation = Contract.DetectedProxyLocation
+export type OutboundProxyTest = Contract.ProxyTestView
+export type ProxyDisabledPolicy = Contract.ProxyDisabledPolicy
+export type OutboundProxyRecord = Contract.ProxyView
+export type OutboundProxyAccount = Contract.ProxyAccountView
+export type ProxyBatchResult<T> = BatchResult<T>
+export type ProxyTestTarget = Contract.ProxyTestTarget
+export type ProxyTestTargets = Contract.ProxyTestTargets
+export type TargetProbeResult = Contract.TargetProbeResult
 
-export type ProxyDisabledPolicy = 'deployment_default' | 'pause_accounts'
+type CreatedProxy = Omit<Contract.CreatedProxyView, 'test'> & { test?: ProxyBatchResult<OutboundProxyRecord> }
 
-export interface OutboundProxyRecord {
-  maxWebsocketConnections: number
-  enabled: boolean
-  disabledPolicy: ProxyDisabledPolicy
-  autoLocation: boolean
-  detectedLocation: DetectedProxyLocation | null
-  location: RequestLocation | null
-  id: string
-  name: string
-  endpoint: string
-  hasAuthentication: boolean
-  revision: number
-  accountCount: number
-  lastTestAt: string | null
-  lastTestAtDisplay: string | null
-  lastTest: OutboundProxyTest | null
-  createdAt: string
-  createdAtDisplay: string
-  updatedAt: string
-  updatedAtDisplay: string
-}
-
-interface ProxyPage {
-  items: OutboundProxyRecord[]
-  page: { page: number, pageSize: number, total: number, totalPages: number }
-}
-
-export interface OutboundProxyAccount {
-  platformIcon?: string | null
-  upstream: AccountUpstream | null
-  id: string
-  name: string
-  email: string | null
-  provider: string
-  authenticationKind: string
-  planType: string | null
-  planTypeDisplay: string | null
-  groups: AccountGroupRef[]
-  enabled: boolean
-}
-
-interface ProxyAccountPage {
-  items: OutboundProxyAccount[]
-  page: ProxyPage['page']
-}
-
-interface ProxyListParams {
-  page: number
-  pageSize: number
-  search?: string
-}
-
-interface ProxyAccountListParams extends ProxyListParams {
-  proxyId: string
-}
-
-interface ProxyAccountRemoveParam {
-  proxyId: string
-  accountId: string
-}
-
-interface ProxyCreateParam {
-  name: string
-  proxyUrl: string
-  maxWebsocketConnections?: number
-  autoLocation?: boolean
-  location?: RequestLocation | null
-}
-
-interface ProxyIdParam {
-  id: string
-  revision: number
-}
-
-interface ProxyUpdateParam extends ProxyIdParam {
-  name: string
-  enabled?: boolean
-  disabledPolicy?: ProxyDisabledPolicy
-  maxWebsocketConnections?: number
-  proxyUrl?: string
-  autoLocation?: boolean
-  location?: RequestLocation | null
-}
-
-interface ProxyTestParam extends ProxyIdParam {
-  detectLocation?: boolean
-}
-
-interface ProxyProbeParam {
-  useDeploymentProxy?: boolean
-  proxyUrl: string
-  detectLocation?: boolean
-}
-
-interface ProxyMutationResponse {
-  configRevision: number
-}
-
-export function getProxyAccounts(data: ProxyAccountListParams, options: RequestOptions = {}) {
-  return request<ProxyAccountPage>({
-    url: '/api/admin/proxies/accounts',
-    method: 'GET',
-    params: data,
+export function getProxyAccounts(params: Contract.ListProxyAccountsQuery, options: RequestOptions = {}) {
+  return request<Contract.ListProxyAccountsResponse>({
+    ...adminRoutes.list_proxy_accounts,
+    params,
     ...options,
   })
 }
 
-export function removeProxyAccount(data: ProxyAccountRemoveParam) {
-  return request<ProxyMutationResponse>({
-    url: '/api/admin/proxies/accounts/remove',
-    method: 'POST',
+export function removeProxyAccount(data: Contract.RemoveProxyAccountBody) {
+  return request<Contract.RemoveProxyAccountResponse>({
+    ...adminRoutes.remove_proxy_account,
     data,
   })
 }
 
-export const MAX_PROXY_BATCH_SIZE = 100
-
-export type ProxyBatchResult<T> = BatchResult<T>
-
-interface ProxyMutation extends ProxyMutationResponse {
-  record: OutboundProxyRecord
-}
-
-interface CreatedProxy extends ProxyMutation {
-  test?: ProxyBatchResult<OutboundProxyRecord>
-}
-
-export function getProxies(data: ProxyListParams, options: RequestOptions = {}) {
-  return request<ProxyPage>({
-    url: '/api/admin/proxies',
-    method: 'GET',
-    params: data,
+export function getProxies(params: Contract.ListProxiesQuery, options: RequestOptions = {}) {
+  return request<Contract.ListProxiesResponse>({
+    ...adminRoutes.list_proxies,
+    params,
     ...options,
   })
 }
 
-export function createProxy(data: ProxyCreateParam[], options: RequestOptions & { params?: { testAfterCreate: boolean } } = {}) {
+export function createProxy(data: Contract.CreateProxiesBody, options: RequestOptions & { params?: Contract.CreateProxiesQuery } = {}) {
   return requestBatch<CreatedProxy>({
-    url: '/api/admin/proxies/create',
-    method: 'POST',
+    ...adminRoutes.create_proxies,
     data,
     timeout: 25000 * Math.max(1, data.length),
     ...options,
   })
 }
 
-export function updateProxy(data: ProxyUpdateParam) {
-  return request<ProxyMutation>({
-    url: '/api/admin/proxies/update',
-    method: 'POST',
+export function updateProxy(data: Contract.UpdateProxyBody) {
+  return request<Contract.UpdateProxyResponse>({
+    ...adminRoutes.update_proxy,
     data,
     timeout: 25000,
   })
 }
 
-export function deleteProxies(data: ProxyIdParam[], options: RequestOptions = {}) {
-  return requestBatch<ProxyMutationResponse>({
-    url: '/api/admin/proxies/delete',
-    method: 'POST',
+export function deleteProxies(data: Contract.DeleteProxiesBody, options: RequestOptions = {}) {
+  return requestBatch<Contract.ConfigRevisionData>({
+    ...adminRoutes.delete_proxies,
     data,
     ...options,
   })
 }
 
-export function testProxy(data: ProxyTestParam[], options: RequestOptions = {}) {
+export function testProxy(data: Contract.TestProxiesBody, options: RequestOptions = {}) {
   return requestBatch<OutboundProxyRecord>({
-    url: '/api/admin/proxies/test',
-    method: 'POST',
+    ...adminRoutes.test_proxies,
     data,
     timeout: 25000 * Math.max(1, Math.ceil(data.length / 2)),
     ...options,
   })
 }
 
-export function probeProxy(data: ProxyProbeParam, options: RequestOptions = {}) {
-  return request<OutboundProxyTest>({
-    url: '/api/admin/proxies/probe',
-    method: 'POST',
+export function probeProxy(data: Contract.ProbeProxyBody, options: RequestOptions = {}) {
+  return request<Contract.ProbeProxyResponse>({
+    ...adminRoutes.probe_proxy,
     data,
     timeout: 25000,
     ...options,
   })
 }
 
-export interface ProxyTestTarget {
-  name: string
-  url: string
-}
-
-export interface ProxyTestTargets {
-  revision: number
-  targets: ProxyTestTarget[]
-}
-
-export type TargetProbeResult = { latencyMs: number } & (
-  | { kind: 'http', status: number, exitIp: string | null }
-  | { kind: 'failed', message: string }
-)
-
 export function getProxyTestTargets(options: RequestOptions = {}) {
-  return request<ProxyTestTargets>({
-    url: '/api/admin/proxies/targets',
-    method: 'GET',
+  return request<Contract.GetProxyTestTargetsResponse>({
+    ...adminRoutes.get_proxy_test_targets,
     ...options,
   })
 }
 
-export function saveProxyTestTargets(data: ProxyTestTargets, options: RequestOptions = {}) {
-  return request<ProxyTestTargets>({
-    url: '/api/admin/proxies/targets',
-    method: 'POST',
+export function saveProxyTestTargets(data: Contract.SaveProxyTestTargetsBody, options: RequestOptions = {}) {
+  return request<Contract.SaveProxyTestTargetsResponse>({
+    ...adminRoutes.save_proxy_test_targets,
     data,
     retry: false,
     ...options,
   })
 }
 
-export function testProxyTargets(data: { proxyIds: string[], targetName: string, revision: number }, options: RequestOptions = {}) {
-  return requestBatch<{ proxyName: string, result: TargetProbeResult }>({
-    url: '/api/admin/proxies/targets/test',
-    method: 'POST',
+export function testProxyTargets(data: Contract.TestProxyTargetsBody, options: RequestOptions = {}) {
+  return requestBatch<Contract.ProxyTargetTestView>({
+    ...adminRoutes.test_proxy_targets,
     data,
     timeout: 20000 * Math.max(1, Math.ceil(data.proxyIds.length / 2)),
     ...options,

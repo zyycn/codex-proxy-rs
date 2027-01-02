@@ -15,6 +15,11 @@ use uuid::Uuid;
 use super::PageSize;
 
 /// 备份触发来源
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "lowercase")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupTriggerKind {
     Manual,
@@ -53,6 +58,11 @@ impl fmt::Display for BackupTriggerKind {
 /// 迁移 `backup_records_lifecycle_ck` 与字段空值语义共同定义合法持久化行；
 /// [`Self::allows_transition_to`] 只约束领域内的显式状态迁移，两层都必须满足
 /// 删除成功后记录行被硬删除，因此不存在 `deleted` 终态
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "lowercase")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BackupStatus {
     Queued,

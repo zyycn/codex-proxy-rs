@@ -49,12 +49,9 @@ watch(recordView, () => {
 
 const {
   timeRange,
-  timeRangeParams,
   disabledDate,
   handleCalendarChange,
   handlePickerVisibility,
-  refreshTimeRangeEnd,
-  latestTimeRangeParams,
 } = useUsageTimeRange()
 
 const {
@@ -72,13 +69,11 @@ const {
   performanceMetric,
   costMetric,
   diagnosticDimension,
-  loadUsageRecords,
   refreshUsageRecords,
   handlePageChange,
   handlePageSizeChange,
 } = useUsageRecordsTable({
-  timeRangeParams,
-  latestTimeRangeParams,
+  timeRange,
   status: recordView,
   errorOrigin,
 })
@@ -91,33 +86,29 @@ const tableColumns = computed<typeof columns.value>((previous) => {
 })
 
 const detailModal = useTemplateRef('detailModal')
-
-watch(timeRange, () => {
-  refreshTimeRangeEnd()
-  void loadUsageRecords()
-})
 </script>
 
 <template>
   <div ref="usagePage" class="@container/page w-full">
     <ZPageHeader class="justify-end" :title="t('navigation.usage')" :description="t('usage.page.description')">
       <template #actions>
-        <div class="flex w-[100cqw] items-center justify-end gap-2 @md/page:w-auto">
+        <div class="flex w-[100cqw] flex-wrap items-center justify-end gap-2 @md/page:w-auto">
           <ZDatePicker
             v-model="timeRange"
             type="daterange"
-            :clearable="false"
+            :start-placeholder="t('usage.header.today')"
+            :end-placeholder="t('usage.page.now')"
             :editable="false"
             :disabled-date="disabledDate"
             single-panel
             :aria-label="t('usage.page.dateRangeLabel')"
-            class="min-w-0 flex-1 @md/page:w-60 @md/page:flex-none @max-xs/page:[&>div]:gap-1 @max-xs/page:[&>div]:px-2"
+            class="min-w-[min(15rem,100%)] flex-1 @md/page:w-68 @md/page:flex-none @max-sm/page:[&>div]:gap-1 @max-sm/page:[&>div]:px-2"
             @calendar-change="handleCalendarChange"
             @visible-change="handlePickerVisibility"
           />
           <ProviderFilter
             v-model="providerQuery"
-            :compact="pageWidth < 400"
+            :compact="pageWidth < 448"
             class="shrink-0"
           />
         </div>

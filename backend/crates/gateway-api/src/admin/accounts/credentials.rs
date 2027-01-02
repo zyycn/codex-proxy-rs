@@ -44,6 +44,7 @@ pub(super) fn parse_native_provider(value: &str) -> Result<ProviderKind, WireVal
 }
 
 /// 导入设置复用编辑账号的名称、备注、调度和分组约束
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountImportSettingsRequest {
@@ -53,6 +54,7 @@ pub struct AccountImportSettingsRequest {
     pub notes: Option<String>,
     pub enabled: bool,
     #[serde(deserialize_with = "deserialize_required_nullable")]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub concurrency_limit: Option<u64>,
     #[serde(
         default,
@@ -97,6 +99,7 @@ impl AccountImportSettingsRequest {
 }
 
 /// Provider-owned 账号导入请求；公共 API 不解释 `data` 内部字段
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountImportRequest {
@@ -145,6 +148,7 @@ impl AccountImportRequest {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartAccountAuthorizationRequest {
@@ -187,6 +191,7 @@ impl StartAccountAuthorizationRequest {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompleteAccountAuthorizationRequest {
@@ -226,6 +231,7 @@ impl CompleteAccountAuthorizationRequest {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateAccountRequest {
@@ -237,6 +243,7 @@ pub struct UpdateAccountRequest {
     pub notes: Option<String>,
     pub enabled: bool,
     #[serde(deserialize_with = "deserialize_required_nullable")]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub concurrency_limit: Option<u64>,
     #[serde(
         default,
@@ -288,12 +295,42 @@ impl UpdateAccountRequest {
     }
 }
 
+const ACCOUNT_PROTOCOLS: [&str; 2] = ["responses", "messages"];
+const ACCOUNT_TRANSPORTS: [&str; 2] = ["http", "prefer_websocket"];
+
+#[cfg(feature = "openapi")]
+fn connection_choice_schema(choices: &[&str]) -> utoipa::openapi::Schema {
+    use utoipa::openapi::{ObjectBuilder, OneOfBuilder, Schema, Type};
+    let choice = ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(choices.iter().copied()));
+    Schema::OneOf(
+        OneOfBuilder::new()
+            .item(choice)
+            .item(ObjectBuilder::new().schema_type(Type::Null))
+            .build(),
+    )
+}
+
+#[cfg(feature = "openapi")]
+fn protocol_schema() -> utoipa::openapi::Schema {
+    connection_choice_schema(&ACCOUNT_PROTOCOLS)
+}
+
+#[cfg(feature = "openapi")]
+fn transport_schema() -> utoipa::openapi::Schema {
+    connection_choice_schema(&ACCOUNT_TRANSPORTS)
+}
+
 /// 连接字段由 Provider 按账号类型校验，未提供的选项不注入凭据文档
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountConnectionUpdateRequest {
+    #[cfg_attr(feature = "openapi", schema(schema_with = protocol_schema))]
     pub protocol: Option<String>,
     pub base_url: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(schema_with = transport_schema))]
     pub transport: Option<String>,
     pub api_key: Option<String>,
 }
@@ -303,7 +340,7 @@ impl AccountConnectionUpdateRequest {
         if self
             .protocol
             .as_deref()
-            .is_some_and(|protocol| !matches!(protocol, "responses" | "messages"))
+            .is_some_and(|protocol| !ACCOUNT_PROTOCOLS.contains(&protocol))
         {
             return Err(WireValidationError::new("connection.protocol"));
         }
@@ -313,7 +350,7 @@ impl AccountConnectionUpdateRequest {
         if self
             .transport
             .as_deref()
-            .is_some_and(|transport| !matches!(transport, "http" | "prefer_websocket"))
+            .is_some_and(|transport| !ACCOUNT_TRANSPORTS.contains(&transport))
         {
             return Err(WireValidationError::new("connection.transport"));
         }
@@ -345,6 +382,7 @@ impl AccountConnectionUpdateRequest {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatedAccountData {
@@ -361,6 +399,7 @@ impl From<AccountUpdateResult> for UpdatedAccountData {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AccountDeletionItem {
@@ -380,6 +419,7 @@ impl AccountDeletionItem {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountImportData {
@@ -401,6 +441,7 @@ impl AccountImportData {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountAuthorizationData {
@@ -419,6 +460,7 @@ impl From<AuthorizationStarted> for AccountAuthorizationData {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountMutationData {

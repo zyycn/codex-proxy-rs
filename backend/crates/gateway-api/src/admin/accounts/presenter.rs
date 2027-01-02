@@ -250,21 +250,25 @@ pub(super) fn account_quota_view(
     let rate_limit_recovery_display = cooldown.map(|value| {
         let until = DateTime::<Utc>::from(value.until);
         if value.kind.requires_probe() && until <= now {
-            return "等待探测成功".to_owned();
+            return RateLimitRecoveryView::WaitingForProbe;
         }
         let minutes = (until - now).num_seconds().saturating_add(30) / 60;
-        match minutes {
-            ..1 => time.datetime(&until),
-            1..60 => format!("剩余 {minutes} 分钟"),
-            _ if minutes % 60 == 0 => format!("剩余 {} 小时", minutes / 60),
-            _ => format!("剩余 {} 小时 {} 分", minutes / 60, minutes % 60),
+        if minutes < 1 {
+            RateLimitRecoveryView::Absolute {
+                value: time.datetime(&until),
+            }
+        } else {
+            RateLimitRecoveryView::Remaining {
+                hours: minutes / 60,
+                minutes: minutes % 60,
+            }
         }
     });
     let rate_limit_reason = cooldown.map(|value| {
         if value.kind.is_error_protection() {
-            "error_protection".to_owned()
+            RateLimitReasonView::ErrorProtection
         } else {
-            "upstream_rate_limit".to_owned()
+            RateLimitReasonView::UpstreamRateLimit
         }
     });
     let recovery_probe_required = cooldown.is_some_and(|value| value.kind.requires_probe());
@@ -355,27 +359,35 @@ pub(crate) fn quota_window_view(
     }
 }
 
-pub(super) fn quota_local_usage(usage: &AccountUsage, time: crate::time::TimePresenter) -> Value {
+fn quota_local_usage(
+    usage: &AccountUsage,
+    time: crate::time::TimePresenter,
+) -> AccountQuotaLocalUsageView {
     let total_tokens = usage.total_tokens.unwrap_or_default();
-    serde_json::json!({
-        "requestCount": usage.request_count,
-        "requestCountDisplay": format_number(usage.request_count),
-        "inputTokens": usage.input_tokens.unwrap_or_default(),
-        "inputTokensDisplay": display_optional_tokens(usage.input_tokens),
-        "outputTokens": usage.output_tokens.unwrap_or_default(),
-        "outputTokensDisplay": display_optional_tokens(usage.output_tokens),
-        "cachedInputTokens": usage.cached_input_tokens.unwrap_or_default(),
-        "cachedInputTokensDisplay": display_optional_tokens(usage.cached_input_tokens),
-        "imageInputTokens": usage.image_input_tokens.unwrap_or_default(),
-        "imageInputTokensDisplay": display_optional_tokens(usage.image_input_tokens),
-        "imageOutputTokens": usage.image_output_tokens.unwrap_or_default(),
-        "imageOutputTokensDisplay": display_optional_tokens(usage.image_output_tokens),
-        "imageRequestCount": usage.image_request_count,
-        "imageRequestFailedCount": usage.image_request_failed_count,
-        "totalTokens": total_tokens,
-        "totalTokensDisplay": format_compact_number(total_tokens),
-        "requestBuckets": time.request_buckets(usage.request_buckets.iter().map(|bucket| (bucket.bucket_start, bucket.request_count))),
-    })
+    AccountQuotaLocalUsageView {
+        request_count: usage.request_count,
+        request_count_display: format_number(usage.request_count),
+        input_tokens: usage.input_tokens.unwrap_or_default(),
+        input_tokens_display: display_optional_tokens(usage.input_tokens),
+        output_tokens: usage.output_tokens.unwrap_or_default(),
+        output_tokens_display: display_optional_tokens(usage.output_tokens),
+        cached_input_tokens: usage.cached_input_tokens.unwrap_or_default(),
+        cached_input_tokens_display: display_optional_tokens(usage.cached_input_tokens),
+        image_input_tokens: usage.image_input_tokens.unwrap_or_default(),
+        image_input_tokens_display: display_optional_tokens(usage.image_input_tokens),
+        image_output_tokens: usage.image_output_tokens.unwrap_or_default(),
+        image_output_tokens_display: display_optional_tokens(usage.image_output_tokens),
+        image_request_count: usage.image_request_count,
+        image_request_failed_count: usage.image_request_failed_count,
+        total_tokens,
+        total_tokens_display: format_compact_number(total_tokens),
+        request_buckets: time.request_buckets(
+            usage
+                .request_buckets
+                .iter()
+                .map(|bucket| (bucket.bucket_start, bucket.request_count)),
+        ),
+    }
 }
 
 pub(super) fn account_usage_view(

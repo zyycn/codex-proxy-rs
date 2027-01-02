@@ -15,6 +15,7 @@ use crate::{SessionState, time::TimePresenter};
 mod archive;
 mod privacy;
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ExportQuery {
@@ -22,6 +23,12 @@ pub(super) struct ExportQuery {
     error_id: Option<String>,
 }
 
+pub(super) const PATH: &str = "/api/admin/diagnostics/export";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = PATH, operation_id = "export_diagnostics", params(ExportQuery),
+    responses((status = 200, content_type = "application/zip", body = inline(crate::admin::wire::BinaryBody)))
+))]
 pub(super) async fn download<S>(
     _auth: AdminAuth,
     State(state): State<S>,

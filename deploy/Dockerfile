@@ -4,6 +4,24 @@
 # 版本严格一致。升级数据库版本时只需同步修改这里与 deploy/compose.yaml。
 ARG POSTGRES_IMAGE=postgres:18-bookworm@sha256:194e55feb2597b1465dbee81cc9fd8d204566cd2eb42c8d22fd6c931a38781b1
 
+FROM rust:1.99.1-bookworm@sha256:9181b56c2a21ab1d5e73cffe04fc762426d30aa7fac3c91141dd033f49a7fc8b AS backend-builder
+
+WORKDIR /app/backend
+ARG TARGETARCH
+ENV CARGO_TARGET_DIR=/app/backend/target/${TARGETARCH}
+COPY backend/Cargo.toml backend/Cargo.lock ./
+COPY backend/apps ./apps
+COPY backend/crates ./crates
+COPY backend/migrations ./migrations
+COPY release/version.yaml /app/release/version.yaml
+
+# 契约和网关共用源码及 Cargo 缓存，前端只读取本次构建导出的契约。
+FROM backend-builder AS admin-contract
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/app/backend/target \
+    CARGO_PROFILE_DEV_DEBUG=0 cargo run --locked -p gateway-api --features openapi --example admin_openapi > /app/admin.openapi.json
+
 FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS frontend-builder
 
 WORKDIR /app/frontend
@@ -12,26 +30,18 @@ RUN npm install --global "$(node -p 'require("./package.json").packageManager')"
     && pnpm install --frozen-lockfile
 COPY frontend ./
 ARG CPR_WEB_BASE_PATH=/
-RUN pnpm build
+RUN --mount=type=bind,from=admin-contract,source=/app/admin.openapi.json,target=/app/admin.openapi.json \
+    ADMIN_OPENAPI_PATH=/app/admin.openapi.json pnpm build
 
-FROM rust:1.99.1-bookworm@sha256:9181b56c2a21ab1d5e73cffe04fc762426d30aa7fac3c91141dd033f49a7fc8b AS backend-builder
-
-WORKDIR /app/backend
-ARG TARGETARCH
+FROM backend-builder AS backend-release
 ARG CPR_VERSION=
 ARG CPR_GIT_SHA=unknown
 ARG CPR_BUILD_TIME=unknown
 ARG CPR_BUILD_TYPE=release
-ENV CARGO_TARGET_DIR=/app/backend/target/${TARGETARCH}
 ENV CPR_VERSION=${CPR_VERSION}
 ENV CPR_GIT_SHA=${CPR_GIT_SHA}
 ENV CPR_BUILD_TIME=${CPR_BUILD_TIME}
 ENV CPR_BUILD_TYPE=${CPR_BUILD_TYPE}
-COPY backend/Cargo.toml backend/Cargo.lock ./
-COPY backend/apps ./apps
-COPY backend/crates ./crates
-COPY backend/migrations ./migrations
-COPY release/version.yaml /app/release/version.yaml
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/app/backend/target \
@@ -79,7 +89,7 @@ CMD ["/app/bin/codex-proxy-rs"]
 
 FROM runtime-base AS runtime
 
-COPY --from=backend-builder --chown=cpr:cpr /tmp/codex-proxy-rs /app/bin/codex-proxy-rs
+COPY --from=backend-release --chown=cpr:cpr /tmp/codex-proxy-rs /app/bin/codex-proxy-rs
 COPY --from=frontend-builder --chown=cpr:cpr /app/frontend/dist ./web/dist
 USER cpr
 

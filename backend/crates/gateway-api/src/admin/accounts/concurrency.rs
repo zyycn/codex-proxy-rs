@@ -3,6 +3,7 @@
 use super::*;
 use crate::SessionState;
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Query {
@@ -20,32 +21,48 @@ const fn page_size() -> u32 {
     20
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Entry {
+struct AccountConcurrencyEntry {
     lease_id: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     request_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     client_key_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     client_key_name: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     model: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     client_ip: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     started_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     started_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     occupied_ms: Option<u64>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Data {
+struct AccountConcurrencyPage {
     account_id: String,
-    entries: Vec<Entry>,
+    entries: Vec<AccountConcurrencyEntry>,
     total: u64,
     page: u32,
     page_size: u32,
     observed_at: DateTime<Utc>,
 }
 
-pub(super) async fn list<S>(
+pub(super) const ACCOUNT_CONCURRENCY_PATH: &str = "/api/admin/accounts/concurrency";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_CONCURRENCY_PATH, params(Query),
+    responses((status = 200, body = AccountConcurrencyPage))
+))]
+pub(super) async fn account_concurrency<S>(
     _auth: AdminAuth,
     State(state): State<S>,
     AdminQuery(query): AdminQuery<Query>,
@@ -66,7 +83,7 @@ where
     let entries = result
         .entries
         .into_iter()
-        .map(|entry| Entry {
+        .map(|entry| AccountConcurrencyEntry {
             lease_id: entry.lease_id,
             request_id: entry.request_id,
             client_key_id: entry.client_key_id,
@@ -82,7 +99,7 @@ where
         .collect();
     let mut response = AdminResponse::new(
         StatusCode::OK,
-        Data {
+        AccountConcurrencyPage {
             account_id: account_id.as_str().to_owned(),
             entries,
             total: result.total,

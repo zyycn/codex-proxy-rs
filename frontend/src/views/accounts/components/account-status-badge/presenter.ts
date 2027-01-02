@@ -45,7 +45,7 @@ interface AccountStatusPresentationInput {
   proxyPaused: boolean
   errorReason: AccountErrorReason | null
   errorMessage: string | null
-  rateLimitRecoveryDisplay: string | null
+  rateLimitRecoveryDisplay: AccountQuota['rateLimitRecoveryDisplay']
   rateLimitReason: 'upstream_rate_limit' | 'error_protection' | null
   protectionRules: AccountProtectionRule[]
   recoveryProbeRequired: boolean
@@ -142,6 +142,20 @@ const errorRecoveryHints = computed<Record<AccountErrorReason, string>>(() => ({
   account_banned: t('accounts.status.upstreamRestrictionHelp'),
 }))
 
+function recoveryText(recovery: NonNullable<AccountQuota['rateLimitRecoveryDisplay']>) {
+  if (recovery.kind === 'waiting_for_probe')
+    return t('accounts.status.waitingForProbe')
+  if (recovery.kind === 'absolute')
+    return recovery.value
+
+  const { hours, minutes } = recovery
+  if (!hours)
+    return t('accounts.status.minutesRemaining', { count: minutes }, minutes)
+  if (!minutes)
+    return t('accounts.status.hoursRemaining', { count: hours }, hours)
+  return t('accounts.status.hoursMinutesRemaining', { hours, minutes })
+}
+
 export function resolveAccountStatusPresentation(
   input: AccountStatusPresentationInput,
 ): AccountStatusPresentation {
@@ -231,7 +245,7 @@ export function resolveAccountStatusPresentation(
       label: waitsForProbe
         ? t('accounts.status.resumeDetection')
         : t('accounts.status.expectedToRecover'),
-      value: input.rateLimitRecoveryDisplay,
+      value: recoveryText(input.rateLimitRecoveryDisplay),
     })
   }
   for (const window of pausedWindows) {

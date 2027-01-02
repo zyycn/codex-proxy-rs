@@ -58,7 +58,7 @@ const affinityOptions = computed(() => [
           </template>
         </ZInput>
       </ZFormItem>
-      <ZFormItem :show-message="false" :label="t('settings.affinity.accountLoss')" :description="t('settings.affinity.migrationScope')">
+      <ZFormItem prop="migrateSessionOnAccountLoss" :label="t('settings.affinity.accountLoss')" :description="t('settings.affinity.migrationScope')">
         <template #label-extra>
           <HelpPopover :label="t('settings.affinity.migrationTitle')">
             <div class="space-y-2">

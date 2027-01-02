@@ -19,22 +19,30 @@ use crate::{
     admin::{AdminAuth, AdminError, AdminPath, AdminQuery, AdminResponse, PageMeta},
 };
 
+const LIST_PATH: &str = "/api/admin/plugins/catalog";
+const DETAIL_PATH: &str = "/api/admin/plugins/catalog/{plugin_id}";
+const RUNTIME_PATH: &str = "/api/admin/plugins/instances/runtime";
+
 pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
-        .route("/api/admin/plugins/catalog", get(list::<S>))
-        .route("/api/admin/plugins/catalog/{plugin_id}", get(detail::<S>))
-        .route("/api/admin/plugins/instances/runtime", get(runtime::<S>))
+        .route(LIST_PATH, get(list::<S>))
+        .route(DETAIL_PATH, get(detail::<S>))
+        .route(RUNTIME_PATH, get(runtime::<S>))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CatalogQuery {
+    #[cfg_attr(feature = "openapi", param(minimum = 1))]
     page: Option<u32>,
+    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 200))]
     page_size: Option<u16>,
     search: Option<String>,
     status: Option<PluginCatalogStatus>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginCatalogPage))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CatalogPage {
@@ -44,6 +52,7 @@ struct CatalogPage {
     pending_count: usize,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginCatalogItem))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CatalogItem {
@@ -53,14 +62,17 @@ struct CatalogItem {
     description: String,
     version: String,
     sha256: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     icon: Option<PluginArtifactIcon>,
     contributes: BTreeMap<String, PluginContribution>,
     version_count: u64,
     status: PluginCatalogStatus,
     multiple_enabled: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     current: Option<CurrentInstance>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginInstanceSummary))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CurrentInstance {
@@ -68,7 +80,9 @@ struct CurrentInstance {
     name: String,
     enabled: bool,
     configuration_required: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     compatibility_warning: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     load_error: Option<String>,
     api_deprecations: Vec<PluginApiDeprecation>,
     runtime: InstanceRuntimeView,
@@ -109,6 +123,11 @@ impl From<PluginCatalogItem> for CatalogItem {
     }
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_PATH, operation_id = "get_plugin_catalog",
+    params(CatalogQuery),
+    responses((status = 200, body = CatalogPage))
+))]
 async fn list<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -143,6 +162,7 @@ async fn list<S: SessionState + Send + Sync>(
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginDetail))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Detail {
@@ -167,6 +187,11 @@ impl From<PluginDetail> for Detail {
     }
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = DETAIL_PATH, operation_id = "get_plugin_detail",
+    params(("plugin_id" = String, Path)),
+    responses((status = 200, body = Option<Detail>))
+))]
 async fn detail<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -176,15 +201,21 @@ async fn detail<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, result.map(Detail::from)))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginRuntimeSnapshot))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Runtime {
     config_revision: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     published_revision: Option<u64>,
     pending_count: usize,
     instances: BTreeMap<String, InstanceRuntimeView>,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = RUNTIME_PATH, operation_id = "get_plugin_runtime",
+    responses((status = 200, body = Runtime))
+))]
 async fn runtime<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,

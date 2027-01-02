@@ -94,6 +94,7 @@ impl fmt::Debug for PlaintextClientApiKey {
 }
 
 /// 密钥可用的绝对时间范围，包含起点、不包含终点
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientKeyValidity {
@@ -101,6 +102,7 @@ pub struct ClientKeyValidity {
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ClientKeyValidityStatus {

@@ -1,177 +1,69 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
-import type { Account, AccountIdParam, AccountModelAccess, AccountQuotaBucketSettings, AccountRefreshResponse } from './types'
+import { adminRoutes } from '../../generated/admin'
 import request, { requestBatch, requestOnce } from '../../request'
-
-export interface AccountPageMeta {
-  page: number
-  pageSize: number
-  total: number
-  totalPages: number
-}
-
-export interface AccountSummary {
-  total: number
-  normal: number
-  quotaPaused: number
-  quotaExhausted: number
-  rateLimited: number
-  disabled: number
-  error: number
-}
-
-export interface AccountListResponse {
-  items: Account[]
-  page: AccountPageMeta
-  summary: AccountSummary
-}
-
-export interface AccountUpdateResponse {
-  accountId: string
-  configRevision: number
-}
-
-export interface AccountBatchUpdateResponse {
-  accountIds: string[]
-  configRevision: number
-}
-
-// 请求参数类型：仅定义 API 边界的形状，调用方不依赖显式声明。
-interface AccountListParams {
-  page: number
-  pageSize: number
-  search?: string
-  provider?: string
-  status?: string
-  groupId?: string
-  sortBy?: string
-  sortDirection?: string
-}
-
-export interface AccountConnectionUpdate {
-  baseUrl?: string
-  protocol?: 'responses' | 'messages'
-  transport?: 'http' | 'prefer_websocket'
-  apiKey?: string
-}
-
-interface AccountUpdateParam {
-  platformIcon?: string
-  connection?: AccountConnectionUpdate
-  outboundProxyId?: string
-  accountId: string
-  name?: string
-  notes?: string
-  enabled: boolean
-  concurrencyLimit: number | null
-  rpmLimit: number | null
-  weight: number
-  modelAccess?: AccountModelAccess
-  groupIds: string[]
-}
 
 export const MAX_ACCOUNT_BATCH_UPDATE = 1000
 export const MAX_ACCOUNT_BATCH_DELETE = 200
 
-interface AccountBatchUpdateParam {
-  quotaSettings?: Record<string, AccountQuotaBucketSettings>
-  autoUseQuotaCredits?: boolean
-  outboundProxyId?: string
-  accountIds: string[]
-  enabled?: boolean
-  concurrencyLimit?: number | null
-  rpmLimit?: number | null
-  weight?: number
-  modelAccess?: AccountModelAccess
-  groupIds?: string[]
-}
+export type AccountPageMeta = Contract.PageMeta
+export type AccountSummary = Contract.AccountSummaryView
+export type AccountListResponse = Contract.ListAccountsResponse
+export type AccountUpdateResponse = Contract.UpdateAccountResponse
+export type AccountBatchUpdateResponse = Contract.BatchUpdateAccountsResponse
+export type AccountConnectionUpdate = Contract.AccountConnectionUpdateRequest
+export type AccountConcurrencyEntry = Contract.AccountConcurrencyEntry
+export type AccountConcurrencyPage = Contract.AccountConcurrencyResponse
 
-interface AccountDetailResponse {
-  account: Account
-  credentialConfiguration?: Record<string, unknown>
-}
-
-interface AccountConcurrencyParams extends AccountIdParam {
-  page: number
-  pageSize: number
-}
-
-export interface AccountConcurrencyEntry {
-  leaseId: string
-  requestId: string | null
-  clientKeyId: string | null
-  clientKeyName: string | null
-  model: string | null
-  clientIp: string | null
-  startedAt: string | null
-  startedAtDisplay: string | null
-  occupiedMs: number | null
-}
-
-export interface AccountConcurrencyPage {
-  accountId: string
-  entries: AccountConcurrencyEntry[]
-  total: number
-  page: number
-  pageSize: number
-  observedAt: string
-}
-
-export function getAccounts(data: AccountListParams, options: RequestOptions = {}) {
+export function getAccounts(params: Contract.ListAccountsQuery, options: RequestOptions = {}) {
   return request<AccountListResponse>({
-    url: '/api/admin/accounts',
-    method: 'GET',
-    params: data,
+    ...adminRoutes.list_accounts,
+    params,
     ...options,
   })
 }
 
-export function getAccountDetail(data: AccountIdParam, options: RequestOptions = {}) {
-  return request<AccountDetailResponse>({
-    url: '/api/admin/accounts/detail',
-    method: 'GET',
-    params: data,
+export function getAccountDetail(params: Contract.AccountDetailQuery, options: RequestOptions = {}) {
+  return request<Contract.AccountDetailResponse>({
+    ...adminRoutes.account_detail,
+    params,
     ...options,
   })
 }
 
-export function recoverAccount(data: AccountIdParam) {
-  return request<AccountRefreshResponse>({
-    url: '/api/admin/accounts/recover',
-    method: 'POST',
+export function recoverAccount(data: Contract.RecoverAccountBody) {
+  return request<Contract.RecoverAccountResponse>({
+    ...adminRoutes.recover_account,
     data,
   })
 }
 
-export function updateAccount(data: AccountUpdateParam) {
+export function updateAccount(data: Contract.UpdateAccountBody) {
   return request<AccountUpdateResponse>({
-    url: '/api/admin/accounts/update',
-    method: 'POST',
+    ...adminRoutes.update_account,
     data,
   })
 }
 
-export function batchUpdateAccounts(data: AccountBatchUpdateParam) {
+export function batchUpdateAccounts(data: Contract.BatchUpdateAccountsBody) {
   return requestOnce<AccountBatchUpdateResponse>({
-    url: '/api/admin/accounts/batch-update',
-    method: 'POST',
+    ...adminRoutes.batch_update_accounts,
     data,
   })
 }
 
-export function deleteAccounts(data: { provider: string, accountId: string }[], options: RequestOptions = {}) {
-  return requestBatch<{ configRevision: number }>({
-    url: '/api/admin/accounts/delete',
-    method: 'POST',
+export function deleteAccounts(data: Contract.DeleteAccountsBody, options: RequestOptions = {}) {
+  return requestBatch<Contract.ConfigRevisionData>({
+    ...adminRoutes.delete_accounts,
     data,
     ...options,
   })
 }
 
-export function getAccountConcurrency(data: AccountConcurrencyParams, options: RequestOptions = {}) {
+export function getAccountConcurrency(params: Contract.AccountConcurrencyQuery, options: RequestOptions = {}) {
   return request<AccountConcurrencyPage>({
-    url: '/api/admin/accounts/concurrency',
-    method: 'GET',
-    params: data,
+    ...adminRoutes.account_concurrency,
+    params,
     ...options,
   })
 }

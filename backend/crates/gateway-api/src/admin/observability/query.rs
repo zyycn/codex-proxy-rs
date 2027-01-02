@@ -12,9 +12,11 @@ pub const DEFAULT_PAGE_SIZE: u16 = 50;
 pub const MAX_PAGE_SIZE: u16 = DomainPageSize::MAX;
 
 /// Dashboard 查询参数
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DashboardQuery {
+    #[cfg_attr(feature = "openapi", param(value_type = Option<TrendKind>))]
     pub kind: Option<String>,
     pub period: Option<String>,
     pub as_of: Option<i64>,
@@ -29,13 +31,27 @@ impl DashboardQuery {
     }
 }
 
+/// 管理端和 Key 自助页共享同一组明细筛选值
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum UsageRecordKind {
+    #[default]
+    Success,
+    Error,
+    All,
+}
+
 /// 请求明细的字段筛选、时间范围与分页参数
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageQuery {
     pub client_api_key_name: Option<String>,
     pub account_search: Option<String>,
+    #[cfg_attr(feature = "openapi", param(value_type = Option<UsageRecordKind>))]
     pub status: Option<String>,
+    #[cfg_attr(feature = "openapi", param(value_type = Option<domain::UsageErrorOrigin>))]
     pub error_origin: Option<String>,
     pub current_page: Option<u32>,
     pub page_size: Option<u16>,
@@ -48,6 +64,7 @@ pub struct UsageQuery {
 }
 
 /// 用量汇总与洞察只按时间和 Provider 查询
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageAnalyticsQuery {
@@ -85,6 +102,7 @@ impl<T> UsageMetricQuery<T> {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UsagePerformanceMetricKind {
@@ -105,6 +123,7 @@ impl From<UsagePerformanceMetricKind> for domain::UsageInsightMetric {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UsageCostMetricKind {
@@ -135,6 +154,7 @@ impl UsageQuery {
 }
 
 /// 详情查询参数
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DetailQuery {
@@ -149,6 +169,7 @@ impl DetailQuery {
 }
 
 /// 诊断聚合查询参数
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DiagnosticsQuery {
@@ -170,6 +191,7 @@ impl DiagnosticsQuery {
 }
 
 /// 运维错误查询参数
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpsQuery {
@@ -207,6 +229,7 @@ impl OpsQuery {
 }
 
 /// Dashboard 趋势类型
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrendKind {

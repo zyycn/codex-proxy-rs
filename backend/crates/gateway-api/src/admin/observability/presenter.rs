@@ -214,7 +214,7 @@ pub(crate) fn billing_view(billing: Option<&domain::UsageBilling>) -> Option<Bil
             cache_read_price_display: "—".to_owned(),
             cache_write_price_display: "—".to_owned(),
             service_tier_display: "—".to_owned(),
-            multiplier_display: "—".to_owned(),
+            multiplier_display: None,
         }),
         domain::UsageBilling::Calculated(value) => Some(BillingView {
             long_context_billing_applied: value.long_context_billing_applied,
@@ -240,15 +240,11 @@ pub(crate) fn billing_view(billing: Option<&domain::UsageBilling>) -> Option<Bil
             cache_read_price_display: format_token_price(&value.cache_read_price_per_million),
             cache_write_price_display: format_token_price(&value.cache_write_price_per_million),
             service_tier_display: format_service_tier(value.service_tier.as_deref()),
-            multiplier_display: if value.custom_multiplier_bps == 10_000 {
-                format!("{:.2}x", f64::from(value.multiplier_percent) / 100.0)
-            } else {
-                format!(
-                    "档位 {:.2}x · 自定义 {:.4}x",
-                    f64::from(value.multiplier_percent) / 100.0,
-                    f64::from(value.custom_multiplier_bps) / 10_000.0
-                )
-            },
+            multiplier_display: Some(BillingMultiplierView {
+                tier: format!("{:.2}x", f64::from(value.multiplier_percent) / 100.0),
+                custom: (value.custom_multiplier_bps != 10_000)
+                    .then(|| format!("{:.4}x", f64::from(value.custom_multiplier_bps) / 10_000.0)),
+            }),
         }),
     }
 }
@@ -580,12 +576,12 @@ pub(crate) fn usage_detail_view(
             account_changed: evidence.account_changed(),
             cache_key_equal: evidence.comparison.cache_key_equal,
             history: evidence.comparison.history.map(|history| match history {
-                domain::ReplayHistory::Equal => "equal",
-                domain::ReplayHistory::Instructions => "instructions",
-                domain::ReplayHistory::Tools => "tools",
-                domain::ReplayHistory::Message => "message",
-                domain::ReplayHistory::ToolResult => "tool_result",
-                domain::ReplayHistory::Input => "input",
+                domain::ReplayHistory::Equal => ReplayHistoryView::Equal,
+                domain::ReplayHistory::Instructions => ReplayHistoryView::Instructions,
+                domain::ReplayHistory::Tools => ReplayHistoryView::Tools,
+                domain::ReplayHistory::Message => ReplayHistoryView::Message,
+                domain::ReplayHistory::ToolResult => ReplayHistoryView::ToolResult,
+                domain::ReplayHistory::Input => ReplayHistoryView::Input,
             }),
             verified: evidence.first.is_some(),
             failure: replay_sample(evidence.failure),
@@ -849,14 +845,14 @@ pub(crate) fn trend_view(
     }
 }
 
-pub(crate) fn health_status_name(status: domain::HealthStatus) -> &'static str {
+fn health_status_view(status: domain::HealthStatus) -> HealthStatusView {
     match status {
-        domain::HealthStatus::Future => "future",
-        domain::HealthStatus::NoData => "no_data",
-        domain::HealthStatus::Unavailable => "unavailable",
-        domain::HealthStatus::LowSample => "low_sample",
-        domain::HealthStatus::Unstable => "unstable",
-        domain::HealthStatus::Stable => "stable",
+        domain::HealthStatus::Future => HealthStatusView::Future,
+        domain::HealthStatus::NoData => HealthStatusView::NoData,
+        domain::HealthStatus::Unavailable => HealthStatusView::Unavailable,
+        domain::HealthStatus::LowSample => HealthStatusView::LowSample,
+        domain::HealthStatus::Unstable => HealthStatusView::Unstable,
+        domain::HealthStatus::Stable => HealthStatusView::Stable,
     }
 }
 
@@ -872,7 +868,7 @@ pub(crate) fn health_timeline_view(
         title: "请求健康时间线".to_owned(),
         description: "有效请求可用性".to_owned(),
         reliability_display: reliability_display(timeline.reliability_percent),
-        status: health_status_name(timeline.status).to_owned(),
+        status: health_status_view(timeline.status),
         success_requests: timeline.success_requests,
         failed_requests: timeline.failed_requests,
         cancelled_requests: timeline.cancelled_requests,
@@ -884,7 +880,7 @@ pub(crate) fn health_timeline_view(
             .map(|point| HealthTimelinePointView {
                 bucket_start: point.bucket_start,
                 time: time.label(point.bucket_start, "%H:%M"),
-                status: health_status_name(point.status).to_owned(),
+                status: health_status_view(point.status),
                 reliability_display: reliability_display(point.reliability_percent),
                 success_requests: point.success_requests,
                 failed_requests: point.failed_requests,

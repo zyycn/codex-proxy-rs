@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 公开权限默认关闭，不因协议识别或预算查询自动开启
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientPeerSharing {

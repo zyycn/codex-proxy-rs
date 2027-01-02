@@ -10,9 +10,7 @@ use tower_http::request_id::RequestId;
 
 use crate::{SessionState, session};
 
-use super::AdminError;
-
-const REQUEST_ID_HEADER: &str = "x-request-id";
+use super::{AdminError, REQUEST_ID_HEADER};
 
 /// 已通过管理员会话或部署级管理 API Key 鉴权的请求
 pub struct AdminAuth {

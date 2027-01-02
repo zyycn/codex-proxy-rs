@@ -3,6 +3,7 @@
     "errors": {
       "deletionUnconfirmed": "Deletion unclear, refresh to check",
       "canceled": "Request canceled",
+      "sessionRestored": "Session restored. Try again",
       "timeout": "Request timed out",
       "network": "Connection failed",
       "unsupportedFormat": "Unsupported request format",

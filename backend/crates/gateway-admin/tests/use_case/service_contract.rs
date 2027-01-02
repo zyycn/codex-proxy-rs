@@ -119,6 +119,8 @@ fn contract_type(mut item: Item, name: &str) -> Item {
     if let Some(fields) = fields {
         for field in fields {
             field.vis = parse_quote!(pub);
+            // 宿主构建特性下的 OpenAPI 注解不属于 SDK 的序列化合同。
+            field.attrs.retain(|attr| !attr.path().is_ident("cfg_attr"));
             // 非空名称与前缀由宿主在接收设置时校验，SDK 只描述字符串合同
             if name == "PromptRewriteRule"
                 && field

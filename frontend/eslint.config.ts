@@ -5,7 +5,12 @@ import vueI18n from '@intlify/eslint-plugin-vue-i18n'
 export default antfu(
   {
     type: 'app',
-    ignores: ['**/dist/**', '**/coverage/**', '**/pnpm-workspace.yaml'],
+    ignores: [
+      'src/api/generated/**',
+      '**/dist/**',
+      '**/coverage/**',
+      '**/pnpm-workspace.yaml',
+    ],
     formatters: {
       css: true,
       html: true,

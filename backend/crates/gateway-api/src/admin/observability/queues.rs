@@ -4,6 +4,7 @@ use super::*;
 use crate::{SessionState, admin::AdminJson};
 use gateway_core::{account::ProviderAccountId, policy::ClientApiKeyId};
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = QueueQuery))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Query {
@@ -13,10 +14,13 @@ pub(super) struct Query {
     client_key_ids: Vec<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = QueueCounts))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Counts {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     in_flight: Option<usize>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     waiting: Option<usize>,
 }
 
@@ -29,6 +33,7 @@ impl From<domain::QueueCounts> for Counts {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = QueueAccount))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Account {
@@ -37,6 +42,7 @@ struct Account {
     reserved: Counts,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = QueueClientKey))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClientKey {
@@ -45,6 +51,7 @@ struct ClientKey {
     counts: Counts,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = QueueSnapshot))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
@@ -52,6 +59,12 @@ struct Snapshot {
     client_keys: Vec<ClientKey>,
 }
 
+pub(super) const PATH: &str = "/api/admin/queues";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PATH, operation_id = "queue_snapshot", request_body = Query,
+    responses((status = 200, body = Snapshot))
+))]
 pub(super) async fn read<S>(
     auth: AdminAuth,
     State(state): State<S>,

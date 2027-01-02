@@ -1,299 +1,146 @@
+import type * as Contract from '../generated/admin'
 import type { RequestOptions } from '../request'
-import type { ProviderRequestProfile, ProviderRequestProfiles, ProviderRequestProfileUpdates } from '../types/request-profile'
-import type { AccountGroupRef } from './groups'
+import { adminRoutes } from '../generated/admin'
 import request, { requestBatch, requestOnce } from '../request'
 
 export const MAX_API_KEY_BATCH_SIZE = 1000
 
-export type ApiKeyRoutingScope = 'all' | 'groups'
-export type ApiKeyBudgetPeriod = 'daily' | 'weekly' | 'all'
+export type ApiKeyRoutingScope = Contract.ClientKeyRoutingScope
+export type ApiKeyBudgetPeriod = Contract.BudgetResetPeriod
+export type ApiKeyBudget = Contract.ClientBudgetView
+export type ApiKeyPeerSharing = Contract.ClientPeerSharingOutput
+export type ApiKeyValidity = Contract.ClientKeyValidityOutput
+export type ApiKey = Contract.ClientKeyView
+export type ApiKeyListResponse = Contract.ListClientKeysResponse
+export type ApiKeyOption = Contract.ClientKeyOptionView
+export type ApiKeyCreateResponse = Contract.CreateClientKeyResponse
+export type ApiKeyRevealResponse = Contract.RevealClientKeyResponse
+export type ApiKeyMutationResponse = Contract.MutatedClientKeyData
+export type ApiKeyWriteParam = Omit<Contract.CreateClientKeyBody, 'providerRequestProfileOverrides' | 'customKey'>
 
-export interface ApiKeyPeerSharing {
-  enabled: boolean
-  sharePool: boolean
-  shareQuota: boolean
-  sharePlans: boolean
-}
-
-export interface ApiKeyValidity {
-  startsAt: string | null
-  expiresAt: string | null
-}
-
-export interface ApiKey extends ApiKeyBudget {
-  validity: ApiKeyValidity
-  validityStatus: 'scheduled' | 'active' | 'expired'
-  startsAtDisplay: string | null
-  expiresAtDisplay: string | null
-  peerSharing: ApiKeyPeerSharing
-  providerRequestProfileOverrides: ProviderRequestProfiles
-
-  id: string
-  name: string
-  label: string | null
-  prefix: string
-  enabled: boolean
-  maxConcurrency: number
-  requestsPerMinute: number
-  createdAt: string
-  createdAtDisplay: string
-  updatedAt: string
-  updatedAtDisplay: string
-  lastUsedAt: string | null
-  lastUsedAtDisplay: string
-  lastUsedAtFullDisplay: string | null
-  routingScope: ApiKeyRoutingScope
-  groups: AccountGroupRef[]
-  providerKinds: string[]
-}
-
-export interface ApiKeyListResponse {
-  items: ApiKey[]
-  nextCursor: string | null
-  total: number
-}
-
-export type ApiKeyOption = Pick<ApiKey, 'id' | 'name' | 'prefix' | 'enabled'>
-
-export interface ApiKeyCreateResponse {
-  id: string
-  prefix: string
-  plaintextKey: string
-}
-
-export interface ApiKeyRevealResponse {
-  id: string
-  plaintextKey: string
-}
-
-export interface ApiKeyMutationResponse {
-  id: string
-}
-
-// 请求参数类型：仅定义 API 边界的形状，调用方不依赖显式声明。
-interface ApiKeyListParams {
-  cursor?: string
-  limit: number
-  search?: string
-  sortBy?: string
-  sortDirection?: string
-}
-
-export interface ApiKeyWriteParam {
-  validity?: ApiKeyValidity
-  peerSharing: ApiKeyPeerSharing
-  name: string
-  label: string | null
-  groupIds: string[]
-  maxConcurrency: number
-  requestsPerMinute: number
-  dailyLimitUsd: string
-  weeklyLimitUsd: string
-}
-
-interface ApiKeyUpdateParam extends ApiKeyWriteParam {
-  id: string
-  providerRequestProfileOverrides: Record<string, ProviderRequestProfile | null>
-}
-
-interface ApiKeyCreateParam extends ApiKeyWriteParam {
-  providerRequestProfileOverrides: ProviderRequestProfiles
-  customKey?: string
-}
-
-interface ApiKeyIdParam {
-  id: string
-}
-
-interface ApiKeyResetBudgetParam extends ApiKeyIdParam {
-  period: ApiKeyBudgetPeriod
-}
-
-export function getApiKeys(params: ApiKeyListParams, options: RequestOptions = {}) {
+export function getApiKeys(params: Contract.ListClientKeysQuery, options: RequestOptions = {}) {
   return request<ApiKeyListResponse>({
-    url: '/api/admin/client-keys',
-    method: 'GET',
+    ...adminRoutes.list_client_keys,
     params,
     ...options,
   })
 }
 
-export function getApiKeyOptions(params: { groupId?: string, cursor?: string, limit?: number }, options: RequestOptions = {}) {
-  return request<{ items: ApiKeyOption[], nextCursor: string | null }>({
-    url: '/api/admin/client-keys/options',
-    method: 'GET',
+export function getApiKeyOptions(params: Contract.ListClientKeyOptionsQuery, options: RequestOptions = {}) {
+  return request<Contract.ListClientKeyOptionsResponse>({
+    ...adminRoutes.list_client_key_options,
     params,
     ...options,
   })
 }
 
-export function createApiKey(data: ApiKeyCreateParam, options: RequestOptions = {}) {
+export function createApiKey(data: Contract.CreateClientKeyBody, options: RequestOptions = {}) {
   return request<ApiKeyCreateResponse>({
-    url: '/api/admin/client-keys/create',
-    method: 'POST',
+    ...adminRoutes.create_client_key,
     data,
     ...options,
   })
 }
 
-export interface ApiKeyBatchChanges extends Partial<Omit<ApiKeyWriteParam, 'name' | 'label' | 'peerSharing' | 'validity'>> {
-  enabled?: boolean
-  peerSharing?: Partial<ApiKeyPeerSharing>
-  providerRequestProfileOverrides?: ProviderRequestProfileUpdates
-  installationSeed?: string
-}
+export type ApiKeyBatchChanges = Omit<Contract.BatchUpdateClientKeysBody, 'ids'>
 
-export function batchUpdateApiKeys(data: ApiKeyBatchChanges & { ids: string[] }, options: RequestOptions = {}) {
-  return requestOnce<{ updated: number, configRevision: number }>({
-    url: '/api/admin/client-keys/batch-update',
-    method: 'POST',
+export function batchUpdateApiKeys(data: Contract.BatchUpdateClientKeysBody, options: RequestOptions = {}) {
+  return requestOnce<Contract.BatchUpdateClientKeysResponse>({
+    ...adminRoutes.batch_update_client_keys,
     data,
     ...options,
   })
 }
 
-export function updateApiKey(data: ApiKeyUpdateParam, options: RequestOptions = {}) {
-  return request<ApiKeyMutationResponse>({
-    url: '/api/admin/client-keys/update',
-    method: 'POST',
+export function updateApiKey(data: Contract.UpdateClientKeyBody, options: RequestOptions = {}) {
+  return request<Contract.UpdateClientKeyResponse>({
+    ...adminRoutes.update_client_key,
     data,
     ...options,
   })
 }
 
-export function revealApiKey(params: ApiKeyIdParam, options: RequestOptions = {}) {
+export function revealApiKey(params: Contract.RevealClientKeyQuery, options: RequestOptions = {}) {
   return request<ApiKeyRevealResponse>({
-    url: '/api/admin/client-keys/reveal',
-    method: 'GET',
+    ...adminRoutes.reveal_client_key,
     params,
     ...options,
   })
 }
 
-export function deleteApiKeys(ids: string[], options: RequestOptions = {}) {
-  return requestBatch<{ configRevision: number }>({
-    url: '/api/admin/client-keys/delete',
-    method: 'POST',
+export function deleteApiKeys(ids: Contract.DeleteClientKeysBody, options: RequestOptions = {}) {
+  return requestBatch<Contract.ConfigRevisionData>({
+    ...adminRoutes.delete_client_keys,
     data: ids,
     ...options,
   })
 }
 
-export function resetApiKeyBudget(data: ApiKeyResetBudgetParam) {
-  return request<ApiKeyMutationResponse>({
-    url: '/api/admin/client-keys/reset-budget',
-    method: 'POST',
+export function resetApiKeyBudget(data: Contract.ResetClientKeyBudgetBody) {
+  return request<Contract.ResetClientKeyBudgetResponse>({
+    ...adminRoutes.reset_client_key_budget,
     data,
   })
 }
 
-export function disableApiKey(data: ApiKeyIdParam) {
-  return request<ApiKeyMutationResponse>({
-    url: '/api/admin/client-keys/disable',
-    method: 'POST',
+export function disableApiKey(data: Contract.DisableClientKeyBody) {
+  return request<Contract.DisableClientKeyResponse>({
+    ...adminRoutes.disable_client_key,
     data,
   })
 }
 
-export function enableApiKey(data: ApiKeyIdParam) {
-  return request<ApiKeyMutationResponse>({
-    url: '/api/admin/client-keys/enable',
-    method: 'POST',
+export function enableApiKey(data: Contract.EnableClientKeyBody) {
+  return request<Contract.EnableClientKeyResponse>({
+    ...adminRoutes.enable_client_key,
     data,
   })
 }
 
-export type KeyUsageMetric = 'costUsd' | 'tokens' | 'requests'
-export type KeyStatisticsPeriod = '7d' | '30d'
-export interface KeyUsageTotals {
-  requests: number
-  tokens: number | null
-  costUsd: string | null
-  hasMissingCost: boolean
-  hasEstimatedCost: boolean
-}
-export interface KeyModelRow {
-  model: string
-  totals: KeyUsageTotals
-  activeDays: number
-  peakRequests: number
-}
-export interface ApiKeyBudget {
-  dailyLimitUsd: string
-  dailyUsedUsd: string
-  dailyResetsAt: string | null
-  dailyResetsAtDisplay: string | null
-  weeklyLimitUsd: string
-  weeklyUsedUsd: string
-  weeklyResetsAt: string | null
-  weeklyResetsAtDisplay: string | null
-}
-export interface KeyStatistics {
-  budget: ApiKeyBudget
-  dates: string[]
-  asOf: number
-  totals: KeyUsageTotals
-  modelCount: number
-  series: { model: string | null, points: { date: string, value: string | null }[] }[]
-}
-export function getKeyStatistics(params: { id: string, period: KeyStatisticsPeriod, metric: KeyUsageMetric, asOf?: number }, options: RequestOptions) {
+export type KeyUsageMetric = Contract.KeyUsageMetric
+export type KeyStatisticsPeriod = NonNullable<Contract.GetKeyStatisticsQuery['period']>
+export type KeyUsageTotals = Contract.KeyUsageTotals
+export type KeyModelRow = Contract.KeyModelRow
+export type KeyStatistics = Contract.GetKeyStatisticsResponse
+export type BudgetReferenceAccount = Contract.BudgetReferenceAccount
+export type KeyReferenceWindow = Contract.KeyReferenceWindow
+export type KeyAlignmentPreview = Contract.PreviewKeyAlignmentResponse
+
+export function getKeyStatistics(params: Contract.GetKeyStatisticsQuery, options: RequestOptions) {
   return request<KeyStatistics>({
-    url: '/api/admin/client-keys/statistics',
-    method: 'GET',
-    params,
-    ...options,
-  })
-}
-export function getKeyModelTotals(params: { id: string, period: KeyStatisticsPeriod, asOf: number }, options: RequestOptions) {
-  return request<KeyModelRow[]>({
-    url: '/api/admin/client-keys/statistics/models',
-    method: 'GET',
+    ...adminRoutes.get_key_statistics,
     params,
     ...options,
   })
 }
 
-export interface BudgetReferenceAccount {
-  platformIcon?: string | null
-  id: string
-  name: string
-  email: string | null
-  provider: string
-}
-
-export function getBudgetReferenceAccounts(params: { id: string, search?: string, cursor?: string }, options: RequestOptions) {
-  return request<{ items: BudgetReferenceAccount[], nextCursor: string | null }>({
-    url: '/api/admin/client-keys/budget-reference-accounts',
-    method: 'GET',
+export function getKeyModelTotals(params: Contract.GetKeyModelTotalsQuery, options: RequestOptions) {
+  return request<Contract.GetKeyModelTotalsResponse>({
+    ...adminRoutes.get_key_model_totals,
     params,
     ...options,
   })
 }
 
-export interface KeyReferenceWindow {
-  key: string
-  label: string
-  period: 'daily' | 'weekly'
-  startsAt: string
-  startsAtDisplay: string
-  endsAt: string
-  endsAtDisplay: string
+export function getBudgetReferenceAccounts(params: Contract.ListKeyBudgetReferenceAccountsQuery, options: RequestOptions) {
+  return request<Contract.ListKeyBudgetReferenceAccountsResponse>({
+    ...adminRoutes.list_key_budget_reference_accounts,
+    params,
+    ...options,
+  })
 }
 
-export interface KeyAlignmentPreview {
-  revision: number
-  windows: KeyReferenceWindow[]
-}
-
-export function previewKeyAlignment(params: { id: string, accountId: string }, options: RequestOptions) {
+export function previewKeyAlignment(params: Contract.PreviewKeyAlignmentQuery, options: RequestOptions) {
   return request<KeyAlignmentPreview>({
-    url: '/api/admin/client-keys/budget-alignment',
-    method: 'GET',
+    ...adminRoutes.preview_key_alignment,
     params,
     ...options,
   })
 }
 
-export function alignKeyBudget(data: { id: string, accountId: string, revision: number, windowKey: string, startsAt: string, endsAt: string }) {
-  return request<number>({ url: '/api/admin/client-keys/budget-alignment', method: 'POST', data })
+export function alignKeyBudget(data: Contract.AlignKeyBudgetBody) {
+  return request<Contract.AlignKeyBudgetResponse>({
+    ...adminRoutes.align_key_budget,
+    data,
+  })
 }

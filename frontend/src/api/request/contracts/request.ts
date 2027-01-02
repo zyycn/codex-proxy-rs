@@ -1,6 +1,6 @@
 import type { AxiosRequestConfig, AxiosResponse } from 'axios'
 
-import type { FieldViolation } from '../types/problem'
+import type { FieldViolation } from './problem'
 
 export interface RequestOptions {
   // 返回 true 表示表单已展示字段错误，跳过全局通知
@@ -15,7 +15,12 @@ export interface RequestOptions {
   skipSessionRecovery?: boolean
 }
 
-export type RequestConfig = AxiosRequestConfig & RequestOptions
+export type RequestConfig = AxiosRequestConfig & RequestOptions & {
+  // 请求已被会话校验拒绝，续期成功后是否允许自动重新发送
+  replayAfterSessionRecovery?: boolean
+  // 需要核对写入结果的操作在提示成功前检查响应形状
+  validateResult?: (value: unknown) => boolean
+}
 
 export interface RawResponseMeta {
   status: number

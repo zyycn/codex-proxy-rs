@@ -13,6 +13,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptMatchMode {
@@ -20,14 +21,17 @@ pub enum PromptMatchMode {
     Regex,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PromptRewriteRule {
     #[serde(deserialize_with = "nonempty_name")]
     name: String,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
     providers: BTreeSet<ProviderKind>,
     match_mode: PromptMatchMode,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pattern: PromptPattern,
     replacement: String,
 }
@@ -59,6 +63,7 @@ impl PartialEq for PromptPattern {
 
 impl Eq for PromptPattern {}
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PromptRewritePreviewRequest {
@@ -66,6 +71,7 @@ pub struct PromptRewritePreviewRequest {
     pub text: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PromptRewritePreviewResult {
     pub matched: bool,

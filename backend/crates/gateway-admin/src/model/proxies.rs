@@ -13,15 +13,20 @@ pub enum AccountProxySelection {
 }
 
 /// 账号目录展示代理所需的绑定与出口测试信息
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProxySummary {
     pub name: String,
     pub enabled: bool,
     pub requests_blocked: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub detected_location: Option<DetectedProxyLocation>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub last_test_success: Option<bool>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub exit_ipv4: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub exit_ipv6: Option<String>,
     pub location_status: String,
 }
@@ -71,6 +76,7 @@ pub struct ProxyAccountPage {
     pub page_size: u16,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProxyTestTarget {
@@ -78,13 +84,16 @@ pub struct ProxyTestTarget {
     pub url: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProxyTestTargets {
+    #[cfg_attr(feature = "openapi", schema(value_type = u64, minimum = 1))]
     pub revision: Revision,
     pub targets: Vec<ProxyTestTarget>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetProbeResult {
@@ -93,12 +102,14 @@ pub struct TargetProbeResult {
     pub outcome: TargetProbeOutcome,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TargetProbeOutcome {
     Http {
         status: u16,
         #[serde(rename = "exitIp")]
+        #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, required = true))]
         exit_ip: Option<std::net::IpAddr>,
     },
     Failed {
@@ -118,6 +129,7 @@ pub struct ProxyTestResult {
 }
 
 /// 代理禁用时，绑定的内置账号使用部署默认出口或暂停出站
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyDisabledPolicy {
@@ -226,6 +238,7 @@ pub struct TestProxy {
 }
 
 /// 检测失败与连通性分开，双栈冲突不得继续应用旧位置
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum ProxyLocationDetection {
@@ -240,11 +253,14 @@ pub enum ProxyLocationDetection {
     Conflict,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedProxyLocation {
     pub location: RequestLocation,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, required = true))]
     pub exit_ipv4: Option<std::net::Ipv4Addr>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, required = true))]
     pub exit_ipv6: Option<std::net::Ipv6Addr>,
     pub detected_at: DateTime<Utc>,
 }

@@ -1,81 +1,42 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
+import { adminRoutes } from '../../generated/admin'
 import request, { requestOnce } from '../../request'
 
 export type PriceBand = 'standard' | 'fast' | 'ultrafast' | 'flex' | 'long_standard' | 'long_fast' | 'long_ultrafast' | 'long_flex' | 'image'
 
-export interface TokenPrices {
-  input: string
-  output: string
-  cacheRead: string
-  cacheWrite: string
-}
-
-export interface ModelPricing {
-  multiplierBps: number
-  bands: Partial<Record<PriceBand, TokenPrices>>
-}
-
-export type PricingMap = Record<string, Record<string, ModelPricing>>
-
-export interface PricingCatalog {
-  supportedBands: Record<string, PriceBand[]>
-  defaults: PricingMap
-  synced: PricingMap
-  overrides: PricingMap
-  syncedAt: string | null
-  syncedAtDisplay: string | null
-}
-
-export type PricingChange
-  = | { action: 'replace', pricing: ModelPricing }
-    | { action: 'multiplier', multiplierBps: number }
-    | { action: 'reset' }
-    | { action: 'delete' }
-
-export interface PricingSyncPreview {
-  prices: PricingMap
-  skipped: string[]
-}
-
-export interface PricingSyncRequest {
-  preview: PricingSyncPreview
-  models: Record<string, string[]>
-}
-
-interface UpdatePricingParam {
-  provider: string
-  models: string[]
-  change: PricingChange
-}
+export type TokenPrices = Contract.TokenPriceOverride
+export type ModelPricing = Contract.ModelPriceOverride
+export type PricingMap = Contract.PricingResponse['defaults']
+export type PricingCatalog = Contract.PricingResponse & { supportedBands: Record<string, PriceBand[]> }
+export type PricingChange = Contract.UpdatePricingBody['change']
+export type PricingSyncPreview = Contract.PreviewPricingSyncResponse
+export type PricingSyncRequest = Contract.SyncPricingBody
 
 export function getPricing(options: RequestOptions = {}) {
   return request<PricingCatalog>({
-    url: '/api/admin/settings/pricing',
-    method: 'GET',
+    ...adminRoutes.pricing,
     ...options,
   })
 }
 
-export function updatePricing(data: UpdatePricingParam) {
+export function updatePricing(data: Contract.UpdatePricingBody) {
   return requestOnce<void>({
-    url: '/api/admin/settings/pricing/update',
-    method: 'POST',
+    ...adminRoutes.update_pricing,
     data,
   })
 }
 
 export function previewPricingSync() {
   return request<PricingSyncPreview>({
-    url: '/api/admin/settings/pricing/sync/preview',
-    method: 'POST',
+    ...adminRoutes.preview_pricing_sync,
     timeout: 40_000,
   })
 }
 
 export function syncPricing(data: PricingSyncRequest) {
   return requestOnce<void>({
-    url: '/api/admin/settings/pricing/sync',
-    method: 'POST',
+    ...adminRoutes.sync_pricing,
     data,
     timeout: 45_000,
   })

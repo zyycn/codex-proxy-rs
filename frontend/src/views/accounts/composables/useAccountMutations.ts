@@ -167,13 +167,17 @@ export function useAccountMutations(options: {
           }),
         )
         await loadAccounts()
-        if (result.result === 'skipped') {
-          ZNotification.warning({ message: result.error || t('accounts.actions.tokenIsBeingRefreshed') })
-          return
-        }
-        if (result.result === 'failed') {
-          ZNotification.error({ message: result.error || t('accounts.actions.refreshFailed') })
-          return
+        // 当前契约只返回账号。旧响应可能在成功正文中报告刷新未完成。
+        if ('result' in result) {
+          const error = 'error' in result && typeof result.error === 'string' && result.error
+          if (result.result === 'skipped') {
+            ZNotification.warning({ message: error || t('accounts.actions.tokenIsBeingRefreshed') })
+            return
+          }
+          if (result.result === 'failed') {
+            ZNotification.error({ message: error || t('accounts.actions.refreshFailed') })
+            return
+          }
         }
         ZNotification.success({
           message: t('accounts.actions.tokenRefreshed'),

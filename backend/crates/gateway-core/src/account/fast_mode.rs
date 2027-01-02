@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 分组冻结的 Fast 策略；默认保留客户端选择
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FastMode {

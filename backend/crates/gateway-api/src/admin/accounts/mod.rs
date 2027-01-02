@@ -79,3 +79,45 @@ use credentials::{
 };
 use presenter::*;
 use wire::BatchUpdatedAccountsData;
+
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    use utoipa::OpenApi as _;
+
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(
+        concurrency::account_concurrency,
+        handlers::list_accounts,
+        handlers::account_detail,
+        handlers::export_accounts,
+        handlers::import_accounts,
+        handlers::refresh_account,
+        handlers::recover_account,
+        handlers::update_account,
+        handlers::delete_accounts,
+        handlers::batch_update_accounts,
+        handlers::account_quota,
+        handlers::account_subscription,
+        handlers::account_personal_info,
+        handlers::account_quota_forecast,
+        handlers::account_profile_avatar,
+        handlers::account_reset_credit_automation,
+        handlers::set_account_reset_credit_automation,
+        handlers::account_reset_credits,
+        handlers::consume_account_reset_credit,
+        handlers::refresh_account_quota,
+        handlers::account_models,
+        handlers::account_model_catalog,
+        handlers::refresh_account_models,
+        handlers::test_account_connection,
+        handlers::start_account_authorization,
+        handlers::complete_account_authorization
+    ))]
+    struct AccountsApi;
+
+    let mut api = AccountsApi::openapi();
+    api.merge(devices::openapi());
+    api.merge(import_tasks::openapi());
+    api.merge(schedules::openapi());
+    api
+}

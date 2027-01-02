@@ -404,7 +404,9 @@ async fn authenticated_fixture() -> AdminTestFixture {
 }
 
 fn router(fixture: &AdminTestFixture) -> Router {
-    account_groups::router::<AdminTestState>().with_state(fixture.state())
+    crate::support::with_contract(
+        account_groups::router::<AdminTestState>().with_state(fixture.state()),
+    )
 }
 
 async fn request(
@@ -607,6 +609,11 @@ async fn batch_delete_keeps_group_conflicts_and_successes_in_order() {
     ] {
         let response = request(router(&fixture), Method::POST, path, Some(payload), true).await;
         assert_eq!(response.status(), status);
+        if status == StatusCode::UNPROCESSABLE_ENTITY {
+            let problem = response_json(response).await;
+            assert_eq!(problem["errors"][0]["pointer"], "/1");
+            assert_eq!(problem["errors"][0]["type"], "/problems/validation/invalid");
+        }
     }
     // 超限请求不能先删除可用分组，缩到上限后它仍应可删
     groups.pop();

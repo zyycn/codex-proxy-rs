@@ -123,6 +123,7 @@ impl SmartSchedulingConfig {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SmartSchedulingValues {
@@ -133,9 +134,11 @@ struct SmartSchedulingValues {
     reset_weight: f64,
     queue_weight: f64,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = ResetWindowValues, inline))]
     reset_window_weights: ResetWindowWeights,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ResetWindowValues {
@@ -143,6 +146,27 @@ struct ResetWindowValues {
     weekly: f64,
     monthly: f64,
 }
+
+// 契约跟随 Serde 使用的十进制权重，不暴露内部定点数组。
+#[cfg(feature = "openapi")]
+impl utoipa::PartialSchema for SmartSchedulingConfig {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
+        SmartSchedulingValues::schema()
+    }
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::ToSchema for SmartSchedulingConfig {}
+
+#[cfg(feature = "openapi")]
+impl utoipa::PartialSchema for QuotaResetConfig {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
+        QuotaResetValues::schema()
+    }
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::ToSchema for QuotaResetConfig {}
 
 impl TryFrom<SmartSchedulingValues> for SmartSchedulingConfig {
     type Error = SchedulingConfigError;
@@ -277,6 +301,7 @@ pub struct QuotaResetConfig {
     tolerance_minutes: u16,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct QuotaResetValues {

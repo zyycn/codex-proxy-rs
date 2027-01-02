@@ -1,6 +1,6 @@
 //! 验证管理接口的 Problem Details、状态码与输入信息脱敏
 
-use crate::support::response_json;
+use crate::support::{json_request, response_json};
 use axum::{
     Router,
     body::Body,
@@ -150,9 +150,38 @@ async fn malformed_admin_query_returns_an_invalid_query_problem() {
 }
 
 #[tokio::test]
+async fn client_key_mutations_reject_confusion_between_single_and_batch_ids() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let router = app(fixture.state());
+    for (action, payload) in [
+        ("enable", json!({"id": ["key_1"]})),
+        ("disable", json!({"id": ["key_1"]})),
+        ("batch-update", json!({"ids": "key_1", "enabled": false})),
+        ("delete", json!("key_1")),
+    ] {
+        let path = format!("/api/admin/client-keys/{action}");
+        #[cfg(feature = "openapi")]
+        crate::support::openapi::assert_invalid_post(&path, &payload);
+        let mut request = json_request(Method::POST, &path, payload);
+        request
+            .headers_mut()
+            .insert(header::COOKIE, SESSION_COOKIE.parse().unwrap());
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_problem(
+            response,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/common/invalid-body",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn client_key_validation_reports_all_invalid_fields_without_echoing_values() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
+    let router = app(fixture.state());
     let secret = "private-key-must-not-leak\n";
     for action in ["create", "update"] {
         let mut payload = json!({
@@ -176,14 +205,11 @@ async fn client_key_validation_reports_all_invalid_fields_without_echoing_values
             expected.push(("/customKey", "/problems/validation/invalid"));
         }
         let path = format!("/api/admin/client-keys/{action}");
-        let mut request = request(Method::POST, &path, Body::from(payload.to_string()));
+        let mut request = json_request(Method::POST, &path, payload);
         request
             .headers_mut()
             .insert(header::COOKIE, SESSION_COOKIE.parse().unwrap());
-        request
-            .headers_mut()
-            .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-        let response = app(fixture.state()).oneshot(request).await.unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
         let problem = assert_problem(
             response,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -262,6 +288,58 @@ async fn unsupported_admin_method_preserves_the_allow_header() {
     .await;
 }
 
+#[cfg(feature = "openapi")]
+#[tokio::test]
+async fn protected_openapi_operations_should_reject_anonymous_requests() {
+    use crate::support::openapi::API;
+
+    let router = app(AdminTestFixture::new().await.state());
+    let parameter = regex::Regex::new(r"\{[^}]+\}").unwrap();
+    for (path, item) in API["paths"].as_object().unwrap() {
+        for (method, op) in item.as_object().unwrap() {
+            let security = op
+                .get("security")
+                .unwrap_or(&API["security"])
+                .as_array()
+                .unwrap();
+            let public = security.is_empty()
+                || security
+                    .iter()
+                    .any(|scheme| scheme.as_object().is_some_and(serde_json::Map::is_empty));
+            if public {
+                assert!(
+                    !path.starts_with("/api/admin/") && !path.starts_with("/api/key-usage/"),
+                    "{method} {path} 不应允许匿名访问"
+                );
+                continue;
+            }
+            let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes()).unwrap();
+            let uri = parameter.replace_all(path, "1");
+            let request = if path == "/api/auth/password" {
+                // 密码变更先解析 JSON 再检查会话，需发送结构有效的请求
+                json_request(
+                    method,
+                    &uri,
+                    json!({"currentPassword":"current-example", "newPassword":"another-example"}),
+                )
+            } else {
+                request(method, &uri, Body::empty())
+            };
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{} {path}",
+                op["operationId"]
+            );
+            assert_eq!(
+                response.headers()[header::WWW_AUTHENTICATE],
+                r#"CPR realm="cpr""#
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn admin_auth_problems_distinguish_session_login_and_api_key_failures() {
     let fixture = AdminTestFixture::new().await;
@@ -297,8 +375,104 @@ async fn admin_auth_problems_distinguish_session_login_and_api_key_failures() {
         (invalid_login, "/problems/auth/invalid-credentials"),
         (invalid_api_key, "/problems/auth/invalid-api-key"),
     ] {
+        assert_eq!(
+            response.headers()[header::WWW_AUTHENTICATE],
+            r#"CPR realm="cpr""#
+        );
         assert_problem(response, StatusCode::UNAUTHORIZED, problem_type).await;
     }
+}
+
+const CONSOLE_ORIGIN: &str = "https://console.example";
+
+async fn cors_app(request_id_header: &str) -> Router {
+    let fixture = AdminTestFixture::new().await;
+    crate::data_plane::api_router_with_config(
+        fixture.services,
+        gateway_api::ApiConfig {
+            asset_directory: std::env::temp_dir(),
+            cors_allowed_origins: vec![CONSOLE_ORIGIN.into()],
+            request_timeout_seconds: None,
+            request_id_header: request_id_header.into(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn cors_exposes_control_plane_headers_and_preserves_the_configured_request_id() {
+    for request_id_header in ["x-request-id", "x-trace-id"] {
+        let router = cors_app(request_id_header).await;
+        for (path, status) in [
+            ("/api/admin/accounts", StatusCode::UNAUTHORIZED),
+            ("/api/auth/status", StatusCode::OK),
+            ("/api/key-usage/overview", StatusCode::UNAUTHORIZED),
+        ] {
+            let mut req = request(Method::GET, path, Body::empty());
+            req.headers_mut()
+                .insert(header::ORIGIN, CONSOLE_ORIGIN.parse().unwrap());
+            req.headers_mut()
+                .insert(request_id_header, "tracked".parse().unwrap());
+            let response = router.clone().oneshot(req).await.unwrap();
+            let headers = response.headers();
+            assert_eq!(response.status(), status);
+            assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], CONSOLE_ORIGIN);
+            assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_CREDENTIALS], "true");
+            assert_eq!(headers[request_id_header], "tracked");
+            assert_eq!(headers["x-request-id"], "tracked");
+            let exposed = headers[header::ACCESS_CONTROL_EXPOSE_HEADERS]
+                .to_str()
+                .unwrap();
+            for name in [
+                request_id_header,
+                "x-request-id",
+                "retry-after",
+                "www-authenticate",
+            ] {
+                assert!(
+                    exposed
+                        .split(',')
+                        .any(|key| key.trim().eq_ignore_ascii_case(name)),
+                    "{path}: {name}"
+                );
+            }
+            assert_eq!(
+                headers.contains_key(header::WWW_AUTHENTICATE),
+                status == StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn control_plane_headers_do_not_expand_cors_origins_or_change_model_authentication() {
+    let router = cors_app("x-trace-id").await;
+    let get = async |path: &str, origin: &str| {
+        let req = Request::get(path)
+            .header(header::ORIGIN, origin)
+            .body(Body::empty())
+            .unwrap();
+        router.clone().oneshot(req).await.unwrap()
+    };
+    let denied = get("/api/admin/accounts", "https://other.example").await;
+    assert!(
+        !denied
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+    );
+
+    let model = get("/v1/models", CONSOLE_ORIGIN).await;
+    assert_eq!(model.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        model.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        CONSOLE_ORIGIN
+    );
+    assert!(
+        !model
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+    );
+    assert!(!model.headers().contains_key(header::WWW_AUTHENTICATE));
+    assert!(!model.headers().contains_key("x-request-id"));
 }
 
 mod provider {

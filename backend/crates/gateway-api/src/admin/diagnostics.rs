@@ -15,11 +15,7 @@ pub(crate) async fn record_failure(
     request: Request,
     next: Next,
 ) -> Response {
-    let correlation_id = request
-        .extensions()
-        .get::<RequestId>()
-        .and_then(|id| id.header_value().to_str().ok())
-        .map(str::to_owned);
+    let request_id = request.extensions().get::<RequestId>().cloned();
     let mut response = next.run(request).await;
     if let Some(error) = response
         .extensions_mut()
@@ -32,11 +28,21 @@ pub(crate) async fn record_failure(
             error.kind().as_str(),
             error.message(),
         );
-        failure.correlation_id = correlation_id;
+        failure.correlation_id = request_id
+            .as_ref()
+            .and_then(|id| id.header_value().to_str().ok())
+            .map(str::to_owned);
         failure.details = Some(details);
         if diagnostics.record_failure(failure).await.is_err() {
             tracing::warn!("admin diagnostic could not be recorded");
         }
+    }
+    // 部署可重命名入口追踪头，控制台始终按固定名读取；保留插件已有的响应头
+    if let Some(id) = request_id {
+        response
+            .headers_mut()
+            .entry(super::REQUEST_ID_HEADER)
+            .or_insert(id.into_header_value());
     }
     response
 }

@@ -1,155 +1,59 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
 import { API_BASE_URL } from '../../constants'
+import { adminRoutes } from '../../generated/admin'
 import request from '../../request'
 
-export type SystemUpdateChannel = 'stable' | 'rc' | 'beta' | 'alpha' | 'exp'
-
-export interface SystemUpdatePolicy {
-  channel: SystemUpdateChannel
-  availableChannels: SystemUpdateChannel[]
-}
-
-export interface SystemVersion {
-  version: string
-  instanceId: string
-  restartSupported: boolean
-  gitSha: string
-  buildTime: string
-  deploymentMode: string
-  deploymentModeLabel: string
-  updateChannel: SystemUpdateChannel | 'unknown'
-  latestVersion: string | null
-  hasUpdate: boolean
-  updateCached: boolean
-  updateWarning: string | null
-}
-
-export interface SystemUpdateDetail {
-  policy: SystemUpdatePolicy
-  currentVersion: string
-  latestVersion: string | null
-  hasUpdate: boolean
-  deploymentMode: string
-  deploymentModeLabel: string
-  buildType: string
-  buildTypeLabel: string
-  releaseUrl: string | null
-  notes: string | null
-  cached: boolean
-  updateSupported: boolean
-  unsupportedReason: string | null
-  warning: string | null
-  retryAt: string | null
-  retryAtDisplay: string | null
-}
-
-export interface SystemUpdateAccepted {
-  operationId: string
-  deploymentMode: string
-  message: string
-  targetVersion: string
-}
+export type SystemUpdateChannel = Contract.SystemUpdateChannel
+export type SystemUpdatePolicy = Contract.SystemUpdatePolicy
+export type SystemVersion = Contract.SystemVersionResponse & { updateChannel: SystemUpdateChannel | 'unknown' }
+export type SystemUpdateDetail = Contract.SystemUpdateDetailResponse
+export type SystemUpdateAccepted = Contract.PerformSystemUpdateResponse
+export type SystemUpdateEvent = Contract.SystemUpdateEventsResponse['data']
+export type SystemUpdateStatus = Contract.SystemUpdateStatusResponse
+export type SystemRestartPlan = Contract.SystemRestartPlanResponse
+export type SystemRestartAccepted = Contract.SystemRestartResponse
 
 export const systemUpdateEvents = {
-  url: `${API_BASE_URL}/api/admin/system/update/events`,
-  event: 'update',
+  url: `${API_BASE_URL}${adminRoutes.system_update_events.url}`,
+  event: 'update' satisfies Contract.SystemUpdateEventsResponse['event'],
 } as const
-
-export interface SystemUpdateEvent {
-  id: string
-  operationId: string | null
-  level: 'info' | 'warning' | 'success' | 'error'
-  step: string | null
-  message: string
-  terminal: boolean
-  progressPercent: number | null
-  at: string
-  atDisplay: string
-}
-
-export interface SystemUpdateStatus {
-  previousVersion: string | null
-  currentVersion: string | null
-  needRestart: boolean
-  operation: {
-    operationId: string | null
-    kind: 'update' | 'rollback' | 'restart' | null
-    status: 'idle' | 'running' | 'succeeded' | 'failed'
-    targetVersion: string | null
-    message: string | null
-    error: string | null
-    startedAt: string | null
-    startedAtDisplay: string | null
-    finishedAt: string | null
-    finishedAtDisplay: string | null
-  }
-}
-
-export interface SystemRestartAccepted {
-  message: string
-  operationId: string
-}
 
 export function getSystemVersion(options: RequestOptions = {}) {
   return request<SystemVersion>({
-    url: '/api/admin/system/version',
-    method: 'GET',
+    ...adminRoutes.system_version,
     ...options,
   })
 }
 
-interface SystemUpdateDetailQuery {
-  summaryOnly?: boolean
-  refresh?: boolean
-  channel?: SystemUpdateChannel
-}
-
-interface SystemUpdateTarget {
-  targetVersion: string
-  channel: SystemUpdateChannel
-}
-
-export function getSystemUpdateDetail(data: SystemUpdateDetailQuery, options: RequestOptions = {}) {
+export function getSystemUpdateDetail(data: Contract.SystemUpdateDetailQuery, options: RequestOptions = {}) {
   return request<SystemUpdateDetail>({
-    url: '/api/admin/system/update/detail',
-    method: 'GET',
+    ...adminRoutes.system_update_detail,
     params: data,
     ...options,
   })
 }
 
+type SystemUpdateTarget = NonNullable<Contract.PerformSystemUpdateBody> & { channel: SystemUpdateChannel }
+
 export function performSystemUpdate(data: SystemUpdateTarget, options: RequestOptions = {}) {
   return request<SystemUpdateAccepted>({
-    url: '/api/admin/system/update',
-    method: 'POST',
+    ...adminRoutes.perform_system_update,
     data,
     ...options,
   })
 }
 
-export interface SystemRestartPlan {
-  targetVersion: string | null
-  releaseManifestSha256: string | null
-  configRevision: number
-  incompatiblePlugins: { instanceId: string, name: string, reason: string }[]
-}
-
 export function checkSystemRestart(options: RequestOptions = {}) {
   return request<SystemRestartPlan>({
-    url: '/api/admin/system/restart/check',
-    method: 'GET',
+    ...adminRoutes.system_restart_plan,
     ...options,
   })
 }
 
-interface SystemRestartParam {
-  confirmation?: SystemRestartPlan
-}
-
-export function restartSystem(data: SystemRestartParam = {}, options: RequestOptions = {}) {
+export function restartSystem(data: NonNullable<Contract.SystemRestartBody> = {}, options: RequestOptions = {}) {
   return request<SystemRestartAccepted>({
-    url: '/api/admin/system/restart',
-    method: 'POST',
+    ...adminRoutes.system_restart,
     data,
     ...options,
   })
@@ -157,8 +61,7 @@ export function restartSystem(data: SystemRestartParam = {}, options: RequestOpt
 
 export function getSystemUpdateStatus(options: RequestOptions = {}) {
   return request<SystemUpdateStatus>({
-    url: '/api/admin/system/update/status',
-    method: 'GET',
+    ...adminRoutes.system_update_status,
     ...options,
   })
 }

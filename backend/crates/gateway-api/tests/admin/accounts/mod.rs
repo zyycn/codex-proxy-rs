@@ -1018,6 +1018,11 @@ mod actions {
 
         let timezone = gateway_core::time::DeploymentTimeZone::default();
         for event in &mut events {
+            #[cfg(feature = "openapi")]
+            crate::support::openapi::assert_json_event(
+                "/api/admin/accounts/connection-test",
+                &json!({"data":event.to_string()}),
+            );
             let at = event["occurredAt"]
                 .as_str()
                 .unwrap()

@@ -25,15 +25,19 @@ use gateway_admin::model::system::{
     SystemUpdateStatus, SystemVersion,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "openapi")]
+use utoipa::{ToSchema, openapi::Ref};
 
 use super::{AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse};
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RelayProbeRequest {
     target_instance_id: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RelayProbeView {
@@ -41,16 +45,20 @@ struct RelayProbeView {
     target_instance_id: String,
     elapsed_ms: u128,
     success: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     failure: Option<RelayProbeFailure>,
 }
 
 /// 更新详情查询参数
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateDetailQuery {
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", param(required = false, default = false))]
     refresh: bool,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", param(required = false, default = false))]
     summary_only: bool,
     channel: Option<SystemUpdateChannel>,
 }
@@ -75,6 +83,7 @@ impl UpdateDetailQuery {
 }
 
 /// 执行更新请求
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateRequest {
@@ -90,6 +99,7 @@ impl UpdateRequest {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SystemVersionView {
@@ -101,9 +111,11 @@ struct SystemVersionView {
     deployment_mode: String,
     deployment_mode_label: String,
     update_channel: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     latest_version: Option<String>,
     has_update: bool,
     update_cached: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     update_warning: Option<String>,
 }
 
@@ -126,24 +138,32 @@ impl From<SystemVersion> for SystemVersionView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SystemUpdateDetailView {
     policy: SystemUpdatePolicy,
     current_version: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     latest_version: Option<String>,
     has_update: bool,
     deployment_mode: String,
     deployment_mode_label: String,
     build_type: String,
     build_type_label: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     release_url: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     notes: Option<String>,
     cached: bool,
     update_supported: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     unsupported_reason: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     warning: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     retry_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     retry_at_display: Option<String>,
 }
 
@@ -170,18 +190,29 @@ impl From<(SystemUpdateDetail, crate::time::TimePresenter)> for SystemUpdateDeta
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SystemOperationStateView {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     operation_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true, value_type = Option<SystemOperationKind>))]
     kind: Option<&'static str>,
+    #[cfg_attr(feature = "openapi", schema(value_type = SystemOperationStatus))]
     status: &'static str,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     target_version: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     message: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     error: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     started_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     started_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     finished_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     finished_at_display: Option<String>,
 }
 
@@ -208,10 +239,13 @@ impl From<(SystemOperationState, crate::time::TimePresenter)> for SystemOperatio
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SystemUpdateStatusView {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     previous_version: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     current_version: Option<String>,
     need_restart: bool,
     operation: SystemOperationStateView,
@@ -228,6 +262,7 @@ impl From<(SystemUpdateStatus, crate::time::TimePresenter)> for SystemUpdateStat
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateAcceptedView {
@@ -237,6 +272,7 @@ struct UpdateAcceptedView {
     target_version: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RollbackAcceptedView {
@@ -245,6 +281,7 @@ struct RollbackAcceptedView {
     operation_id: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RestartAcceptedView {
@@ -252,18 +289,46 @@ struct RestartAcceptedView {
     operation_id: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SystemUpdateEventView {
     id: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     operation_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(value_type = SystemUpdateEventLevel))]
     level: &'static str,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     step: Option<String>,
     message: String,
     terminal: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     progress_percent: Option<u8>,
     at: String,
     at_display: String,
+}
+
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    // 请求体可省略，若提供 JSON 则须为对象，使用 Option<T> 会额外允许 null
+    #[openapi(
+        components(schemas(UpdateRequest, RestartRequest)),
+        paths(
+            version,
+            file_log_metrics,
+            probe_relay,
+            update_detail,
+            update_event_stream,
+            perform_update,
+            update_status,
+            rollback,
+            restart_plan,
+            restart
+        )
+    )]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
 
 /// 构造固定 GET/POST 系统管理路由
@@ -272,21 +337,25 @@ where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route("/api/admin/system/version", get(version::<S>))
-        .route("/api/admin/system/logging", get(file_log_metrics::<S>))
-        .route("/api/admin/system/relay/probe", post(probe_relay::<S>))
-        .route("/api/admin/system/update/detail", get(update_detail::<S>))
-        .route(
-            "/api/admin/system/update/events",
-            get(update_event_stream::<S>),
-        )
-        .route("/api/admin/system/update", post(perform_update::<S>))
-        .route("/api/admin/system/update/status", get(update_status::<S>))
-        .route("/api/admin/system/rollback", post(rollback::<S>))
-        .route("/api/admin/system/restart/check", get(restart_plan::<S>))
-        .route("/api/admin/system/restart", post(restart::<S>))
+        .route(VERSION_PATH, get(version::<S>))
+        .route(FILE_LOG_METRICS_PATH, get(file_log_metrics::<S>))
+        .route(PROBE_RELAY_PATH, post(probe_relay::<S>))
+        .route(UPDATE_DETAIL_PATH, get(update_detail::<S>))
+        .route(UPDATE_EVENT_STREAM_PATH, get(update_event_stream::<S>))
+        .route(PERFORM_UPDATE_PATH, post(perform_update::<S>))
+        .route(UPDATE_STATUS_PATH, get(update_status::<S>))
+        .route(ROLLBACK_PATH, post(rollback::<S>))
+        .route(RESTART_PLAN_PATH, get(restart_plan::<S>))
+        .route(RESTART_PATH, post(restart::<S>))
 }
 
+const PROBE_RELAY_PATH: &str = "/api/admin/system/relay/probe";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PROBE_RELAY_PATH,
+    request_body = RelayProbeRequest,
+    responses((status = 200, body = RelayProbeView))
+))]
 async fn probe_relay<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -312,6 +381,12 @@ where
     ))
 }
 
+const FILE_LOG_METRICS_PATH: &str = "/api/admin/system/logging";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = FILE_LOG_METRICS_PATH,
+    responses((status = 200, body = [gateway_admin::model::system::FileLogMetrics]))
+))]
 async fn file_log_metrics<S>(_auth: AdminAuth, State(state): State<S>) -> impl IntoResponse
 where
     S: SessionState + Send + Sync,
@@ -322,6 +397,13 @@ where
     )
 }
 
+const VERSION_PATH: &str = "/api/admin/system/version";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = VERSION_PATH,
+    operation_id = "system_version",
+    responses((status = 200, body = SystemVersionView))
+))]
 async fn version<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -336,6 +418,14 @@ where
     ))
 }
 
+const UPDATE_DETAIL_PATH: &str = "/api/admin/system/update/detail";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = UPDATE_DETAIL_PATH,
+    operation_id = "system_update_detail",
+    params(UpdateDetailQuery),
+    responses((status = 200, body = SystemUpdateDetailView))
+))]
 async fn update_detail<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -358,6 +448,14 @@ where
     ))
 }
 
+pub(crate) const UPDATE_EVENT: &str = "update";
+pub(crate) const UPDATE_EVENT_STREAM_PATH: &str = "/api/admin/system/update/events";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = UPDATE_EVENT_STREAM_PATH,
+    operation_id = "system_update_events",
+    responses((status = 200, body = SystemUpdateEventView, content_type = "text/event-stream"))
+))]
 async fn update_event_stream<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -372,14 +470,20 @@ where
         .update_events()
         .map(move |message| {
             let id = message.id.clone();
-            let data = SystemUpdateEventView::from((message, time))
-                .into_json()
-                .to_string();
-            Ok(Event::default().event("update").id(id).data(data))
+            let data = serde_json::json!(SystemUpdateEventView::from((message, time))).to_string();
+            Ok(Event::default().event(UPDATE_EVENT).id(id).data(data))
         });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
+const PERFORM_UPDATE_PATH: &str = "/api/admin/system/update";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = PERFORM_UPDATE_PATH,
+    operation_id = "perform_system_update",
+    request_body = ref(Ref::from_schema_name(UpdateRequest::name()).ref_location),
+    responses((status = 202, body = UpdateAcceptedView))
+))]
 async fn perform_update<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -416,6 +520,13 @@ where
     ))
 }
 
+const UPDATE_STATUS_PATH: &str = "/api/admin/system/update/status";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = UPDATE_STATUS_PATH,
+    operation_id = "system_update_status",
+    responses((status = 200, body = SystemUpdateStatusView))
+))]
 async fn update_status<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -431,6 +542,13 @@ where
     ))
 }
 
+const ROLLBACK_PATH: &str = "/api/admin/system/rollback";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = ROLLBACK_PATH,
+    operation_id = "system_rollback",
+    responses((status = 200, body = RollbackAcceptedView))
+))]
 async fn rollback<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -457,6 +575,13 @@ where
     ))
 }
 
+const RESTART_PLAN_PATH: &str = "/api/admin/system/restart/check";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = RESTART_PLAN_PATH,
+    operation_id = "system_restart_plan",
+    responses((status = 200, body = SystemRestartPlan))
+))]
 async fn restart_plan<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -468,12 +593,21 @@ where
     Ok(AdminResponse::new(StatusCode::OK, plan))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RestartRequest {
     confirmation: Option<SystemRestartPlan>,
 }
 
+const RESTART_PATH: &str = "/api/admin/system/restart";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = RESTART_PATH,
+    operation_id = "system_restart",
+    request_body = ref(Ref::from_schema_name(RestartRequest::name()).ref_location),
+    responses((status = 200, body = RestartAcceptedView))
+))]
 async fn restart<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -516,21 +650,6 @@ impl From<(SystemUpdateEvent, crate::time::TimePresenter)> for SystemUpdateEvent
             at_display: time.time(&event.occurred_at),
             at: event.occurred_at.to_rfc3339(),
         }
-    }
-}
-
-impl SystemUpdateEventView {
-    fn into_json(self) -> serde_json::Value {
-        serde_json::json!({
-            "id": self.id,
-            "operationId": self.operation_id,
-            "level": self.level,
-            "step": self.step,
-            "message": self.message,
-            "terminal": self.terminal,
-            "progressPercent": self.progress_percent,
-            "at": self.at, "atDisplay": self.at_display,
-        })
     }
 }
 

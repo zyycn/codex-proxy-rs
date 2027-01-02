@@ -18,6 +18,7 @@ use gateway_admin::model::account_groups::{
     AccountGroupUsage, CreateAccountGroup, DeleteAccountGroup, GroupPermissionsPatch,
     SetAccountGroupEnabled, UpdateAccountGroup,
 };
+use gateway_admin::model::problem::ArrayItem;
 use gateway_core::{
     account::{AccountModelAccess, FastMode, GroupPermissions},
     routing::AccountGroupId,
@@ -26,10 +27,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta, WireValidationError,
-    accounts::AccountModelView,
+    accounts::AccountModelView, wire::ConfigRevisionData,
 };
 
 /// 账号、代理与 Client Key 共用的分组引用
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountGroupRefView {
@@ -50,6 +52,7 @@ impl From<gateway_admin::model::account_groups::AccountGroupRef> for AccountGrou
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListAccountGroupsQuery {
@@ -85,6 +88,7 @@ const fn default_allowed() -> bool {
     true
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateAccountGroupRequest {
@@ -109,6 +113,7 @@ struct CreateAccountGroupRequest {
     color: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateAccountGroupRequest {
@@ -126,12 +131,15 @@ struct UpdateAccountGroupRequest {
     color: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AccountGroupIdRequest {
     id: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountGroupView {
@@ -145,6 +153,7 @@ struct AccountGroupView {
     fast_mode: FastMode,
     id: String,
     name: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     description: Option<String>,
     color: String,
     enabled: bool,
@@ -160,6 +169,7 @@ struct AccountGroupView {
     updated_at_display: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountGroupAccountSummaryView {
@@ -168,13 +178,17 @@ struct AccountGroupAccountSummaryView {
     total: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountGroupCapacityView {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     used_slots: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     total_slots: Option<u64>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountGroupUsageView {
@@ -234,6 +248,7 @@ fn usage_view(usage: AccountGroupUsage) -> AccountGroupUsageView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountGroupPageData {
@@ -242,6 +257,7 @@ struct AccountGroupPageData {
     config_revision: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountGroupOptionsPageData {
@@ -298,10 +314,12 @@ impl From<(AccountGroupPage, crate::time::TimePresenter)> for AccountGroupPageDa
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountGroupMutationData {
     id: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     record: Option<AccountGroupView>,
     config_revision: u64,
 }
@@ -318,22 +336,36 @@ impl From<(AccountGroupMutation, crate::time::TimePresenter)> for AccountGroupMu
     }
 }
 
+const LIST_ACCOUNT_GROUPS_PATH: &str = "/api/admin/account-groups";
+const GET_ACCOUNT_GROUP_MODELS_PATH: &str = "/api/admin/account-groups/models";
+const LIST_ACCOUNT_GROUP_OPTIONS_PATH: &str = "/api/admin/account-groups/options";
+const CREATE_ACCOUNT_GROUP_PATH: &str = "/api/admin/account-groups/create";
+const UPDATE_ACCOUNT_GROUP_PATH: &str = "/api/admin/account-groups/update";
+const ENABLE_ACCOUNT_GROUP_PATH: &str = "/api/admin/account-groups/enable";
+const DISABLE_ACCOUNT_GROUP_PATH: &str = "/api/admin/account-groups/disable";
+const DELETE_ACCOUNT_GROUPS_PATH: &str = "/api/admin/account-groups/delete";
+
 /// 构造账号分组管理的固定路由
 pub fn router<S>() -> Router<S>
 where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route("/api/admin/account-groups", get(list::<S>))
-        .route("/api/admin/account-groups/models", get(models::<S>))
-        .route("/api/admin/account-groups/options", get(list_options::<S>))
-        .route("/api/admin/account-groups/create", post(create::<S>))
-        .route("/api/admin/account-groups/update", post(update::<S>))
-        .route("/api/admin/account-groups/enable", post(enable::<S>))
-        .route("/api/admin/account-groups/disable", post(disable::<S>))
-        .route("/api/admin/account-groups/delete", post(delete::<S>))
+        .route(LIST_ACCOUNT_GROUPS_PATH, get(list::<S>))
+        .route(GET_ACCOUNT_GROUP_MODELS_PATH, get(models::<S>))
+        .route(LIST_ACCOUNT_GROUP_OPTIONS_PATH, get(list_options::<S>))
+        .route(CREATE_ACCOUNT_GROUP_PATH, post(create::<S>))
+        .route(UPDATE_ACCOUNT_GROUP_PATH, post(update::<S>))
+        .route(ENABLE_ACCOUNT_GROUP_PATH, post(enable::<S>))
+        .route(DISABLE_ACCOUNT_GROUP_PATH, post(disable::<S>))
+        .route(DELETE_ACCOUNT_GROUPS_PATH, post(delete::<S>))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_ACCOUNT_GROUP_OPTIONS_PATH, operation_id = "list_account_group_options",
+    params(ListAccountGroupsQuery),
+    responses((status = 200, body = AccountGroupOptionsPageData))
+))]
 async fn list_options<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -353,11 +385,17 @@ where
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 struct AccountGroupModelsData {
     models: Vec<AccountModelView>,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = GET_ACCOUNT_GROUP_MODELS_PATH, operation_id = "get_account_group_models",
+    params(AccountGroupIdRequest),
+    responses((status = 200, body = AccountGroupModelsData))
+))]
 async fn models<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -378,6 +416,11 @@ where
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_ACCOUNT_GROUPS_PATH, operation_id = "list_account_groups",
+    params(ListAccountGroupsQuery),
+    responses((status = 200, body = AccountGroupPageData))
+))]
 async fn list<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -398,6 +441,11 @@ where
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = CREATE_ACCOUNT_GROUP_PATH, operation_id = "create_account_group",
+    request_body = CreateAccountGroupRequest,
+    responses((status = 201, body = AccountGroupMutationData))
+))]
 async fn create<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -435,6 +483,11 @@ where
     )
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPDATE_ACCOUNT_GROUP_PATH, operation_id = "update_account_group",
+    request_body = UpdateAccountGroupRequest,
+    responses((status = 200, body = AccountGroupMutationData))
+))]
 async fn update<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -473,6 +526,11 @@ where
     )
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = ENABLE_ACCOUNT_GROUP_PATH, operation_id = "enable_account_group",
+    request_body = AccountGroupIdRequest,
+    responses((status = 200, body = AccountGroupMutationData))
+))]
 async fn enable<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -484,6 +542,11 @@ where
     set_enabled(auth, state, request, true).await
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DISABLE_ACCOUNT_GROUP_PATH, operation_id = "disable_account_group",
+    request_body = AccountGroupIdRequest,
+    responses((status = 200, body = AccountGroupMutationData))
+))]
 async fn disable<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -521,6 +584,11 @@ where
     )
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DELETE_ACCOUNT_GROUPS_PATH, operation_id = "delete_account_groups",
+    request_body = Vec<String>,
+    responses((status = 200, body = super::wire::BatchResponse<ConfigRevisionData>))
+))]
 async fn delete<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -528,17 +596,21 @@ async fn delete<S: SessionState + Send + Sync>(
 ) -> Result<impl IntoResponse, AdminError> {
     let commands = ids
         .into_iter()
-        .map(|id| group_id(id).map(|id| DeleteAccountGroup { id }))
+        .enumerate()
+        .map(|(index, id)| {
+            group_id(id)
+                .map(|id| DeleteAccountGroup { id })
+                .map_err(|error| error.at_item(ArrayItem::Scalar(index)))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let results = state
         .admin_services()
         .account_groups()
         .delete_batch(&auth.context().mutation_context(), commands)
         .await?;
-    Ok(super::wire::batch_response(
-        results,
-        |revision| serde_json::json!({"configRevision":revision}),
-    ))
+    Ok(super::wire::batch_response(results, |config_revision| {
+        ConfigRevisionData { config_revision }
+    }))
 }
 
 fn mutation_response(
@@ -553,8 +625,8 @@ fn mutation_response(
     ))
 }
 
-fn group_id(value: String) -> Result<AccountGroupId, AdminError> {
-    AccountGroupId::new(value).map_err(|_| AdminError::invalid_field("id"))
+fn group_id(value: String) -> Result<AccountGroupId, WireValidationError> {
+    AccountGroupId::new(value).map_err(|_| WireValidationError::new("id"))
 }
 
 fn group_color(value: &str) -> Result<AccountGroupColor, AdminError> {
@@ -564,4 +636,12 @@ fn group_color(value: &str) -> Result<AccountGroupColor, AdminError> {
 fn validate_group_fields(name: &str, description: Option<&str>) -> Result<(), AdminError> {
     gateway_admin::model::account_groups::validate_group_fields(name, description)
         .map_err(AdminError::from)
+}
+
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(list, models, list_options, create, update, enable, disable, delete))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }

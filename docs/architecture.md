@@ -303,9 +303,9 @@ Provider 执行按 continuation、stream、failure、observation 和 worker 等�
 
 | 入口 | 职责 |
 | --- | --- |
-| `api/modules/` | 页面 HTTP 合同，模块名对应 `views/` 一级目录；复杂模块在同名目录内按功能拆分，业务类型由所属模块定义 |
-| `api/types/` | 跨业务模块共享的接口类型，如时间展示与请求位置；不依赖请求实现或业务模块 |
-| `api/request/` | 请求入口与插件链；负责会话恢复、重试、错误提示、错误归一化和原始／流式响应处理，页面按资源类型读取成功结果 |
+| `api/modules/` | 按业务组织请求函数，绑定生成路由、参数、返回类型及请求策略，向页面提供业务名称 |
+| `api/generated/` | 从管理接口契约生成的业务类型、路由与错误目录。仅用于本地开发和构建，不提交 |
+| `api/request/` | 业务侧统一从 `index.ts` 引入请求方法和类型。`contracts/` 定义请求类型并校验批量结果与错误响应，`plugins/` 负责会话恢复、重试、错误提示、错误归一化和原始／流式响应处理，页面按资源类型读取成功结果 |
 | `providers/` | 注册内置 Provider 的标识、图标与账号能力。`providers/<id>/` 负责平台专属的账号导入格式、身份编辑器和连接测试上游错误解释。共享组件负责跨平台编辑协调和通用错误提示 |
 | `stores/modules/`、`router/`、`plugins/` | 应用级登录与界面状态、路由和初始化；服务端数据的权威仍在后端 |
 | `views/<页面>/index.vue`、`views/<页面>/components/` | 页面入口与页面内组件；多文件组件通过自己的 `index.vue` 提供界面，私有实现放在组件目录内 |
@@ -347,12 +347,14 @@ views/<页面>/
 
 账号图标字段 `components/PlatformIconField.vue` 组合品牌目录与 Provider 默认图标；搜索、网格选择、键盘交互和表单状态由 UI 库的 `ZIconPicker` 管理
 
-运行设置由同一份草稿和配置版本原子保存。通用和平台设置分区组合 `views/settings/components/` 中的控件，备份、定价、客户端版本及隐私规则等多文件组件各自封装私有实现。平台分区按 Provider 展示专属配置，通用分区承载提示词改写、调度、并发与排队、重试、错误保护、凭据刷新、历史保留、内置平台模型映射及安全与访问设置
+运行设置由同一份草稿和配置版本原子保存。表单分别保留原始值、当前草稿及回读快照，保存冲突或结果不明时按[设置更新规则](api.md#8-运行设置)核对。服务端字段错误和本地校验共用分区导航、定位与摘要。
+
+通用和平台设置分区组合 `views/settings/components/` 中的控件，备份、定价、客户端版本及隐私规则等多文件组件各自封装私有实现。平台分区按 Provider 展示专属配置，通用分区承载提示词改写、调度、并发与排队、重试、错误保护、凭据刷新、历史保留、内置平台模型映射及安全与访问设置
 
 全局配置和 Key 覆盖共用 `components/request-profile/index.vue` 的身份编辑流程，各 Provider 在 `providers/<id>/request-profile/` 解释自己的配置字段。定价页只编辑内置平台的价格和档位
 
 JSON、原始字节与流式请求共用会话恢复和身份代际校验，身份变化后的迟到结果按取消处理。
-流式成功正文由消费方持有读取、期限与取消；交付前失败时，请求层终止底层传输
+续期与重放分别判断。`requestOnce` 和 `requestBatch` 等待或发起会话恢复，续期后由用户重新确认，不自动重复提交。逐项响应由 `api/request/contracts/batch.ts` 检查结构与数组提交数量，不匹配时按结果未知处理。账号连接测试通过 `requestStream` 处理 SSE 握手，成功后由消费方读取和取消。交付前失败时，请求层终止底层传输
 
 概览页由 `useDashboard` 查询并刷新数据。主题预览通过 `views/dashboard/components/DashboardOverview.vue` 复用整页布局，两处分别传入接口响应与预览样本。指标、趋势和客户端身份卡片各自解释所需字段。
 Key 创建与编辑共用 `useApiKeyEditor` 和 `ApiKeyFormModal`，`useApiKeyUse` 持有创建结果与使用操作的明文，
@@ -365,9 +367,11 @@ Key 创建与编辑共用 `useApiKeyEditor` 和 `ApiKeyFormModal`，`useApiKeyUs
 可由草稿与保存快照比较得到的修改状态使用派生值，不另维护同步标志。
 展示字段和业务资格沿用后端事实，数字与持续时长可以在前端格式化，日期与时区合同见 [API 页面时间](api.md#页面时间合同)
 
+管理端接口在 Rust 路由处理函数上声明操作，路由与描述共用路径常量。API 层负责路径、方法、鉴权和状态码，[契约模块](../backend/crates/gateway-api/src/openapi/mod.rs)合并各入口并补充公共响应。OpenAPI 3.2.1 通过 `itemSchema` 描述每条 SSE 事件，宿主发送的 JSON 正文通过 `data.contentSchema` 描述。Core 和 Admin 的共享值类型仅在可选的 `openapi` 特性下提供 Schema，默认运行构建不引入生成工具。[Kubb 构建脚本](../frontend/build/contract.ts)从 OpenAPI 生成操作类型和路由，包括动态路径。现有 Axios 插件执行请求。Axum 测试核对路由覆盖，并在行为用例中校验请求与响应。更新操作见[开发指南](development.md#管理接口契约)
+
 管理端使用 [Problem Details](api.md#管理响应与错误)。`gateway-admin/src/model/problem/` 按领域声明错误变体、稳定 URI、英文标题、分类和具名参数。用例返回领域错误，API 的 `IntoResponse` 负责状态、媒体类型、重试头和诊断扩展。批量失败和导入任务直接保存公开 Problem，内部原因只进入受控诊断。
 
-`gateway-admin/tasks/admin_problems.rs` 从同一目录输出 OpenAPI 组件和前端类型清单。新增或修改错误后运行 `pnpm --dir frontend problems:generate`，更新各语言的 `errors.json`。后端测试与导出工具的 `--check` 共用生成结果校验。前端 `format:check` 和构建命令都会运行 `problems:check`，按应用语言列表检查缺漏、废弃键和占位参数。类型路径按领域及末段映射到 Vue I18n，字段错误的总提示使用 `errors.validation.summary`。
+[错误契约](../backend/crates/gateway-api/src/openapi/problems.rs)把同一目录展开为 OpenAPI 错误分支。前端构建从这些分支提取运行时清单，`problems:check` 按应用语言列表检查缺漏、废弃键和占位参数。类型路径按领域及末段映射到 Vue I18n，字段错误的总提示使用 `errors.validation.summary`。
 
 `api/request/` 校验公开类型、状态、参数和字段规则，保留 `status`、`problem`、`requestId` 与 `kind`。普通失败由请求层提示一次，未识别的响应使用本地 HTTP 或网络提示。能定位到输入框的校验错误交给表单。会话恢复只处理 `/problems/auth/session-required`，`outcome: "unknown"` 禁止自动重试。查询可以保留失败状态与重试入口，本地校验、文件操作、SSE 诊断和成功响应中的业务结果仍归各自 owner
 
@@ -1278,7 +1282,7 @@ Store 用同一可重复读快照导出业务表、已发布小时汇总、完�
 ```bash
 cargo +1.99.1 fmt --all --manifest-path backend/Cargo.toml -- --check
 RUST_MIN_STACK=16777216 cargo +1.99.1 clippy --manifest-path backend/Cargo.toml --all-targets --all-features --locked -- -D warnings
-RUST_MIN_STACK=16777216 cargo +1.99.1 nextest run --manifest-path backend/Cargo.toml --test main --locked --no-tests fail
+RUST_MIN_STACK=16777216 cargo +1.99.1 nextest run --manifest-path backend/Cargo.toml --features gateway-api/openapi --test main --locked --no-tests fail
 ```
 
 测试使用 [nextest](https://nexte.st/docs/installation/pre-built-binaries/)，版本与[质量工作流](../.github/workflows/_quality.yml)一致
@@ -1286,7 +1290,7 @@ RUST_MIN_STACK=16777216 cargo +1.99.1 nextest run --manifest-path backend/Cargo.
 CI 使用 `--test-threads 8` 并发推进数据库、子进程和网络等待
 局部验证可追加 `-E 'package(=gateway-store) & test(/^redis::/)'` 等过滤条件；资源受限时用
 `--test-threads 4` 限制同时运行的用例数，编译并发另由 `--build-jobs` 控制
-未安装 nextest 时可使用 `cargo +1.99.1 test --manifest-path backend/Cargo.toml --test main --locked`，
+未安装 nextest 时可使用 `cargo +1.99.1 test --manifest-path backend/Cargo.toml --features gateway-api/openapi --test main --locked`，
 同样设置 `RUST_MIN_STACK=16777216`；该入口只在单个测试二进制内并发，跨 crate 依次运行
 
 线程栈设置与当前 CI 一致。Store 与插件 Runtime 的 PostgreSQL/Redis 集成测试需按

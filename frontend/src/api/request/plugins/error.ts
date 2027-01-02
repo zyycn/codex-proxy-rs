@@ -1,9 +1,10 @@
 import type { AxiosError, AxiosResponse, AxiosResponseHeaders, RawAxiosResponseHeaders } from 'axios'
-import type { ApiProblem, FieldViolation } from '../../types/problem'
-import type { RequestContext, RequestNext } from '../types'
+import type { Problem } from '../../generated/admin'
+import type { ApiProblem, FieldViolation } from '../contracts/problem'
+import type { RequestContext, RequestNext } from '../contracts/request'
 import { isAxiosError } from 'axios'
 import { t } from '@/i18n'
-import { isApiProblem } from '../../types/problem'
+import { isApiProblem } from '../contracts/problem'
 
 export type ApiErrorKind = 'api' | 'timeout' | 'network' | 'http' | 'cancelled'
 
@@ -13,6 +14,10 @@ export async function errorPlugin(context: RequestContext, next: RequestNext) {
     // 插件原始响应由 rawPlugin 判定归属，插件自己的 4xx/5xx 也须原样交付
     if (!context.raw && response.status >= 400)
       throw normalizeApiResponseError(response)
+    if (context.config.validateResult && !context.config.validateResult(response.data)) {
+      const id = responseHeader(response.headers, 'x-request-id')
+      throw new ApiError(t('errors.common.upstream-result-unknown'), response.status, 'http', id, undefined, true)
+    }
     return response
   }
   catch (error) {
@@ -93,7 +98,7 @@ export function fieldMessage(error: FieldViolation) {
   return translate(error) || t('errors.validation.invalid')
 }
 
-export function problemMessage(problem: ApiProblem) {
+export function problemMessage(problem: Problem) {
   if (isApiProblem(problem))
     return translate(problem) || httpFallback(problem.status)
   return t('common.errors.operation')

@@ -763,6 +763,10 @@
       "clickOrFocusToViewDetails": "{title}、{description}{retry}、クリックまたはフォーカスで詳細を表示",
       "resumeDetection": "復旧確認",
       "expectedToRecover": "復旧予定",
+      "waitingForProbe": "成功待ち",
+      "minutesRemaining": "残り {count} 分",
+      "hoursRemaining": "残り {count} 時間",
+      "hoursMinutesRemaining": "残り {hours} 時間 {minutes} 分",
       "errorProtection": "エラー保護",
       "protectionFailuresHelp": "ルールに一致する失敗の累計がしきい値に達したため、このアカウントへの振り分けを停止しました",
       "matchedProtectionRules": "発動時に一致したルール"

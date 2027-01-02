@@ -290,6 +290,10 @@ impl AdminTestFixture {
         }
     }
 
+    fn router(&self) -> axum::Router {
+        crate::support::with_contract(gateway_api::admin::router().with_state(self.state()))
+    }
+
     pub fn state(&self) -> AdminTestState {
         AdminTestState(self.services.clone())
     }
@@ -1057,6 +1061,23 @@ fn mutation(
     })
 }
 
+impl MemoryClientKeyStore {
+    // 单条记录夹具只模拟路由测试用到的变更，保留按 ID 查找和写回语义
+    fn change(
+        &self,
+        id: &gateway_core::policy::ClientApiKeyId,
+        edit: impl FnOnce(&mut ClientKeyRecord),
+    ) -> AdminStoreResult<(Revision, ClientKeyRecord)> {
+        let mut key = self.0.lock().unwrap();
+        let record = key
+            .as_mut()
+            .filter(|record| &record.id == id)
+            .ok_or_else(|| not_found("client key"))?;
+        edit(record);
+        Ok((Revision::new(2).unwrap(), record.clone()))
+    }
+}
+
 #[async_trait]
 impl ClientKeyStore for MemoryClientKeyStore {
     async fn budget_reference_accounts(
@@ -1072,15 +1093,15 @@ impl ClientKeyStore for MemoryClientKeyStore {
 
     async fn batch_update_client_keys(
         &self,
-        _: gateway_admin::model::client_keys::BatchUpdateClientKeys,
+        command: gateway_admin::model::client_keys::BatchUpdateClientKeys,
         _: gateway_admin::ports::store::BatchClientKeyProfileMerger,
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
-        Err(AdminStoreError::new(
-            AdminStoreErrorKind::Unavailable,
-            "client key",
-            "unused batch update",
-        ))
+        let ([id], Some(enabled)) = (command.ids.as_slice(), command.enabled) else {
+            return Err(unavailable("client key batch update"));
+        };
+        self.change(id, |record| record.enabled = enabled)
+            .map(|(revision, _)| revision)
     }
 
     async fn client_key_budget_window(
@@ -1201,10 +1222,11 @@ impl ClientKeyStore for MemoryClientKeyStore {
     }
 
     async fn list_client_keys(&self, _: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage> {
+        let record = self.0.lock().expect("client key").clone();
         Ok(ClientKeyPage {
             config_revision: Revision::new(1).expect("revision"),
-            items: Vec::new(),
-            total: 0,
+            total: u64::from(record.is_some()),
+            items: record.into_iter().collect(),
             next_cursor: None,
         })
     }
@@ -1242,26 +1264,52 @@ impl ClientKeyStore for MemoryClientKeyStore {
 
     async fn create_client_key(
         &self,
-        _: NewClientKey,
+        command: NewClientKey,
         _: &MutationContext,
     ) -> AdminStoreResult<(Revision, ClientKeyRecord)> {
-        Err(unavailable("client key create"))
+        let now = Utc::now();
+        let record = ClientKeyRecord {
+            id: command.id,
+            name: command.name,
+            label: command.label,
+            validity: command.validity,
+            peer_sharing: command.peer_sharing,
+            request_profile_overrides: command.request_profile_overrides,
+            limits: command.limits,
+            budget: gateway_core::engine::budget::ClientBudgetStatus {
+                limits: command.budget,
+                ..Default::default()
+            },
+            groups: Vec::new(),
+            provider_kinds: Vec::new(),
+            prefix: "sk_fixture".to_owned(),
+            enabled: true,
+            last_used_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        *self.0.lock().expect("client key") = Some(record.clone());
+        Ok((Revision::new(1).unwrap(), record))
     }
 
     async fn update_client_key(
         &self,
-        _: UpdateClientKey,
+        command: UpdateClientKey,
         _: &MutationContext,
     ) -> AdminStoreResult<(Revision, ClientKeyRecord)> {
-        Err(unavailable("client key update"))
+        self.change(&command.id, |record| {
+            record.name = command.name;
+            record.label = command.label;
+            record.limits = command.limits;
+        })
     }
 
     async fn set_client_key_enabled(
         &self,
-        _: SetClientKeyEnabled,
+        command: SetClientKeyEnabled,
         _: &MutationContext,
     ) -> AdminStoreResult<(Revision, ClientKeyRecord)> {
-        Err(unavailable("client key enabled"))
+        self.change(&command.id, |record| record.enabled = command.enabled)
     }
 
     async fn delete_client_keys(

@@ -7,17 +7,20 @@ use serde::{Deserialize, Serialize};
 use crate::model::Revision;
 
 /// 已由 Runtime 校验的命名空间 schema 与配额事实
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginStateSchema {
     pub namespace: String,
     pub schema_version: u32,
     pub schema_sha256: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::BTreeMap<String, serde_json::Value>))]
     pub schema: serde_json::Value,
     pub maximum_records: u32,
     pub maximum_bytes: u64,
     pub maximum_value_bytes: u32,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub migrates_from: Vec<u32>,
 }
 

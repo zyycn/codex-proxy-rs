@@ -1,5 +1,5 @@
 import type { Ref } from 'vue'
-import type { BatchResult } from '@/api/types/batch'
+import type { BatchResult } from '@/api/request'
 import { computed, shallowRef } from 'vue'
 import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { deletionRequestFailure, summarizeDeletion } from '@/utils/batchResult'

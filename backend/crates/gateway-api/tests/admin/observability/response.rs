@@ -1,11 +1,16 @@
 //! 验证观测响应的指标、展示投影与查询时间边界
 
+use crate::admin::{AdminTestFixture, AdminTestState};
 use chrono::Utc;
+use gateway_api::admin::observability;
 use serde_json::json;
+
+fn app(state: AdminTestState) -> axum::Router {
+    crate::support::with_contract(observability::router::<AdminTestState>().with_state(state))
+}
 
 #[tokio::test]
 async fn usage_summary_keeps_request_attempt_cost_and_average_latency_wire_fields() {
-    use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
@@ -14,7 +19,6 @@ async fn usage_summary_keeps_request_attempt_cost_and_average_latency_wire_field
     use gateway_admin::model::observability::{
         AttemptMetrics, CostCoverage, CurrencyCost, RequestMetrics, TimeRange, UsageOverview,
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
 
     for (sum, count, display, raw) in [
@@ -65,8 +69,7 @@ async fn usage_summary_keeps_request_attempt_cost_and_average_latency_wire_field
             },
             providers: Vec::new(),
         });
-        let response = observability::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = app(fixture.state())
             .oneshot(
                 Request::builder()
                     .uri("/api/admin/usage/records/summary?provider=openai")
@@ -112,10 +115,7 @@ async fn dashboard_summary_separates_model_rate_limits_from_unavailable_accounts
     use gateway_admin::model::observability::{
         AccountPoolMetrics, DashboardObservation, DashboardRuntimeSlots, TimeRange,
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -159,8 +159,7 @@ async fn dashboard_summary_separates_model_rate_limits_from_unavailable_accounts
         recent_requests: Vec::new(),
     });
 
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/dashboard/summary")
@@ -224,10 +223,7 @@ async fn dashboard_summary_should_keep_yesterday_comparison_separate_from_today_
     use gateway_admin::model::observability::{
         AccountPoolMetrics, DashboardObservation, DashboardTotals, RequestMetrics, TimeRange,
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -260,8 +256,7 @@ async fn dashboard_summary_should_keep_yesterday_comparison_separate_from_today_
         recent_requests: Vec::new(),
     });
 
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/dashboard/summary")
@@ -318,10 +313,7 @@ async fn dashboard_summary_should_default_to_current_deployment_day() {
     use gateway_admin::model::observability::{
         AccountPoolMetrics, DashboardObservation, TimeRange,
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -342,8 +334,7 @@ async fn dashboard_summary_should_default_to_current_deployment_day() {
         recent_requests: Vec::new(),
     });
 
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/dashboard/summary")
@@ -370,17 +361,14 @@ async fn dashboard_summary_should_default_to_current_deployment_day() {
     );
 }
 
-async fn request_detail(fixture: &crate::admin::AdminTestFixture) -> serde_json::Value {
-    use crate::admin::AdminTestState;
+async fn request_detail(fixture: &AdminTestFixture) -> serde_json::Value {
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
 
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/usage/records/detail?id=req_detail")
@@ -400,7 +388,6 @@ async fn request_detail(fixture: &crate::admin::AdminTestFixture) -> serde_json:
 
 #[tokio::test]
 async fn usage_detail_projects_nested_call_phases_without_exposing_trace_payloads() {
-    use crate::admin::AdminTestFixture;
     use gateway_admin::model::observability::UsageDetail;
 
     let fixture = AdminTestFixture::new().await;
@@ -499,7 +486,6 @@ async fn usage_detail_projects_nested_call_phases_without_exposing_trace_payload
 
 #[tokio::test]
 async fn replay_detail_and_export_only_compare_attempts_from_one_registered_provider() {
-    use crate::admin::AdminTestFixture;
     use gateway_admin::model::observability::{
         ReplayAttempt, ReplayEvidence, ReplaySample, UsageDetail,
     };
@@ -581,7 +567,6 @@ async fn replay_detail_and_export_only_compare_attempts_from_one_registered_prov
 
 #[tokio::test]
 async fn free_count_tokens_detail_reports_non_billable_without_estimated_cost() {
-    use crate::admin::AdminTestFixture;
     use gateway_admin::model::observability::UsageDetail;
 
     let fixture = AdminTestFixture::new().await;
@@ -615,7 +600,6 @@ async fn free_count_tokens_detail_reports_non_billable_without_estimated_cost() 
 
 #[tokio::test]
 async fn usage_detail_should_keep_attempt_snapshot_contract() {
-    use crate::admin::AdminTestFixture;
     use chrono::Utc;
     use gateway_admin::model::observability::{UsageAttempt, UsageDetail};
 
@@ -764,10 +748,7 @@ async fn zero_attempt_failure_detail_omits_trace_and_keeps_missing_upstream_fact
         http::{Request, StatusCode, header},
     };
     use gateway_admin::model::observability::{RequestOutcome, UsageDetail};
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -810,8 +791,7 @@ async fn zero_attempt_failure_detail_omits_trace_and_keeps_missing_upstream_fact
         trace: Some(trace.clone()),
         related_requests: Vec::new(),
     });
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/usage/records/detail?id=req_early")
@@ -855,18 +835,14 @@ async fn ops_errors_should_keep_account_label_and_authentication_contract() {
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let mut record = ops_error_record();
     record.upstream_status_code = Some(429);
     fixture.ops_errors.lock().expect("ops errors").push(record);
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/operations/errors?clientStatusCode=502&upstreamStatusCode=429")
@@ -963,10 +939,7 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
     use gateway_admin::model::observability::{
         CostCoverage, DiagnosticObservation, DiagnosticsObservation,
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     for (authentication_kind, plan_type, plan_display, peer) in [
         (Some("oauth"), Some("pro"), Some("Pro"), None),
@@ -1008,8 +981,7 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
                 costs: Vec::new(),
             }],
         };
-        let response = observability::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = app(fixture.state())
             .oneshot(
                 Request::builder()
                     .uri("/api/admin/usage/insights/diagnostics?dimension=account")
@@ -1168,15 +1140,11 @@ async fn usage_route_should_forward_record_text_filters() {
         body::Body,
         http::{Request, StatusCode, header},
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/usage/records?model=%20coding%20&clientApiKeyName=%20Key%20%25%20&accountSearch=%20alice%40%20")
@@ -1210,10 +1178,7 @@ async fn usage_route_projects_request_facts_and_billing() {
     use gateway_admin::model::observability::{
         CalculatedBillingBreakdown, CurrencyCost, DecimalAmount, UsageBilling, UsageListRecord,
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -1354,11 +1319,14 @@ async fn usage_route_projects_request_facts_and_billing() {
         agy.provider_kind = Some("antigravity".to_owned());
         agy.provider_account_plan_type = Some("g1-pro-tier".to_owned());
         agy.provider_account_plan_type_display = Some("Pro subscription".to_owned());
+        if let Some(UsageBilling::Calculated(billing)) = &mut agy.billing {
+            billing.custom_multiplier_bps = 12_345;
+            billing.total_amount = usd("0.12345");
+        }
         records.push(agy);
         records[0].quota_credits_used = true;
     }
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/usage/records?status=all")
@@ -1441,6 +1409,18 @@ async fn usage_route_projects_request_facts_and_billing() {
         value["items"][0]["billing"]["serviceTierDisplay"],
         "Standard"
     );
+    assert_eq!(
+        value["items"][0]["billing"]["multiplierDisplay"],
+        serde_json::json!({"tier": "1.00x", "custom": null})
+    );
+    assert_eq!(
+        value["items"][1]["billing"].get("multiplierDisplay"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(
+        value["items"][5]["billing"]["multiplierDisplay"],
+        serde_json::json!({"tier": "1.00x", "custom": "1.2345x"})
+    );
 
     assert_eq!(
         serde_json::json!({
@@ -1518,8 +1498,7 @@ async fn usage_route_projects_request_facts_and_billing() {
         None,
     ] {
         *fixture.provider_quota.lock().unwrap() = peer.map(|(d, o)| peer_summary(d, o));
-        let response = observability::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = app(fixture.state())
             .oneshot(
                 Request::builder()
                     .uri("/api/admin/usage/records?status=all")
@@ -1554,13 +1533,11 @@ async fn usage_route_projects_request_facts_and_billing() {
 
 #[tokio::test]
 async fn calendar_queries_and_display_follow_deployment_timezone_with_one_anchor() {
-    use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
     use gateway_admin::model::observability::{CalendarPeriod, DashboardObservation, TimeRange};
-    use gateway_api::admin::observability;
     use gateway_core::time::DeploymentTimeZone;
     use tower::ServiceExt as _;
 
@@ -1623,7 +1600,7 @@ async fn calendar_queries_and_display_follow_deployment_timezone_with_one_anchor
             account_usage: Vec::new(),
             recent_requests: Vec::new(),
         });
-        let router = observability::router::<AdminTestState>().with_state(fixture.state());
+        let router = app(fixture.state());
         let response = router
             .clone()
             .oneshot(
@@ -1691,18 +1668,15 @@ async fn calendar_queries_and_display_follow_deployment_timezone_with_one_anchor
 
 #[tokio::test]
 async fn calendar_query_rejects_an_anchor_outside_the_local_calendar() {
-    use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
         body::Body,
         http::{Request, StatusCode, header},
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
 
     let fixture = AdminTestFixture::with_timezone(Default::default()).await;
     fixture.auth.insert_session("valid-session");
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri(format!(
@@ -1722,7 +1696,6 @@ async fn calendar_query_rejects_an_anchor_outside_the_local_calendar() {
 
 #[tokio::test]
 async fn usage_insights_maps_load_summary_and_points_to_camel_case() {
-    use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
@@ -1732,7 +1705,6 @@ async fn usage_insights_maps_load_summary_and_points_to_camel_case() {
         Granularity, LatencyPercentiles, PercentileMilliseconds, RequestMetricPoint,
         RequestMetrics, TimeRange, UsageConcurrencyPoint, UsageOverview,
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
 
     let fixture = AdminTestFixture::new().await;
@@ -1779,8 +1751,7 @@ async fn usage_insights_maps_load_summary_and_points_to_camel_case() {
         }];
     }
 
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
+    let response = app(fixture.state())
         .oneshot(
             Request::builder()
                 .uri("/api/admin/usage/insights/overview")
@@ -1818,7 +1789,6 @@ async fn usage_insights_maps_load_summary_and_points_to_camel_case() {
 
 #[tokio::test]
 async fn usage_card_routes_return_only_the_selected_metric_and_validate_options() {
-    use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
@@ -1828,7 +1798,6 @@ async fn usage_card_routes_return_only_the_selected_metric_and_validate_options(
         AttemptMetrics, CurrencyCost, Granularity, LatencyPercentiles, PercentileMilliseconds,
         RequestMetricPoint, RequestMetrics, TimeRange, UsageConcurrencyPoint, UsageOverview,
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
 
     let fixture = AdminTestFixture::new().await;
@@ -1878,7 +1847,7 @@ async fn usage_card_routes_return_only_the_selected_metric_and_validate_options(
             peak_concurrency: 3,
         }];
     }
-    let router = observability::router::<AdminTestState>().with_state(fixture.state());
+    let router = app(fixture.state());
     for (path, metric, field, expected) in [
         ("health", "health", "totalRequests", json!(10)),
         (
@@ -1968,16 +1937,14 @@ async fn usage_card_routes_return_only_the_selected_metric_and_validate_options(
 
 #[tokio::test]
 async fn observability_routes_reject_unknown_fields_and_unsupported_detail_filters() {
-    use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
         body::Body,
         http::{Request, StatusCode, header},
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let router = observability::router::<AdminTestState>().with_state(fixture.state());
+    let router = app(fixture.state());
     for (path, parameter) in [
         ("/api/admin/dashboard/summary", "unknownField=true"),
         ("/api/admin/usage/records", "unknownField=true"),
@@ -2086,13 +2053,11 @@ pub(super) fn ops_error_record() -> gateway_admin::model::observability::OpsErro
 
 #[tokio::test]
 async fn usage_record_query_accepts_error_sources_only_for_error_status() {
-    use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
     use gateway_admin::model::observability::{UsageErrorOrigin, UsageRecordStatus};
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -2126,8 +2091,7 @@ async fn usage_record_query_accepts_error_sources_only_for_error_status() {
         ("status=error&errorOrigin=other", Err(invalid)),
         ("status=error&errorOrigin=", Err(invalid)),
     ] {
-        let response = observability::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = app(fixture.state())
             .oneshot(
                 Request::builder()
                     .uri(format!("/api/admin/usage/records?{query}"))
@@ -2176,10 +2140,7 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
         },
         provider_credentials::{ProviderQuotaWindow, QuotaLocalUsageAttribution},
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -2304,8 +2265,7 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
         ),
         ("errors", ["errors", "successRate", "requests"]),
     ] {
-        let response = observability::router::<AdminTestState>()
-            .with_state(fixture.state())
+        let response = app(fixture.state())
             .oneshot(
                 Request::builder()
                     .uri(format!("/api/admin/dashboard/summary?kind={kind}"))
@@ -2362,10 +2322,7 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
     use gateway_admin::model::observability::{
         DashboardAccountUsage, DashboardObservation, TimeRange,
     };
-    use gateway_api::admin::observability;
     use tower::ServiceExt as _;
-
-    use crate::admin::{AdminTestFixture, AdminTestState};
 
     let now = "2026-06-15T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
     for (zone, future_display) in [
@@ -2458,8 +2415,7 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
                 }],
                 recent_requests: Vec::new(),
             });
-            let response = observability::router::<AdminTestState>()
-                .with_state(fixture.state())
+            let response = app(fixture.state())
                 .oneshot(
                     Request::builder()
                         .uri(format!(
@@ -2490,7 +2446,6 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
 
 #[tokio::test]
 async fn live_queues_require_admin_and_reject_invalid_or_unbounded_queries() {
-    use crate::admin::AdminTestFixture;
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
@@ -2499,7 +2454,7 @@ async fn live_queues_require_admin_and_reject_invalid_or_unbounded_queries() {
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let app = gateway_api::admin::router().with_state(fixture.state());
+    let app = fixture.router();
     let query = async |body: serde_json::Value, authenticated: bool| {
         let mut req = Request::post("/api/admin/queues")
             .header(header::CONTENT_TYPE, "application/json")

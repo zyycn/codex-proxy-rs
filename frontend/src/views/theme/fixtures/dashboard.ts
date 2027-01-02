@@ -107,6 +107,7 @@ function previewUsageRecord(options: PreviewUsageRecordOptions): UsageListRecord
 
   return {
     id: options.id,
+    platformIcon: null,
     logicalOutcome: 'succeeded',
     quotaCreditsUsed: false,
     errorCode: null,
@@ -177,7 +178,7 @@ function previewUsageRecord(options: PreviewUsageRecordOptions): UsageListRecord
       serviceTierDisplay: options.provider === 'openai'
         ? 'Fast'
         : 'Standard',
-      multiplierDisplay: '1.0x',
+      multiplierDisplay: { tier: '1.00x', custom: null },
     },
     latencyDetails: {
       upstreamResponseMs: options.upstreamResponseMs,
@@ -350,6 +351,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
   accountUsage: [
     {
       id: 'preview-openai-1',
+      platformIcon: null,
       upstream: null,
       provider: 'openai',
       authenticationKind: 'oauth',
@@ -378,12 +380,16 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
         limitReached: false,
         resetAt: null,
         resetAtDisplay: '—',
+        amount: null,
+        observedAtDisplay: null,
+        stale: false,
       },
       lastUsedAt: '2026-08-23T10:30:00+08:00',
       lastUsedRelative: { kind: 'just_now' },
     },
     {
       id: 'preview-xai-1',
+      platformIcon: null,
       upstream: null,
       provider: 'xai',
       authenticationKind: 'oauth',
@@ -420,9 +426,26 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
         limitReached: false,
         resetAt: null,
         resetAtDisplay: '—',
+        amount: null,
+        observedAtDisplay: null,
+        stale: false,
         localUsage: {
           requestCount: 894,
           requestCountDisplay: '894',
+          inputTokens: 560_000,
+          inputTokensDisplay: '560K',
+          outputTokens: 124_000,
+          outputTokensDisplay: '124K',
+          cachedInputTokens: 320_000,
+          cachedInputTokensDisplay: '320K',
+          imageInputTokens: 0,
+          imageInputTokensDisplay: '0',
+          imageOutputTokens: 0,
+          imageOutputTokensDisplay: '0',
+          imageRequestCount: 0,
+          imageRequestFailedCount: 0,
+          totalTokens: 684_000,
+          totalTokensDisplay: '684K',
           requestBuckets: requestSeries.slice(-12).map((requestCount, index) => ({
             bucketStart: `2026-08-23T${String(index + 12).padStart(2, '0')}:00:00+08:00`,
             requestCount: Math.round(requestCount / 3),
@@ -439,6 +462,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
     },
     {
       id: 'preview-openai-2',
+      platformIcon: null,
       upstream: null,
       provider: 'openai',
       authenticationKind: 'oauth',
@@ -467,6 +491,9 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
         limitReached: false,
         resetAt: null,
         resetAtDisplay: '—',
+        amount: null,
+        observedAtDisplay: null,
+        stale: false,
       },
       lastUsedAt: '2026-08-23T10:22:00+08:00',
       lastUsedRelative: { kind: 'elapsed', value: 8, unit: 'minute' },

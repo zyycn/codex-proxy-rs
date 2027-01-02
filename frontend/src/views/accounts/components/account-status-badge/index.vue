@@ -15,7 +15,7 @@ const props = withDefaults(
     proxyPaused?: boolean
     errorReason?: AccountErrorReason | null
     errorMessage?: string | null
-    rateLimitRecoveryDisplay?: string | null
+    rateLimitRecoveryDisplay?: AccountQuota['rateLimitRecoveryDisplay']
     rateLimitReason?: 'upstream_rate_limit' | 'error_protection' | null
     protectionRules?: AccountProtectionRule[]
     recoveryProbeRequired?: boolean

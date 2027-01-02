@@ -1,4 +1,6 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
+import { adminRoutes } from '../../generated/admin'
 import request from '../../request'
 
 export interface RequestProfilePreview {
@@ -13,11 +15,10 @@ export interface RequestProfilePreview {
   versionLag?: number | null
 }
 
-export interface PassthroughConfiguration {
-  mode: 'passthrough'
-}
+export type PassthroughConfiguration = Record<'mode', 'passthrough'>
 
-export type ProfileChoice<Selection> = Selection | PassthroughConfiguration
+// 各平台使用具名接口描述配置，通过映射保留已知字段并兼容 JSON 对象。
+export type ProfileChoice<Selection> = { [Key in keyof Selection]: Selection[Key] } | PassthroughConfiguration
 
 export interface RequestProfileOptions<Selection> {
   globalConfiguration: ProfileChoice<Selection>
@@ -30,18 +31,16 @@ export interface PassthroughProfilePreview {
   userAgent: null
 }
 
-export function getRequestProfileOptions<Options>(provider: string, options?: RequestOptions) {
-  return request<Options>({
-    url: `/api/admin/settings/client-profiles/${encodeURIComponent(provider)}`,
-    method: 'GET',
+export function getRequestProfileOptions<Options>(provider: Contract.ClientProfileOptionsPath['provider'], options?: RequestOptions) {
+  return request<Contract.ClientProfileOptionsResponse & Options>({
+    ...adminRoutes.client_profile_options({ provider }),
     ...options,
   })
 }
 
-export function previewRequestProfile<Preview>(provider: string, data: { configuration: object | null }, options?: RequestOptions) {
-  return request<Preview>({
-    url: `/api/admin/settings/client-profiles/${encodeURIComponent(provider)}/preview`,
-    method: 'POST',
+export function previewRequestProfile<Preview>(provider: Contract.PreviewClientProfilePath['provider'], data: Contract.PreviewClientProfileBody, options?: RequestOptions) {
+  return request<Contract.PreviewClientProfileResponse & Preview>({
+    ...adminRoutes.preview_client_profile({ provider }),
     data,
     ...options,
   })

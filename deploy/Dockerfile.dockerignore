@@ -5,6 +5,7 @@
 **/.pnpm-cache/
 frontend/dist/
 frontend/.vite/
+frontend/src/api/generated/
 dist/*
 !dist/docker/
 !dist/docker/**

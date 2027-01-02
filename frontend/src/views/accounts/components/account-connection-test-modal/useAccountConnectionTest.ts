@@ -1,12 +1,10 @@
 import type { SelectOption } from '@codex-proxy/ui'
 import type { Account, AccountModelsResponse } from '@/api'
 import { CheckCircle2, Clock3, Wifi, XCircle } from '@lucide/vue'
-import { useEventSource } from '@vueuse/core'
-
 import { clamp } from 'es-toolkit'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { getAccountModels, refreshAccountModels } from '@/api'
-import { API_BASE_URL } from '@/api/constants'
+import { getAccountModels, refreshAccountModels, testAccountConnection } from '@/api'
+import { ApiError } from '@/api/request'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
@@ -176,24 +174,10 @@ export function useAccountConnectionTest(onComplete: () => void) {
   const refreshingConnectionTestModels = computed(() => modelsRequest.loading.value && modelsRequestMode.value === 'refresh')
   const connectionTestSelectedModel = shallowRef('')
   const connectionTestModelOptions = ref<SelectOption[]>([])
-  const connectionTestStreamUrl = shallowRef<string>()
-  const {
-    data: connectionTestStreamMessage,
-    error: connectionTestStreamError,
-    eventSource: connectionTestEventSource,
-    open: openConnectionTestEventSource,
-    close: closeConnectionTestEventSource,
-  } = useEventSource(connectionTestStreamUrl, [], {
-    autoConnect: false,
-    immediate: false,
-    withCredentials: true,
-    serializer: {
-      read: raw => ({ raw }),
-    },
-  })
+  const testRequest = useRequestState()
 
   let connectionTestStartedAtMs = 0
-  const testingAccountId = computed(() => connectionTestEventSource.value ? testingAccount.value?.id : undefined)
+  const testingAccountId = computed(() => testRequest.loading.value ? testingAccount.value?.id : undefined)
 
   const connectionTestStatusView = computed(() => {
     if (connectionTestStatus.value === 'running') {
@@ -233,7 +217,7 @@ export function useAccountConnectionTest(onComplete: () => void) {
   })
 
   function openConnectionTest(account: Account) {
-    closeConnectionTestEventSource()
+    testRequest.invalidate()
     testingAccount.value = account
     connectionTestSelectedModel.value = ''
     connectionTestModelOptions.value = []
@@ -330,9 +314,9 @@ export function useAccountConnectionTest(onComplete: () => void) {
 
   function failConnectionTest(message = t('accounts.connectionTest.errors.failed')) {
     if (connectionTestStatus.value === 'running') {
+      testRequest.invalidate()
       recordConnectionTestFailure('failure', t('accounts.connectionTest.failed'), message)
     }
-    closeConnectionTestEventSource()
   }
 
   function recordConnectionTestFailure(
@@ -371,8 +355,6 @@ export function useAccountConnectionTest(onComplete: () => void) {
       }
       appendConnectionTestLog(t('accounts.connectionTest.testCompleted'), 'success', undefined, event)
       finishConnectionTest('success', event)
-      closeConnectionTestEventSource()
-      onComplete()
       return
     }
     if (event.type === 'error') {
@@ -383,8 +365,6 @@ export function useAccountConnectionTest(onComplete: () => void) {
         connectionTestFailureDiagnostics(event),
         event,
       )
-      closeConnectionTestEventSource()
-      onComplete()
     }
   }
 
@@ -458,9 +438,9 @@ export function useAccountConnectionTest(onComplete: () => void) {
     await loadConnectionTestModels(account, true)
   }
 
-  function handleTestConnection() {
+  async function handleTestConnection() {
     const account = testingAccount.value
-    if (!account || connectionTestEventSource.value)
+    if (!account || !showConnectionTestModal.value || testRequest.loading.value)
       return
     if (!connectionTestSelectedModel.value) {
       connectionTestError.value = t('accounts.connectionTest.errors.modelRequired')
@@ -470,44 +450,53 @@ export function useAccountConnectionTest(onComplete: () => void) {
     connectionTestStatus.value = 'running'
     connectionTestModel.value = connectionTestSelectedModel.value
     connectionTestStartedAtMs = performance.now()
-    const params = new URLSearchParams({ accountId: account.id, modelId: connectionTestModel.value })
-    connectionTestStreamUrl.value = `${API_BASE_URL}/api/admin/accounts/connection-test?${params}`
-    try {
-      openConnectionTestEventSource()
-      if (!connectionTestEventSource.value)
-        failConnectionTest(t('accounts.connectionTest.errors.browserUnsupported'))
+    if (typeof ReadableStream === 'undefined' || typeof fetch === 'undefined') {
+      failConnectionTest(t('accounts.connectionTest.errors.browserUnsupported'))
+      return
     }
-    catch (error: unknown) {
-      failConnectionTest(errorMessage(error, t('accounts.connectionTest.errors.failed')))
+    const requestId = testRequest.start()
+    const params = { accountId: account.id, modelId: connectionTestModel.value }
+    try {
+      for await (const raw of testAccountConnection(params, testRequest.signal)) {
+        if (!testRequest.isCurrent(requestId))
+          return
+        let event: ConnectionTestEvent | null
+        try {
+          event = parseConnectionTestEvent(raw)
+          if (!event)
+            continue
+          handleConnectionTestEvent(event)
+        }
+        catch {
+          failConnectionTest(t('accounts.connectionTest.errors.invalidResponse'))
+          return
+        }
+        if (event.type === 'test_complete' || event.type === 'error') {
+          // 先中止底层 fetch，再退出迭代，防止 Axios 取消读取时先解除信号监听。
+          testRequest.invalidate()
+          onComplete()
+          return
+        }
+      }
+      if (testRequest.isCurrent(requestId))
+        failConnectionTest(t('accounts.connectionTest.errors.disconnected'))
+    }
+    catch (error) {
+      if (testRequest.isCurrent(requestId)) {
+        failConnectionTest(error instanceof ApiError
+          ? error.message
+          : t('accounts.connectionTest.errors.disconnected'))
+      }
     }
   }
-
-  watch(connectionTestStreamMessage, (message) => {
-    if (!message?.raw || !connectionTestEventSource.value)
-      return
-    try {
-      const event = parseConnectionTestEvent(message.raw)
-      if (event)
-        handleConnectionTestEvent(event)
-    }
-    catch {
-      failConnectionTest(t('accounts.connectionTest.errors.invalidResponse'))
-    }
-  }, { flush: 'sync' })
-
-  watch(connectionTestStreamError, (error) => {
-    if (error && connectionTestEventSource.value)
-      failConnectionTest(t('accounts.connectionTest.errors.disconnected'))
-  }, { flush: 'sync' })
 
   watch([
     showConnectionTestModal,
     () => testingAccount.value?.id,
   ], ([open]) => {
     modelsRequest.invalidate({ resetLoading: open })
-    if (!open) {
-      closeConnectionTestEventSource()
-    }
+    if (!open)
+      testRequest.invalidate()
   }, { flush: 'sync' })
 
   return {

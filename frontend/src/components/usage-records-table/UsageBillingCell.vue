@@ -6,7 +6,7 @@ import { computed } from 'vue'
 
 import { useI18n } from 'vue-i18n'
 import IconHintPopover from '@/components/IconHintPopover.vue'
-import { usageBillingText } from './presenter'
+import { usageBillingText, usageMultiplierText } from './presenter'
 import UsageDetailPopover from './UsageDetailPopover.vue'
 
 const props = defineProps<{
@@ -39,7 +39,7 @@ const billingItems = computed(() => {
     },
     {
       label: t('settings.pricing.multiplier'),
-      value: value.multiplierDisplay,
+      value: usageMultiplierText(value.multiplierDisplay),
       tone: 'info',
     },
     {

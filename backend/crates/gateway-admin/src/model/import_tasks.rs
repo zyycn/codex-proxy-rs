@@ -41,6 +41,7 @@ pub struct SubmitImportTask {
     pub items: Vec<ImportTaskInput>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportItemStatus {

@@ -1,403 +1,93 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
-
 import { API_BASE_URL } from '../../constants'
+import { adminRoutes } from '../../generated/admin'
 import request, { requestOnce } from '../../request'
 
 export * from './extensions'
 
-export interface PluginSourceEgress {
-  id: string
-  revision: number
-}
+export type PluginSourceEgress = Contract.PluginSourceEgress
+export type PluginSource = Contract.PluginSource
+export type PluginContribution = Contract.PluginContribution
+export type PluginIconAsset = Contract.PluginArtifactIcon
+export type PluginArtifactMetadata = Contract.PluginArtifactMetadata
+export type PluginArtifact = Contract.PluginArtifact
+export type PluginUpdateSource = Contract.PluginUpdateSource
+export type PluginUpdateSourceBinding = Contract.PluginSourceBinding
+export type PluginUpdatePolicy = PluginUpdateSourceBinding['policy']
+export type PluginUpdateCheck = Contract.PluginUpdateCheck
+export type DownloadPurpose = Contract.DownloadPurpose
+export type PluginSourceCredential = Contract.SourceCredentialInfo
+export type PluginSourceAuthentication = Contract.SourceAuthentication
+export type CreatePluginSourceCredentialRequest = Contract.CreatePluginSourceCredentialBody
+export type GithubReleaseQuery = Contract.GithubReleaseQuery
+export type PluginReleaseAsset = Contract.ReleaseAsset
+export type PluginRelease = Contract.PluginRelease
+export type QueryPluginReleaseRequest = Contract.QueryPluginReleaseBody
+export type RemotePluginLocation = Contract.RemotePluginLocation
+export type InstallRemotePluginRequest = Contract.InstallRemotePluginBody
+export type VerifyRemotePluginRequest = Contract.VerifyRemotePluginBody
+export type VerifiedPluginArtifact = Contract.VerifiedPluginArtifact
+export type PluginFailurePolicy = Contract.PluginFailurePolicy
+export type PluginFrontendIdentityBinding = Contract.PluginFrontendIdentityBinding
+export type PluginObserverEvent = NonNullable<PluginCapabilityBinding['event']>
+export type PluginCapabilityBinding = Contract.PluginCapabilityBinding
+export type PluginInstanceRuntimeStatus = Contract.PluginInstanceRuntimeStatus
+export type PluginInstanceRuntimeFailure = Contract.PluginInstanceRuntimeFailure
+export type PluginInstanceRuntimeLoad = Contract.PluginInstanceRuntimeLoad
+export type PluginInstanceRuntime = Contract.PluginInstanceRuntime
+export type PluginInstance = Contract.PluginInstance
+export type PluginApiDeprecation = Contract.PluginApiDeprecation
+export type PluginCompatibilityConfirmation = Contract.PluginCompatibilityConfirmation
+// 编辑器复用完整的实例绑定，直接调用创建接口仍可省略带默认值的数组。
+export type ConfigurePluginInstanceRequest = Omit<Contract.CreatePluginInstanceBody, 'bindings'> & Pick<PluginInstance, 'bindings'>
+export type PluginMutationResponse = Contract.PluginMutationResponse
+export type PluginArtifactMutationResponse = Contract.PluginArtifactMutationResponse
+export type PluginRollbackPlan = Contract.GetPluginRollbackPlanResponse
+export type PluginCatalogStatus = Contract.PluginCatalogStatus
+export type PluginInstanceSummary = Contract.PluginInstanceSummary
+export type PluginCatalogItem = Contract.PluginCatalogItem
+export type PluginDetail = Contract.PluginDetail
+export type PluginVersionPlan = Contract.GetPluginVersionPlanResponse
 
-export type PluginSource
-  = | { kind: 'builtin', release: string }
-    | { kind: 'upload' }
-    | { kind: 'url', url: string, credential_ids: string[], outbound_proxy?: PluginSourceEgress }
-    | { kind: 'github', repository: string, tag: string, asset: string, credential_ids: string[], outbound_proxy?: PluginSourceEgress }
-
-export interface PluginContribution {
-  id: string
-  version: number
-  stages: string[]
-  inputFormats: string[]
-  outputFormats: string[]
-  httpPaths?: string[]
-}
-
-export type PluginIconAsset = string | { light: string, dark: string }
-
-export interface PluginArtifactMetadata {
-  pluginId: string
-  version: string
-  name: string
-  displayName: string
-  publisher: string
-  author: string | null
-  description: string
-  license: string
-  icon: PluginIconAsset | null
-  sha256: string
-  platforms: string[]
-  contributes: Record<string, PluginContribution>
-  configurationSchema: Record<string, unknown>
-  secretFields: string[]
-  stateNamespaces: {
-    namespace: string
-    schemaVersion: number
-    schemaSha256: string
-    schema: Record<string, unknown>
-    maximumRecords: number
-    maximumBytes: number
-    maximumValueBytes: number
-    migratesFrom: number[]
-  }[]
-}
-
-export interface PluginArtifact {
-  metadata: PluginArtifactMetadata
-  configurationDefaults?: Record<string, unknown>
-  source: PluginSource
-  installedAt: string
-  acceptedAt: string | null
-}
-
-export type PluginUpdateSource
-  = | { kind: 'builtin' }
-    | { kind: 'upload' }
-    | { kind: 'url', url: string }
-    | { kind: 'github', repository: string }
-
-export interface PluginUpdateSourceBinding {
-  pluginId: string
-  source: PluginUpdateSource
-  policy: PluginUpdatePolicy
-  outboundProxyId?: string | null
-}
-
-export type PluginUpdatePolicy
-  = | { kind: 'manual' }
-    | { kind: 'stable' }
-    | { kind: 'pinned', tag: string, allow_prerelease: boolean }
-
-export interface PluginUpdateCheck {
-  binding: PluginUpdateSourceBinding
-  release: PluginRelease
-}
-
-export type DownloadPurpose = 'metadata' | 'artifact'
-
-export interface PluginSourceCredential {
-  id: string
-  name: string
-  origin: string
-  pathPrefix: string
-  purposes: DownloadPurpose[]
-}
-
-export type PluginSourceAuthentication
-  = | { kind: 'github', token: string }
-    | { kind: 'bearer', token: string }
-    | { kind: 'basic', username: string, password: string }
-    | { kind: 'header', name: string, value: string }
-
-export interface CreatePluginSourceCredentialRequest {
-  name: string
-  origin: string
-  pathPrefix: string
-  purposes: DownloadPurpose[]
-  authentication: PluginSourceAuthentication
-}
-
-export interface GithubReleaseQuery {
-  repository: string
-  tag: string | null
-  allowPrerelease: boolean
-}
-
-export interface PluginReleaseAsset {
-  name: string
-  size: number
-  sha256: string | null
-}
-
-export interface PluginRelease {
-  repository: string
-  tag: string
-  name: string
-  prerelease: boolean
-  assets: PluginReleaseAsset[]
-  queriedAt: string
-  expiresAt: string
-}
-
-export interface QueryPluginReleaseRequest {
-  query: GithubReleaseQuery
-  credentialIds: string[]
-  outboundProxyId?: string | null
-}
-
-export type RemotePluginLocation
-  = | { kind: 'url', url: string, sha256: string | null }
-    | {
-      kind: 'github'
-      repository: string
-      tag: string
-      asset: string
-      allow_prerelease: boolean
-      sha256: string | null
-    }
-
-interface RemotePluginRequest {
-  credentialIds: string[]
-  outboundProxyId?: string | null
-  location: RemotePluginLocation
-}
-
-export interface InstallRemotePluginRequest extends RemotePluginRequest {
-  pluginId: string
-  version: string
-  location: RemotePluginLocation & { sha256: string }
-}
-
-export interface VerifyRemotePluginRequest extends RemotePluginRequest {
-  expectedPluginId?: string | null
-}
-
-export interface VerifiedPluginArtifact {
-  metadata: PluginArtifactMetadata
-  source: PluginSource
-}
-
-export type PluginFailurePolicy = 'reject' | 'delegate' | 'observe'
-
-export interface PluginFrontendIdentityBinding {
-  principal: string
-  clientKeyId: string
-}
-
-export type PluginObserverEvent = 'request_completed' | 'websocket_response'
-
-export interface PluginCapabilityBinding {
-  event?: PluginObserverEvent | null
-  contribution: string
-  stage: string
-  order: number
-  failurePolicy: PluginFailurePolicy
-  providerIds: string[]
-  models: string[]
-  clientKeyIds: string[]
-  accountGroupIds: string[]
-  identityBindings: PluginFrontendIdentityBinding[]
-}
-
-export type PluginInstanceRuntimeStatus
-  = | 'disabled'
-    | 'unknown'
-    | 'awaiting_publication'
-    | 'preparing'
-    | 'running'
-    | 'blocked'
-    | 'preparation_failed'
-    | 'faulted'
-    | 'draining'
-
-export interface PluginInstanceRuntimeFailure {
-  code: string
-  message: string
-}
-
-export interface PluginInstanceRuntimeLoad {
-  activeCalls: number
-  executingCalls: number
-  queuedCalls: number
-  resumingCalls: number
-  pendingCallbacks: number
-  activeStreams: number
-}
-
-export interface PluginInstanceRuntime {
-  status: PluginInstanceRuntimeStatus
-  actualRevision: number | null
-  actualArtifactSha256: string | null
-  failure: PluginInstanceRuntimeFailure | null
-  drainingRevisions: number[]
-  load?: PluginInstanceRuntimeLoad | null
-}
-
-export interface PluginInstance {
-  id: string
-  name: string
-  artifactSha256: string
-  enabled: boolean
-  configurationRequired: boolean
-  compatibilityWarning: string | null
-  loadError: string | null
-  apiDeprecations: PluginApiDeprecation[]
-  configuration: Record<string, unknown>
-  secretFields: string[]
-  bindings: PluginCapabilityBinding[]
-  revision: number
-  running: boolean
-  publishedRevision: number | null
-  runtime: PluginInstanceRuntime
-}
-
-export interface PluginApiDeprecation {
-  capability: string
-  version: number
-  replacementVersion: number
-  introducedIn: string | null
-  remainingReleases: number
-  migration: string
-}
-
-export interface PluginCompatibilityConfirmation {
-  hostFingerprint: string
-  instanceId: string
-  instanceRevision: number
-  artifactSha256: string
-}
-
-export interface ConfigurePluginInstanceRequest {
-  compatibilityConfirmation?: PluginCompatibilityConfirmation
-  creationId?: string
-  expectedRevision?: number
-  replaceInstances?: { id: string, expectedRevision: number }[]
-  name: string
-  artifactSha256: string
-  enabled: boolean
-  configuration: Record<string, unknown>
-  secrets?: Record<string, string | null>
-  bindings: PluginCapabilityBinding[]
-}
-
-export interface PluginMutationResponse {
-  configRevision: number
-}
-
-export interface PluginArtifactMutationResponse extends PluginMutationResponse {
-  artifact: PluginArtifact
-  defaultInstanceId: string | null
-  configurationRequired: boolean
-}
-
-interface PluginInstanceMutationResponse extends PluginMutationResponse {
-  id: string
-}
-
-export interface PluginRollbackPlan {
-  instanceRevision: number
-  currentVersion: string
-  targets: { artifactSha256: string, version: string, platforms: string[] }[]
-}
-
-interface PluginArtifactParam {
-  sha256: string
-}
-
-interface PluginSourceCredentialIdParam {
-  id: string
-}
-
-interface PluginUpdateCheckParam {
-  pluginId: string
-  credentialIds: string[]
-}
-
-interface PluginInstanceIdParam {
-  id: string
-}
-
-interface PluginInstanceUpdateParam extends PluginInstanceIdParam {
-  instance: ConfigurePluginInstanceRequest
-}
-
-interface PluginVersionPlanParams extends PluginInstanceIdParam {
-  artifactSha256: string
-}
-
-interface PluginVersionChangeParam extends PluginInstanceIdParam {
-  target: {
-    artifactSha256: string
-    expectedRevision: number
-  }
-}
-
-export type PluginCatalogStatus = 'unaccepted' | 'unconfigured' | 'enabled' | 'disabled' | 'pending' | 'failed' | 'unknown' | 'incompatible'
-
-export type PluginInstanceSummary = Pick<PluginInstance, 'id' | 'name' | 'enabled' | 'configurationRequired' | 'compatibilityWarning' | 'loadError' | 'apiDeprecations' | 'runtime'>
-
-export interface PluginCatalogItem extends Pick<PluginArtifactMetadata, 'pluginId' | 'version' | 'displayName' | 'publisher' | 'description' | 'sha256' | 'icon' | 'contributes'> {
-  versionCount: number
-  status: PluginCatalogStatus
-  multipleEnabled: boolean
-  current: PluginInstanceSummary | null
-}
-
-export interface PluginDetail {
-  versionCount: number
-  hasBuiltin: boolean
-  artifacts: PluginArtifact[]
-  configurations: PluginInstance[]
-}
-
-interface PluginCatalogPage {
-  items: PluginCatalogItem[]
-  page: { page: number, pageSize: number, total: number, totalPages: number }
-  configRevision: number
-  pendingCount: number
-}
-
-interface PluginRuntimeSnapshot {
-  pendingCount: number
-  configRevision: number
-  publishedRevision: number | null
-  instances: Record<string, PluginInstanceRuntime>
-}
-
-export function getPluginCatalog(params: { page: number, pageSize: number, search?: string, status?: PluginCatalogStatus }, options: RequestOptions = {}) {
-  return request<PluginCatalogPage>({
-    url: '/api/admin/plugins/catalog',
-    method: 'GET',
+export function getPluginCatalog(params: Contract.GetPluginCatalogQuery, options: RequestOptions = {}) {
+  return request<Contract.GetPluginCatalogResponse>({
+    ...adminRoutes.get_plugin_catalog,
     params,
     ...options,
   })
 }
 
 export function getPluginDetail(pluginId: string, options: RequestOptions = {}) {
-  return request<PluginDetail | null>({
-    url: `/api/admin/plugins/catalog/${encodeURIComponent(pluginId)}`,
-    method: 'GET',
+  return request<Contract.GetPluginDetailResponse>({
+    ...adminRoutes.get_plugin_detail({ plugin_id: pluginId }),
     ...options,
   })
 }
 
 export function getPluginRuntime(options: RequestOptions = {}) {
-  return request<PluginRuntimeSnapshot>({
-    url: '/api/admin/plugins/instances/runtime',
-    method: 'GET',
+  return request<Contract.GetPluginRuntimeResponse>({
+    ...adminRoutes.get_plugin_runtime,
     ...options,
   })
 }
 
-export function getPluginArtifacts(params: { pluginId: string }, options: RequestOptions = {}) {
-  return request<PluginArtifact[]>({
-    url: '/api/admin/plugins/artifacts',
-    method: 'GET',
+export function getPluginArtifacts(params: Contract.GetPluginArtifactsQuery, options: RequestOptions = {}) {
+  return request<Contract.GetPluginArtifactsResponse>({
+    ...adminRoutes.get_plugin_artifacts,
     params,
     ...options,
   })
 }
 
-export function pluginArtifactIconPath(sha256: string, theme: 'light' | 'dark') {
-  return `${API_BASE_URL}/api/admin/plugins/artifacts/${encodeURIComponent(sha256)}/icon?theme=${theme}`
+export function pluginArtifactIconPath(sha256: string, theme: Contract.GetPluginArtifactIconQuery['theme']) {
+  const { url } = adminRoutes.get_plugin_artifact_icon({ sha256 })
+  return `${API_BASE_URL}${url}?theme=${theme}`
 }
 
-export function uploadPluginArtifact(data: File, params: PluginArtifactParam, options: RequestOptions = {}) {
-  return request<PluginArtifactMutationResponse>({
-    url: '/api/admin/plugins/artifacts/upload',
-    method: 'POST',
+export function uploadPluginArtifact(data: Contract.UploadPluginArtifactBody, params: Contract.UploadPluginArtifactQuery, options: RequestOptions = {}) {
+  return request<Contract.UploadPluginArtifactResponse>({
+    ...adminRoutes.upload_plugin_artifact,
     params,
     data,
     headers: {
@@ -408,10 +98,9 @@ export function uploadPluginArtifact(data: File, params: PluginArtifactParam, op
   })
 }
 
-export function verifyUploadedPlugin(data: File, options: RequestOptions = {}) {
-  return request<VerifiedPluginArtifact>({
-    url: '/api/admin/plugins/artifacts/upload/verify',
-    method: 'POST',
+export function verifyUploadedPlugin(data: Contract.VerifyUploadedPluginBody, options: RequestOptions = {}) {
+  return request<Contract.VerifyUploadedPluginResponse>({
+    ...adminRoutes.verify_uploaded_plugin,
     data,
     headers: {
       'Content-Type': 'application/octet-stream',
@@ -422,60 +111,50 @@ export function verifyUploadedPlugin(data: File, options: RequestOptions = {}) {
 }
 
 export function installRemotePlugin(data: InstallRemotePluginRequest, options: RequestOptions = {}) {
-  return request<PluginArtifactMutationResponse>({
-    url: '/api/admin/plugins/artifacts/install',
-    method: 'POST',
+  return request<Contract.InstallRemotePluginResponse>({
+    ...adminRoutes.install_remote_plugin,
     data,
     timeout: 120000,
     ...options,
   })
 }
 
-export function acceptPluginArtifact(data: PluginArtifactParam, options: RequestOptions = {}) {
-  return request<PluginArtifactMutationResponse>({
-    url: '/api/admin/plugins/artifacts/accept',
-    method: 'POST',
+export function acceptPluginArtifact(data: Contract.AcceptPluginArtifactBody, options: RequestOptions = {}) {
+  return request<Contract.AcceptPluginArtifactResponse>({
+    ...adminRoutes.accept_plugin_artifact,
     data,
     ...options,
   })
 }
 
-export function verifyRemotePlugin(data: VerifyRemotePluginRequest, options: RequestOptions = {}) {
-  return request<VerifiedPluginArtifact>({
-    url: '/api/admin/plugins/artifacts/verify',
-    method: 'POST',
+export function verifyRemotePlugin(data: Contract.VerifyRemotePluginBody, options: RequestOptions = {}) {
+  return request<Contract.VerifyRemotePluginResponse>({
+    ...adminRoutes.verify_remote_plugin,
     data,
     timeout: 120000,
     ...options,
   })
 }
 
-export function uninstallPlugin(data: {
-  pluginId: string
-  instances: Pick<PluginInstance, 'id' | 'revision' | 'artifactSha256'>[]
-  artifacts: string[]
-}, options: RequestOptions = {}) {
+export function uninstallPlugin(data: Contract.UninstallPluginBody, options: RequestOptions = {}) {
   return requestOnce<void>({
-    url: '/api/admin/plugins/uninstall',
-    method: 'POST',
+    ...adminRoutes.uninstall_plugin,
     data,
     ...options,
   })
 }
 
-export function deletePluginArtifact(data: PluginArtifactParam, options: RequestOptions = {}) {
+export function deletePluginArtifact(data: Contract.DeletePluginArtifactBody, options: RequestOptions = {}) {
   return request<void>({
-    url: '/api/admin/plugins/artifacts/delete',
-    method: 'POST',
+    ...adminRoutes.delete_plugin_artifact,
     data,
     ...options,
   })
 }
 
-export function queryPluginRelease(data: QueryPluginReleaseRequest, options: RequestOptions = {}) {
-  return request<PluginRelease>({
-    url: '/api/admin/plugins/releases/query',
-    method: 'POST',
+export function queryPluginRelease(data: Contract.QueryPluginReleaseBody, options: RequestOptions = {}) {
+  return request<Contract.QueryPluginReleaseResponse>({
+    ...adminRoutes.query_plugin_release,
     data,
     timeout: 30000,
     ...options,
@@ -483,144 +162,117 @@ export function queryPluginRelease(data: QueryPluginReleaseRequest, options: Req
 }
 
 export function getPluginSourceCredentials(options: RequestOptions = {}) {
-  return request<PluginSourceCredential[]>({
-    url: '/api/admin/plugins/source-credentials',
-    method: 'GET',
+  return request<Contract.GetPluginSourceCredentialsResponse>({
+    ...adminRoutes.get_plugin_source_credentials,
     ...options,
   })
 }
 
-export function createPluginSourceCredential(data: CreatePluginSourceCredentialRequest, options: RequestOptions = {}) {
-  return request<PluginSourceCredential>({
-    url: '/api/admin/plugins/source-credentials',
-    method: 'POST',
+export function createPluginSourceCredential(data: Contract.CreatePluginSourceCredentialBody, options: RequestOptions = {}) {
+  return request<Contract.CreatePluginSourceCredentialResponse>({
+    ...adminRoutes.create_plugin_source_credential,
     data,
     ...options,
   })
 }
 
-export function deletePluginSourceCredential(data: PluginSourceCredentialIdParam, options: RequestOptions = {}) {
-  return request<PluginMutationResponse>({
-    url: '/api/admin/plugins/source-credentials/delete',
-    method: 'POST',
+export function deletePluginSourceCredential(data: Contract.DeletePluginSourceCredentialBody, options: RequestOptions = {}) {
+  return request<Contract.DeletePluginSourceCredentialResponse>({
+    ...adminRoutes.delete_plugin_source_credential,
     data,
     ...options,
   })
 }
 
 export function getPluginUpdateSources(options: RequestOptions = {}) {
-  return request<PluginUpdateSourceBinding[]>({
-    url: '/api/admin/plugins/update-sources',
-    method: 'GET',
+  return request<Contract.GetPluginUpdateSourcesResponse>({
+    ...adminRoutes.get_plugin_update_sources,
     ...options,
   })
 }
 
-export function updatePluginSource(data: PluginUpdateSourceBinding, options: RequestOptions = {}) {
-  return request<PluginMutationResponse>({
-    url: '/api/admin/plugins/update-sources',
-    method: 'POST',
+export function updatePluginSource(data: Contract.UpdatePluginSourceBody, options: RequestOptions = {}) {
+  return request<Contract.UpdatePluginSourceResponse>({
+    ...adminRoutes.update_plugin_source,
     data,
     ...options,
   })
 }
 
-export function checkPluginUpdate(data: PluginUpdateCheckParam, options: RequestOptions = {}) {
-  return request<PluginUpdateCheck>({
-    url: '/api/admin/plugins/updates/check',
-    method: 'POST',
+export function checkPluginUpdate(data: Contract.CheckPluginUpdateBody, options: RequestOptions = {}) {
+  return request<Contract.CheckPluginUpdateResponse>({
+    ...adminRoutes.check_plugin_update,
     data,
     ...options,
   })
 }
 
 export function getPluginInstances(options: RequestOptions = {}) {
-  return request<PluginInstance[]>({
-    url: '/api/admin/plugins/instances',
-    method: 'GET',
+  return request<Contract.GetPluginInstancesResponse>({
+    ...adminRoutes.get_plugin_instances,
     ...options,
   })
 }
 
-export function createPluginInstance(data: ConfigurePluginInstanceRequest, options: RequestOptions = {}) {
-  return requestOnce<PluginInstanceMutationResponse>({
-    url: '/api/admin/plugins/instances',
-    method: 'POST',
+export function createPluginInstance(data: Contract.CreatePluginInstanceBody, options: RequestOptions = {}) {
+  return requestOnce<Contract.CreatePluginInstanceResponse>({
+    ...adminRoutes.create_plugin_instance,
     data,
     ...options,
   })
 }
 
-export function updatePluginInstance(data: PluginInstanceUpdateParam, options: RequestOptions = {}) {
-  return requestOnce<PluginInstanceMutationResponse>({
-    url: '/api/admin/plugins/instances/update',
-    method: 'POST',
+export function updatePluginInstance(data: Contract.UpdatePluginInstanceBody, options: RequestOptions = {}) {
+  return requestOnce<Contract.UpdatePluginInstanceResponse>({
+    ...adminRoutes.update_plugin_instance,
     data,
     ...options,
   })
 }
 
-export function getPluginRollbackPlan(data: PluginInstanceIdParam, options: RequestOptions = {}) {
-  return request<PluginRollbackPlan>({
-    url: '/api/admin/plugins/instances/rollback-plan',
-    method: 'GET',
+export function getPluginRollbackPlan(data: Contract.GetPluginRollbackPlanQuery, options: RequestOptions = {}) {
+  return request<Contract.GetPluginRollbackPlanResponse>({
+    ...adminRoutes.get_plugin_rollback_plan,
     params: data,
     ...options,
   })
 }
 
-export function rollbackPluginInstance(data: PluginVersionChangeParam, options: RequestOptions = {}) {
-  return request<PluginInstanceMutationResponse>({
-    url: '/api/admin/plugins/instances/rollback',
-    method: 'POST',
+export function rollbackPluginInstance(data: Contract.RollbackPluginInstanceBody, options: RequestOptions = {}) {
+  return request<Contract.RollbackPluginInstanceResponse>({
+    ...adminRoutes.rollback_plugin_instance,
     data,
     ...options,
   })
 }
 
-export function disablePluginInstance(data: PluginInstanceIdParam, options: RequestOptions = {}) {
-  return request<PluginMutationResponse>({
-    url: '/api/admin/plugins/instances/disable',
-    method: 'POST',
+export function disablePluginInstance(data: Contract.DisablePluginInstanceBody, options: RequestOptions = {}) {
+  return request<Contract.DisablePluginInstanceResponse>({
+    ...adminRoutes.disable_plugin_instance,
     data,
     ...options,
   })
 }
 
-export function deletePluginInstance(data: PluginInstanceIdParam, options: RequestOptions = {}) {
-  return request<PluginMutationResponse>({
-    url: '/api/admin/plugins/instances/delete',
-    method: 'POST',
+export function deletePluginInstance(data: Contract.DeletePluginInstanceBody, options: RequestOptions = {}) {
+  return request<Contract.DeletePluginInstanceResponse>({
+    ...adminRoutes.delete_plugin_instance,
     data,
     ...options,
   })
 }
 
-export interface PluginVersionPlan {
-  compatibilityWarning: string | null
-  compatibilityConfirmation: PluginCompatibilityConfirmation | null
-  loadError: string | null
-  instanceRevision: number
-  artifactSha256: string
-  configuration: Record<string, unknown>
-  secretFields: string[]
-  bindings: PluginCapabilityBinding[]
-  restored: boolean
-}
-
-export function getPluginVersionPlan(data: PluginVersionPlanParams, options: RequestOptions = {}) {
-  return request<PluginVersionPlan>({
-    url: '/api/admin/plugins/instances/version-plan',
-    method: 'GET',
+export function getPluginVersionPlan(data: Contract.GetPluginVersionPlanQuery, options: RequestOptions = {}) {
+  return request<Contract.GetPluginVersionPlanResponse>({
+    ...adminRoutes.get_plugin_version_plan,
     params: data,
     ...options,
   })
 }
 
-export function switchPluginVersion(data: PluginVersionChangeParam, options: RequestOptions = {}) {
-  return request<PluginInstanceMutationResponse>({
-    url: '/api/admin/plugins/instances/switch-version',
-    method: 'POST',
+export function switchPluginVersion(data: Contract.SwitchPluginVersionBody, options: RequestOptions = {}) {
+  return request<Contract.SwitchPluginVersionResponse>({
+    ...adminRoutes.switch_plugin_version,
     data,
     timeout: 120000,
     ...options,

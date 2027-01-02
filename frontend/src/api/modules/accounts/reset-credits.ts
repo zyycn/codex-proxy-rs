@@ -1,76 +1,40 @@
+import type * as Contract from '../../generated/admin'
 import type { RequestOptions } from '../../request'
-import type { AccountIdParam } from './types'
+import { adminRoutes } from '../../generated/admin'
 import request from '../../request'
 
-export interface AccountResetCredit {
-  id: string
-  status: string | null
-  title: string | null
-  expiresAt: string | null
-  expiresAtDisplay: string | null
-  resetType: string | null
-}
+export type AccountResetCredit = Contract.AccountResetCreditView
+export type AccountResetCreditsResponse = Contract.AccountResetCreditsResponse
+export type AccountResetCreditResultResponse = Contract.ConsumeAccountResetCreditResponse
+export type AccountResetCreditAutomation = Contract.AccountResetCreditAutomationResponse
 
-export interface AccountResetCreditsResponse {
-  availableCount: number
-  credits: AccountResetCredit[]
-}
-
-export interface AccountResetCreditResultResponse {
-  code: string
-  credit: AccountResetCredit | null
-}
-
-export interface AccountResetCreditAutomation {
-  enabled: boolean
-  alsoOnExpiry: boolean
-  weeklyTriggerRemainingPercent: number | null
-  leadMinutes: number
-  nextDiscoveryAtDisplay: string | null
-  nextConsumeAtDisplay: string | null
-  lastResult: string | null
-}
-
-interface AccountResetCreditConsumeParam extends AccountIdParam {
-  creditId?: string
-  redeemRequestId: string
-}
-
-interface AccountResetCreditAutomationParam extends AccountIdParam {
-  enabled: boolean
-}
-
-export function getAccountResetCredits(data: AccountIdParam, options: RequestOptions = {}) {
+export function getAccountResetCredits(params: Contract.AccountResetCreditsQuery, options: RequestOptions = {}) {
   return request<AccountResetCreditsResponse>({
-    url: '/api/admin/accounts/reset-credits',
-    method: 'GET',
-    params: data,
+    ...adminRoutes.account_reset_credits,
+    params,
     ...options,
   })
 }
 
-export function consumeAccountResetCredit(data: AccountResetCreditConsumeParam, options: RequestOptions = {}) {
+export function consumeAccountResetCredit(data: Contract.ConsumeAccountResetCreditBody, options: RequestOptions = {}) {
   return request<AccountResetCreditResultResponse>({
-    url: '/api/admin/accounts/reset-credits',
-    method: 'POST',
+    ...adminRoutes.consume_account_reset_credit,
     data,
     ...options,
   })
 }
 
-export function getAccountResetCreditAutomation(data: AccountIdParam, options: RequestOptions = {}) {
+export function getAccountResetCreditAutomation(params: Contract.AccountResetCreditAutomationQuery, options: RequestOptions = {}) {
   return request<AccountResetCreditAutomation>({
-    url: '/api/admin/accounts/reset-credits/automation',
-    method: 'GET',
-    params: data,
+    ...adminRoutes.account_reset_credit_automation,
+    params,
     ...options,
   })
 }
 
-export function setAccountResetCreditAutomation(data: AccountResetCreditAutomationParam, options: RequestOptions = {}) {
-  return request<AccountResetCreditAutomation>({
-    url: '/api/admin/accounts/reset-credits/automation',
-    method: 'POST',
+export function setAccountResetCreditAutomation(data: Contract.SetAccountResetCreditAutomationBody, options: RequestOptions = {}) {
+  return request<Contract.SetAccountResetCreditAutomationResponse>({
+    ...adminRoutes.set_account_reset_credit_automation,
     data,
     ...options,
   })

@@ -183,3 +183,11 @@ impl gateway_core::diagnostics::OperationalDiagnostics for RecordingDiagnostics 
 }
 
 pub(crate) mod generation;
+#[cfg(feature = "openapi")]
+pub(crate) mod openapi;
+
+pub(crate) fn with_contract(router: axum::Router) -> axum::Router {
+    #[cfg(feature = "openapi")]
+    let router = router.layer(axum::middleware::from_fn(openapi::check_contract));
+    router
+}

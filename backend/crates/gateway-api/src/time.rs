@@ -176,6 +176,7 @@ impl TimePresenter {
 }
 
 /// 后端按查询锚点与部署时区决定展示方式，前端只本地化分类和单位
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RelativeTimeView {
@@ -185,6 +186,7 @@ pub enum RelativeTimeView {
 }
 
 /// 相对时间保持分钟、小时、天的固定精度，不引入月或年的日历推算
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelativeTimeUnit {
@@ -193,7 +195,8 @@ pub enum RelativeTimeUnit {
     Day,
 }
 
-#[derive(Debug, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestBucketView {
     pub(crate) bucket_start: DateTime<Utc>,

@@ -27,6 +27,7 @@
     },
     "billing": {
       "serviceLevel": "サービスレベル",
+      "tierAndCustomMultiplier": "レベル {tier} · カスタム {custom}",
       "totalCost": "合計料金",
       "standardFee": "標準料金",
       "textInputCost": "テキスト入力料金",
@@ -196,6 +197,7 @@
       "requestHealthTimeline": "リクエストの稼働状況の推移",
       "updated": "最終更新 {asOfDisplay}",
       "description": "リクエストの使用量、性能の推移、呼び出しエラーの履歴を確認できます",
+      "now": "現在",
       "dateRangeLabel": "集計期間は一度に最大 366 日まで選択できます",
       "requestDetails": "リクエスト履歴",
       "recordsDescription": "成功・失敗したリクエストの履歴",

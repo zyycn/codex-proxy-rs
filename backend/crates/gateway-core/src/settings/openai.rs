@@ -1,6 +1,7 @@
 //! OpenAI 请求的国家、关联标识、路由头与 OAuth 审核模型设置
 
 /// 出站关联标识与缓存键的隔离范围，不改变账号亲和与原生续接归属
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenAiCorrelationScope {
@@ -10,6 +11,7 @@ pub enum OpenAiCorrelationScope {
 }
 
 /// OpenAI 请求策略与覆盖值，独立于客户端身份和并发调度
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenAiRequestSettings {
@@ -58,6 +60,7 @@ impl Default for OpenAiRequestSettings {
 }
 
 /// 独立选择 OpenAI 请求的国家字段，仅自定义模式需要国家代码
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpenAiRequestCountry {

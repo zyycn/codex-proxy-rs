@@ -20,14 +20,17 @@ use crate::{
     admin::{AdminAuth, AdminError, AdminJson, AdminPath, AdminQuery, AdminResponse},
 };
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginArtifact))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ArtifactView {
     metadata: PluginArtifactMetadata,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::BTreeMap<String, serde_json::Value>, required = false))]
     configuration_defaults: Option<serde_json::Value>,
     source: PluginSource,
     installed_at: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     accepted_at: Option<String>,
 }
 
@@ -47,6 +50,7 @@ impl ArtifactView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = VerifiedPluginArtifact))]
 #[derive(Serialize)]
 pub(super) struct VerifiedArtifactView {
     metadata: PluginArtifactMetadata,
@@ -62,11 +66,13 @@ impl VerifiedArtifactView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginArtifactMutationResponse))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct InstallResultView {
     artifact: ArtifactView,
     config_revision: u64,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     default_instance_id: Option<String>,
     configuration_required: bool,
 }
@@ -82,23 +88,32 @@ impl InstallResultView {
     }
 }
 
+const UNINSTALL_PATH: &str = "/api/admin/plugins/uninstall";
+const LIST_PATH: &str = "/api/admin/plugins/artifacts";
+const ICON_PATH: &str = "/api/admin/plugins/artifacts/{sha256}/icon";
+const UPLOAD_PATH: &str = "/api/admin/plugins/artifacts/upload";
+const VERIFY_UPLOAD_PATH: &str = "/api/admin/plugins/artifacts/upload/verify";
+const ACCEPT_PATH: &str = "/api/admin/plugins/artifacts/accept";
+const REMOVE_PATH: &str = "/api/admin/plugins/artifacts/delete";
+
 pub(in crate::admin) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
-        .route("/api/admin/plugins/uninstall", post(uninstall::<S>))
-        .route("/api/admin/plugins/artifacts", get(list::<S>))
-        .route("/api/admin/plugins/artifacts/{sha256}/icon", get(icon::<S>))
+        .route(UNINSTALL_PATH, post(uninstall::<S>))
+        .route(LIST_PATH, get(list::<S>))
+        .route(ICON_PATH, get(icon::<S>))
         .route(
-            "/api/admin/plugins/artifacts/upload",
+            UPLOAD_PATH,
             post(upload::<S>).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route(
-            "/api/admin/plugins/artifacts/upload/verify",
+            VERIFY_UPLOAD_PATH,
             post(verify_upload::<S>).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
-        .route("/api/admin/plugins/artifacts/accept", post(accept::<S>))
-        .route("/api/admin/plugins/artifacts/delete", post(remove::<S>))
+        .route(ACCEPT_PATH, post(accept::<S>))
+        .route(REMOVE_PATH, post(remove::<S>))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = PluginIconTheme))]
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 enum IconTheme {
@@ -106,12 +121,19 @@ enum IconTheme {
     Dark,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IconQuery {
+    #[cfg_attr(feature = "openapi", param(inline))]
     theme: IconTheme,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ICON_PATH, operation_id = "get_plugin_artifact_icon",
+    params(("sha256" = String, Path), IconQuery),
+    responses((status = 200, body = inline(crate::admin::wire::BinaryBody), content_type = "image/*"))
+))]
 async fn icon<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -148,12 +170,18 @@ async fn icon<S: SessionState + Send + Sync>(
     Ok(response)
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ArtifactQuery {
     plugin_id: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_PATH, operation_id = "get_plugin_artifacts",
+    params(ArtifactQuery),
+    responses((status = 200, body = Vec<ArtifactView>))
+))]
 async fn list<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -170,12 +198,19 @@ async fn list<S: SessionState + Send + Sync>(
     Ok(AdminResponse::new(StatusCode::OK, items))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UploadQuery {
+    #[cfg_attr(feature = "openapi", param(required = true, nullable = false))]
     sha256: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = VERIFY_UPLOAD_PATH, operation_id = "verify_uploaded_plugin",
+    request_body(content = inline(crate::admin::wire::BinaryBody), content_type = "application/octet-stream"),
+    responses((status = 200, body = VerifiedArtifactView))
+))]
 async fn verify_upload<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
@@ -193,6 +228,12 @@ async fn verify_upload<S: SessionState + Send + Sync>(
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPLOAD_PATH, operation_id = "upload_plugin_artifact",
+    params(UploadQuery),
+    request_body(content = inline(crate::admin::wire::BinaryBody), content_type = "application/octet-stream"),
+    responses((status = 201, body = InstallResultView))
+))]
 async fn upload<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -215,12 +256,18 @@ async fn upload<S: SessionState + Send + Sync>(
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = AcceptPluginArtifact))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AcceptArtifact {
     sha256: String,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = ACCEPT_PATH, operation_id = "accept_plugin_artifact",
+    request_body = AcceptArtifact,
+    responses((status = 201, body = InstallResultView))
+))]
 async fn accept<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -237,12 +284,18 @@ async fn accept<S: SessionState + Send + Sync>(
     ))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = DeletePluginArtifact))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeleteArtifact {
     sha256: String,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = REMOVE_PATH, operation_id = "delete_plugin_artifact",
+    request_body = DeleteArtifact,
+    responses((status = 204))
+))]
 async fn remove<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -256,6 +309,11 @@ async fn remove<S: SessionState + Send + Sync>(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UNINSTALL_PATH, operation_id = "uninstall_plugin",
+    request_body = gateway_admin::model::plugins::instances::UninstallPlugin,
+    responses((status = 204))
+))]
 async fn uninstall<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,

@@ -1,7 +1,7 @@
 //! Client API Key 管理 wire contract
 
 use crate::SessionState;
-use gateway_admin::model::problem::CommonError;
+use gateway_admin::model::problem::{ArrayItem, CommonError};
 
 use std::{collections::BTreeMap, fmt};
 
@@ -32,6 +32,7 @@ use axum::{
 };
 
 use super::account_groups::AccountGroupRefView;
+use super::wire::ConfigRevisionData;
 use super::{AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse, WireValidationError};
 
 const MAX_CURSOR_BYTES: usize = 512;
@@ -52,6 +53,7 @@ fn parse_budget(
 }
 
 /// Client Key 列表查询
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListClientKeysQuery {
@@ -85,6 +87,7 @@ impl ListClientKeysQuery {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListClientKeyOptionsQuery {
@@ -137,6 +140,7 @@ fn parse_client_key_sort(
 }
 
 /// 创建 Client Key 请求
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateClientKeyRequest {
@@ -145,6 +149,7 @@ pub struct CreateClientKeyRequest {
     #[serde(default)]
     peer_sharing: gateway_core::policy::ClientPeerSharing,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, BTreeMap<String, serde_json::Value>>))]
     provider_request_profile_overrides: ProviderRequestProfileOverrides,
     custom_key: Option<String>,
     name: String,
@@ -253,12 +258,14 @@ impl CreateClientKeyRequest {
 }
 
 /// 更新 Client Key 请求
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateClientKeyRequest {
     validity: Option<gateway_core::policy::ClientKeyValidity>,
     peer_sharing: Option<gateway_core::policy::ClientPeerSharing>,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, Option<BTreeMap<String, serde_json::Value>>>))]
     provider_request_profile_overrides: ProviderRequestProfileOverrideUpdates,
     id: String,
     name: String,
@@ -309,6 +316,7 @@ impl UpdateClientKeyRequest {
 }
 
 /// 重置指定周期已用金额的请求
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResetClientKeyBudgetRequest {
@@ -316,6 +324,7 @@ pub struct ResetClientKeyBudgetRequest {
     period: BudgetResetPeriod,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum BudgetResetPeriod {
@@ -339,6 +348,7 @@ impl ResetClientKeyBudgetRequest {
 }
 
 /// 只携带 ID 的 Client Key mutation 请求
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientKeyMutationRequest {
@@ -346,6 +356,7 @@ pub struct ClientKeyMutationRequest {
 }
 
 /// 读取一次完整 Key 的 ID query
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientKeyIdQuery {
@@ -376,6 +387,7 @@ impl ClientKeyMutationRequest {
 }
 
 /// 列表和额度概览共用密钥账本，独立于统计周期和模型筛选
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ClientBudgetView {
@@ -383,9 +395,13 @@ pub(crate) struct ClientBudgetView {
     weekly_limit_usd: String,
     daily_used_usd: String,
     weekly_used_usd: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     daily_resets_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     daily_resets_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     weekly_resets_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     weekly_resets_at_display: Option<String>,
 }
 
@@ -406,20 +422,33 @@ impl ClientBudgetView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ClientKeyRoutingScope {
+    All,
+    Groups,
+}
+
 /// 不含完整 Key 的管理端安全视图
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientKeyView {
     validity: gateway_core::policy::ClientKeyValidity,
     validity_status: gateway_core::policy::ClientKeyValidityStatus,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     starts_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     expires_at_display: Option<String>,
     peer_sharing: gateway_core::policy::ClientPeerSharing,
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, BTreeMap<String, serde_json::Value>>))]
     provider_request_profile_overrides: ProviderRequestProfileOverrides,
     id: String,
     name: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     label: Option<String>,
-    routing_scope: &'static str,
+    routing_scope: ClientKeyRoutingScope,
     groups: Vec<AccountGroupRefView>,
     provider_kinds: Vec<String>,
     prefix: String,
@@ -432,17 +461,19 @@ pub struct ClientKeyView {
     created_at_display: String,
     updated_at: DateTime<Utc>,
     updated_at_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     last_used_at: Option<DateTime<Utc>>,
     last_used_at_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     last_used_at_full_display: Option<String>,
 }
 
 impl From<(ClientKeyRecord, crate::time::TimePresenter)> for ClientKeyView {
     fn from((record, time): (ClientKeyRecord, crate::time::TimePresenter)) -> Self {
         let routing_scope = if record.groups.is_empty() {
-            "all"
+            ClientKeyRoutingScope::All
         } else {
-            "groups"
+            ClientKeyRoutingScope::Groups
         };
         let provider_request_profile_overrides = record
             .request_profile_overrides
@@ -490,10 +521,12 @@ impl From<(ClientKeyRecord, crate::time::TimePresenter)> for ClientKeyView {
 }
 
 /// Client Key 列表响应数据
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientKeyListData {
     items: Vec<ClientKeyView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     next_cursor: Option<String>,
     total: u64,
 }
@@ -538,6 +571,7 @@ fn encode_next_cursor(
         .transpose()
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 struct ClientKeyOptionView {
     id: String,
@@ -546,14 +580,17 @@ struct ClientKeyOptionView {
     enabled: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClientKeyOptionsData {
     items: Vec<ClientKeyOptionView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     next_cursor: Option<String>,
 }
 
 /// Client Key 创建响应；完整值只允许出现在本次序列化结果中
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedClientKeyData {
@@ -596,6 +633,7 @@ impl fmt::Debug for CreatedClientKeyData {
 }
 
 /// 仅由显式 reveal 返回一次的完整明文 Key
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevealedClientKeyData {
@@ -630,6 +668,7 @@ impl fmt::Debug for RevealedClientKeyData {
 }
 
 /// Client Key mutation 响应数据
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MutatedClientKeyData {
@@ -833,42 +872,33 @@ where
 {
     Router::new()
         .merge(super::client_key_usage::router::<S>())
-        .route("/api/admin/client-keys", get(list_client_keys::<S>))
+        .route(LIST_CLIENT_KEYS_PATH, get(list_client_keys::<S>))
         .route(
-            "/api/admin/client-keys/options",
+            LIST_CLIENT_KEY_OPTIONS_PATH,
             get(list_client_key_options::<S>),
         )
         .route(
-            "/api/admin/client-keys/batch-update",
+            BATCH_UPDATE_CLIENT_KEYS_PATH,
             post(batch_update_client_keys::<S>),
         )
+        .route(CREATE_CLIENT_KEY_PATH, post(create_client_key::<S>))
+        .route(REVEAL_CLIENT_KEY_PATH, get(reveal_client_key::<S>))
         .route(
-            "/api/admin/client-keys/create",
-            post(create_client_key::<S>),
-        )
-        .route("/api/admin/client-keys/reveal", get(reveal_client_key::<S>))
-        .route(
-            "/api/admin/client-keys/reset-budget",
+            RESET_CLIENT_KEY_BUDGET_PATH,
             post(reset_client_key_budget::<S>),
         )
-        .route(
-            "/api/admin/client-keys/update",
-            post(update_client_key::<S>),
-        )
-        .route(
-            "/api/admin/client-keys/disable",
-            post(disable_client_key::<S>),
-        )
-        .route(
-            "/api/admin/client-keys/enable",
-            post(enable_client_key::<S>),
-        )
-        .route(
-            "/api/admin/client-keys/delete",
-            post(delete_client_keys::<S>),
-        )
+        .route(UPDATE_CLIENT_KEY_PATH, post(update_client_key::<S>))
+        .route(DISABLE_CLIENT_KEY_PATH, post(disable_client_key::<S>))
+        .route(ENABLE_CLIENT_KEY_PATH, post(enable_client_key::<S>))
+        .route(DELETE_CLIENT_KEYS_PATH, post(delete_client_keys::<S>))
 }
 
+const LIST_CLIENT_KEY_OPTIONS_PATH: &str = "/api/admin/client-keys/options";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_CLIENT_KEY_OPTIONS_PATH, params(ListClientKeyOptionsQuery),
+    responses((status = 200, body = ClientKeyOptionsData))
+))]
 async fn list_client_key_options<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -898,6 +928,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const LIST_CLIENT_KEYS_PATH: &str = "/api/admin/client-keys";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_CLIENT_KEYS_PATH, params(ListClientKeysQuery),
+    responses((status = 200, body = ClientKeyListData))
+))]
 async fn list_client_keys<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -916,6 +952,7 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BatchUpdateClientKeysRequest {
@@ -928,6 +965,7 @@ pub struct BatchUpdateClientKeysRequest {
     weekly_limit_usd: Option<String>,
     peer_sharing: Option<gateway_admin::model::client_keys::ClientPeerSharingPatch>,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, Option<BTreeMap<String, serde_json::Value>>>))]
     provider_request_profile_overrides: ProviderRequestProfileOverrideUpdates,
     installation_seed: Option<String>,
 }
@@ -972,13 +1010,21 @@ impl BatchUpdateClientKeysRequest {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BatchUpdatedClientKeysData {
+    #[cfg_attr(feature = "openapi", schema(value_type = u64, minimum = 1))]
     config_revision: gateway_admin::model::Revision,
     updated: usize,
 }
 
+const BATCH_UPDATE_CLIENT_KEYS_PATH: &str = "/api/admin/client-keys/batch-update";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = BATCH_UPDATE_CLIENT_KEYS_PATH, request_body = BatchUpdateClientKeysRequest,
+    responses((status = 200, body = BatchUpdatedClientKeysData))
+))]
 async fn batch_update_client_keys<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -1003,6 +1049,15 @@ where
     ))
 }
 
+const CREATE_CLIENT_KEY_PATH: &str = "/api/admin/client-keys/create";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = CREATE_CLIENT_KEY_PATH, request_body = CreateClientKeyRequest,
+    responses(
+        (status = 201, body = CreatedClientKeyData),
+        (status = 409, description = "名称或密钥冲突", body = gateway_admin::model::problem::Problem, content_type = "application/problem+json")
+    )
+))]
 async fn create_client_key<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -1023,6 +1078,12 @@ where
     ))
 }
 
+const REVEAL_CLIENT_KEY_PATH: &str = "/api/admin/client-keys/reveal";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = REVEAL_CLIENT_KEY_PATH, params(ClientKeyIdQuery),
+    responses((status = 200, body = RevealedClientKeyData))
+))]
 async fn reveal_client_key<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -1041,6 +1102,15 @@ where
     Ok(response)
 }
 
+const UPDATE_CLIENT_KEY_PATH: &str = "/api/admin/client-keys/update";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPDATE_CLIENT_KEY_PATH, request_body = UpdateClientKeyRequest,
+    responses(
+        (status = 200, body = MutatedClientKeyData),
+        (status = 409, description = "名称冲突", body = gateway_admin::model::problem::Problem, content_type = "application/problem+json")
+    )
+))]
 async fn update_client_key<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -1059,6 +1129,12 @@ where
     )
 }
 
+const RESET_CLIENT_KEY_BUDGET_PATH: &str = "/api/admin/client-keys/reset-budget";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = RESET_CLIENT_KEY_BUDGET_PATH, request_body = ResetClientKeyBudgetRequest,
+    responses((status = 200, body = MutatedClientKeyData))
+))]
 async fn reset_client_key_budget<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -1082,6 +1158,12 @@ where
     ))
 }
 
+const DISABLE_CLIENT_KEY_PATH: &str = "/api/admin/client-keys/disable";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DISABLE_CLIENT_KEY_PATH, request_body = ClientKeyMutationRequest,
+    responses((status = 200, body = MutatedClientKeyData))
+))]
 async fn disable_client_key<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -1103,6 +1185,12 @@ where
     )
 }
 
+const ENABLE_CLIENT_KEY_PATH: &str = "/api/admin/client-keys/enable";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = ENABLE_CLIENT_KEY_PATH, request_body = ClientKeyMutationRequest,
+    responses((status = 200, body = MutatedClientKeyData))
+))]
 async fn enable_client_key<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -1124,6 +1212,12 @@ where
     )
 }
 
+const DELETE_CLIENT_KEYS_PATH: &str = "/api/admin/client-keys/delete";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DELETE_CLIENT_KEYS_PATH, request_body = Vec<String>,
+    responses((status = 200, body = super::wire::BatchResponse<ConfigRevisionData>))
+))]
 async fn delete_client_keys<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -1131,10 +1225,12 @@ async fn delete_client_keys<S: SessionState + Send + Sync>(
 ) -> Result<impl IntoResponse, AdminError> {
     let commands = ids
         .into_iter()
-        .map(|id| {
+        .enumerate()
+        .map(|(index, id)| {
             ClientKeyMutationRequest { id }
                 .into_domain_id()
                 .map(|id| DeleteClientKey { id })
+                .map_err(|error| error.at_item(ArrayItem::Scalar(index)))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let results = state
@@ -1142,10 +1238,9 @@ async fn delete_client_keys<S: SessionState + Send + Sync>(
         .client_keys()
         .delete_batch(&auth.context().mutation_context(), commands)
         .await?;
-    Ok(super::wire::batch_response(
-        results,
-        |revision| serde_json::json!({"configRevision":revision}),
-    ))
+    Ok(super::wire::batch_response(results, |config_revision| {
+        ConfigRevisionData { config_revision }
+    }))
 }
 
 fn mutation_response(
@@ -1156,4 +1251,23 @@ fn mutation_response(
         StatusCode::OK,
         MutatedClientKeyData::from(data),
     ))
+}
+
+#[cfg(feature = "openapi")]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(
+        list_client_keys,
+        list_client_key_options,
+        create_client_key,
+        update_client_key,
+        batch_update_client_keys,
+        reveal_client_key,
+        reset_client_key_budget,
+        enable_client_key,
+        disable_client_key,
+        delete_client_keys
+    ))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }

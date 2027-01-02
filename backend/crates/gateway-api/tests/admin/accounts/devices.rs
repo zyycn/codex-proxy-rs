@@ -1,11 +1,10 @@
 //! 登录设备管理端鉴权、确认与参数边界验证
 
-use super::super::{AdminTestFixture, AdminTestState};
+use super::super::AdminTestFixture;
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use gateway_api::admin;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -13,7 +12,7 @@ use tower::ServiceExt as _;
 async fn device_mutations_require_admin_confirmation_and_hashed_targets() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let app = admin::router::<AdminTestState>().with_state(fixture.state());
+    let app = fixture.router();
     let base = json!({"accountId":"acct_devices","version":"a".repeat(64)});
     for (operation, authenticated, expected) in [
         (
@@ -37,6 +36,11 @@ async fn device_mutations_require_admin_confirmation_and_hashed_targets() {
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
+            json!({"scope":"all","confirmed":true,"unknownField":true}),
+            true,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
             json!({"scope":"others"}),
             true,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -46,9 +50,14 @@ async fn device_mutations_require_admin_confirmation_and_hashed_targets() {
         body.as_object_mut()
             .unwrap()
             .extend(operation.as_object().unwrap().clone());
+        let path = "/api/admin/accounts/devices/sign-out";
+        #[cfg(feature = "openapi")]
+        if expected == StatusCode::UNPROCESSABLE_ENTITY {
+            crate::support::openapi::assert_invalid_post(path, &body);
+        }
         let mut request = Request::builder()
             .method("POST")
-            .uri("/api/admin/accounts/devices/sign-out")
+            .uri(path)
             .header("x-request-id", "req_devices")
             .header(header::CONTENT_TYPE, "application/json");
         if authenticated {

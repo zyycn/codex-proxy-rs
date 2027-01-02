@@ -28,6 +28,7 @@ pub struct PluginInventory {
     pub artifacts: BTreeMap<String, InstalledPluginArtifact>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginCatalogStatus {

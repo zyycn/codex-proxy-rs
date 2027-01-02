@@ -753,6 +753,28 @@
       },
       "testPlaceholder": "Run a test to see results"
     },
+    "review": {
+      "positions": "Changed rows {positions}",
+      "changed": "Server settings changed",
+      "unknown": "Check whether changes were saved",
+      "title": "Review settings",
+      "description": "Choose which values to keep for conflicts. Confirming updates your draft. Save separately to apply changes",
+      "original": "Original",
+      "draft": "Draft",
+      "latest": "Server",
+      "keepDraft": "Keep draft",
+      "useLatest": "Use server",
+      "apply": "Update draft",
+      "matches": "Draft matches server settings",
+      "items": "{count} items",
+      "configured": "Configured",
+      "source": {
+        "draft": "Keeping draft",
+        "latest": "Using server",
+        "both": "In sync",
+        "conflict": "Choose a value"
+      }
+    },
     "form": {
       "enterStandardSemverForExample": "Please enter a standard SemVer, for example 0.152.0",
       "exitLocationFilledIn": "Exit location filled in",

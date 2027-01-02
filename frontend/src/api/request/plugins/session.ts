@@ -1,4 +1,5 @@
-import type { RequestConfig, RequestContext, RequestNext } from '../types'
+import type { RequestConfig, RequestContext, RequestNext } from '../contracts/request'
+import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { ApiError, isSessionRequired } from './error'
 
@@ -87,8 +88,11 @@ export async function sessionPlugin(context: RequestContext, send: RequestNext) 
       // 迟到的会话错误也须等待当前续期，Cookie 更新后原请求最多重放一次
       if ((sessionRecovery || successfulRecoveries === recovered) && await recoverSession(error))
         return expireSession(error, config, generation)
-      if (config.signal?.aborted || generation !== sessionGeneration)
-        throw error
+      if (!context.isCurrent())
+        throw ApiError.cancelled(error.requestId)
+      // 会话已恢复，保留 HTTP 拒绝状态供静默调用方判断，避免再触发失效处理。
+      if (config.replayAfterSessionRecovery === false)
+        throw new ApiError(t('common.errors.sessionRestored'), error.status, 'http', error.requestId)
       try {
         return await sendCurrent()
       }

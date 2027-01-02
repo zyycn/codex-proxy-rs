@@ -2,6 +2,20 @@
 
 use super::*;
 
+// 协议 crate 不依赖 OpenAPI，沿用其真实 Serde 编码作为可选档位。
+#[cfg(feature = "openapi")]
+fn daybreak_schema() -> utoipa::openapi::Array {
+    use gateway_protocol::request::Daybreak;
+    use utoipa::openapi::{ObjectBuilder, Type};
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(
+            [Daybreak::Blue, Daybreak::Red].map(|tier| serde_json::json!(tier)),
+        ))
+        .to_array_builder()
+        .build()
+}
+
 pub(super) fn proxy_selection(
     id: Option<String>,
 ) -> Result<Option<gateway_admin::model::proxies::AccountProxySelection>, WireValidationError> {
@@ -21,6 +35,7 @@ pub(super) fn proxy_selection(
 }
 
 /// 账号列表查询参数
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListQuery {
@@ -34,6 +49,7 @@ pub struct ListQuery {
     pub sort_direction: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BatchUpdateAccountsRequest {
@@ -51,6 +67,7 @@ pub struct BatchUpdateAccountsRequest {
     pub group_ids: Option<Vec<String>>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BatchUpdatedAccountsData {
@@ -241,6 +258,7 @@ fn parse_sort_direction(value: &str) -> Option<SortDirection> {
 }
 
 /// 账号列表响应数据
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountPageData {
@@ -250,6 +268,7 @@ pub struct AccountPageData {
 }
 
 /// 账号概览计数
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSummaryView {
@@ -263,51 +282,75 @@ pub struct AccountSummaryView {
 }
 
 /// 一条安全账号视图
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(schema_with = daybreak_schema))]
     pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub platform_icon: Option<String>,
     pub quota_settings: gateway_core::account::AccountQuotaSettings,
     pub auto_use_quota_credits: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub upstream: Option<super::AccountUpstreamInfoView>,
     pub capabilities: AccountCapabilitiesView,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub outbound_proxy_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub outbound_proxy_endpoint: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub outbound_proxy_summary: Option<gateway_admin::model::proxies::AccountProxySummary>,
     pub id: String,
     pub name: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub notes: Option<String>,
     pub provider: String,
     pub groups: Vec<AccountGroupRefView>,
     pub resource_ref: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub email: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub account_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub user_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub label: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub plan_type: Option<String>,
     /// 后端生成的套餐展示名称；缺失套餐时为“未知套餐”
     pub plan_type_display: String,
     pub authentication_kind: String,
     pub has_refresh_token: bool,
+    #[cfg_attr(feature = "openapi", schema(value_type = gateway_core::account::AccountStatus))]
     pub status: String,
     /// `status == "error"` 时的具体原因；其余状态为 `null`
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<gateway_core::account::AccountErrorReason>, required = true))]
     pub error_reason: Option<String>,
     /// 最近一次失败的上游错误描述；仅错误状态存在
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub error_message: Option<String>,
     pub enabled: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub concurrency_limit: Option<u32>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub rpm_limit: Option<u32>,
     pub capacity: AccountCapacityView,
     pub weight: u16,
     pub model_access: gateway_core::account::AccountModelAccess,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub access_token_expires_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub access_token_expires_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub refresh_token_expires_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub next_refresh_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub next_refresh_at_display: Option<String>,
     pub added_at: String,
     pub added_at_display: String,
@@ -317,13 +360,17 @@ pub struct AccountView {
     pub usage: AccountUsageView,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountCapacityView {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub used_slots: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub total_slots: Option<u64>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountCapabilitiesView {
@@ -367,6 +414,7 @@ impl From<gateway_admin::model::accounts::ProviderAccountCapabilities> for Accou
 }
 
 /// 容量估算仅供管理端展示；金额不是订阅账单或可消费余额
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountQuotaForecastData {
@@ -375,29 +423,37 @@ pub struct AccountQuotaForecastData {
     pub forecasts: Vec<AccountQuotaForecastView>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountQuotaForecastView {
     pub period: AccountUsageWindowKind,
     pub target_days: f64,
     pub extrapolated: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub source: Option<QuotaForecastSourceView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub unavailable_reason: Option<&'static str>,
     pub low_sample: bool,
     pub incomplete_cost: bool,
     pub incomplete_tokens: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub estimated_tokens: Option<u64>,
     pub estimated_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub estimated_usd: Option<f64>,
     pub estimated_usd_display: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaForecastSourceView {
     pub label: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub used_percent: Option<f64>,
     pub used_percent_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub observed_at: Option<String>,
     pub observed_at_display: String,
     pub reset_at: String,
@@ -408,25 +464,50 @@ pub struct QuotaForecastSourceView {
 pub use crate::admin::account_groups::AccountGroupRefView;
 
 /// Provider quota 安全视图
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountQuotaView {
     pub model_rate_limits: Vec<AccountModelRateLimitView>,
     pub paused_windows: Vec<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub refreshed_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub refreshed_at_relative: Option<crate::time::RelativeTimeView>,
     pub refreshed_at_display: String,
     pub limit_reached: bool,
     /// 冷却到期或可开始恢复探测的时间；非限流中为 `null`
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub rate_limited_until: Option<String>,
-    pub rate_limit_recovery_display: Option<String>,
-    pub rate_limit_reason: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub rate_limit_recovery_display: Option<RateLimitRecoveryView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub rate_limit_reason: Option<RateLimitReasonView>,
     pub recovery_probe_required: bool,
     pub protection_rules: Vec<gateway_core::account::AccountProtectionMatch>,
     pub windows: Vec<AccountQuotaWindowView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub credits: Option<AccountQuotaCreditsView>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateLimitReasonView {
+    UpstreamRateLimit,
+    ErrorProtection,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RateLimitRecoveryView {
+    WaitingForProbe,
+    Absolute { value: String },
+    Remaining { hours: i64, minutes: i64 },
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountModelRateLimitView {
@@ -436,46 +517,85 @@ pub struct AccountModelRateLimitView {
 }
 
 /// 上游点数安全视图，不透出额度响应中的其他 Provider 字段
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountQuotaCreditsView {
     pub has_credits: bool,
     pub unlimited: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub balance: Option<String>,
 }
 
 /// 一个 quota 时间窗口
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountQuotaWindowView {
     pub account_wide: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub source_account_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub amount: Option<super::AccountQuotaAmountView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub observed_at_display: Option<String>,
     pub stale: bool,
     pub key: String,
     pub group: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub limit_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub limit_name: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<gateway_admin::model::provider_credentials::ProviderQuotaWindowRole>, required = true))]
     pub role: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub window_seconds: Option<u64>,
     pub label_display: String,
     pub window_label_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub used_percent: Option<f64>,
     pub used_percent_display: String,
     pub limit_reached: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub local_usage: Option<serde_json::Value>,
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub local_usage: Option<AccountQuotaLocalUsageView>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub group_denied_until: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub group_denied_until_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub reset_at: Option<String>,
     pub reset_at_display: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountQuotaLocalUsageView {
+    pub request_count: u64,
+    pub request_count_display: String,
+    pub input_tokens: u64,
+    pub input_tokens_display: String,
+    pub output_tokens: u64,
+    pub output_tokens_display: String,
+    pub cached_input_tokens: u64,
+    pub cached_input_tokens_display: String,
+    pub image_input_tokens: u64,
+    pub image_input_tokens_display: String,
+    pub image_output_tokens: u64,
+    pub image_output_tokens_display: String,
+    pub image_request_count: u64,
+    pub image_request_failed_count: u64,
+    pub total_tokens: u64,
+    pub total_tokens_display: String,
+    pub request_buckets: Vec<crate::time::RequestBucketView>,
+}
+
 /// 账号用量窗口的语义标识，展示名称由管理端本地化
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountUsageWindowKind {
@@ -501,68 +621,94 @@ impl From<AccountUsagePeriod> for AccountUsageWindowKind {
 }
 
 /// 账号观测用量
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountUsageView {
     pub window_kind: AccountUsageWindowKind,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub request_count: Option<u64>,
     pub request_count_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub input_tokens: Option<u64>,
     pub input_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub output_tokens: Option<u64>,
     pub output_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub cached_input_tokens: Option<u64>,
     pub cached_input_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub reasoning_output_tokens: Option<u64>,
     pub reasoning_output_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub image_input_tokens: Option<u64>,
     pub image_input_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub image_output_tokens: Option<u64>,
     pub image_output_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub image_request_count: Option<u64>,
     pub image_request_count_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub image_request_failed_count: Option<u64>,
     pub image_request_failed_count_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub total_tokens: Option<u64>,
     pub total_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub cache_write_input_tokens: Option<u64>,
     pub cache_write_input_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub last_used_at: Option<String>,
     pub last_used_at_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub last_used_at_full_display: Option<String>,
     pub cost_estimate_status: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub known_cost_count: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub partial_cost_count: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub unknown_cost_count: Option<u64>,
     pub costs: Vec<CurrencyCostView>,
     pub models: Vec<ModelUsageView>,
 }
 
 /// 凭据在单个上游模型上的观测用量
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelUsageView {
     pub model: String,
     pub request_count: u64,
     pub request_count_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub success_rate: Option<f64>,
     pub success_rate_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub input_tokens: Option<u64>,
     pub input_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub output_tokens: Option<u64>,
     pub output_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub cached_input_tokens: Option<u64>,
     pub cached_input_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub image_input_tokens: Option<u64>,
     pub image_input_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub image_output_tokens: Option<u64>,
     pub image_output_tokens_display: String,
     pub image_request_count: u64,
     pub image_request_count_display: String,
     pub image_request_failed_count: u64,
     pub image_request_failed_count_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub total_tokens: Option<u64>,
     pub total_tokens_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub billing_amount_usd: Option<String>,
     pub billing_amount_usd_display: String,
     pub cost_estimate_status: String,
@@ -570,12 +716,15 @@ pub struct ModelUsageView {
     pub partial_cost_count: u64,
     pub unknown_cost_count: u64,
     pub costs: Vec<CurrencyCostView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub last_used_at: Option<String>,
     pub last_used_at_display: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub last_used_at_full_display: Option<String>,
 }
 
 /// 单一货币的可查询成本
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrencyCostView {
@@ -585,6 +734,7 @@ pub struct CurrencyCostView {
 }
 
 /// 账号详情类 GET 的固定 ID query
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountIdQuery {
@@ -603,6 +753,7 @@ impl AccountIdQuery {
 }
 
 /// 订阅查询允许调用方约束现有代理绑定
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AccountSubscriptionQuery {
@@ -611,6 +762,7 @@ pub(super) struct AccountSubscriptionQuery {
 }
 
 /// 头像 GET 的固定 query；`version` 只参与浏览器缓存键，不进入上游请求
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountProfileAvatarQuery {
@@ -637,17 +789,40 @@ impl AccountProfileAvatarQuery {
     }
 }
 
+const EXPORT_CONFIRMATION: &str = "export_sensitive_accounts";
+const EXPORT_VERSION: u8 = 1;
+
+#[cfg(feature = "openapi")]
+fn export_confirmation_schema() -> utoipa::openapi::Object {
+    use utoipa::openapi::{ObjectBuilder, Type};
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some([EXPORT_CONFIRMATION]))
+        .build()
+}
+
+#[cfg(feature = "openapi")]
+fn export_version_schema() -> utoipa::openapi::Object {
+    use utoipa::openapi::{ObjectBuilder, Type};
+    ObjectBuilder::new()
+        .schema_type(Type::Integer)
+        .enum_values(Some([EXPORT_VERSION]))
+        .build()
+}
+
 /// 敏感导出的固定 query；IDs 使用逗号分隔，禁止隐式导出全部账号
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountExportQuery {
     pub account_ids: String,
+    #[cfg_attr(feature = "openapi", param(schema_with = export_confirmation_schema))]
     pub confirm: String,
 }
 
 impl AccountExportQuery {
     pub fn into_ids(self) -> Result<Vec<ProviderAccountId>, WireValidationError> {
-        if self.confirm != "export_sensitive_accounts" {
+        if self.confirm != EXPORT_CONFIRMATION {
             return Err(WireValidationError::new("confirm"));
         }
         let ids = self
@@ -678,6 +853,7 @@ impl AccountExportQuery {
 }
 
 /// 账号运行期动作
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountActionRequest {
@@ -697,6 +873,7 @@ impl AccountActionRequest {
 
 /// 主动额度重置卡消费请求
 /// 幂等键由 UI 生成并在不确定重试时复用，与官方一致
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountResetCreditConsumeRequest {
@@ -739,6 +916,7 @@ impl AccountResetCreditConsumeRequest {
 }
 
 /// 手工 OAuth 刷新会变更持久 credential
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountRefreshRequest {
@@ -757,6 +935,7 @@ impl AccountRefreshRequest {
 }
 
 /// 连接测试 query；测试仍经唯一 Core/Provider 模型请求路径执行
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountTestQuery {
@@ -785,9 +964,11 @@ impl AccountTestQuery {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountModelView {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(schema_with = daybreak_schema))]
     pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub id: String,
     pub label: String,
@@ -804,15 +985,18 @@ impl From<UpstreamModelId> for AccountModelView {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountModelsData {
     pub models: Vec<AccountModelView>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub observed_at: Option<String>,
     pub observed_at_display: String,
 }
 
 /// 账号模型目录文件；`catalog` 直接作为 Codex `model_catalog_json` 的文件正文落盘
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountModelCatalogData {
@@ -843,31 +1027,39 @@ impl TryFrom<ProviderModelCatalogDocument> for AccountModelCatalogData {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountRefreshData {
     pub account: AccountView,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountQuotaData {
     pub account: AccountView,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountDetailData {
     pub account: AccountView,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = BTreeMap<String, serde_json::Value>, required = false))]
     pub credential_configuration: Option<serde_json::Value>,
 }
 
 /// 个人资料、累计统计与订阅的统一响应
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountPersonalInfoData {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub profile: Option<AccountProfileStatisticsData>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub profile_error: Option<gateway_admin::model::problem::Problem>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub subscription: Option<AccountSubscriptionData>,
 }
 
@@ -891,22 +1083,37 @@ impl From<(AccountPersonalInfo, crate::time::TimePresenter)> for AccountPersonal
 }
 
 /// 按需读取的订阅安全字段，不暴露原始上游响应
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSubscriptionData {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub starts_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub starts_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub expires_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub expires_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub plan_type: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub is_active: Option<bool>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub is_delinquent: Option<bool>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub delinquent_since: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub delinquent_since_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub grace_ends_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub grace_ends_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub will_renew: Option<bool>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub billing_period: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub billing_currency: Option<String>,
     pub observed_at: String,
     pub observed_at_display: String,
@@ -939,29 +1146,42 @@ impl From<(ProviderSubscription, crate::time::TimePresenter)> for AccountSubscri
 }
 
 /// Provider 官方个人资料统计响应
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProfileStatisticsData {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub activity_calendar: Option<ProfileActivityCalendar>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub display_name: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub username: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub image_url: Option<String>,
     pub has_stats_error: bool,
     pub summary: AccountProfileStatisticsSummaryView,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub daily_usage: Option<Vec<AccountProfileDailyUsageView>>,
     pub activity_insights: AccountProfileActivityInsightsView,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProfileStatisticsSummaryView {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub total_text_tokens: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub peak_tokens: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub longest_task_duration_ms: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub current_streak_days: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub longest_streak_days: Option<u64>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProfileDailyUsageView {
@@ -969,27 +1189,41 @@ pub struct AccountProfileDailyUsageView {
     pub tokens: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProfileActivityInsightsView {
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub fast_mode_percent: Option<f64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub reasoning_effort: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub reasoning_effort_percent: Option<f64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub skills_explored: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub total_skills_used: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub total_threads: Option<u64>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub invocations: Option<Vec<AccountProfileInvocationView>>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProfileInvocationView {
     #[serde(rename = "type")]
     pub invocation_type: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub plugin_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub plugin_name: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub skill_id: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub skill_name: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub usage_count: Option<u64>,
 }
 
@@ -1065,6 +1299,7 @@ fn profile_invocation_view(invocation: ProviderProfileInvocation) -> AccountProf
 }
 
 /// 主动额度重置卡列表响应
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountResetCreditsData {
@@ -1073,22 +1308,30 @@ pub struct AccountResetCreditsData {
 }
 
 /// 一张安全主动额度重置卡视图
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountResetCreditView {
     pub id: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub status: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub title: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub expires_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub expires_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub reset_type: Option<String>,
 }
 
 /// 主动额度重置卡消费响应
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountResetCreditResultData {
     pub code: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub credit: Option<AccountResetCreditView>,
 }
 
@@ -1132,9 +1375,16 @@ impl From<(ProviderResetCreditResult, crate::time::TimePresenter)>
 }
 
 /// Provider-owned 明文导出文档；Debug 永远不输出内部 JSON
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
-#[serde(transparent)]
-pub struct AccountExportData(Value);
+#[serde(rename_all = "camelCase")]
+pub struct AccountExportData {
+    #[cfg_attr(feature = "openapi", schema(schema_with = export_version_schema))]
+    version: u8,
+    exported_at: String,
+    file_name: String,
+    documents: Vec<Value>,
+}
 
 impl From<(AccountExportBundle, crate::time::TimePresenter)> for AccountExportData {
     fn from((bundle, time): (AccountExportBundle, crate::time::TimePresenter)) -> Self {
@@ -1159,12 +1409,12 @@ impl From<(AccountExportBundle, crate::time::TimePresenter)> for AccountExportDa
                 serde_json::json!({"provider": provider, "document": data})
             })
             .collect::<Vec<_>>();
-        Self(serde_json::json!({
-            "version": 1,
-            "exportedAt": bundle.exported_at.to_rfc3339(),
-            "fileName": filename,
-            "documents": documents,
-        }))
+        Self {
+            version: EXPORT_VERSION,
+            exported_at: bundle.exported_at.to_rfc3339(),
+            file_name: filename,
+            documents,
+        }
     }
 }
 
@@ -1243,19 +1493,23 @@ impl From<(DomainConnectionTestEvent, crate::time::TimePresenter)> for AccountCo
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileActivityCalendar {
     pub range_label: String,
     pub weeks: Vec<ProfileActivityWeek>,
 }
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileActivityWeek {
     pub key: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub month_label: Option<String>,
     pub cells: Vec<ProfileActivityCell>,
 }
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileActivityCell {
@@ -1309,6 +1563,7 @@ fn profile_activity_calendar(
 }
 
 /// 账号自动使用临期重置卡开关
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountResetCreditAutomationRequest {
@@ -1316,15 +1571,20 @@ pub struct AccountResetCreditAutomationRequest {
     pub enabled: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountResetCreditAutomationData {
     pub enabled: bool,
     pub lead_minutes: u32,
     pub also_on_expiry: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub weekly_trigger_remaining_percent: Option<u32>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub next_discovery_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub next_consume_at_display: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     pub last_result: Option<String>,
 }
 

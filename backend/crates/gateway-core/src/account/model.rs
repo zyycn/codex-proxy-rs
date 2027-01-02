@@ -625,6 +625,11 @@ impl QuotaState {
 }
 
 /// 账号状态分类，整号状态不包含模型维度的冷却
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "snake_case")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountStatus {
     Normal,
@@ -663,6 +668,11 @@ impl AccountStatus {
 }
 
 /// `error` 状态下的稳定原因码
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "snake_case")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountErrorReason {
     AccountUnverified,

@@ -1,4 +1,4 @@
-import { problems } from './problemCatalog'
+import { problems } from '../../generated/problems'
 
 type Catalog = typeof problems
 type Path = keyof Catalog

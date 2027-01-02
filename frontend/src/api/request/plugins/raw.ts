@@ -1,4 +1,4 @@
-import type { RawResponse, RawResponseMeta, RequestContext, RequestNext } from '../types'
+import type { RawResponse, RawResponseMeta, RequestContext, RequestNext } from '../contracts/request'
 import { t } from '@/i18n'
 import { ApiError, normalizeApiResponseError, responseHeader } from './error'
 
@@ -46,11 +46,12 @@ export async function rawPlugin(context: RequestContext, next: RequestNext) {
     }
   }
 
+  // 成功状态却不是预期媒体类型时直接中止，错误的流可能永远不会结束。
+  if (response.status < 400)
+    throw new ApiError(t('common.errors.unsupportedResponse'), response.status, 'http', requestId)
   const body = context.stream
     ? await readErrorBody(response.data as ReadableStream<Uint8Array> | null, options.maximumBytes, requestId)
     : response.data as ArrayBuffer
-  if (response.status < 400)
-    throw new ApiError(t('common.errors.unsupportedResponse'), response.status, 'http', requestId)
   throw normalizeApiResponseError({
     ...response,
     data: decodeProblem(body),

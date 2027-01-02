@@ -1,5 +1,5 @@
 import type { Ref } from 'vue'
-import type { FieldViolation } from '@/api/types/problem'
+import type { FieldViolation } from '@/api/request'
 import { computed, shallowReactive, watch } from 'vue'
 import { fieldMessage } from '@/api/request'
 

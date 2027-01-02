@@ -5,12 +5,24 @@ use crate::{SessionState, time::TimePresenter};
 use gateway_admin::model::account_devices::{AccountDevices, DeviceSignOut, DeviceSignOutResult};
 use gateway_admin::model::problem::{InputError, Problem};
 
-pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
-    Router::new()
-        .route("/api/admin/accounts/devices", get(list::<S>))
-        .route("/api/admin/accounts/devices/sign-out", post(sign_out::<S>))
+const DEVICES_PATH: &str = "/api/admin/accounts/devices";
+const SIGN_OUT_PATH: &str = "/api/admin/accounts/devices/sign-out";
+
+#[cfg(feature = "openapi")]
+pub(super) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(list, sign_out))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
 
+pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
+    Router::new()
+        .route(DEVICES_PATH, get(list::<S>))
+        .route(SIGN_OUT_PATH, post(sign_out::<S>))
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DevicesView {
@@ -20,6 +32,7 @@ struct DevicesView {
     checked_at_display: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceView {
@@ -32,7 +45,9 @@ struct DeviceView {
     trusted: bool,
     can_sign_out: bool,
     location: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     signed_in_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     signed_in_at_display: Option<String>,
 }
 
@@ -66,32 +81,48 @@ impl From<(AccountDevices, TimePresenter)> for DevicesView {
     }
 }
 
+#[cfg(feature = "openapi")]
+fn confirmed_sign_out() -> utoipa::openapi::Object {
+    use utoipa::openapi::schema::{ObjectBuilder, Type};
+    ObjectBuilder::new()
+        .schema_type(Type::Boolean)
+        .enum_values(Some([true]))
+        .build()
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(tag = "scope", rename_all = "camelCase", deny_unknown_fields)]
 enum SignOutScope {
     One {
         #[serde(rename = "deviceId")]
+        #[cfg_attr(feature = "openapi", schema(pattern = "^[a-fA-F0-9]{64}$"))]
         device_id: String,
     },
     All {
+        #[cfg_attr(feature = "openapi", schema(schema_with = confirmed_sign_out))]
         confirmed: bool,
     },
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SignOutRequest {
     account_id: String,
+    #[cfg_attr(feature = "openapi", schema(pattern = "^[a-fA-F0-9]{64}$"))]
     version: String,
     #[serde(flatten)]
     operation: SignOutScope,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SignOutView {
     completed: usize,
     all_requested: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
     problem: Option<Problem>,
 }
 
@@ -107,6 +138,10 @@ impl From<DeviceSignOutResult> for SignOutView {
     }
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = DEVICES_PATH, operation_id = "get_account_devices", params(AccountIdQuery),
+    responses((status = 200, body = DevicesView))
+))]
 async fn list<S: SessionState>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -121,6 +156,10 @@ async fn list<S: SessionState>(
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = SIGN_OUT_PATH, operation_id = "sign_out_account_devices", request_body = SignOutRequest,
+    responses((status = 200, body = SignOutView))
+))]
 async fn sign_out<S: SessionState>(
     auth: AdminAuth,
     State(state): State<S>,

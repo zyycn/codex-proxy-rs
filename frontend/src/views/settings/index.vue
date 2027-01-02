@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { BuiltinProvider } from '@/providers/catalog'
-import { ZButton, ZConfigProvider, ZConfirmDialog, ZForm, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
+import { ZAlert, ZButton, ZConfigProvider, ZConfirmDialog, ZForm, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
 
 import { Save, Undo2 } from '@lucide/vue'
 
@@ -33,11 +33,13 @@ import ResponseBodyLimitCard from './components/ResponseBodyLimitCard.vue'
 import RetryPolicyCard from './components/RetryPolicyCard.vue'
 import RotationStrategyCard from './components/RotationStrategyCard.vue'
 import SettingsAccessSection from './components/settings-access/index.vue'
+import SettingsReviewDialog from './components/SettingsReviewDialog.vue'
 import TokenRefreshCard from './components/TokenRefreshCard.vue'
 import WebSocketPoolCard from './components/WebSocketPoolCard.vue'
 import { useSettingsForm } from './composables/useSettingsForm'
 import { useSettingsFormRules } from './composables/useSettingsFormRules'
 import { useSettingsLeaveGuard } from './composables/useSettingsLeaveGuard'
+import { useSettingsValidation } from './composables/useSettingsValidation'
 import { rotationOptions } from './constants'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -100,9 +102,13 @@ const {
   saving,
   detectingLocation,
   hasChanges,
+  review,
+  reviewPending,
+  confirmReview,
   resetSettings,
   error,
   form,
+  formModel,
   mappings,
   responsesMaxDecompressedBodyMiBValue,
   saveSettings,
@@ -130,43 +136,73 @@ const {
   refreshConcurrencyValue,
   openaiGuardianReservedConcurrencyValue,
 } = useSettingsForm()
-const disabled = computed(() => saving.value || loading.value || detectingLocation.value || !!error.value)
+const disabled = computed(() => saving.value || loading.value || detectingLocation.value || !!error.value || !!review.value)
 const formRef = useTemplateRef<InstanceType<typeof ZForm>>('formElement')
-const formModel = computed(() => ({ ...form, modelMappings: mappings.value }))
-const rules = useSettingsFormRules(() => form)
+const localRules = useSettingsFormRules(() => form)
+const { issues, onValidationError, markFields, clearIssues, serverRules } = useSettingsValidation(formModel, formRef)
+const rules = computed(() => ({
+  ...localRules.value,
+  ...serverRules.value,
+}))
+const summary = useTemplateRef<HTMLElement>('summary')
 
 const protectionCard = useTemplateRef<InstanceType<typeof ErrorProtectionCard>>('protectionCard')
 
+async function focusField(path: string) {
+  protectionCard.value?.showField(path)
+  const field = formRef.value?.getField(path)
+  const target = field?.$el?.closest('[data-settings-section]')?.getAttribute('data-settings-section')
+  const targetProvider = field?.$el?.closest('[data-settings-provider]')?.getAttribute('data-settings-provider')
+  if (target) {
+    await switchSection(target, targetProvider && isBuiltinProvider(targetProvider)
+      ? targetProvider
+      : provider.value)
+  }
+  await nextTick()
+  field?.scrollIntoView({ block: 'center' })
+  field?.focus()
+}
+
 async function requestSave() {
-  if (disabled.value || !hasChanges.value)
+  if (disabled.value || (!hasChanges.value && !reviewPending.value))
     return
+  clearIssues()
+  if (reviewPending.value) {
+    await saveSettings(onValidationError)
+    return
+  }
   await formRef.value?.validate(async (valid, errors) => {
-    if (valid) {
-      await saveSettings()
+    if (!valid) {
+      const path = Object.keys(errors ?? {})[0]
+      if (path)
+        await focusField(path)
       return
     }
-    const path = Object.keys(errors ?? {})[0]
-    if (!path)
+    await saveSettings(onValidationError)
+    if (!issues.value.length)
       return
-    protectionCard.value?.showField(path)
-    const field = formRef.value?.getField(path)
-    const target = field?.$el?.closest('[data-settings-section]')?.getAttribute('data-settings-section')
-    const targetProvider = field?.$el?.closest('[data-settings-provider]')?.getAttribute('data-settings-provider')
-    if (target) {
-      await switchSection(target, targetProvider && isBuiltinProvider(targetProvider)
-        ? targetProvider
-        : provider.value)
-    }
-    await nextTick()
-    field?.scrollIntoView({ block: 'center' })
-    field?.focus()
+    // 服务端校验整份设置，包括尚未访问、未挂载的分区。
+    visited.add('runtime')
+    visited.add('upstream')
+    const path = await markFields()
+    if (path)
+      await focusField(path)
+    else
+      summary.value?.focus()
   })
 }
 
 function resetForm() {
   resetSettings()
+  clearIssues()
   formRef.value?.clearValidate()
 }
+
+function applyReview(choices: Record<string, string>) {
+  confirmReview(choices)
+  formRef.value?.clearValidate()
+}
+
 const backupSection = useTemplateRef<InstanceType<typeof SettingsBackupSection>>('backupSection')
 const hasUnsavedChanges = computed(() => hasChanges.value || !!backupSection.value?.hasChanges)
 const { showLeaveConfirm, confirmLeave, finishLeave } = useSettingsLeaveGuard(hasUnsavedChanges)
@@ -208,20 +244,34 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
           @update:model-value="switchSection"
         />
         <ProviderSelect v-if="section === 'upstream'" :model-value="provider" display="label" class="w-full @sm/settings:w-auto @max-sm/settings:[&>button]:px-2" :aria-label="t('settings.page.providerLabel')" :disabled="disabled" @update:model-value="switchProvider" />
-        <div v-if="isBasicSection || hasChanges" class="ml-auto flex items-center justify-end gap-2">
+        <div v-if="isBasicSection || hasChanges || reviewPending" class="ml-auto flex items-center justify-end gap-2">
           <span v-if="hasChanges" class="mr-1 size-1.5 shrink-0 rounded-full bg-z-warning" aria-hidden="true" />
-          <ZIconButton v-if="hasChanges" :aria-label="t('settings.page.undoAllBasicSettingsChanges')" :disabled="saving || loading || detectingLocation" @click="resetForm">
+          <ZIconButton v-if="hasChanges" :aria-label="t('settings.page.undoAllBasicSettingsChanges')" :disabled="disabled" @click="resetForm">
             <Undo2 class="size-4" />
           </ZIconButton>
-          <ZButton type="primary" :loading="saving" :disabled="disabled || !hasChanges" @click="requestSave">
+          <ZButton type="primary" :loading="saving" :disabled="disabled || (!hasChanges && !reviewPending)" @click="requestSave">
             <template #icon>
               <Save class="size-4" />
             </template>
-            {{ saving ? t('settings.backup.schedule.saving') : t('settings.page.saveChanges') }}
+            {{ reviewPending ? t('settings.review.title') : saving ? t('settings.backup.schedule.saving') : t('settings.page.saveChanges') }}
           </ZButton>
         </div>
       </div>
 
+      <div v-if="issues.length" ref="summary" tabindex="-1" class="mt-4">
+        <ZAlert type="error" :title="t('errors.validation.summary')" :closable="false" show-icon>
+          <ul class="m-0 grid list-none gap-1 p-0">
+            <li v-for="(issue, index) in issues" :key="index" class="break-all">
+              <ZButton v-if="issue.linked" link @click="focusField(issue.path)">
+                {{ issue.label }}
+              </ZButton>
+              <span v-else>{{ issue.label }}</span>
+              {{ issue.message }}
+            </li>
+          </ul>
+        </ZAlert>
+      </div>
+      <SettingsReviewDialog v-if="review" :uncertain="reviewPending === 'unknown'" :changes="review.changes" @cancel="review = undefined" @confirm="applyReview" />
       <ZForm v-if="settingsVisited" v-show="isBasicSection" ref="formElement" :model="formModel" :rules="rules" :validate-on-rule-change="false" novalidate class="mt-5 w-full gap-5" @submit="requestSave">
         <fieldset :disabled="disabled" class="m-0 grid min-w-0 gap-5 border-0 p-0" :aria-label="t('settings.page.basicSettings')">
           <div

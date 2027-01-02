@@ -1,10 +1,11 @@
 //! 账号管理路由与 HTTP handler 编排
 
-use gateway_admin::model::problem::CommonError;
+use gateway_admin::model::problem::{ArrayItem, CommonError};
 use gateway_core::engine::probe::AccountProbeTarget;
 
 use crate::SessionState;
 
+use super::super::wire::ConfigRevisionData;
 use super::*;
 
 /// 构造统一账号管理路由
@@ -16,75 +17,66 @@ where
         .merge(super::devices::router::<S>())
         .merge(super::schedules::router::<S>())
         .merge(super::import_tasks::router::<S>())
-        .route("/api/admin/accounts", get(list_accounts::<S>))
+        .route(LIST_ACCOUNTS_PATH, get(list_accounts::<S>))
         .route(
-            "/api/admin/accounts/concurrency",
-            get(super::concurrency::list::<S>),
+            super::concurrency::ACCOUNT_CONCURRENCY_PATH,
+            get(super::concurrency::account_concurrency::<S>),
         )
-        .route("/api/admin/accounts/detail", get(account_detail::<S>))
-        .route("/api/admin/accounts/export", get(export_accounts::<S>))
-        .route("/api/admin/accounts/import", post(import_accounts::<S>))
-        .route("/api/admin/accounts/refresh", post(refresh_account::<S>))
-        .route("/api/admin/accounts/recover", post(recover_account::<S>))
-        .route("/api/admin/accounts/update", post(update_account::<S>))
-        .route("/api/admin/accounts/delete", post(delete_accounts::<S>))
+        .route(ACCOUNT_DETAIL_PATH, get(account_detail::<S>))
+        .route(EXPORT_ACCOUNTS_PATH, get(export_accounts::<S>))
+        .route(IMPORT_ACCOUNTS_PATH, post(import_accounts::<S>))
+        .route(REFRESH_ACCOUNT_PATH, post(refresh_account::<S>))
+        .route(RECOVER_ACCOUNT_PATH, post(recover_account::<S>))
+        .route(UPDATE_ACCOUNT_PATH, post(update_account::<S>))
+        .route(DELETE_ACCOUNTS_PATH, post(delete_accounts::<S>))
+        .route(BATCH_UPDATE_ACCOUNTS_PATH, post(batch_update_accounts::<S>))
+        .route(ACCOUNT_QUOTA_PATH, get(account_quota::<S>))
+        .route(ACCOUNT_SUBSCRIPTION_PATH, get(account_subscription::<S>))
+        .route(ACCOUNT_PERSONAL_INFO_PATH, get(account_personal_info::<S>))
         .route(
-            "/api/admin/accounts/batch-update",
-            post(batch_update_accounts::<S>),
-        )
-        .route("/api/admin/accounts/quota", get(account_quota::<S>))
-        .route(
-            "/api/admin/accounts/subscription",
-            get(account_subscription::<S>),
-        )
-        .route(
-            "/api/admin/accounts/personal-info",
-            get(account_personal_info::<S>),
-        )
-        .route(
-            "/api/admin/accounts/quota-forecast",
+            ACCOUNT_QUOTA_FORECAST_PATH,
             get(account_quota_forecast::<S>),
         )
         .route(
-            "/api/admin/accounts/profile-avatar",
+            ACCOUNT_PROFILE_AVATAR_PATH,
             get(account_profile_avatar::<S>),
         )
         .route(
-            "/api/admin/accounts/reset-credits/automation",
+            ACCOUNT_RESET_CREDIT_AUTOMATION_PATH,
             get(account_reset_credit_automation::<S>)
                 .post(set_account_reset_credit_automation::<S>),
         )
         .route(
-            "/api/admin/accounts/reset-credits",
+            ACCOUNT_RESET_CREDITS_PATH,
             get(account_reset_credits::<S>).post(consume_account_reset_credit::<S>),
         )
+        .route(REFRESH_ACCOUNT_QUOTA_PATH, post(refresh_account_quota::<S>))
+        .route(ACCOUNT_MODELS_PATH, get(account_models::<S>))
+        .route(ACCOUNT_MODEL_CATALOG_PATH, get(account_model_catalog::<S>))
         .route(
-            "/api/admin/accounts/quota/refresh",
-            post(refresh_account_quota::<S>),
-        )
-        .route("/api/admin/accounts/models", get(account_models::<S>))
-        .route(
-            "/api/admin/accounts/models/catalog",
-            get(account_model_catalog::<S>),
-        )
-        .route(
-            "/api/admin/accounts/models/refresh",
+            REFRESH_ACCOUNT_MODELS_PATH,
             post(refresh_account_models::<S>),
         )
         .route(
-            "/api/admin/accounts/connection-test",
+            TEST_ACCOUNT_CONNECTION_PATH,
             get(test_account_connection::<S>),
         )
         .route(
-            "/api/admin/accounts/oauth/start",
+            START_ACCOUNT_AUTHORIZATION_PATH,
             post(start_account_authorization::<S>),
         )
         .route(
-            "/api/admin/accounts/oauth/complete",
+            COMPLETE_ACCOUNT_AUTHORIZATION_PATH,
             post(complete_account_authorization::<S>),
         )
 }
 
+const BATCH_UPDATE_ACCOUNTS_PATH: &str = "/api/admin/accounts/batch-update";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = BATCH_UPDATE_ACCOUNTS_PATH, request_body = BatchUpdateAccountsRequest,
+    responses((status = 200, body = BatchUpdatedAccountsData))
+))]
 async fn batch_update_accounts<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -105,6 +97,12 @@ where
     ))
 }
 
+const LIST_ACCOUNTS_PATH: &str = "/api/admin/accounts";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = LIST_ACCOUNTS_PATH, params(ListQuery),
+    responses((status = 200, body = AccountPageData))
+))]
 async fn list_accounts<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -122,6 +120,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const ACCOUNT_DETAIL_PATH: &str = "/api/admin/accounts/detail";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_DETAIL_PATH, params(AccountIdQuery),
+    responses((status = 200, body = AccountDetailData))
+))]
 async fn account_detail<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -144,6 +148,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const EXPORT_ACCOUNTS_PATH: &str = "/api/admin/accounts/export";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = EXPORT_ACCOUNTS_PATH, params(AccountExportQuery),
+    responses((status = 200, body = AccountExportData))
+))]
 async fn export_accounts<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -167,6 +177,12 @@ where
     Ok(response)
 }
 
+const IMPORT_ACCOUNTS_PATH: &str = "/api/admin/accounts/import";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = IMPORT_ACCOUNTS_PATH, request_body = AccountImportRequest,
+    responses((status = 201, body = AccountImportData))
+))]
 async fn import_accounts<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -197,6 +213,12 @@ where
     ))
 }
 
+const START_ACCOUNT_AUTHORIZATION_PATH: &str = "/api/admin/accounts/oauth/start";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = START_ACCOUNT_AUTHORIZATION_PATH, request_body = StartAccountAuthorizationRequest,
+    responses((status = 201, body = AccountAuthorizationData))
+))]
 async fn start_account_authorization<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -218,6 +240,12 @@ where
     ))
 }
 
+const COMPLETE_ACCOUNT_AUTHORIZATION_PATH: &str = "/api/admin/accounts/oauth/complete";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = COMPLETE_ACCOUNT_AUTHORIZATION_PATH, request_body = CompleteAccountAuthorizationRequest,
+    responses((status = 201, body = AccountMutationData))
+))]
 async fn complete_account_authorization<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -247,6 +275,12 @@ where
     ))
 }
 
+const UPDATE_ACCOUNT_PATH: &str = "/api/admin/accounts/update";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = UPDATE_ACCOUNT_PATH, request_body = UpdateAccountRequest,
+    responses((status = 200, body = UpdatedAccountData))
+))]
 async fn update_account<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -296,6 +330,12 @@ where
     ))
 }
 
+const DELETE_ACCOUNTS_PATH: &str = "/api/admin/accounts/delete";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = DELETE_ACCOUNTS_PATH, request_body = Vec<super::credentials::AccountDeletionItem>,
+    responses((status = 200, body = super::super::wire::BatchResponse<ConfigRevisionData>))
+))]
 async fn delete_accounts<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -303,7 +343,11 @@ async fn delete_accounts<S: SessionState + Send + Sync>(
 ) -> Result<impl IntoResponse, AdminError> {
     let items = request
         .into_iter()
-        .map(super::credentials::AccountDeletionItem::into_item)
+        .enumerate()
+        .map(|(index, item)| {
+            item.into_item()
+                .map_err(|error| error.at_item(ArrayItem::Object(index)))
+        })
         .collect::<Result<_, _>>()?;
     let results = state
         .admin_services()
@@ -312,10 +356,16 @@ async fn delete_accounts<S: SessionState + Send + Sync>(
         .await?;
     Ok(super::super::wire::batch_response(
         results,
-        |revision| serde_json::json!({"configRevision": revision}),
+        |config_revision| ConfigRevisionData { config_revision },
     ))
 }
 
+const REFRESH_ACCOUNT_PATH: &str = "/api/admin/accounts/refresh";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = REFRESH_ACCOUNT_PATH, request_body = AccountRefreshRequest,
+    responses((status = 200, body = AccountRefreshData))
+))]
 async fn refresh_account<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -335,6 +385,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const RECOVER_ACCOUNT_PATH: &str = "/api/admin/accounts/recover";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = RECOVER_ACCOUNT_PATH, request_body = AccountActionRequest,
+    responses((status = 200, body = AccountRefreshData))
+))]
 async fn recover_account<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -354,6 +410,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const ACCOUNT_QUOTA_PATH: &str = "/api/admin/accounts/quota";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_QUOTA_PATH, params(AccountIdQuery),
+    responses((status = 200, body = AccountQuotaData))
+))]
 async fn account_quota<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -375,6 +437,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const ACCOUNT_QUOTA_FORECAST_PATH: &str = "/api/admin/accounts/quota-forecast";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_QUOTA_FORECAST_PATH, params(AccountIdQuery),
+    responses((status = 200, body = AccountQuotaForecastData))
+))]
 async fn account_quota_forecast<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -398,6 +466,12 @@ where
     ))
 }
 
+const ACCOUNT_SUBSCRIPTION_PATH: &str = "/api/admin/accounts/subscription";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_SUBSCRIPTION_PATH, params(AccountSubscriptionQuery),
+    responses((status = 200, body = Option<AccountSubscriptionData>))
+))]
 async fn account_subscription<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -424,6 +498,12 @@ where
     ))
 }
 
+const ACCOUNT_PERSONAL_INFO_PATH: &str = "/api/admin/accounts/personal-info";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_PERSONAL_INFO_PATH, params(AccountIdQuery),
+    responses((status = 200, body = AccountPersonalInfoData))
+))]
 async fn account_personal_info<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -445,6 +525,15 @@ where
     ))
 }
 
+const ACCOUNT_PROFILE_AVATAR_PATH: &str = "/api/admin/accounts/profile-avatar";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_PROFILE_AVATAR_PATH, params(AccountProfileAvatarQuery),
+    responses((status = 200, content(
+        (inline(crate::admin::wire::BinaryBody) = "image/*"),
+        (inline(crate::admin::wire::BinaryBody) = "application/octet-stream")
+    )))
+))]
 async fn account_profile_avatar<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -507,6 +596,12 @@ pub fn profile_avatar_response(avatar: ProviderProfileAvatar) -> Response {
     response
 }
 
+const REFRESH_ACCOUNT_QUOTA_PATH: &str = "/api/admin/accounts/quota/refresh";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = REFRESH_ACCOUNT_QUOTA_PATH, request_body = AccountActionRequest,
+    responses((status = 200, body = AccountQuotaData))
+))]
 async fn refresh_account_quota<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -528,6 +623,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const ACCOUNT_RESET_CREDITS_PATH: &str = "/api/admin/accounts/reset-credits";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_RESET_CREDITS_PATH, params(AccountIdQuery),
+    responses((status = 200, body = AccountResetCreditsData))
+))]
 async fn account_reset_credits<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -549,6 +650,10 @@ where
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = ACCOUNT_RESET_CREDITS_PATH, request_body = AccountResetCreditConsumeRequest,
+    responses((status = 200, body = AccountResetCreditResultData))
+))]
 async fn consume_account_reset_credit<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -570,6 +675,12 @@ where
     ))
 }
 
+const ACCOUNT_MODELS_PATH: &str = "/api/admin/accounts/models";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_MODELS_PATH, params(AccountIdQuery),
+    responses((status = 200, body = AccountModelsData))
+))]
 async fn account_models<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -589,6 +700,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const ACCOUNT_MODEL_CATALOG_PATH: &str = "/api/admin/accounts/models/catalog";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_MODEL_CATALOG_PATH, params(AccountIdQuery),
+    responses((status = 200, body = AccountModelCatalogData))
+))]
 async fn account_model_catalog<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -607,6 +724,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const REFRESH_ACCOUNT_MODELS_PATH: &str = "/api/admin/accounts/models/refresh";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = REFRESH_ACCOUNT_MODELS_PATH, request_body = AccountActionRequest,
+    responses((status = 200, body = AccountModelsData))
+))]
 async fn refresh_account_models<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -626,6 +749,12 @@ where
     Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
+const TEST_ACCOUNT_CONNECTION_PATH: &str = "/api/admin/accounts/connection-test";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = TEST_ACCOUNT_CONNECTION_PATH, params(AccountTestQuery),
+    responses((status = 200, body = std::collections::BTreeMap<String, serde_json::Value>, content_type = "text/event-stream"))
+))]
 async fn test_account_connection<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -652,6 +781,12 @@ where
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
+const ACCOUNT_RESET_CREDIT_AUTOMATION_PATH: &str = "/api/admin/accounts/reset-credits/automation";
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get, path = ACCOUNT_RESET_CREDIT_AUTOMATION_PATH, params(AccountIdQuery),
+    responses((status = 200, body = AccountResetCreditAutomationData))
+))]
 async fn account_reset_credit_automation<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -672,6 +807,10 @@ where
     ))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(
+    post, path = ACCOUNT_RESET_CREDIT_AUTOMATION_PATH, request_body = AccountResetCreditAutomationRequest,
+    responses((status = 200, body = AccountResetCreditAutomationData))
+))]
 async fn set_account_reset_credit_automation<S>(
     auth: AdminAuth,
     State(state): State<S>,

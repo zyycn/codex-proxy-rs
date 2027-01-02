@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::http::{HeaderName, HeaderValue, Method, Request};
+use axum::http::{HeaderName, HeaderValue, Method, Request, header};
 use axum::routing::get;
 use gateway_admin::AdminServices;
 use gateway_core::engine::execution::ExecutionService;
@@ -36,6 +36,10 @@ mod health;
 pub use health::worker_router;
 mod key_usage;
 mod middleware;
+#[cfg(feature = "openapi")]
+mod openapi;
+#[cfg(feature = "openapi")]
+pub use openapi::admin_openapi;
 mod request_context;
 mod session;
 pub use session::SessionState;
@@ -212,14 +216,14 @@ pub fn initialize(
         health: HealthStatus::new(probes, worker_health, diagnostics.clone()),
     };
     let index = config.asset_directory.join("index.html");
+    let mut control = admin::router::<ApiState>()
+        .merge(admin::model_router())
+        .merge(auth::router::<ApiState>())
+        .merge(key_usage::router::<ApiState>());
     let mut router = Router::new()
         .route("/readyz", get(health::readyz))
         .route("/healthz", get(health::healthz))
         .merge(data_plane::router::router())
-        .merge(admin::router::<ApiState>())
-        .merge(admin::model_router())
-        .merge(auth::router::<ApiState>())
-        .merge(key_usage::router::<ApiState>())
         .fallback_service(
             Router::new()
                 .fallback_service(
@@ -241,21 +245,29 @@ pub fn initialize(
             })
             .collect::<Result<Vec<_>, _>>()?;
         // credentials 模式禁止通配 allow_headers；显式列出鉴权与内容协商头
-        router = router.layer(
-            CorsLayer::new()
-                .allow_origin(origins)
-                .allow_methods([Method::GET, Method::POST])
-                .allow_headers([
-                    axum::http::header::AUTHORIZATION,
-                    axum::http::header::CONTENT_TYPE,
-                    HeaderName::from_static(gateway_protocol::anthropic::API_KEY_HEADER),
-                    HeaderName::from_static(gateway_protocol::genai::API_KEY_HEADER),
-                    HeaderName::from_static("anthropic-version"),
-                    HeaderName::from_static("anthropic-beta"),
-                    request_id_header.clone(),
-                ])
-                .allow_credentials(true),
-        );
+        let cors = CorsLayer::new()
+            .allow_origin(origins)
+            .allow_methods([Method::GET, Method::POST])
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                HeaderName::from_static(gateway_protocol::anthropic::API_KEY_HEADER),
+                HeaderName::from_static(gateway_protocol::genai::API_KEY_HEADER),
+                HeaderName::from_static("anthropic-version"),
+                HeaderName::from_static("anthropic-beta"),
+                request_id_header.clone(),
+            ])
+            .allow_credentials(true);
+        router = router.layer(cors.clone());
+        let mut exposed = vec![
+            admin::REQUEST_ID_HEADER,
+            header::RETRY_AFTER,
+            header::WWW_AUTHENTICATE,
+        ];
+        if request_id_header != admin::REQUEST_ID_HEADER {
+            exposed.push(request_id_header.clone());
+        }
+        control = control.layer(cors.expose_headers(exposed));
     }
     // Trace 必须在 SetRequestId 内侧，span 才能捕获本服务生成的 request_id；
     // 默认 DEBUG span 会被 info 日志过滤器丢弃，这里显式用 info_span
@@ -282,14 +294,15 @@ pub fn initialize(
         tracing::info!(target: "request_trace", stage = "http.response", status = response.status().as_u16(),
             headers_ms = latency.as_millis(), "HTTP response headers ready");
     });
+    let control = control.layer(axum::middleware::from_fn_with_state(
+        diagnostics.clone(),
+        admin::diagnostics::record_failure,
+    ));
     let router = router
-        .layer(axum::middleware::from_fn_with_state(
-            diagnostics.clone(),
-            diagnostics::record_ingress,
-        ))
+        .merge(control)
         .layer(axum::middleware::from_fn_with_state(
             diagnostics,
-            admin::diagnostics::record_failure,
+            diagnostics::record_ingress,
         ))
         .layer(PropagateRequestIdLayer::new(request_id_header.clone()))
         .layer(trace_layer)

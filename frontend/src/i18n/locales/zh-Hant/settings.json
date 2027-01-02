@@ -753,6 +753,28 @@
       },
       "testPlaceholder": "點擊測試查看結果"
     },
+    "review": {
+      "positions": "第 {positions} 項有變更",
+      "changed": "伺服器設定已變更",
+      "unknown": "儲存結果待核對",
+      "title": "核對設定",
+      "description": "選擇衝突項目要保留的值。確認只會更新草稿，變更仍需儲存",
+      "original": "原值",
+      "draft": "草稿",
+      "latest": "伺服器",
+      "keepDraft": "保留草稿",
+      "useLatest": "採用伺服器值",
+      "apply": "更新草稿",
+      "matches": "草稿已與伺服器設定一致",
+      "items": "{count} 項",
+      "configured": "已設定",
+      "source": {
+        "draft": "保留草稿",
+        "latest": "採用伺服器值",
+        "both": "已一致",
+        "conflict": "請選擇"
+      }
+    },
     "form": {
       "enterStandardSemverForExample": "請輸入標準 SemVer，例如 0.152.0",
       "exitLocationFilledIn": "已填入出口位置",

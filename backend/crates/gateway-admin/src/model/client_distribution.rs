@@ -4,6 +4,11 @@ use chrono::{DateTime, Utc};
 
 /// Windows 安装包架构
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "lowercase")
+)]
 pub enum ClientArchitecture {
     X64,
     Arm64,
@@ -21,8 +26,14 @@ impl ClientArchitecture {
 
 /// 下载地址的可信来源
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::ToSchema),
+    schema(rename_all = "snake_case")
+)]
 pub enum ClientDownloadSource {
     MicrosoftStore,
+    #[cfg_attr(feature = "openapi", schema(rename = "official_openai"))]
     OfficialOpenAi,
 }
 
