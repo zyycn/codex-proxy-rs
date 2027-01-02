@@ -68,6 +68,22 @@ export default defineConfig(({ mode }) => {
                 name: 'zrender',
                 test: /node_modules\/zrender/,
               },
+              {
+                // 只合并启动时已加载的第三方依赖，保留各路由的按需加载。
+                name: 'vendor',
+                tags: ['$initial'],
+                test: /\/node_modules\//,
+              },
+              {
+                name: 'icons',
+                test: /\/@lucide\/vue\//,
+                minShareCount: 2,
+              },
+              {
+                // 登录页也会加载这个包，只收录各入口共用的基础控件。
+                name: 'controls',
+                test: /\/(?:@codex-proxy\/ui\/dist|modules\/ui\/src)\/components\/(?:button|card|dropdown|motion-icon|popover|segmented|tooltip)\//,
+              },
             ],
           },
         },
