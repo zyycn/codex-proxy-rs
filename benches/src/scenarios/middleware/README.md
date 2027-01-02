@@ -38,7 +38,7 @@
 - `received_bytes/sent_bytes` 从 SDK 侧统计实际 stdin/stdout 字节。每会话每 20 ms 输出计数快照，结束时补写。按预热后差值汇总，更新时包含新会话握手。采样有额外开销
 - `updates` 为负载期确认的配置发布次数。`drain_ms` 从驱动返回起算，包含查询开销，最多等待 5 秒核对旧版本及当前会话调用、回调和流归零。单次取消确认耗时见 [stdio](../stdio/README.md)
 - `resources.peak_rss_kib` 是网关峰值，`peak_plugin_rss_kib` 是同一采样点所有网关直接子进程的 RSS 之和的峰值。矩阵中只有插件是网关的直接子进程。通过 `pgrep` 和 `ps` 在起止及负载期间约每 250 ms 采样。缺少工具时留空，短窗口可能漏掉峰值，共享页会重复计入
-- `middleware.handler_allocations_per_request` 和 `handler_allocated_bytes_per_request` 是每个请求所有插件处理器在轮询期间的分配次数与累计字节数。使用与 [Core](../../../benches/core/README.md) 相同的分配计数器，不含挂起期间的其他任务、管道驱动及网关分配。网关侧可单独运行 Core 分配基准
+- `middleware.handler_allocations_per_request` 和 `handler_allocated_bytes_per_request` 是每个请求所有插件处理器在轮询期间的分配次数与累计字节数。使用与 [Core](../../../core/README.md) 相同的分配计数器，不含挂起期间的其他任务、管道驱动及网关分配。网关侧可单独运行 Core 分配基准
 - `sse100` 先以同一发包方案运行无插件对照，也要求达到 100 路在途峰值。`first_token_delta_p95_ms` 为一层插件的首 Token P95 减去对照 P95。两轮独立采样，差值可能为负，比较性能应在空闲机器上重复测量
 
 ## 验证
@@ -46,6 +46,6 @@
 默认[工具测试](../../../README.md#验证工具本身)覆盖大输入及错误判定。显式运行以下测试会构建程序并启动隔离服务
 
 ```sh
-cargo +1.99.1 test --manifest-path benchmarks/Cargo.toml --locked --test main \
+cargo +1.99.1 test --manifest-path benches/Cargo.toml --locked --test main \
   -- --ignored --exact runner::middleware_matrix_checks_real_gateway_calls_and_reclamation
 ```

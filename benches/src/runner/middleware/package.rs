@@ -16,7 +16,7 @@ pub(super) async fn prepare(cases: &[Case], work: &Path) -> Result<()> {
     if names.is_empty() {
         return Ok(());
     }
-    let mut cargo = build::cargo(build::benchmarks(), "build");
+    let mut cargo = build::cargo(build::benches(), "build");
     cargo.args([
         "--release",
         "--example",

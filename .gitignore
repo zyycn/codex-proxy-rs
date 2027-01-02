@@ -1,6 +1,6 @@
 # Rust
 /backend/**/target/
-/benchmarks/target/
+/benches/target/
 *.profraw
 *.profdata
 

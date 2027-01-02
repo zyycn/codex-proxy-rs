@@ -3,7 +3,7 @@
 在仓库根目录运行，使用本机 Rust 1.99.1、Git 和 `ps`。无需 Docker、业务数据库、已安装的网关或外部插件。
 
 ```sh
-cargo +1.99.1 run --manifest-path benchmarks/Cargo.toml --locked --release -- stdio --iterations 10 --concurrency 4
+cargo +1.99.1 run --manifest-path benches/Cargo.toml --locked --release -- stdio --iterations 10 --concurrency 4
 ```
 
 命令输出报告目录。先看 `report.md` 的分片协商结果、混合小请求 P99 倍率、三段等待、取消确认和流首帧，再查 `report.json` 的 `stdio.results`。使用 [默认配置](../../../profiles/stdio.toml) 时，轮数为 10，请求并发为 4。可用 `--config` 替换完整 TOML。轮数范围 1 到 1000，并发范围 2 到 16。想确认功能可以只跑一轮，尾延迟比较应增加样本量。
@@ -11,7 +11,7 @@ cargo +1.99.1 run --manifest-path benchmarks/Cargo.toml --locked --release -- st
 直接执行 Cargo 目标可获取单份 JSON。必须同时提供两个负载参数。无参构建、测试、`quick` 和未指定负载的 `cargo bench --bench stdio` 都不会启动这组测量。
 
 ```sh
-cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked --bench stdio -- --iterations 10 --concurrency 4
+cargo +1.99.1 bench --manifest-path benches/Cargo.toml --locked --bench stdio -- --iterations 10 --concurrency 4
 ```
 
 ### 对照 Call 分片大小
@@ -20,7 +20,7 @@ cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked --bench stdio
 
 ```sh
 for kib in 0 16 64 128 256; do
-    cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked --bench stdio -- \
+    cargo +1.99.1 bench --manifest-path benches/Cargo.toml --locked --bench stdio -- \
         --iterations 10 --concurrency 4 --call-chunk-kib "$kib"
 done
 ```

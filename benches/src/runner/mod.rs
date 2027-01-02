@@ -15,7 +15,7 @@ use config::Plan;
 pub(crate) use config::{Compare, Core, Database, Quick, Request, StdioBench};
 
 async fn measure(target: &str, p: &Plan) -> Result<Value> {
-    let mut cargo = build::cargo(build::benchmarks(), "bench");
+    let mut cargo = build::cargo(build::benches(), "bench");
     cargo.args(["--bench", target, "--"]);
     let _pg = if target == "database" {
         let pg = Container::postgres().await?;
@@ -76,14 +76,14 @@ pub(crate) async fn run(command: Command) -> Result<()> {
         output,
     } = Plan::load(&command)?;
     let path = output.cloned().unwrap_or_else(|| {
-        build::benchmarks()
+        build::benches()
             .join("target/reports")
             .join(uuid::Uuid::new_v4().to_string())
     });
     ensure!(!path.exists(), "请使用新报告目录 {}", path.display());
     let mut data = json!({
         "schema":1,"suite":suite,"plan":plan,"passed":true,
-        "revision":build::revision(&["benchmarks"]).await?,
+        "revision":build::revision(&["benches"]).await?,
         "os":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "logical_cpus":std::thread::available_parallelism()?.get(),
         "rust":"1.99.1"

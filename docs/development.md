@@ -52,7 +52,7 @@ pnpm --dir frontend dev
 
 - 后端配置[专用测试库](../backend/migrations/README.md#本地测试库)，运行[格式、Clippy 与测试](architecture.md#验证命令)。加 `-p gateway-store` 可单测该包
 - 前端按[验证](../CONTRIBUTING.md#验证)执行，页面另做[界面验证](../CONTRIBUTING.md#界面验证)
-- 需要测量性能时，单独运行 [Rust 基准工具](../benchmarks/README.md)。基准使用 `benchmarks/Cargo.toml` 和独立锁文件，后端常规测试与打包不会运行它。先跑 `quick` 检查环境和计费，再按变动选择 Core、Store、请求链路或持续负载。跨版本对照使用 `compare`
+- 需要测量性能时，单独运行 [Rust 基准工具](../benches/README.md)。基准使用 `benches/Cargo.toml` 和独立锁文件，后端常规测试与打包不会运行它。先跑 `quick` 检查环境和计费，再按变动选择 Core、Store、请求链路或持续负载。跨版本对照使用 `compare`
 
 ### 管理接口契约
 

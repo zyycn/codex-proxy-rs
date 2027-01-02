@@ -9,10 +9,10 @@ use std::{
 use tokio::process::Command;
 
 pub(super) fn root() -> &'static Path {
-    benchmarks().parent().expect("基准工作区须位于仓库根目录下")
+    benches().parent().expect("基准工作区须位于仓库根目录下")
 }
 
-pub(super) fn benchmarks() -> &'static Path {
+pub(super) fn benches() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 

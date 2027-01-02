@@ -104,7 +104,7 @@ Gateway 与 Worker 分别订阅变更并[核对配置版本](#7-控制面与-rev
 
 管理变更的审计意图归 Admin，Store 将实际提交的差异、实体标识与 revision 写入同一事务。发布与版本冲突处理见[控制面与 revision](#7-控制面与-revision)
 
-[`benchmarks/`](../benchmarks/README.md) 是独立的 Rust 工作区。Core、数据库和插件 stdio 基准通过开发依赖调用后端库。stdio 基准在同一会话中驱动真实 SDK 子进程。请求驱动、被测网关与模拟上游分进程运行。后端工作区的构建、测试和发行镜像不依赖基准工具。
+[`benches/`](../benches/README.md) 是独立的 Rust 工作区。Core、数据库和插件 stdio 基准通过开发依赖调用后端库。stdio 基准在同一会话中驱动真实 SDK 子进程。请求驱动、被测网关与模拟上游分进程运行。后端工作区的构建、测试和发行镜像不依赖基准工具。
 
 `frontend/` 独立管理 Node 依赖、锁文件和 ESLint，根目录不建立前端 workspace。
 `modules/ui` 与 `modules/plugins` 是两个独立仓库的可选子模块，不加入宿主 Cargo 或 pnpm workspace，也不参与宿主发行构建。
@@ -190,7 +190,7 @@ Core 区分未匹配、有效业务决定与调用故障。重试策略只可收
 - **持久化**　Admin 定义投影，Store 原子保存信任、密钥、绑定与版本。Runtime 只缓存不可变制品的静态检查。单次变更可按摘要复用包，授权、绑定、配置及状态每次复核
 - **并发**　按完成顺序补位，按快照顺序合并贡献。注册后释放归档与解包字节，进程监控持私有目录租约至退出。就绪且实例、制品、配置版本与信任一致时可跨集合共享。弱索引不保活，末位使用者退出才关进程
 - **故障**　按实例隔离。准入后准备失败按绑定处理，认证不得降级，命中不可用的[账号调度](#智能调度)实例时终止选号。目录恢复失败时，隐藏并拒绝本进程上一份已发布快照中该实例的有效模型名及别名，防止同名误路由。忽略在途旧目录，恢复或停用后解除
-- **进程通信**　同一实例复用一对标准输入输出管道。Runtime 在取得字节额度和队列名额后分配调用编号。[宿主写泵](../backend/crates/gateway-plugin/runtime/src/rpc/writer.rs)按协商大小交错发送大正文，SDK 收齐后再交付，取消时丢弃未完成的正文。插件侧写泵只允许控制帧越过其他父调用。未协商分片时使用 RPC v9 完整帧。详见[帧与会话](../backend/crates/gateway-plugin/sdk/README.md#帧与会话)和[单进程基准](../benchmarks/src/scenarios/stdio/README.md)
+- **进程通信**　同一实例复用一对标准输入输出管道。Runtime 在取得字节额度和队列名额后分配调用编号。[宿主写泵](../backend/crates/gateway-plugin/runtime/src/rpc/writer.rs)按协商大小交错发送大正文，SDK 收齐后再交付，取消时丢弃未完成的正文。插件侧写泵只允许控制帧越过其他父调用。未协商分片时使用 RPC v9 完整帧。详见[帧与会话](../backend/crates/gateway-plugin/sdk/README.md#帧与会话)和[单进程基准](../benches/src/scenarios/stdio/README.md)
 - **失效范围**　结果解码失败只结束本次调用。帧封装、关联或传输损坏才终结共享会话。配置或 revision 无法确认时暂停新请求
 
 #### 请求组合与设置
@@ -1115,7 +1115,7 @@ Store 按生命周期原子更新所属分组，保留其他阶段的事实；�
 
 Core 按请求内的首事件序号关联后续阶段。每个阶段使用宿主构造的有界事实，单独记时、记录日志和计数。快照将后续阶段嵌入所属调用，按调用整体淘汰。协调器将通过字节预算检查的快照文本交给 Store，写入时不重新构造事件树
 
-插件调用的二进制段与整个进程的资源开销口径不同。查看加载层数、管道传输、RSS、处理器分配与排空成本时，运行[中间件基准矩阵](../benchmarks/src/scenarios/middleware/README.md)
+插件调用的二进制段与整个进程的资源开销口径不同。查看加载层数、管道传输、RSS、处理器分配与排空成本时，运行[中间件基准矩阵](../benches/src/scenarios/middleware/README.md)
 
 请求行记录执行时的平台来源 `provider_origin`、插件实例 `provider_instance_id` 和业务操作 `provider_operation`，统计事实按该归属投影。停用、升级或删除实例不改写历史归属。按实例或业务操作查询只匹配有对应身份的记录
 

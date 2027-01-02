@@ -43,4 +43,4 @@ worktrees/
 modules/
 
 # 独立的性能基准只在开发环境显式运行。
-benchmarks/
+benches/

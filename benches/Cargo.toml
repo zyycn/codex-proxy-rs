@@ -43,7 +43,7 @@ needless_collect = { level = "deny", priority = 7 }
 
 [[bench]]
 name = "core"
-path = "benches/core/main.rs"
+path = "core/main.rs"
 harness = false
 
 [[bench]]

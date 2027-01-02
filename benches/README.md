@@ -1,6 +1,6 @@
 # 网关性能回归基准
 
-`benchmarks/` 是独立的 Rust 工作区，使用自己的 [Cargo.toml](Cargo.toml) 和 [Cargo.lock](Cargo.lock)。**只有显式运行基准命令才会发起测量。** 后端构建、测试、Clippy 和发行镜像均不需要这个目录。
+`benches/` 是独立的 Rust 工作区，使用自己的 [Cargo.toml](Cargo.toml) 和 [Cargo.lock](Cargo.lock)。**只有显式运行基准命令才会发起测量。** 后端构建、测试、Clippy 和发行镜像均不需要这个目录。
 
 先用 `quick` 验证环境、协议与账本，再按变动选择测量范围。只测插件管道可直接运行 [stdio](src/scenarios/stdio/README.md)，无需 Docker。比较请求性能时，使用同一个驱动交替运行两个版本。
 
@@ -9,18 +9,18 @@
 在仓库根目录运行。需要 Rust 1.99.1、rustup、Git 和本机 Docker。使用本地 Linux 或 macOS 环境，跨版本对照还需 `tar`。首次构建和拉取镜像需要联网。请只运行可信任的本地提交、程序及插件。
 
 ```sh
-cargo +1.99.1 build --manifest-path benchmarks/Cargo.toml --locked --release
-bench=benchmarks/target/release/cpr-bench
+cargo +1.99.1 build --manifest-path benches/Cargo.toml --locked --release
+bench=benches/target/release/cpr-bench
 "$bench" quick
 ```
 
-命令输出报告目录。默认位置为 `benchmarks/target/reports/<随机 ID>`。也可用 `--output` 指定尚不存在的目录。先看 `report.md` 中的正确性结论和分位数，再用 `report.json` 核对配置、各轮样本和失败原因。构建、启动或参数错误可能发生在生成报告前。
+命令输出报告目录。默认位置为 `benches/target/reports/<随机 ID>`。也可用 `--output` 指定尚不存在的目录。先看 `report.md` 中的正确性结论和分位数，再用 `report.json` 核对配置、各轮样本和失败原因。构建、启动或参数错误可能发生在生成报告前。
 
 ## 分层与职责
 
 | 入口 | 执行范围 | 适合回答的问题 |
 | --- | --- | --- |
-| [core](benches/core/README.md) | Cargo bench 目标。内存端口、真实快照与调度，计时和分配采样分开，另提供 Criterion 模式 | 账号或目录增大后，鉴权、选路、计价和完整 Core 执行哪一步变慢 |
+| [core](core/README.md) | Cargo bench 目标。内存端口、真实快照与调度，计时和分配采样分开，另提供 Criterion 模式 | 账号或目录增大后，鉴权、选路、计价和完整 Core 执行哪一步变慢 |
 | [database](src/scenarios/database/README.md) | Cargo bench 目标。独立 PostgreSQL、真实 Store 调用，造数、迁移和准备投影在计时外完成 | 混合平台下，分页、时间桶边界、结算、投影和清理的耗时或 SQL 工作量是否增加 |
 | [stdio](src/scenarios/stdio/README.md) | 单会话 Runtime 和 SDK 子进程，使用默认真实管道、写入预算和流控 | 大正文是否拖慢小请求或取消确认，省略正文能减少多少传输 |
 | [middleware](src/scenarios/middleware/README.md) | 隔离网关、内置回环账号和基准自带的 SDK 透传进程 | 安装、匹配、层数、大输入、100 路 SSE、超时和持续更新各带来多少开销 |
@@ -33,9 +33,9 @@ bench=benchmarks/target/release/cpr-bench
 ## 目录与依赖方向
 
 ```text
-benchmarks/
+benches/
 ├── profiles/               TOML 默认方案，控制样本量、并发和数据规模
-├── benches/core/           Core 微基准，共用快速采样和 Criterion 场景
+├── core/                   Core 微基准，共用快速采样和 Criterion 场景
 ├── src/
 │   ├── runner/             解析方案、构建版本、编排预热与测量
 │   ├── environment/        创建临时服务、配置账号、关停和对账
@@ -133,7 +133,7 @@ Core、数据库和插件管道基准各有独立入口。中间件测试程序�
 以下命令在仓库根目录运行。默认集成测试会启动本机回环进程，无需 Docker 或网关账号。完整中间件矩阵需[显式运行](src/scenarios/middleware/README.md#验证)。
 
 ```sh
-cargo +1.99.1 fmt --manifest-path benchmarks/Cargo.toml -p cpr-bench -- --check
-cargo +1.99.1 clippy --manifest-path benchmarks/Cargo.toml --locked --workspace --all-targets --all-features -- -D warnings
-cargo +1.99.1 test --manifest-path benchmarks/Cargo.toml --locked --test main
+cargo +1.99.1 fmt --manifest-path benches/Cargo.toml -p cpr-bench -- --check
+cargo +1.99.1 clippy --manifest-path benches/Cargo.toml --locked --workspace --all-targets --all-features -- -D warnings
+cargo +1.99.1 test --manifest-path benches/Cargo.toml --locked --test main
 ```

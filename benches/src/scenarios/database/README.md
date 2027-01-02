@@ -3,7 +3,7 @@
 在仓库根目录运行。先将 `CPR_BENCH_DATABASE_URL` 设为本机专用 PostgreSQL 18 实例中已有控制库的连接地址。角色需有建库权限。URL 只接受 `127.0.0.1`、`[::1]` 或 `localhost`，不带查询参数或片段
 
 ```sh
-cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked \
+cargo +1.99.1 bench --manifest-path benches/Cargo.toml --locked \
   --bench database -- 100000 both 5
 ```
 
@@ -13,7 +13,7 @@ cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked \
 
 ## 数据与场景
 
-数据库入口在 [`benchmarks/src/scenarios/database/main.rs`](main.rs)。[数据准备](dataset.rs)按批次执行 [造数 SQL](../../datasets/database/)，[场景](scenarios.rs)调用 Store 并校验结果，[指标采集](metrics.rs)负责计时、统计差值和锁等待采样
+数据库入口在 [`benches/src/scenarios/database/main.rs`](main.rs)。[数据准备](dataset.rs)按批次执行 [造数 SQL](../../datasets/database/)，[场景](scenarios.rs)调用 Store 并校验结果，[指标采集](metrics.rs)负责计时、统计差值和锁等待采样
 
 两组数据都包含 10 个内置账号、4 个 Key、17 种模型和 1 个账号组。请求均匀分布在上一 UTC 日，按每两条使用同一 Key 和模型。每条为一次完整交付，10 个 Token，平台报价 0.01 USD
 

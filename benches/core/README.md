@@ -3,9 +3,9 @@
 在仓库根目录运行。基准使用合成数据和进程内端口，不连接数据库、Redis、插件进程或上游服务。
 
 ```sh
-cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked --bench core
-cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked --bench core -- core/medium/account_selection
-cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked --bench core -- --iterations 5 --size small
+cargo +1.99.1 bench --manifest-path benches/Cargo.toml --locked --bench core
+cargo +1.99.1 bench --manifest-path benches/Cargo.toml --locked --bench core -- core/medium/account_selection
+cargo +1.99.1 bench --manifest-path benches/Cargo.toml --locked --bench core -- --iterations 5 --size small
 ```
 
 前两条命令分别用 Criterion 测量全部场景和指定场景。第三条命令使用快速模式，向标准输出写入一个 JSON 对象。两种模式运行同一组操作。
@@ -19,7 +19,7 @@ cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked --bench core 
 | large | 1,000 | 5,000 | 40 | 960 |
 | extreme | 10,000 | 10,000 | 79 | 9,921 |
 
-各档都使用一个合成客户端 Key。内置平台发布一个生成模型，其余模型分散到多个[独立平台实例](../../../backend/crates/gateway-plugin/sdk/docs/providers.md#注册平台)。每个实例使用独立的平台 ID、一个账号和最多 128 个模型。128 是基准选取的分片大小。每个模型都有平台限定名，运行设置中的别名指向最后一个实例的模型。
+各档都使用一个合成客户端 Key。内置平台发布一个生成模型，其余模型分散到多个[独立平台实例](../../backend/crates/gateway-plugin/sdk/docs/providers.md#注册平台)。每个实例使用独立的平台 ID、一个账号和最多 128 个模型。128 是基准选取的分片大小。每个模型都有平台限定名，运行设置中的别名指向最后一个实例的模型。
 
 ## 计量范围
 
@@ -39,7 +39,7 @@ cargo +1.99.1 bench --manifest-path benchmarks/Cargo.toml --locked --bench core 
 | `trace_decisions` | 每次调用再附加透传决定 |
 | `trace_terminals` | 每次调用再附加流终态，合计 30 个阶段 |
 | `trace_encode` | 仅将已准备的 10 个完整调用编码成有界终态快照 |
-| `trace_snapshot` | 从创建时间线到 10 个完整调用的快照编码，真实插件与数据库成本见[中间件矩阵](../../src/scenarios/middleware/README.md) |
+| `trace_snapshot` | 从创建时间线到 10 个完整调用的快照编码，真实插件与数据库成本见[中间件矩阵](../src/scenarios/middleware/README.md) |
 | `core_execution` | 克隆生成操作，完成鉴权、准入、路由、选号、事件流消费、下游提交、终态写入与费用结算 |
 
 完整请求通过 `DefaultExecutionService` 执行。本地 Provider 报告用量和费用。内存端口直接授予准入，检查单次尝试成功、客户端状态码、费用和结算次数。外部存储耗时、真实协议编解码与厂商私有价目规则均不计入。
