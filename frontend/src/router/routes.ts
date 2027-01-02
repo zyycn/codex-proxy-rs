@@ -1,5 +1,6 @@
 import type { RouteRecordRaw } from 'vue-router'
 import type { AuthSession } from '@/api'
+import { loadPluginPage } from './plugin'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -68,7 +69,7 @@ export const routes: RouteRecordRaw[] = [
           {
             path: ':instanceId/:pageId',
             name: 'plugin-page',
-            component: () => import('@/views/plugins/page/index.vue'),
+            component: loadPluginPage,
           },
         ],
       },

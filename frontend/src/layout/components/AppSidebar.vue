@@ -30,9 +30,10 @@ import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import FestivalBrand from '@/components/festival/FestivalBrand.vue'
 import IconHintPopover from '@/components/IconHintPopover.vue'
+import { usePluginPreload } from '@/composables/usePluginPreload'
 import { normalizeSystemVersion, useSystemUpdate } from '@/layout/composables/useSystemUpdate'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
-import { pluginPageLocation, shortPluginInstanceId } from '@/router/plugin'
+import { pluginPageLocation, preloadPluginPage, shortPluginInstanceId } from '@/router/plugin'
 import { useAuthStore } from '@/stores/modules/auth'
 import { usePluginViewsStore } from '@/stores/modules/plugin-views'
 import { useThemeStore } from '@/stores/modules/theme'
@@ -57,6 +58,7 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const pluginViewsStore = usePluginViewsStore()
+const preload = usePluginPreload()
 const themeStore = useThemeStore()
 const { pageViews: pluginPageViews } = storeToRefs(pluginViewsStore)
 const { version, hasUpdate, clustered } = useSystemUpdate()
@@ -78,6 +80,7 @@ interface NavigationItem {
   label: string
   icon: Component
   children?: NavigationItem[]
+  view?: PluginManagementView
 }
 
 const navItems = computed<NavigationItem[]>(() => [
@@ -124,6 +127,7 @@ const navItems = computed<NavigationItem[]>(() => [
       ...pluginPageViews.value.map(view => ({
         index: `plugin:${view.target.instanceId}`,
         label: pluginViewLabel(view),
+        view,
         icon: Blocks,
       })),
     ],
@@ -302,6 +306,7 @@ onMounted(() => {
         :hide-timeout="menuHideTimeout"
         :aria-label="t('navigation.mainLabel')"
         @select="handleSelect"
+        @open="index => index === 'plugins' && pluginPageViews.length && preloadPluginPage()"
       >
         <template v-for="item in menuItems" :key="item.index">
           <div v-if="item.children" class="relative">
@@ -332,7 +337,7 @@ onMounted(() => {
                 <component :is="item.icon" aria-hidden="true" />
                 <span>{{ item.label }}</span>
               </template>
-              <ZMenuItem v-for="child in item.children" :key="child.index" :index="child.index">
+              <ZMenuItem v-for="child in item.children" :key="child.index" :index="child.index" v-bind="preload(child.view)">
                 <component :is="child.icon" aria-hidden="true" />
                 <template #title>
                   {{ child.label }}

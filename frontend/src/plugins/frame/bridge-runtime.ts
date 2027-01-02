@@ -1,15 +1,22 @@
-import type { PluginBridgeInitial, PluginCallbackTicket, PluginHostBridge, PluginManagementReply, PluginManagementRequest, PluginPageMessageType } from './bridge-contract'
-import { isRecord, MAXIMUM_MANAGEMENT_BODY_BYTES, MAXIMUM_MANAGEMENT_IN_FLIGHT, MAXIMUM_MANAGEMENT_QUERY_BYTES } from './bridge-contract'
-import { createPluginModelBridge } from './bridge-models'
-
-interface PendingOperation {
-  resolve: (value: unknown) => void
-  reject: (error: Error) => void
-  timer: number
-}
+import type { PluginBridgeInitial, PluginCallbackTicket, PluginHostBridge, PluginModelRequest, PluginPageMessageType, RouteReply, RouteRequest } from './bridge-contract'
+import { hasControlCharacter, isRecord, MAX_BODY_BYTES, MAX_JSON_BYTES, MAX_QUERY_BYTES } from './bridge-contract'
+import { createFrameClient } from './client'
 
 export default function installPluginBridge(initial: PluginBridgeInitial) {
-  const pending = new Map<number, PendingOperation>()
+  // 在插件可修改 DOM 前固定资源地址，删除标签也不会影响 resourceUrl。
+  const urls = new Map<string, string>()
+  for (const [path, entry] of Object.entries(initial.resourceUrls)) {
+    if (typeof entry === 'string') {
+      urls.set(path, entry)
+      continue
+    }
+    const element = document.head.children.item(entry)
+    const url = element?.getAttribute(element.tagName === 'SCRIPT'
+      ? 'src'
+      : 'href')
+    if (url?.startsWith('data:'))
+      urls.set(path, url)
+  }
   let sequence = 0
   let resizeObserver: ResizeObserver | undefined
   let resizeFrame = 0
@@ -17,10 +24,6 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
   let disposed = false
   let currentTheme = initial.theme.name
   const themePrefix = document.querySelector<HTMLMetaElement>('meta[name="codex-proxy-ui-theme-prefix"]')?.content ?? 'z'
-  const maximumBodyBytes = MAXIMUM_MANAGEMENT_BODY_BYTES
-  const maximumQueryBytes = MAXIMUM_MANAGEMENT_QUERY_BYTES
-  const maximumInFlight = MAXIMUM_MANAGEMENT_IN_FLIGHT
-
   function applyLayout(height: unknown) {
     if (typeof height === 'number' && Number.isSafeInteger(height) && height >= 0) {
       document.documentElement.style.setProperty('--plugin-viewport-height', `${height}px`)
@@ -74,33 +77,7 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
     }, initial.parentOrigin, transfer)
   }
 
-  const modelBridge = createPluginModelBridge({
-    nextRequestId,
-    post,
-    isDisposed: () => disposed,
-  })
-
-  function invoke<T>(kind: 'request' | 'callback-ticket' | 'open-external', payload: unknown, transfer: Transferable[] = []): Promise<T> {
-    if (disposed)
-      return Promise.reject(new Error('Plugin page is closed'))
-    if (pending.size >= maximumInFlight)
-      return Promise.reject(new Error('Plugin management concurrency limit reached'))
-    const id = nextRequestId()
-    return new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        pending.delete(id)
-        reject(new Error('Plugin management request timed out'))
-      }, kind === 'request'
-        ? initial.managementTimeoutMs
-        : initial.apiTimeoutMs)
-      pending.set(id, {
-        resolve: value => resolve(value as T),
-        reject,
-        timer,
-      })
-      post(kind, id, payload, transfer)
-    })
-  }
+  const client = createFrameClient(initial, nextRequestId, post)
 
   function reportContentHeight() {
     // 不读 documentElement.scrollHeight，避免当前 iframe 高度阻止内容收缩。
@@ -132,7 +109,7 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
 
   window.addEventListener('load', observeContentHeight, { once: true })
 
-  async function request(input: PluginManagementRequest) {
+  async function request(input: RouteRequest) {
     if (!input || typeof input !== 'object')
       throw new TypeError('Invalid plugin management request')
     const method = String(input.method || '').toUpperCase()
@@ -143,24 +120,40 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
     const contentType = input.contentType == null
       ? undefined
       : String(input.contentType)
-    if (new TextEncoder().encode(query).byteLength > maximumQueryBytes || query.includes('#') || query.startsWith('?'))
+    if (new TextEncoder().encode(query).byteLength > MAX_QUERY_BYTES || query.includes('#') || query.startsWith('?'))
       throw new TypeError('Invalid plugin management query parameters')
     const body = await bodyBytes(input.body)
-    if (body.byteLength > maximumBodyBytes)
+    if (body.byteLength > MAX_BODY_BYTES)
       throw new TypeError('Plugin management request body exceeds 1 MiB')
-    return invoke<PluginManagementReply>('request', {
+    return client.invoke<RouteReply>('request', {
       method,
       path,
       query,
       contentType,
       body,
-    }, [body])
+    }, {
+      signal: input.signal,
+      timeoutMs: initial.routeTimeoutMs,
+      transfer: [body],
+    })
+  }
+
+  async function responses(input: PluginModelRequest) {
+    if (!input || !isRecord(input.body))
+      throw new TypeError('Responses request body must be a JSON object')
+    const { clientKeyId, signal } = input
+    if (typeof clientKeyId !== 'string' || !clientKeyId || clientKeyId !== clientKeyId.trim() || clientKeyId.length > 128 || hasControlCharacter(clientKeyId))
+      throw new TypeError('clientKeyId is invalid')
+    const body = JSON.stringify(input.body)
+    if (typeof body !== 'string' || new TextEncoder().encode(body).byteLength > MAX_JSON_BYTES)
+      throw new TypeError('Invalid JSON body or body exceeds 8 MiB')
+    return client.invoke<Response>('models.responses', { clientKeyId, body }, { signal })
   }
 
   function callbackTicket(input: { path: string, ttlSeconds: number }) {
     if (!input || typeof input !== 'object')
       return Promise.reject(new TypeError('Invalid plugin callback ticket request'))
-    return invoke<PluginCallbackTicket>('callback-ticket', {
+    return client.invoke<PluginCallbackTicket>('callback-ticket', {
       path: String(input.path || ''),
       ttlSeconds: Number(input.ttlSeconds),
     })
@@ -210,47 +203,14 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
         : undefined)
       return
     }
-    if (typeof message.id !== 'number' || !Number.isSafeInteger(message.id) || message.id < 1)
-      return
-    if (message.type === 'models-response' || message.type === 'models-chunk' || message.type === 'models-complete' || message.type === 'models-error') {
-      modelBridge.handle({
-        id: message.id,
-        type: message.type,
-        error: message.error,
-        payload: isRecord(message.payload)
-          ? message.payload
-          : undefined,
-      })
-      return
-    }
-    if (message.type !== 'result')
-      return
-    const operation = pending.get(message.id)
-    if (!operation)
-      return
-    pending.delete(message.id)
-    clearTimeout(operation.timer)
-    if (message.ok) {
-      operation.resolve(message.payload)
-    }
-    else {
-      operation.reject(new Error(typeof message.error === 'string'
-        ? message.error
-        : 'Plugin management request failed'))
-    }
+    client.handle(message)
   })
 
   window.addEventListener('pagehide', () => {
     disposed = true
     resizeObserver?.disconnect()
     cancelAnimationFrame(resizeFrame)
-    const error = new Error('Plugin page is closed')
-    for (const operation of pending.values()) {
-      clearTimeout(operation.timer)
-      operation.reject(error)
-    }
-    pending.clear()
-    modelBridge.dispose()
+    client.dispose()
   }, { once: true })
 
   const api: PluginHostBridge = {
@@ -260,13 +220,12 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
     get theme() { return currentTheme },
     request,
     callbackTicket,
-    openExternal: url => invoke<void>('open-external', url),
-    models: Object.freeze({ responses: modelBridge.responses }),
+    openExternal: url => client.invoke<void>('open-external', url),
+    models: Object.freeze({ responses }),
     resourceUrl(path: string) {
-      const key = String(path)
-      if (!Object.hasOwn(initial.resourceUrls, key))
+      const value = urls.get(String(path))
+      if (!value)
         throw new Error('Resource is unregistered or cannot be loaded as a page subresource')
-      const value = initial.resourceUrls[key]
       return value
     },
   }

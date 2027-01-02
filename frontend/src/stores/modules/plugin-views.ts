@@ -4,11 +4,13 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, shallowRef, watch } from 'vue'
 import { getPluginManagementViews } from '@/api'
 import { ApiError } from '@/api/request'
+import { createPluginResources } from '@/plugins/frame/resources'
 import { useAuthStore } from '@/stores/modules/auth'
 import { errorMessage } from '@/utils/operation'
 
 export const usePluginViewsStore = defineStore('plugin-views', () => {
   const authStore = useAuthStore()
+  const resources = createPluginResources()
   const views = shallowRef<PluginManagementView[]>([])
   const loading = shallowRef(false)
   const loaded = shallowRef(false)
@@ -70,6 +72,7 @@ export const usePluginViewsStore = defineStore('plugin-views', () => {
     return pending ?? refresh()
   }
 
+  watch(views, resources.retain, { flush: 'sync' })
   watch(() => authStore.sessionGeneration, reset, { flush: 'sync' })
 
   return {
@@ -80,6 +83,8 @@ export const usePluginViewsStore = defineStore('plugin-views', () => {
     loadError,
     refresh,
     ensureLoaded,
+    loadResources: resources.loadResources,
+    prefetchResources: resources.prefetchResources,
     reset,
   }
 })

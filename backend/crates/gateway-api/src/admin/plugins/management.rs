@@ -378,24 +378,37 @@ struct ResourceData {
     body: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceQuery {
+    /// 已持有同一制品的静态资源时，只复验当前目标和全部路径
+    validate_only: Option<bool>,
+}
+
 #[cfg_attr(feature = "openapi", utoipa::path(
     post, path = RESOURCES_PATH, operation_id = "get_plugin_management_resources",
-    params(TargetPath),
+    params(TargetPath, ResourceQuery),
     request_body = Vec<String>,
-    responses((status = 200, body = Vec<ResourceData>))
+    responses((status = 200, body = Vec<ResourceData>), (status = 204))
 ))]
 async fn resources<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
     AdminPath(path): AdminPath<TargetPath>,
+    AdminQuery(query): AdminQuery<ResourceQuery>,
     AdminJson(paths): AdminJson<Vec<String>>,
-) -> Result<impl IntoResponse, AdminError> {
+) -> Result<Response, AdminError> {
     let target = path.into_target();
     let items = state
         .admin_services()
         .plugin_management()
         .resources(&target, &paths)
         .await?;
+    // 内容与类型由制品摘要固定。复验仍逐项检查当前注册及总量限制。
+    if query.validate_only == Some(true) {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let data = items
         .into_iter()
         .map(|item| ResourceData {
@@ -403,7 +416,7 @@ async fn resources<S: SessionState + Send + Sync>(
             body: base64::engine::general_purpose::STANDARD.encode(item.body),
         })
         .collect::<Vec<_>>();
-    Ok(AdminResponse::new(StatusCode::OK, data))
+    Ok(AdminResponse::new(StatusCode::OK, data).into_response())
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(

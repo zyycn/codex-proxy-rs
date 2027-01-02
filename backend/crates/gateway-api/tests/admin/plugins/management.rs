@@ -987,14 +987,31 @@ async fn management_resources_require_one_authenticated_version_and_preserve_ord
         ModelExecution::new(ModelReply::Complete),
     );
     let paths = json!(["ui/index.html", "ui/other.css"]);
-    for (rev, authenticated, body, expected) in [
-        (7, false, paths.clone(), StatusCode::UNAUTHORIZED),
-        (7, true, json!(["same", "same"]), StatusCode::BAD_REQUEST),
-        (6, true, paths.clone(), StatusCode::CONFLICT),
-        (7, true, paths, StatusCode::OK),
+    let check = "?validateOnly=true";
+    for (rev, authenticated, query, body, expected) in [
+        (7, false, "", paths.clone(), StatusCode::UNAUTHORIZED),
+        (
+            7,
+            true,
+            "",
+            json!(["same", "same"]),
+            StatusCode::BAD_REQUEST,
+        ),
+        (6, true, "", paths.clone(), StatusCode::CONFLICT),
+        (7, false, check, paths.clone(), StatusCode::UNAUTHORIZED),
+        (
+            7,
+            true,
+            check,
+            json!(["ui/index.html", "missing"]),
+            StatusCode::BAD_GATEWAY,
+        ),
+        (6, true, check, paths.clone(), StatusCode::CONFLICT),
+        (7, true, check, paths.clone(), StatusCode::NO_CONTENT),
+        (7, true, "", paths, StatusCode::OK),
     ] {
         let uri = format!(
-            "/api/admin/plugins/extensions/plugin-instance-diagnostic/{}/{rev}/resources",
+            "/api/admin/plugins/extensions/plugin-instance-diagnostic/{}/{rev}/resources{query}",
             "a".repeat(64)
         );
         let mut request = json_request(Method::POST, &uri, body);
@@ -1006,7 +1023,14 @@ async fn management_resources_require_one_authenticated_version_and_preserve_ord
         }
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), expected);
-        if expected == StatusCode::OK {
+        if expected == StatusCode::NO_CONTENT {
+            assert!(
+                axum::body::to_bytes(response.into_body(), 0)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        } else if expected == StatusCode::OK {
             let data = response_json(response).await;
             for (idx, path) in ["ui/index.html", "ui/other.css"].iter().enumerate() {
                 assert_eq!(

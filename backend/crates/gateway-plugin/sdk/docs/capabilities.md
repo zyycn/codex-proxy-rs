@@ -954,8 +954,8 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 
 ### 页面宿主桥 v2
 
-宿主注入只读的 `window.codexProxyPlugin`。`request({ method, path, query?, contentType?, body? })` 只能访问当前版本
-已注册的管理路由，返回 `{ status, contentType, body: ArrayBuffer }`；`callbackTicket({ path, ttlSeconds })` 为已注册
+宿主注入只读的 `window.codexProxyPlugin`。`request({ method, path, query?, contentType?, body?, signal? })` 只能访问当前版本
+已注册的管理路由，可用 `AbortSignal` 取消等待，返回 `{ status, contentType, body: ArrayBuffer }`；`callbackTicket({ path, ttlSeconds })` 为已注册
 回调签发 1–600 秒的一次性地址；`resourceUrl(path)` 只解析同一制品已注册的非 HTML 资源。`theme` 为当前
 `light` / `dark` 值，变化时触发 `codex-proxy-themechange`。管理请求不能指定其他实例、制品、版本、URL 或请求 header
 
@@ -1005,7 +1005,7 @@ for await (const chunk of response.body!) {
 
 - **执行**　走普通 Responses 数据面，含本实例 middleware、router、scheduler 和 observer，不嵌套 `host.model`。插件进程仍可经 HTTP 中间件改写请求或用 `host.admin().dispatch` 调用宿主
 - **限额**　正文 ≤ 8 MiB，每页最多 4 个并发请求，总期限 10 分钟。响应按单块 pull/ack 传输，每块 ≤ 64 KiB
-- **取消**　30 秒未续读、`AbortController.abort()`、`ReadableStream.cancel()`、页面切换、停用或换版均取消。页面过期关闭旧会话，不重放
+- **取消**　30 秒未续读、`AbortController.abort()`、`ReadableStream.cancel()`、页面切换、停用或换版均取消。宿主拒绝过期目标，页面不自动切版或重放请求
 - **响应**　保留状态、浏览器 `Headers` 可读头及正文字节，不限内容类型。插件按 `response.ok` 判断结果，自行处理模型返回的 409
 
 ### 命令行

@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { Box } from '@lucide/vue'
+import { useTimeout } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 
+const showIcon = useTimeout(120)
 const { t } = useI18n({ useScope: 'global' })
 </script>
 
 <template>
   <div class="grid min-h-0 flex-1 place-items-center px-6 py-8" role="status" :aria-label="t('plugins.page.loadingPage')">
-    <span class="plugin-loading-icon inline-flex size-16 items-center justify-center text-z-text-secondary" aria-hidden="true">
+    <span v-if="showIcon" class="plugin-loading-icon inline-flex size-16 items-center justify-center text-z-text-secondary" aria-hidden="true">
       <Box :size="40" :stroke-width="1.5" />
     </span>
   </div>

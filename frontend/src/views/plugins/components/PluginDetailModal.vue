@@ -7,6 +7,7 @@ import { Download, ExternalLink, History, Layers, Play, Plus, Power, RefreshCw, 
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
+import { usePluginPreload } from '@/composables/usePluginPreload'
 import { pluginPageLocation } from '@/router/plugin'
 import { dialogBusyProps } from '@/utils/dialog'
 import { PLUGIN_STATUS_LABELS } from '../constants'
@@ -37,6 +38,7 @@ defineEmits<{
   uninstall: []
 }>()
 
+const preload = usePluginPreload()
 const { t } = useI18n({ useScope: 'global' })
 
 const busy = computed(() => props.saving || props.loadingHistory)
@@ -164,6 +166,7 @@ watch(open, (value) => {
               <RouterLink v-for="page in viewByInstance.get(instance.id)?.pages ?? []" :key="page.id" v-slot="{ href, navigate }" :to="pluginPageLocation(viewByInstance.get(instance.id)!, page)" custom>
                 <a
                   v-if="viewByInstance.get(instance.id)!.pages.length > 1"
+                  v-bind="preload(viewByInstance.get(instance.id))"
                   :href="href"
                   class="inline-flex min-w-0 items-center gap-1 text-z-sm text-z-primary-text no-underline hover:underline"
                   @click.left.exact.prevent="openPluginPage(navigate)"
@@ -171,7 +174,7 @@ watch(open, (value) => {
                   <span class="truncate">{{ page.title }}</span>
                   <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
                 </a>
-                <ZIconButton v-else tag="a" :href="href" :aria-label="page.title" size="small" @click.left.exact.prevent="openPluginPage(navigate)">
+                <ZIconButton v-else v-bind="preload(viewByInstance.get(instance.id))" tag="a" :href="href" :aria-label="page.title" size="small" @click.left.exact.prevent="openPluginPage(navigate)">
                   <ExternalLink class="size-4" />
                 </ZIconButton>
               </RouterLink>

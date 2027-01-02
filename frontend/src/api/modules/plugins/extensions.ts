@@ -32,11 +32,21 @@ export function getPluginManagementViews(options: RequestOptions = {}) {
   })
 }
 
-export function getPluginManagementResources(target: PluginManagementTarget, paths: Contract.GetPluginManagementResourcesBody, options: RequestOptions = {}) {
-  return request<Contract.GetPluginManagementResourcesResponse>({
+export type PluginResourceData = Contract.GetPluginManagementResourcesStatus200
+
+export function getPluginResources(
+  target: PluginManagementTarget,
+  paths: Contract.GetPluginManagementResourcesBody,
+  options: RequestOptions & { validateOnly?: boolean },
+) {
+  const { validateOnly, ...config } = options
+  return request<PluginResourceData | undefined>({
     ...adminRoutes.get_plugin_management_resources(targetParams(target)),
+    params: validateOnly
+      ? { validateOnly } satisfies Contract.GetPluginManagementResourcesQuery
+      : undefined,
     data: paths,
-    ...options,
+    ...config,
   })
 }
 

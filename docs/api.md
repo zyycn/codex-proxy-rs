@@ -4862,13 +4862,13 @@ CLI 插件也须在具体调用中选择当前 Key。管理员身份本身不提
 | --- | --- | --- |
 | 已注册方法 | `/api/admin/plugins/extensions/{target}/api/{path}` | 管理身份；插件原始响应 |
 | GET | `/api/admin/plugins/extensions/{target}/resources/{path}` | 管理身份；已校验的静态字节 |
-| POST | `/api/admin/plugins/extensions/{target}/resources` | 管理身份。提交 1–128 个不同的资源路径组成的数组，按顺序返回 `[{ contentType, body }]`。正文为 Base64，单项原始字节最多 1 MiB，合计最多 8 MiB。只读取目标版本已声明的资源 |
+| POST | `/api/admin/plugins/extensions/{target}/resources` | 管理身份。提交 1–128 个不同的资源路径组成的数组，按顺序返回 `[{ contentType, body }]`。正文为 Base64，单项原始字节最多 1 MiB，合计最多 8 MiB。只读取目标版本已声明的资源。已缓存同一目标的资源时可带 `?validateOnly=true`，仍提交完整路径列表。通过相同的授权与资源检查后返回空 `204` |
 | POST | `/api/admin/plugins/extensions/{target}/models/responses?clientKeyId=<ID>` | 管理身份；原生 Responses JSON 或 SSE |
 | POST | `/api/admin/plugins/extensions/{target}/callback-tickets` | 管理身份；返回一次性回调票据 |
 | GET | `/plugins/resources/{target}/{path}` | 无须登录，但资源须声明公开且制品已被接受 |
 | GET | `/plugins/callbacks/{target}/{path}` | 无须登录，但必须携带有效且未消费的 `state` 票据 |
 
-实例目标失效返回 409，调用方应刷新扩展目录，不重放原操作。尚无可用发布视图时返回 503。
+实例目标失效返回 409，不重放原操作。刷新浏览器页面后读取最新扩展目录。尚无可用发布视图时返回 503。
 所有入口都要求当前实例仍启用、制品已接受且版本匹配；公开资源与回调按插件注册内容开放。
 公开入口不是读取任意包文件的路径。
 单项静态资源最多 1 MiB，总量最多 8 MiB；资源必须同时出现在制品清单和注册结果中

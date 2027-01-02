@@ -7,6 +7,7 @@ import { Blocks, ExternalLink } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { usePluginPreload } from '@/composables/usePluginPreload'
 import { pluginPageLocation, shortPluginInstanceId } from '@/router/plugin'
 
 const props = defineProps<{
@@ -14,6 +15,7 @@ const props = defineProps<{
   loading: boolean
 }>()
 
+const preload = usePluginPreload()
 const { t } = useI18n({ useScope: 'global' })
 
 const router = useRouter()
@@ -68,7 +70,7 @@ function openView(view: PluginManagementView) {
           {{ view.pages.map(page => page.title).join('、') }}
         </p>
 
-        <ZButton class="mt-auto self-start" size="small" @click="openView(view)">
+        <ZButton v-bind="preload(view)" class="mt-auto self-start" size="small" @click="openView(view)">
           <template #icon>
             <ExternalLink class="size-3.5" />
           </template>

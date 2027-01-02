@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import type { PluginManagementPage, PluginManagementView } from '@/api'
 
+import { ZEmpty } from '@codex-proxy/ui'
+import { Blocks } from '@lucide/vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { computed, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useThemeStore } from '@/stores/modules/theme'
 import PluginPageLoading from '../PluginPageLoading.vue'
 import PluginExternalLinkDialog from './PluginExternalLinkDialog.vue'
@@ -13,10 +16,7 @@ const props = defineProps<{
   page: PluginManagementPage
 }>()
 
-const emit = defineEmits<{
-  stale: []
-}>()
-
+const { t } = useI18n({ useScope: 'global' })
 const themeStore = useThemeStore()
 const containerRef = useTemplateRef<HTMLDivElement>('container')
 const iframeRef = useTemplateRef<HTMLIFrameElement>('iframe')
@@ -26,7 +26,6 @@ const { srcdoc, loading, loadError, contentHeight, externalLink, frameKey, handl
   page: () => props.page,
   iframe: iframeRef,
   viewportHeight: readViewportHeight,
-  onStale: () => emit('stale'),
 })
 const frameReady = computed(() => contentHeight.value > 0)
 
@@ -57,7 +56,15 @@ onMounted(pushLayout)
 
 <template>
   <div ref="container" class="relative isolate flex min-w-0 w-full" :style="{ minHeight: `${viewportHeight}px` }" :aria-busy="loading || (!frameReady && !loadError)">
-    <div v-if="!loadError && (loading || !frameReady)" class="absolute inset-0 z-10 flex bg-z-bg-layout">
+    <ZEmpty
+      v-if="loadError"
+      class="min-h-0 flex-1 content-center"
+      role="alert"
+      :icon="Blocks"
+      :title="t('plugins.pluginPageIsUnavailable')"
+      :description="loadError"
+    />
+    <div v-else-if="loading || !frameReady" class="absolute inset-0 z-10 flex bg-z-bg-layout">
       <PluginPageLoading />
     </div>
     <!-- eslint-disable-next-line vue-a11y/iframe-has-title -- 嵌入页由 aria-label 命名，避免原生悬停提示 -->
