@@ -57,7 +57,7 @@ export function deleteAccounts(data: Contract.DeleteAccountsBody, options: Reque
     ...adminRoutes.delete_accounts,
     data,
     ...options,
-  })
+  }, data.length)
 }
 
 export function getAccountConcurrency(params: Contract.AccountConcurrencyQuery, options: RequestOptions = {}) {

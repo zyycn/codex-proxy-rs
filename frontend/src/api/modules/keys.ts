@@ -71,7 +71,7 @@ export function deleteApiKeys(ids: Contract.DeleteClientKeysBody, options: Reque
     ...adminRoutes.delete_client_keys,
     data: ids,
     ...options,
-  })
+  }, ids.length)
 }
 
 export function resetApiKeyBudget(data: Contract.ResetClientKeyBudgetBody) {

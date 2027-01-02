@@ -46,7 +46,7 @@ export function createProxy(data: Contract.CreateProxiesBody, options: RequestOp
     data,
     timeout: 25000 * Math.max(1, data.length),
     ...options,
-  })
+  }, data.length)
 }
 
 export function updateProxy(data: Contract.UpdateProxyBody) {
@@ -62,7 +62,7 @@ export function deleteProxies(data: Contract.DeleteProxiesBody, options: Request
     ...adminRoutes.delete_proxies,
     data,
     ...options,
-  })
+  }, data.length)
 }
 
 export function testProxy(data: Contract.TestProxiesBody, options: RequestOptions = {}) {
@@ -71,7 +71,7 @@ export function testProxy(data: Contract.TestProxiesBody, options: RequestOption
     data,
     timeout: 25000 * Math.max(1, Math.ceil(data.length / 2)),
     ...options,
-  })
+  }, data.length)
 }
 
 export function probeProxy(data: Contract.ProbeProxyBody, options: RequestOptions = {}) {
@@ -105,5 +105,5 @@ export function testProxyTargets(data: Contract.TestProxyTargetsBody, options: R
     data,
     timeout: 20000 * Math.max(1, Math.ceil(data.proxyIds.length / 2)),
     ...options,
-  })
+  }, data.proxyIds.length)
 }

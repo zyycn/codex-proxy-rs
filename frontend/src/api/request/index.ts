@@ -53,10 +53,7 @@ export function requestOnce<T>(config: RequestConfig): Promise<T> {
   return request<T>({ ...config, retry: false, replayAfterSessionRecovery: false })
 }
 
-export async function requestBatch<T>(config: RequestConfig) {
-  const size = Array.isArray(config.data)
-    ? config.data.length
-    : undefined
+export async function requestBatch<T>(config: RequestConfig, size: number) {
   const { items } = await requestOnce<{ items: BatchResult<T>[] }>({
     ...config,
     validateResult: value => isBatchResponse(value, size),

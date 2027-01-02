@@ -73,5 +73,5 @@ export function deleteAccountGroups(ids: Contract.DeleteAccountGroupsBody, optio
     ...adminRoutes.delete_account_groups,
     data: ids,
     ...options,
-  })
+  }, ids.length)
 }
