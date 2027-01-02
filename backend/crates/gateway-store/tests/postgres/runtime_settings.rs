@@ -1263,8 +1263,9 @@ async fn request_profile_projection_is_revision_consistent_and_includes_key_over
 }
 
 #[tokio::test]
-async fn warmup_cursor_survives_restart_and_settings_updates_without_rewinding() {
+async fn task_cursors_isolate_providers_and_tasks_across_restarts_and_settings_updates() {
     use gateway_core::{provider_ports::ProviderRuntimePolicyPort, time::DeploymentTimeZone};
+    let provider = gateway_core::routing::ProviderKind::new("openai").unwrap();
     let Some(database) = TestDatabase::create("warmup_cursor").await else {
         return;
     };
@@ -1278,40 +1279,85 @@ async fn warmup_cursor_survives_restart_and_settings_updates_without_rewinding()
     let second = PgRuntimeSettingsRepository::new(database.pool.clone());
     let before = first.load_runtime_settings().await.unwrap();
     let (a, b) = tokio::join!(
-        first.claim_warmup_slot(zone, slot),
-        second.claim_warmup_slot(zone, slot)
+        first.claim_task_slot(&provider, "warmup", zone, slot),
+        second.claim_task_slot(&provider, "warmup", zone, slot)
     );
     assert_ne!(a.unwrap(), b.unwrap(), "the local minute is claimed once");
-    let after = first.load_runtime_settings().await.unwrap();
-    assert_eq!(after.config_revision, before.config_revision);
-    assert_eq!(after.updated_at, before.updated_at);
-    let restarted = PgRuntimeSettingsRepository::new(database.pool.clone());
-    assert!(!restarted.claim_warmup_slot(zone, slot).await.unwrap());
+    let other = gateway_core::routing::ProviderKind::new("antigravity").unwrap();
     assert!(
-        restarted
-            .claim_warmup_slot(zone, slot + TimeDelta::hours(5))
+        first
+            .claim_task_slot(&other, "warmup", zone, slot)
             .await
             .unwrap()
     );
     assert!(
-        !restarted.claim_warmup_slot(zone, slot).await.unwrap(),
+        !second
+            .claim_task_slot(&other, "warmup", zone, slot)
+            .await
+            .unwrap()
+    );
+    // 另一任务可以领取同一分钟，推进它的游标不阻塞下一轮预热
+    assert!(
+        second
+            .claim_task_slot(&provider, "quota_refresh", zone, slot)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !first
+            .claim_task_slot(&provider, "quota_refresh", zone, slot)
+            .await
+            .unwrap()
+    );
+    assert!(
+        first
+            .claim_task_slot(&provider, "quota_refresh", zone, slot + TimeDelta::days(2))
+            .await
+            .unwrap()
+    );
+    let after = first.load_runtime_settings().await.unwrap();
+    assert_eq!(after.config_revision, before.config_revision);
+    assert_eq!(after.updated_at, before.updated_at);
+    let restarted = PgRuntimeSettingsRepository::new(database.pool.clone());
+    assert!(
+        !restarted
+            .claim_task_slot(&provider, "warmup", zone, slot)
+            .await
+            .unwrap()
+    );
+    assert!(
+        restarted
+            .claim_task_slot(&provider, "warmup", zone, slot + TimeDelta::hours(5))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !restarted
+            .claim_task_slot(&provider, "warmup", zone, slot)
+            .await
+            .unwrap(),
         "another slot cannot erase prior deduplication"
     );
     restarted
         .update_runtime_settings(settings_with_margin(3600))
         .await
         .unwrap();
-    assert!(!restarted.claim_warmup_slot(zone, slot).await.unwrap());
     assert!(
         !restarted
-            .claim_warmup_slot(zone, slot - TimeDelta::hours(1))
+            .claim_task_slot(&provider, "warmup", zone, slot)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !restarted
+            .claim_task_slot(&provider, "warmup", zone, slot - TimeDelta::hours(1))
             .await
             .unwrap(),
         "clock rollback cannot replay an earlier time slot"
     );
     assert!(
         restarted
-            .claim_warmup_slot(zone, slot + TimeDelta::days(1))
+            .claim_task_slot(&provider, "warmup", zone, slot + TimeDelta::days(1))
             .await
             .unwrap()
     );
@@ -1319,8 +1365,9 @@ async fn warmup_cursor_survives_restart_and_settings_updates_without_rewinding()
 }
 
 #[tokio::test]
-async fn warmup_cursor_resolves_dst_and_deduplicates_across_timezones() {
+async fn task_cursor_resolves_dst_and_deduplicates_across_timezones() {
     use gateway_core::{provider_ports::ProviderRuntimePolicyPort, time::DeploymentTimeZone};
+    let provider = gateway_core::routing::ProviderKind::new("openai").unwrap();
     let Some(database) = TestDatabase::create("warmup_cursor_dst").await else {
         return;
     };
@@ -1330,24 +1377,45 @@ async fn warmup_cursor_resolves_dst_and_deduplicates_across_timezones() {
         .unwrap()
         .and_hms_opt(1, 30, 0)
         .unwrap();
-    assert!(repository.claim_warmup_slot(zone, slot).await.unwrap());
-    let cursor: DateTime<Utc> =
-        sqlx::query_scalar("select account_warmup_cursor from runtime_settings where id = 1")
-            .fetch_one(&database.pool)
+    assert!(
+        repository
+            .claim_task_slot(&provider, "warmup", zone, slot)
             .await
-            .unwrap();
+            .unwrap()
+    );
+    let cursor: DateTime<Utc> = sqlx::query_scalar(
+        "select last_slot from provider_task_cursors where provider = 'openai' and task = 'warmup'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(
         cursor,
         "2026-11-01T05:30:00Z".parse::<DateTime<Utc>>().unwrap()
     );
-    assert!(!repository.claim_warmup_slot(zone, slot).await.unwrap());
+    assert!(
+        !repository
+            .claim_task_slot(&provider, "warmup", zone, slot)
+            .await
+            .unwrap()
+    );
     // 回拨中的重复本地时刻取较早一次，不能误挡后一分的正常调度
     let next = slot + TimeDelta::minutes(1);
-    assert!(repository.claim_warmup_slot(zone, next).await.unwrap());
+    assert!(
+        repository
+            .claim_task_slot(&provider, "warmup", zone, next)
+            .await
+            .unwrap()
+    );
     let utc: DeploymentTimeZone = "UTC".parse().unwrap();
     assert!(
         !repository
-            .claim_warmup_slot(utc, zone.resolve_local(next).unwrap().naive_utc())
+            .claim_task_slot(
+                &provider,
+                "warmup",
+                utc,
+                zone.resolve_local(next).unwrap().naive_utc()
+            )
             .await
             .unwrap(),
         "changing the deployment timezone cannot reclaim the same instant"
@@ -1356,7 +1424,12 @@ async fn warmup_cursor_resolves_dst_and_deduplicates_across_timezones() {
         .unwrap()
         .and_hms_opt(2, 30, 0)
         .unwrap();
-    assert!(repository.claim_warmup_slot(zone, missing).await.is_err());
+    assert!(
+        repository
+            .claim_task_slot(&provider, "warmup", zone, missing)
+            .await
+            .is_err()
+    );
     database.close().await;
 }
 

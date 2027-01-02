@@ -56,6 +56,8 @@ pub(crate) struct MemoryPorts {
         >,
     >,
     pub(crate) blocked_account: Arc<Mutex<Option<ProviderAccountId>>>,
+    pub(crate) platform_settings: Mutex<Option<OpaqueProviderData>>,
+    pub(crate) warmup_claimed: std::sync::atomic::AtomicBool,
     pub(crate) background_refresh: std::sync::atomic::AtomicBool,
     pub(crate) reject_next_claim: std::sync::atomic::AtomicBool,
     pub(crate) claims: AtomicUsize,
@@ -76,6 +78,8 @@ pub(crate) struct MemoryAccount {
     pub(crate) catalog: Mutex<Option<(AccountCatalogObservation, bytes::Bytes)>>,
     active_leases: Arc<AtomicUsize>,
     pub(crate) quota: Mutex<Option<gateway_core::account::QuotaObservation>>,
+    pub(crate) warmup: Mutex<gateway_core::account::QuotaWarmupState>,
+    pub(crate) model_generation: Mutex<Option<(String, SystemTime)>>,
     pub(crate) last_generation: Mutex<Option<SystemTime>>,
 }
 
@@ -243,6 +247,8 @@ impl Fixture {
                         ))),
                         active_leases: Arc::new(AtomicUsize::new(0)),
                         quota: Mutex::new(None),
+                        model_generation: Default::default(),
+                        warmup: Default::default(),
                         last_generation: Mutex::new(None),
                     },
                 )
@@ -251,6 +257,8 @@ impl Fixture {
         let store = Arc::new(MemoryPorts {
             bindings: Mutex::new(BTreeMap::new()),
             blocked_account: Default::default(),
+            platform_settings: Default::default(),
+            warmup_claimed: Default::default(),
             background_refresh: true.into(),
             reject_next_claim: Default::default(),
             claims: AtomicUsize::new(0),

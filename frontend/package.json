@@ -20,7 +20,7 @@
     "build:source": "pnpm run problems:check && vue-tsc -p tsconfig.source.json --noEmit && vite build --mode source"
   },
   "dependencies": {
-    "@codex-proxy/ui": "github:zyycn/codex-proxy-ui#e4567895fdb2e9e06d13e39d1f7d4f22e04594a6",
+    "@codex-proxy/ui": "github:zyycn/codex-proxy-ui#acb081a4af169304aab1238c1b9373db1bd214b9",
     "@fontsource-variable/inter": "^6.0.0",
     "@fontsource-variable/jetbrains-mono": "^6.0.0",
     "@lobehub/icons-vue": "1.3.0",

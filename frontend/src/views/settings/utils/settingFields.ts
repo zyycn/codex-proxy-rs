@@ -1,8 +1,14 @@
 import { t } from '@/i18n'
+import { formatProviderLabel } from '@/providers/catalog'
 
 const labels = new Map(Object.entries({
   'settings': 'page.basicSettings',
-  'antigravityBackgroundRefresh': 'antigravityQueries.mode',
+  'providerSettings.antigravity.backgroundRefresh': 'antigravityQueries.mode',
+  'providerSettings.antigravity.warmupEnabled': 'warmup.enableWarmup',
+  'providerSettings.antigravity.warmupCron': 'warmup.cronExpression',
+  'providerSettings.antigravity.warmupModels': 'warmup.modelsLabel',
+  'providerSettings.antigravity.warmupPrompts': 'warmup.promptsLabel',
+  'providerSettings.openai.warmupPrompts': 'warmup.promptsLabel',
   'openaiWebsocketPool': 'websocketPool.title',
   'openaiRequestSettings': 'requestOptions.title',
   'openaiRequestSettings.requestCountry': 'location.requestCountry',
@@ -66,6 +72,12 @@ const protectionLabels = new Map(Object.entries({
 export function settingLabel(path: string) {
   const [root = '', ...parts] = path.split('.')
   const key = labels.get(path)
+  if (key && (root === 'providerSettings' || root.startsWith('accountWarmup'))) {
+    const provider = root === 'providerSettings'
+      ? parts[0]
+      : 'openai'
+    return `${formatProviderLabel(provider)} · ${t(`settings.${key}`)}`
+  }
   if (key)
     return t(`settings.${key}`)
   if (root === 'openaiWebsocketPool' && parts.length === 1) {
@@ -86,11 +98,12 @@ export function settingLabel(path: string) {
 
 export function settingPath(pointer: string) {
   const path = pointer.slice(1).split('/').map(part => part.replaceAll('~1', '/').replaceAll('~0', '~')).join('.')
+  if (/^providerSettings\.(?:openai|antigravity)\.warmup(?:Models|Prompts)\.\d+$/u.test(path))
+    return path.slice(0, path.lastIndexOf('.'))
   switch (path) {
     case 'responsesMaxDecompressedBodyBytes': return 'responsesMaxDecompressedBodyMiB'
     case 'resetCreditAlsoOnExpiry':
     case 'resetCreditOnLowWeeklyQuota': return 'resetCreditMode'
-    case 'providerSettings.antigravity.backgroundRefresh': return 'antigravityBackgroundRefresh'
     case 'accountErrorProtection':
     case 'sessionErrorProtection': return `${path}.rules`
     default: return path

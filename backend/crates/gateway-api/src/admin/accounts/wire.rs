@@ -533,6 +533,8 @@ pub struct AccountQuotaCreditsView {
 #[serde(rename_all = "camelCase")]
 pub struct AccountQuotaWindowView {
     pub account_wide: bool,
+    /// 可确认归属此额度桶的上游模型
+    pub model_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub source_account_id: Option<String>,

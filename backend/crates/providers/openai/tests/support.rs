@@ -1802,9 +1802,17 @@ impl gateway_core::provider_ports::ProviderRuntimePolicyPort for RequestProfileR
     }
 }
 
-pub(crate) struct StaticRuntimePolicy;
+pub(crate) struct StaticRuntimePolicy(pub(crate) Option<OpaqueProviderData>);
 
 impl ProviderRuntimePolicyPort for StaticRuntimePolicy {
+    fn load_provider_settings<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Result<Option<OpaqueProviderData>, ProviderStoreError>> {
+        assert_eq!(provider.as_str(), "openai");
+        Box::pin(async { Ok(self.0.clone()) })
+    }
+
     fn load_refresh_policy(
         &self,
     ) -> BoxFuture<'_, Result<ProviderRefreshPolicy, ProviderStoreError>> {
@@ -1818,7 +1826,7 @@ impl ProviderRuntimePolicyPort for StaticRuntimePolicy {
 }
 
 pub(crate) fn runtime_policy() -> Arc<dyn ProviderRuntimePolicyPort> {
-    Arc::new(StaticRuntimePolicy)
+    Arc::new(StaticRuntimePolicy(None))
 }
 
 pub(crate) fn fedramp_secret(access_token: &str) -> CodexOAuthSecret {

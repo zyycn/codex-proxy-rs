@@ -36,7 +36,7 @@ admin_problems! {
         QuotaSettingsUnsupported => Invalid, "quota-settings-unsupported", "Quota bucket settings unsupported";
         QuotaObservationMissing => Invalid, "quota-observation-missing", "No quota data for this account";
         QuotaBucketUnobserved => Invalid, "quota-bucket-unobserved", "Only observed buckets can be set";
-        QuotaBucketNotGeneral => Invalid, "quota-bucket-not-general", "Only account-wide buckets can be set";
+        QuotaBucketNotGeneral => Invalid, "quota-bucket-not-general", "Check quota bucket scope and warmup model";
         CreditsUnsupported => Invalid, "credits-unsupported", "This account can’t use credits";
         QuotaForecastUnsupported => Invalid, "quota-forecast-unsupported", "Quota forecasts are unsupported";
 

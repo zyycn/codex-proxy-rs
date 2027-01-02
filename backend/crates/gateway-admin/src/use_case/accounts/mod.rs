@@ -1028,16 +1028,26 @@ impl AccountsService for DefaultAccountsService {
                         .next()
                         .ok_or(AccountError::QuotaObservationMissing)?
                         .map_err(|error| map_provider_error(error, "provider quota"))?;
-                    for key in settings.keys() {
-                        let window = quota.windows.iter().find(|window| window.key == key);
-                        if window.is_none() && !previous_settings.contains(key) {
-                            return Err(AccountError::QuotaBucketUnobserved.into());
+                    for (key, setting) in settings.iter() {
+                        // 已消失或无法再归组的桶可原样保留，禁止写入未经观测的新配置
+                        if previous_settings.get(key) == Some(setting) {
+                            continue;
                         }
-                        if window.is_some_and(|window| {
-                            window.local_usage_attribution
-                                != QuotaLocalUsageAttribution::AccountWide
-                        }) {
-                            return Err(AccountError::QuotaBucketNotGeneral.into());
+                        let window = quota
+                            .windows
+                            .iter()
+                            .find(|window| window.key == key)
+                            .ok_or(AccountError::QuotaBucketUnobserved)?;
+                        match &window.local_usage_attribution {
+                            QuotaLocalUsageAttribution::AccountWide => {}
+                            QuotaLocalUsageAttribution::Models(group)
+                                if !group.ids.is_empty()
+                                    && setting
+                                        .warmup
+                                        .as_ref()
+                                        .is_none_or(|warmup| group.ids.contains(&warmup.model)) => {
+                            }
+                            _ => return Err(AccountError::QuotaBucketNotGeneral.into()),
                         }
                     }
                     observed_at = quota.observed_at;

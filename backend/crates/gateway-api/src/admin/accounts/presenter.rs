@@ -322,12 +322,16 @@ pub(crate) fn quota_window_view(
     let label_display = limit_name
         .as_ref()
         .map_or_else(|| label.clone(), |name| format!("{name} · {label}"));
-    let denied_until = match &local_usage_attribution {
-        QuotaLocalUsageAttribution::Models(group) => group.denied_until,
-        _ => None,
+    let (account_wide, model_ids, denied_until) = match local_usage_attribution {
+        QuotaLocalUsageAttribution::Models(group) => {
+            (false, group.ids.into_iter().collect(), group.denied_until)
+        }
+        QuotaLocalUsageAttribution::AccountWide => (true, Vec::new(), None),
+        QuotaLocalUsageAttribution::Unavailable => (false, Vec::new(), None),
     };
     AccountQuotaWindowView {
-        account_wide: local_usage_attribution == QuotaLocalUsageAttribution::AccountWide,
+        account_wide,
+        model_ids,
         group_denied_until: denied_until.map(|value| time.rfc3339(&value)),
         group_denied_until_display: denied_until.map(|value| time.datetime(&value)),
         source_account_id: upstream.as_ref().and_then(|value| value.account_id.clone()),

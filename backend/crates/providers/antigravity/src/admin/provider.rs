@@ -74,6 +74,7 @@ impl ProviderAdmin for AntigravityAdmin {
             credential_export: oauth || authentication_kind == crate::credential::api_key::API_KEY,
             quota: oauth,
             quota_refresh: oauth,
+            quota_settings_supported: oauth,
             quota_credits: oauth,
             ..Default::default()
         }
@@ -121,7 +122,7 @@ impl ProviderAdmin for AntigravityAdmin {
         self.catalog.invalidate();
     }
     fn validate_settings(&self, settings: &OpaqueProviderData) -> Result<(), ProviderAdminError> {
-        CredentialService::parse_background_refresh(settings).map(|_| ())
+        CredentialService::validate_settings(settings)
     }
 
     async fn quota_observation_targets(
@@ -262,18 +263,7 @@ impl ProviderAdmin for AntigravityAdmin {
         _: &UpstreamModelId,
         input: &str,
     ) -> Result<Operation, ProviderAdminError> {
-        let body = serde_json::to_vec(
-            &serde_json::json!({"contents":[{"role":"user","parts":[{"text":input}]}]}),
-        )
-        .map_err(|_| error(Kind::Internal))?;
-        let payload = gateway_core::operation::ProtocolPayload::from_json_bytes(
-            gateway_protocol::genai::GENAI_PROTOCOL,
-            body.into(),
-        )
-        .map_err(|_| error(Kind::Invalid))?;
-        Ok(Operation::Generate(
-            gateway_core::operation::GenerateRequest::from_protocol_payload(payload),
-        ))
+        crate::transport::text_generation(input).map_err(|e| error(Kind::Invalid).with_source(e))
     }
     async fn quota(
         &self,

@@ -22,7 +22,7 @@ pub(crate) use failure::{
 };
 pub(crate) use headers::request_headers;
 pub(crate) use pool::ClientPool;
-pub(crate) use request::upstream_session_id;
+pub(crate) use request::{text_generation, upstream_session_id};
 pub(crate) use response::{ResponseContext, UpstreamResponse, genai_events};
 pub(crate) use routing::{Generation, OAuthClient, Route};
 pub(crate) mod account;

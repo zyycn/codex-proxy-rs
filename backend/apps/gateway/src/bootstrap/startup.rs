@@ -138,6 +138,7 @@ impl Providers {
         let antigravity = provider_antigravity::initialize(
             ports.clone(),
             environment.host.runtime_data_dir().join("antigravity"),
+            environment.timezone,
         )
         .await?;
         environment

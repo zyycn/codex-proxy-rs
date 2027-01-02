@@ -2,7 +2,7 @@
 
 use super::{
     AntigravityProvider,
-    candidates::{CandidateState, CatalogModel},
+    candidates::{CandidateState, CatalogModel, Target},
 };
 use crate::{credential::Authentication, transport::unsent};
 use gateway_admin::model::provider_credentials::resolve_observed_plan;
@@ -42,7 +42,7 @@ struct AntigravitySchedule<'a> {
     model: &'a UpstreamModelId,
     ctx: &'a AttemptContext,
     affinity_key: Option<&'a ProviderSessionAffinityKey>,
-    search: bool,
+    target: Target<'a>,
     method: &'static str,
 }
 
@@ -52,7 +52,7 @@ impl AntigravityProvider {
         model: &UpstreamModelId,
         ctx: &AttemptContext,
         affinity_key: Option<&ProviderSessionAffinityKey>,
-        search: bool,
+        target: Target<'_>,
         method: &'static str,
     ) -> Result<Admitted<SelectedAccount>, ProviderError> {
         let input = ScheduleInput::from_attempt(
@@ -67,7 +67,7 @@ impl AntigravityProvider {
             model,
             ctx,
             affinity_key: affinity_key.filter(|_| !ctx.is_diagnostic_required_account()),
-            search,
+            target,
             method,
         };
         schedule(input, adapter).await.map_err(schedule_error)
@@ -94,7 +94,7 @@ impl<'a> ScheduleAdapter for AntigravitySchedule<'a> {
             None => None,
         };
         self.provider
-            .load_candidates(self.model, self.ctx, self.search, self.method, affinity)
+            .load_candidates(self.model, self.ctx, self.target, self.method, affinity)
             .await
     }
 
@@ -120,7 +120,8 @@ impl<'a> ScheduleAdapter for AntigravitySchedule<'a> {
             .current(account.id())
             .await
             .map_err(super::unavailable)?;
-        if !model.allows(&current.account, self.model, self.ctx)
+        if account.quota_settings() != current.account.quota_settings()
+            || !model.allows(&current.account, self.model, self.ctx)
             || (!self.ctx.is_diagnostic_required_account()
                 && current
                     .account
@@ -131,7 +132,24 @@ impl<'a> ScheduleAdapter for AntigravitySchedule<'a> {
             return Ok(None);
         }
         let material = self.provider.credentials.authentication(&current)?;
-        let mut snapshot = AccountHistorySnapshot::from_account(&current.account);
+        let selected = if let Target::Warmup {
+            account: planned, ..
+        } = self.target
+        {
+            if !matches!(material, Authentication::OAuth(_))
+                || planned.id() != current.account.id()
+                || planned.revision() != current.account.revision()
+                || planned.plan_type() != current.account.plan_type()
+                || planned.quota_settings() != current.account.quota_settings()
+            {
+                return Ok(None);
+            }
+            // 客户端按重读后的账号决定是否发送付费授权，只关闭本次预热
+            current.account.with_auto_use_quota_credits(false)
+        } else {
+            current.account
+        };
+        let mut snapshot = AccountHistorySnapshot::from_account(&selected);
         if let Some(quota) = state.quotas.remove(account.id()) {
             snapshot.plan_type_display_snapshot = resolve_observed_plan(
                 &mut snapshot.plan_type_snapshot,
@@ -182,7 +200,7 @@ impl<'a> ScheduleAdapter for AntigravitySchedule<'a> {
         Ok(Some(SelectedAccount {
             reasoning_effort: model.reasoning_effort,
             route: model.route,
-            account: current.account,
+            account: selected,
             snapshot,
             capacity: admission
                 .capacity

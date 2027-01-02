@@ -12,6 +12,7 @@ mod query;
 pub(crate) mod quota;
 mod refresh;
 mod service;
+mod settings;
 pub(crate) use authorization::AuthorizationService;
 pub(crate) use oauth::{GoogleOAuth, Material};
 pub(crate) use service::{Authentication, CredentialService};

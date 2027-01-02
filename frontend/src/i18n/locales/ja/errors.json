@@ -32,7 +32,7 @@
       "proxy-binding-unavailable": "プロキシが変わったか利用できません",
       "proxy-disabled": "先にプロキシを有効にしてください",
       "proxy-paused": "プロキシの有効化か解除で再開します",
-      "quota-bucket-not-general": "共通の利用枠のみ設定できます",
+      "quota-bucket-not-general": "利用枠の範囲とウォームアップモデルを確認してください",
       "quota-bucket-unobserved": "観測済みの利用枠のみ設定できます",
       "quota-forecast-unsupported": "利用枠の予測は非対応です",
       "quota-observation-missing": "利用枠の観測データがありません",

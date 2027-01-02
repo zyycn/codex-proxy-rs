@@ -86,3 +86,21 @@ fn warmup_matches_only_the_scheduled_hour_and_minute_pairs() {
         );
     }
 }
+
+#[test]
+fn warmup_prompts_are_bounded_and_empty_lists_use_short_questions() {
+    use gateway_core::provider_ports::WarmupPrompts;
+    let default = WarmupPrompts::default();
+    assert_ne!(default.choose(0), default.choose(1));
+    assert!(default.choose(0).ends_with('？'));
+    let configured = WarmupPrompts::try_from(vec!["A".into(), "B".into()]).unwrap();
+    assert_eq!(configured.choose(3), "B");
+    for invalid in [
+        vec!["a".repeat(257)],
+        vec!["a".into(); 17],
+        vec![" ".into()],
+        vec!["a\nb".into()],
+    ] {
+        assert!(WarmupPrompts::try_from(invalid).is_err());
+    }
+}

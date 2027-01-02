@@ -183,6 +183,15 @@ impl PrivacyPolicyAdmin for CodexPrivacy {
 
 #[async_trait]
 impl ProviderAdmin for OpenAiAdminProvider {
+    fn validate_settings(&self, settings: &OpaqueProviderData) -> Result<(), ProviderAdminError> {
+        CodexCredentialQuotaService::parse_warmup_prompts(settings)
+            .map(|_| ())
+            .map_err(|error| {
+                ProviderAdminError::invalid_field("providerSettings.openai.warmupPrompts")
+                    .with_source(error)
+            })
+    }
+
     fn compare_replay(&self, before: &ReplayAttempt, first: &ReplayAttempt) -> ReplayComparison {
         super::replay::compare(before, first)
     }

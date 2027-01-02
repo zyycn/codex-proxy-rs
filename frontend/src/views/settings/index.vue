@@ -361,11 +361,20 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                   :active="section === 'upstream' && provider === providerId"
                   :disabled="disabled"
                 />
-                <AntigravityQueryCard
-                  v-if="providerId === 'antigravity'"
-                  v-model="form.antigravityBackgroundRefresh"
-                  :disabled="disabled"
-                />
+                <template v-if="providerId === 'antigravity'">
+                  <AccountWarmupCard
+                    v-model:enabled="form.providerSettings.antigravity.warmupEnabled"
+                    v-model:cron="form.providerSettings.antigravity.warmupCron"
+                    v-model:models="form.providerSettings.antigravity.warmupModels"
+                    v-model:prompts="form.providerSettings.antigravity.warmupPrompts"
+                    provider="antigravity"
+                    :disabled="disabled"
+                  />
+                  <AntigravityQueryCard
+                    v-model="form.providerSettings.antigravity.backgroundRefresh"
+                    :disabled="disabled"
+                  />
+                </template>
                 <template v-if="providerId === 'openai'">
                   <RequestLocationCard
                     v-model="form.requestLocation"
@@ -396,6 +405,9 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                     v-model:enabled="form.accountWarmupEnabled"
                     v-model:cron="form.accountWarmupCron"
                     v-model:model="form.accountWarmupModel"
+                    v-model:prompts="form.providerSettings.openai.warmupPrompts"
+                    provider="openai"
+                    :disabled="disabled"
                   />
                   <ClientVersionSettings
                     v-model:require-codex-client="form.requireCodexClient"

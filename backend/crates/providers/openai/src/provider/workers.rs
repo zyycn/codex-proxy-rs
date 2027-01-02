@@ -453,40 +453,23 @@ impl OpenAiWarmupTask {
             .load_warmup_policy()
             .await
             .map_err(|error| WorkerTaskError::safe("预热策略加载失败").with_source(error))?;
-        if !policy.enabled() {
+        let provider =
+            ProviderKind::new(PROVIDER_NAME).map_err(|_| WorkerTaskError::safe("预热平台无效"))?;
+        let Some(slot) = policy
+            .claim_due_slot(
+                self.quota.runtime_policy().as_ref(),
+                &provider,
+                self.timezone,
+                chrono::Utc::now(),
+            )
+            .await
+            .map_err(|source| WorkerTaskError::safe("无法领取本次预热任务").with_source(source))?
+        else {
             return Ok(());
-        }
-        use chrono::Timelike as _;
-        let now = chrono::Utc::now();
-        let local_now = self.timezone.local(now);
-        // 回拨产生的第二个相同时刻不能再次执行
-        if self
-            .timezone
-            .resolve_local(local_now.naive_local())
-            .is_none_or(|first| first != now)
-        {
-            return Ok(());
-        }
-        let slot = local_now
-            .naive_local()
-            .with_second(0)
-            .and_then(|value| value.with_nanosecond(0))
-            .ok_or_else(|| WorkerTaskError::safe("预热时间无效"))?;
-        if !policy.matches_slot(slot) {
-            return Ok(());
-        }
+        };
         let Some(model) = policy.model() else {
             return Err(WorkerTaskError::safe("未设置预热模型"));
         };
-        if !self
-            .quota
-            .runtime_policy()
-            .claim_warmup_slot(self.timezone, slot)
-            .await
-            .map_err(|source| WorkerTaskError::safe("无法领取本次预热任务").with_source(source))?
-        {
-            return Ok(());
-        }
         tracing::info!(%slot, model, "OpenAI account warmup cycle started");
         match self.quota.execute_warmup(model).await {
             Ok(summary) => {

@@ -32,7 +32,7 @@
       "proxy-binding-unavailable": "Linked proxy changed or unavailable",
       "proxy-disabled": "Enable the proxy before selecting it",
       "proxy-paused": "Enable or unlink the paused proxy",
-      "quota-bucket-not-general": "Only account-wide buckets can be set",
+      "quota-bucket-not-general": "Check quota bucket scope and warmup model",
       "quota-bucket-unobserved": "Only observed buckets can be set",
       "quota-forecast-unsupported": "Quota forecasts are unsupported",
       "quota-observation-missing": "No quota data for this account",

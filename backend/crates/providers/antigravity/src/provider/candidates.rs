@@ -1,7 +1,10 @@
 //! 从本地目录、凭据版本、额度和租约信号构建本轮候选
 
 use super::AntigravityProvider;
-use crate::{credential::quota::CandidateQuota, transport::unsent};
+use crate::{
+    credential::quota::CandidateQuota,
+    transport::{Catalog, unsent},
+};
 use gateway_core::{
     account::{
         AccountCandidate, AccountSelectionContext, AccountStatus, CredentialRevision,
@@ -18,7 +21,17 @@ use gateway_core::{
     },
     routing::UpstreamModelId,
 };
-use std::{collections::BTreeMap, time::SystemTime};
+use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
+
+#[derive(Clone, Copy)]
+pub(super) enum Target<'a> {
+    Model,
+    Search,
+    Warmup {
+        account: &'a ProviderAccount,
+        group: &'a str,
+    },
+}
 
 pub(super) struct CandidateState<'a> {
     pub(super) affinity: Option<ProviderSessionAffinityState<'a>>,
@@ -54,7 +67,7 @@ impl AntigravityProvider {
         &self,
         model: &UpstreamModelId,
         ctx: &AttemptContext,
-        search: bool,
+        target: Target<'_>,
         method: &'static str,
         affinity: Option<ProviderSessionAffinityState<'a>>,
     ) -> Result<Snapshot<CandidateState<'a>>, ProviderError> {
@@ -63,6 +76,11 @@ impl AntigravityProvider {
             .and_then(ProviderSessionAffinityState::bound_account);
         let required = ctx.required_account();
         let diagnostic = ctx.is_diagnostic_required_account();
+        let search = matches!(target, Target::Search);
+        let warmup_group = match target {
+            Target::Warmup { group, .. } => Some(group),
+            _ => None,
+        };
         let (accounts, models) = if diagnostic {
             if search {
                 return Err(ProviderError::invalid_request(
@@ -87,7 +105,7 @@ impl AntigravityProvider {
             )]);
             (vec![account], revisions)
         } else {
-            let revisions = self.catalog_revisions(model, ctx, search, method).await?;
+            let revisions = self.catalog_revisions(model, ctx, target, method).await?;
             let ids: Vec<_> = revisions.keys().cloned().collect();
             let accounts = self
                 .accounts
@@ -120,7 +138,11 @@ impl AntigravityProvider {
             .iter()
             .map(|account| account.id().clone())
             .collect();
-        let mut quotas = match self.quota.scheduling(&accounts, model.as_str()).await {
+        let mut quotas = match self
+            .quota
+            .scheduling(&accounts, model.as_str(), warmup_group)
+            .await
+        {
             Ok(quotas) => quotas,
             // 固定探测绕过额度门槛，读取不到套餐快照也应能继续
             Err(_) if diagnostic => BTreeMap::new(),
@@ -137,7 +159,7 @@ impl AntigravityProvider {
             .await
             .map_err(super::unavailable)?;
         let mut excluded = ctx.excluded_accounts().clone();
-        if ctx.account_scope().is_some() {
+        if ctx.account_scope().is_some() || warmup_group.is_some() {
             let scope = ProviderCooldownScope::upstream_model(model.clone());
             let (account_cooldowns, model_cooldowns) = tokio::join!(
                 self.cooldowns.read_many(&ids),
@@ -171,6 +193,12 @@ impl AntigravityProvider {
                 continue;
             }
             let quota = quotas.get_mut(account.id()).filter(|_| !diagnostic);
+            // 预热必须能用同版本额度快照复核目标分组
+            if warmup_group.is_some()
+                && (quota.is_none() || account.authentication_kind() != "oauth")
+            {
+                continue;
+            }
             if quota.as_ref().is_some_and(|q| q.exhausted) {
                 model_exhausted |= !excluded.contains(account.id())
                     && matches!(
@@ -254,13 +282,31 @@ impl AntigravityProvider {
         &self,
         model: &UpstreamModelId,
         ctx: &AttemptContext,
-        search: bool,
+        target: Target<'_>,
         method: &'static str,
     ) -> Result<BTreeMap<ProviderAccountId, CatalogModel>, ProviderError> {
         let required = ctx.required_account();
         let mut revisions = BTreeMap::new();
-        for (observations, catalog) in self.catalog.catalogs().await? {
-            let supports = if search {
+        // 后台按账号逐个预热，每次只读取这个账号当前凭据和套餐对应的目录
+        let catalogs = if let Target::Warmup { account, .. } = target {
+            let Some((observation, document)) = self
+                .accounts
+                .load_local_catalog(account)
+                .await
+                .map_err(super::unavailable)?
+            else {
+                return Ok(revisions);
+            };
+            if observation.etag.as_deref() != Some(self.catalog.catalog_etag(account)) {
+                return Ok(revisions);
+            }
+            let catalog: Catalog = serde_json::from_slice(&document).map_err(super::unavailable)?;
+            vec![(vec![observation], Arc::new(catalog))]
+        } else {
+            self.catalog.catalogs().await?
+        };
+        for (observations, catalog) in catalogs {
+            let supports = if matches!(target, Target::Search) {
                 catalog
                     .web_search_model()
                     .is_some_and(|id| id == model.as_str())

@@ -95,36 +95,27 @@ impl CredentialService {
     }
 
     pub(crate) async fn background_refresh_enabled(&self) -> Result<bool, ProviderAdminError> {
+        Ok(self.platform_settings().await?.background_refresh)
+    }
+
+    pub(super) async fn platform_settings(
+        &self,
+    ) -> Result<super::settings::Settings, ProviderAdminError> {
         let settings = self
             .runtime_policy
             .load_provider_settings(&self.kind)
             .await
             .map_err(|e| error(Kind::Unavailable).with_source(e))?;
-        settings
-            .as_ref()
-            .map_or(Ok(true), Self::parse_background_refresh)
+        super::settings::Settings::parse(settings.as_ref())
     }
 
-    pub(crate) fn parse_background_refresh(
+    pub(crate) fn validate_settings(
         settings: &OpaqueProviderData,
-    ) -> Result<bool, ProviderAdminError> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields, rename_all = "camelCase")]
-        struct AccountQueries {
-            #[serde(default = "scheduled")]
-            background_refresh: bool,
-        }
-        const fn scheduled() -> bool {
-            true
-        }
-        serde_json::from_value::<AccountQueries>(Value::Object(
-            settings.expose_to_provider().clone(),
-        ))
-        .map(|value| value.background_refresh)
-        .map_err(|e| ProviderAdminError::from(AdminProblem::InvalidAccountQuery).with_source(e))
+    ) -> Result<(), ProviderAdminError> {
+        super::settings::Settings::parse(Some(settings)).map(|_| ())
     }
 
-    pub(super) async fn request_profile(
+    pub(crate) async fn request_profile(
         &self,
     ) -> Result<crate::profile::ClientProfile, ProviderAdminError> {
         let configuration = self

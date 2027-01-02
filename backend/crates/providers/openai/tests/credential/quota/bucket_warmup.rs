@@ -76,6 +76,41 @@ fn service(store: &Arc<MemoryAccountStore>, server: &MockServer) -> CodexCredent
     )
 }
 
+fn custom_prompts_service(
+    store: &Arc<MemoryAccountStore>,
+    server: &MockServer,
+) -> CodexCredentialQuotaService {
+    let settings = OpaqueProviderData::new(
+        json!({"warmupPrompts": ["2+3=?", "8-2=?"]})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    CodexCredentialQuotaService::new(
+        store.repository(),
+        wire_profile(),
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        server.uri(),
+        Arc::new(crate::support::MemoryCooldownPort::new()),
+        Arc::new(crate::support::StaticRuntimePolicy(Some(settings))),
+        Default::default(),
+    )
+}
+
+async fn assert_custom_prompt(server: &MockServer) {
+    let requests = server.received_requests().await.unwrap();
+    let request = requests
+        .iter()
+        .find(|request| request.url.path() == "/codex/responses")
+        .unwrap();
+    let decoded = zstd::stream::decode_all(request.body.as_slice()).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
+    assert!(matches!(
+        body["input"][0]["content"][0]["text"].as_str(),
+        Some("2+3=?" | "8-2=?")
+    ));
+}
+
 async fn observe_request(
     service: &CodexCredentialQuotaService,
     store: &MemoryAccountStore,
@@ -245,7 +280,7 @@ async fn final_usage_refresh_skips_external_usage_in_new_cycle() {
 #[tokio::test]
 async fn cron_warmup_counts_as_usage_without_percentage_change() {
     let (store, server, now, reset) = setup().await;
-    let quota = service(&store, &server);
+    let quota = custom_prompts_service(&store, &server);
     quota
         .execute_bucket_warmup_at(Utc.timestamp_opt(reset - 1, 0).unwrap())
         .await
@@ -263,6 +298,69 @@ async fn cron_warmup_counts_as_usage_without_percentage_change() {
         quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
         0
     );
+    assert_custom_prompt(&server).await;
+}
+
+#[tokio::test]
+async fn bucket_warmup_with_zero_percent_feedback_suppresses_cron_after_restart() {
+    let (store, server, now, reset) = setup().await;
+    let quota = custom_prompts_service(&store, &server);
+    mount_usage(&server, reset + 604800, 0, 1).await;
+    let event = json!({
+        "type": "codex.rate_limits",
+        "rate_limits": {
+            "allowed": true,
+            "primary": {"used_percent": 0, "window_minutes": 300, "reset_at": now.timestamp() + 18000},
+            "secondary": {"used_percent": 0, "window_minutes": 10080, "reset_at": reset + 604800}
+        }
+    });
+    let sse = format!(
+        "event: codex.rate_limits\ndata: {event}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"status\":\"completed\"}}}}\n\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
+        1
+    );
+    assert_custom_prompt(&server).await;
+    let restarted = service(&store, &server);
+    let cron = restarted.execute_warmup("another-model").await.unwrap();
+    assert_eq!((cron.warmed_up, cron.skipped_active), (0, 1));
+}
+
+#[tokio::test]
+async fn bucket_warmup_stops_when_the_final_refresh_hits_another_window_limit() {
+    let (store, server, now, reset) = setup().await;
+    store.set_quota_settings(
+        "acct_bucket_warmup",
+        serde_json::from_value(json!({
+            "codex:18000s": {"limitPercent": 90},
+            "codex:604800s": {"warmup": {"model": "test-model"}}
+        }))
+        .unwrap(),
+    );
+    let mut refreshed = usage(reset + 604800, 0);
+    refreshed["rate_limit"]["primary_window"] = json!({
+        "used_percent": 90, "limit_window_seconds": 18000, "reset_at": now.timestamp() + 18000
+    });
+    Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(refreshed))
+        .expect(1)
+        .mount(&server)
+        .await;
+    mount_warmup(&server, 0).await;
+    let quota = service(&store, &server);
+    assert_eq!(
+        quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
+        0
+    );
+    assert!(store.account("acct_bucket_warmup").unwrap().quota_paused());
 }
 
 #[tokio::test]
@@ -589,7 +687,7 @@ async fn idle_probe_requires_a_used_long_general_window_with_its_own_warmup() {
         document["rate_limit"]["primary_window"] = json!({
             "limit_window_seconds": seconds, "used_percent": used, "reset_at": reset,
         });
-        let (store, server) = setup_usage(document, now - chrono::Duration::minutes(30)).await;
+        let (store, server) = setup_usage(document, now - chrono::Duration::hours(1)).await;
         store.set_quota_settings(
             "acct_bucket_warmup",
             serde_json::from_value(json!({
@@ -634,7 +732,8 @@ async fn idle_weekly_probe_leaves_the_short_window_reset_to_quota_sync() {
 
 #[tokio::test]
 async fn long_windows_share_a_probe_and_keep_the_retry_delay_after_restart() {
-    let now = Utc::now();
+    // 让跨一小时的两次复查都落在测试凭据有效期内
+    let now = Utc::now() - chrono::Duration::minutes(10);
     let reset = now.timestamp() + 3 * 86400;
     let mut document = usage(reset, 90);
     document["rate_limit"]["primary_window"] = json!({
@@ -671,7 +770,7 @@ async fn long_windows_share_a_probe_and_keep_the_retry_delay_after_restart() {
     );
     drop(outage);
     let restarted = service(&store, &server);
-    let next = first + chrono::Duration::minutes(30);
+    let next = first + chrono::Duration::hours(1);
     restarted
         .execute_bucket_warmup_at(next - chrono::Duration::seconds(1))
         .await
@@ -685,7 +784,7 @@ async fn long_windows_share_a_probe_and_keep_the_retry_delay_after_restart() {
 async fn idle_weekly_window_finds_early_reset_and_warms_once_after_restart() {
     let now = Utc::now();
     let reset = now.timestamp() + 3 * 86400;
-    let observed = now - chrono::Duration::minutes(30);
+    let observed = now - chrono::Duration::hours(1);
     let (store, server) =
         setup_usage(usage(reset, 70), observed - chrono::Duration::minutes(1)).await;
     let quota = service(&store, &server);

@@ -317,6 +317,45 @@ async fn custom_identity_preview_and_dashboard_share_the_exact_request_profile()
 }
 
 #[tokio::test]
+async fn warmup_settings_accept_only_the_platform_prompt_list() {
+    let bundle = provider_openai::initialize(
+        valid_config().config,
+        provider_ports(),
+        Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+    )
+    .await
+    .unwrap();
+    let validate = |value: serde_json::Value| {
+        bundle
+            .admin
+            .validate_settings(&OpaqueProviderData::new(value.as_object().unwrap().clone()))
+    };
+    for valid in [
+        json!({}),
+        json!({"warmupPrompts": []}),
+        json!({"warmupPrompts": ["2+3=?", "8-2=?"]}),
+    ] {
+        validate(valid).unwrap();
+    }
+    for invalid in [
+        json!({"warmupPrompts": null}),
+        json!({"warmupPrompts": "2+3=?"}),
+        json!({"warmupPrompts": [" "]}),
+        json!({"warmupPrompts": ["2+3=?"], "unknown": true}),
+    ] {
+        let error = validate(invalid).unwrap_err();
+        assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid);
+        let problem = error.public_problem().unwrap();
+        assert_eq!(problem.status, 422);
+        assert_eq!(problem.type_uri, "/problems/validation");
+        assert_eq!(
+            serde_json::to_value(problem).unwrap()["errors"][0]["pointer"],
+            "/providerSettings/openai/warmupPrompts"
+        );
+    }
+}
+
+#[tokio::test]
 async fn installation_seed_is_optional_and_validated_only_for_key_profiles() {
     let bundle = provider_openai::initialize(
         valid_config().config,

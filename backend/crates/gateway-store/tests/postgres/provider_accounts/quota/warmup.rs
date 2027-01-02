@@ -52,6 +52,14 @@ async fn quota_warmup_claim_is_persistent_and_fenced_by_configuration_usage_and_
             .execute(&database.pool)
             .await
             .unwrap();
+        let selected = reloaded
+            .list_for_bucket_warmup(current.provider())
+            .await
+            .unwrap();
+        assert_eq!(
+            selected.len(),
+            usize::from(mutation.contains("quota_settings"))
+        );
         assert!(
             !reloaded
                 .compare_and_swap_quota_warmup_state(QuotaWarmupStateUpdate {

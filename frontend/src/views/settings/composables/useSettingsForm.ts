@@ -14,6 +14,7 @@ import { notification as ZNotification } from '@/plugins/notification'
 import { normalizeRequestLocation } from '@/utils/location'
 import { errorMessage } from '@/utils/operation'
 import { trimProtectionText } from '../components/error-protection/policy'
+import { providerSettingsChanges, providerSettingsDraft } from '../utils/providerSettings'
 import { compareSettings } from '../utils/settingsReview'
 
 export type ResetCreditMode = 'expiry' | 'weekly' | 'combined'
@@ -33,7 +34,7 @@ export function useSettingsForm() {
   const quotaResetWindowWeightsDefaults = shallowRef<QuotaResetConfig>()
   const form = reactive({
     configRevision: 0,
-    antigravityBackgroundRefresh: true,
+    providerSettings: providerSettingsDraft({}),
     smartScheduling: undefined as SmartSchedulingConfig | undefined,
     quotaResetWindowWeights: undefined as QuotaResetConfig | undefined,
     providerRequestProfiles: {} as ProviderRequestProfiles,
@@ -174,7 +175,7 @@ export function useSettingsForm() {
     return {
       codexPrivacyPolicy: cloneDeep(data.codexPrivacyPolicy),
       configRevision: data.configRevision,
-      antigravityBackgroundRefresh: data.providerSettings.antigravity?.backgroundRefresh !== false,
+      providerSettings: providerSettingsDraft(data.providerSettings),
       openaiWebsocketPool: { ...data.openaiWebsocketPool },
       openaiRequestSettings: {
         ...cloneDeep(data.openaiRequestSettings),
@@ -356,11 +357,7 @@ export function useSettingsForm() {
     await saveAction.run(async () => {
       const result = await updateSettings({
         configRevision: savedSettings.configRevision,
-        providerSettings: form.antigravityBackgroundRefresh === savedSettings.antigravityBackgroundRefresh
-          ? {}
-          : {
-              antigravity: { backgroundRefresh: form.antigravityBackgroundRefresh },
-            },
+        providerSettings: providerSettingsChanges(savedSettings.providerSettings, form.providerSettings),
         providerRequestProfiles: requestProfileChanges(
           savedSettings.providerRequestProfiles,
           form.providerRequestProfiles,

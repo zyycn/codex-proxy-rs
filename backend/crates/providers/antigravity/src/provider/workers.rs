@@ -96,6 +96,30 @@ pub(crate) fn contributions(
     ])
 }
 
+pub(crate) fn warmup(
+    provider: Arc<super::AntigravityProvider>,
+    timezone: gateway_core::time::DeploymentTimeZone,
+) -> Result<WorkerContribution, WorkerDefinitionError> {
+    let id = WorkerId::try_new(WorkerKind::QuotaCatalogHealth, "antigravity-account-warmup")?;
+    let ttl = Duration::from_secs(900);
+    Ok(WorkerContribution::Registration(
+        WorkerRegistration::try_new(
+            id.clone(),
+            WorkerRunnable::Scheduled {
+                schedule: WorkerSchedule::try_new(
+                    Duration::from_secs(30),
+                    Duration::from_secs(2),
+                    Duration::from_secs(60),
+                    ttl,
+                    Duration::from_secs(300),
+                )?,
+                lease: Some(WorkerLeaseRequest::try_new(id, ttl)?),
+                task: Box::new(super::warmup::WarmupTask { provider, timezone }),
+            },
+        )?,
+    ))
+}
+
 struct SharedCatalogSync(Arc<CatalogService>);
 
 impl ScheduledTask for SharedCatalogSync {

@@ -3,6 +3,7 @@
 mod document;
 mod groups;
 mod service;
+mod warmup;
 
 pub(crate) use service::{CandidateQuota, QuotaService, QuotaTask};
 

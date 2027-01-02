@@ -28,16 +28,18 @@ pub trait ProviderRuntimePolicyPort: Send + Sync {
         Box::pin(async { Ok(Default::default()) })
     }
 
-    /// 原子推进预热执行游标，重启或时钟回拨后不重复领取已消费的时刻
-    fn claim_warmup_slot<'a>(
+    /// 按平台和固定任务名原子推进执行游标，重启或时钟回拨后不重复领取
+    fn claim_task_slot<'a>(
         &'a self,
+        _provider: &'a ProviderKind,
+        _task: &'static str,
         _timezone: crate::time::DeploymentTimeZone,
         _slot: chrono::NaiveDateTime,
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async {
             Err(ProviderStoreError::new(
                 ProviderStoreErrorKind::Unavailable,
-                "claim warmup slot",
+                "claim provider task slot",
             ))
         })
     }
@@ -97,7 +99,7 @@ fn parse_warmup_cron(value: &str) -> Option<cron::Schedule> {
 pub struct ProviderWarmupPolicy {
     enabled: bool,
     schedules: Vec<cron::Schedule>,
-    model: Option<String>,
+    models: Vec<String>,
 }
 
 impl ProviderWarmupPolicy {
@@ -138,18 +140,72 @@ impl ProviderWarmupPolicy {
         cron: &str,
         model: Option<String>,
     ) -> Result<Self, ProviderStoreError> {
+        Self::try_new_multiple(enabled, cron, model.into_iter().collect()).map_err(|_| {
+            ProviderStoreError::new(
+                ProviderStoreErrorKind::InvalidData,
+                "validate warmup policy",
+            )
+        })
+    }
+
+    /// 与单模型校验返回相同的字段名，供平台映射到各自的设置路径
+    pub fn try_new_multiple(
+        enabled: bool,
+        cron: &str,
+        models: Vec<String>,
+    ) -> Result<Self, &'static str> {
         let schedules =
-            Self::validate_and_parse(enabled, cron, model.as_deref()).map_err(|_| {
-                ProviderStoreError::new(
-                    ProviderStoreErrorKind::InvalidData,
-                    "validate warmup policy",
-                )
-            })?;
+            Self::validate_and_parse(enabled, cron, models.first().map(String::as_str))?;
+        if models.len() > 16
+            || models.iter().enumerate().any(|(i, model)| {
+                !valid_optional_probe_model(Some(model)) || models[..i].contains(model)
+            })
+        {
+            return Err("account_warmup_model");
+        }
         Ok(Self {
             enabled,
             schedules,
-            model,
+            models,
         })
+    }
+
+    #[must_use]
+    pub fn models(&self) -> &[String] {
+        &self.models
+    }
+
+    /// 部署时区回拨时只接受第一次出现的本地时刻，按平台原子领取整分钟
+    pub async fn claim_due_slot(
+        &self,
+        runtime: &dyn ProviderRuntimePolicyPort,
+        provider: &ProviderKind,
+        timezone: crate::time::DeploymentTimeZone,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<chrono::NaiveDateTime>, ProviderStoreError> {
+        use chrono::Timelike as _;
+        let local = timezone.local(now).naive_local();
+        if !self.enabled || timezone.resolve_local(local) != Some(now) {
+            return Ok(None);
+        }
+        let slot = local
+            .with_second(0)
+            .and_then(|t| t.with_nanosecond(0))
+            .ok_or_else(|| {
+                ProviderStoreError::new(
+                    ProviderStoreErrorKind::InvalidData,
+                    "resolve warmup minute",
+                )
+            })?;
+        if self.matches_slot(slot)
+            && runtime
+                .claim_task_slot(provider, "warmup", timezone, slot)
+                .await?
+        {
+            Ok(Some(slot))
+        } else {
+            Ok(None)
+        }
     }
 
     #[must_use]
@@ -157,7 +213,7 @@ impl ProviderWarmupPolicy {
         Self {
             enabled: false,
             schedules: Vec::new(),
-            model: None,
+            models: Vec::new(),
         }
     }
 
@@ -168,7 +224,7 @@ impl ProviderWarmupPolicy {
 
     #[must_use]
     pub fn model(&self) -> Option<&str> {
-        self.model.as_deref()
+        self.models.first().map(String::as_str)
     }
 
     /// 匹配部署时区中的整分钟时刻，时区重叠及执行去重由 Worker 与存储端口负责
@@ -188,4 +244,45 @@ fn valid_optional_probe_model(model: Option<&str>) -> bool {
             && model == model.trim()
             && !model.bytes().any(|byte| byte.is_ascii_control())
     })
+}
+
+/// 平台预热短句，空列表使用内置问题；内容仅供上游生成请求使用
+#[derive(Default, serde::Deserialize)]
+#[serde(try_from = "Vec<String>")]
+pub struct WarmupPrompts(Vec<String>);
+
+impl TryFrom<Vec<String>> for WarmupPrompts {
+    type Error = &'static str;
+
+    fn try_from(values: Vec<String>) -> Result<Self, Self::Error> {
+        if values.len() > 16
+            || values.iter().any(|s| {
+                s.is_empty()
+                    || s.trim() != s
+                    || s.chars().count() > 256
+                    || s.chars().any(char::is_control)
+            })
+        {
+            return Err("invalid warmup prompts");
+        }
+        Ok(Self(values))
+    }
+}
+
+impl WarmupPrompts {
+    #[must_use]
+    pub fn choose(&self, seed: u64) -> &str {
+        const DEFAULTS: [&str; 5] = [
+            "周五之后是星期几？",
+            "一小时有多少分钟？",
+            "一年有几个月？",
+            "三角形有几条边？",
+            "一周有几天？",
+        ];
+        if self.0.is_empty() {
+            DEFAULTS[seed as usize % DEFAULTS.len()]
+        } else {
+            &self.0[seed as usize % self.0.len()]
+        }
+    }
 }

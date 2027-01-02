@@ -68,7 +68,7 @@ struct RetryState {
 
 pub(crate) struct QuotaService {
     kind: ProviderKind,
-    accounts: Arc<dyn ProviderAccountStore>,
+    pub(super) accounts: Arc<dyn ProviderAccountStore>,
     credentials: Arc<CredentialService>,
     catalog: Arc<CatalogService>,
     origin: url::Url,
@@ -130,6 +130,19 @@ impl QuotaService {
                     .keys()
                     .map(|model| {
                         let quota = observation.zip(document.as_ref()).and_then(|(o, d)| {
+                            if let Some(until) = d.limit_until(model, &account.quota_settings, now)
+                            {
+                                return Some(
+                                    gateway_admin::ports::provider::ProviderPeerModelQuota {
+                                        state: gateway_core::account::QuotaState::exhausted(
+                                            gateway_core::account::QuotaEvidence::UsageLimitReached,
+                                            o.observed_at,
+                                            Some(until),
+                                        ),
+                                        valid_until: until,
+                                    },
+                                );
+                            }
                             d.model_observation(
                                 model,
                                 account.auto_use_quota_credits,
@@ -623,6 +636,7 @@ impl QuotaService {
         &self,
         accounts: &[ProviderAccount],
         model: &str,
+        warmup_group: Option<&str>,
     ) -> Result<BTreeMap<ProviderAccountId, CandidateQuota>, ProviderAdminError> {
         let owners: BTreeMap<_, _> = accounts
             .iter()
@@ -644,12 +658,17 @@ impl QuotaService {
                 let document = parse(&o)?;
                 let (exhausted, signals) = document.model_signals(
                     model,
-                    account.auto_use_quota_credits(),
+                    warmup_group.is_none() && account.auto_use_quota_credits(),
                     o.observed_at,
                     now,
                 );
+                let limited = document
+                    .limit_until(model, account.quota_settings(), now)
+                    .is_some();
+                let invalid_group =
+                    warmup_group.is_some_and(|key| !document.can_warm_group(model, key, now));
                 let quota = CandidateQuota {
-                    exhausted,
+                    exhausted: exhausted || limited || invalid_group,
                     signals,
                     plan_type: document.plan_type(),
                     plan_display: document.plan_display().map(str::to_owned),
@@ -848,13 +867,13 @@ impl QuotaService {
     }
 }
 
-fn parse(observation: &QuotaObservation) -> Result<Document, ProviderAdminError> {
+pub(super) fn parse(observation: &QuotaObservation) -> Result<Document, ProviderAdminError> {
     serde_json::from_value(serde_json::Value::Object(
         observation.quota.expose_to_provider().clone(),
     ))
     .map_err(|e| error(Kind::Internal).with_source(e))
 }
-fn unavailable(e: gateway_core::error::StoreError) -> ProviderAdminError {
+pub(super) fn unavailable(e: gateway_core::error::StoreError) -> ProviderAdminError {
     error(Kind::Unavailable).with_source(e)
 }
 fn upstream(e: gateway_core::error::ProviderError) -> ProviderAdminError {

@@ -146,14 +146,17 @@
       "windowReset": "{window}预计重置",
       "recovery": "等待额度恢复，或调整窗口上限",
       "unlimited": "不限制",
-      "empty": "没有已观测的额度桶",
+      "empty": "暂无可设置的额度桶",
       "invalid": "请输入 1～100 的整数，留空表示不限制",
       "limit": "调度上限",
       "warmup": "重置预热",
       "model": "预热模型",
       "modelPlaceholder": "选择模型",
-      "invalidModel": "请输入有效的预热模型 ID",
-      "subtitle": "设置额度上限与重置预热"
+      "invalidModel": "请选择有效的预热模型",
+      "groupModel": "请选择本组的预热模型",
+      "clear": "清除设置",
+      "unavailable": "此额度桶暂不可用，可保留或清除原设置",
+      "subtitle": "重置预热使用平台设置中的预热内容"
     },
     "quota": {
       "general": "通用额度",

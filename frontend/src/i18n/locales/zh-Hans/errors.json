@@ -32,7 +32,7 @@
       "proxy-binding-unavailable": "账号绑定的代理已变更或不可用",
       "proxy-disabled": "代理已禁用，请先启用再选择",
       "proxy-paused": "请求已暂停，请启用或解绑代理",
-      "quota-bucket-not-general": "只能设置通用额度桶",
+      "quota-bucket-not-general": "请检查额度桶范围和预热模型归属",
       "quota-bucket-unobserved": "只能设置已观测的额度桶",
       "quota-forecast-unsupported": "账号不支持额度预测",
       "quota-observation-missing": "缺少账号额度观测结果",

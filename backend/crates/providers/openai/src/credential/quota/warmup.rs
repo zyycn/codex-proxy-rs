@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::transport::CodexRateLimitObservation;
+use gateway_core::provider_ports::WarmupPrompts;
 
 enum WarmupDecision<'a> {
     Ready,
@@ -122,6 +123,37 @@ async fn consume_warmup_sse(
 }
 
 impl CodexCredentialQuotaService {
+    pub(crate) fn parse_warmup_prompts(
+        settings: &OpaqueProviderData,
+    ) -> Result<WarmupPrompts, serde_json::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct Settings {
+            #[serde(default)]
+            warmup_prompts: WarmupPrompts,
+        }
+
+        serde_json::from_value::<Settings>(Value::Object(settings.expose_to_provider().clone()))
+            .map(|settings| settings.warmup_prompts)
+    }
+
+    pub(super) async fn warmup_prompts(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<WarmupPrompts, CodexCredentialQuotaError> {
+        let settings = self
+            .runtime_policy
+            .load_provider_settings(account.provider())
+            .await
+            .map_err(|error| CodexCredentialQuotaError::Store {
+                detail: error.to_string(),
+            })?;
+        settings
+            .as_ref()
+            .map_or_else(|| Ok(WarmupPrompts::default()), Self::parse_warmup_prompts)
+            .map_err(|_| CodexCredentialQuotaError::InvalidCredentialData)
+    }
+
     /// 批量预激活 OAuth 账号的 5h 配额滑动窗口
     pub async fn execute_warmup(
         &self,
@@ -130,9 +162,10 @@ impl CodexCredentialQuotaService {
         let mut accounts = self.repository.list_for_provider(false).await?;
         accounts.retain(|account| warmup_account_is_available(account) && !account.quota_paused());
         let mut summary = CodexWarmupSummary::default();
-        if accounts.is_empty() {
+        let Some(first) = accounts.first() else {
             return Ok(summary);
-        }
+        };
+        let prompts = self.warmup_prompts(first).await?;
         let account_ids = accounts
             .iter()
             .map(|account| account.id().clone())
@@ -164,7 +197,14 @@ impl CodexCredentialQuotaService {
                 .get(account.id())
                 .filter(|snapshot| snapshot.credential_revision() == account.revision())
             {
-                let skipped = match warmup_decision(snapshot, chrono::Utc::now()) {
+                let now = chrono::Utc::now();
+                let skipped = match warmup_decision(snapshot, now) {
+                    WarmupDecision::Ready
+                        if self.already_warmed(&account, snapshot, now).await? =>
+                    {
+                        summary.skipped_active += 1;
+                        Some((None, "already_warmed"))
+                    }
                     WarmupDecision::Ready => None,
                     WarmupDecision::Active(window) => {
                         summary.skipped_active += 1;
@@ -190,7 +230,7 @@ impl CodexCredentialQuotaService {
                 }
             }
 
-            if self.warmup_one(&account, model, &client).await {
+            if self.warmup_one(&account, model, &client, &prompts).await {
                 summary.warmed_up += 1;
                 self.record_scheduled_warmup_use(&account, chrono::Utc::now())
                     .await?;
@@ -208,6 +248,7 @@ impl CodexCredentialQuotaService {
         account: &ProviderAccount,
         model: &str,
         client: &CodexBackendClient,
+        prompts: &WarmupPrompts,
     ) -> bool {
         let mut summary = CodexWarmupSummary::default();
         let credential = match self.repository.load_runtime_credential(account).await {
@@ -230,7 +271,7 @@ impl CodexCredentialQuotaService {
             serde_json::json!([{
                 "type": "message",
                 "role": "user",
-                "content": [{"type": "input_text", "text": "hello"}]
+                "content": [{"type": "input_text", "text": prompts.choose(getrandom::u64().unwrap_or_default())}]
             }]),
         );
         body.insert("stream".to_owned(), Value::Bool(true));
