@@ -69,6 +69,17 @@ export async function requestRaw(config: RequestConfig, options: RawResponseOpti
   return data as RawResponse
 }
 
+// 部分浏览器对无正文状态也返回空流。Axios 包装流时会用它重新构造 Response，
+// 此时浏览器要求正文严格为 null。
+async function fetchStream(input: RequestInfo | URL, init?: RequestInit) {
+  const response = await fetch(input, init)
+  if (response.body && [204, 205, 304].includes(response.status)) {
+    void response.body.cancel().catch(() => undefined)
+    return new Response(null, response)
+  }
+  return response
+}
+
 export async function requestStream(config: RequestConfig, options: RawResponseOptions): Promise<Response> {
   // 成功正文保持流式交付；宿主错误仍由同一管线识别和恢复，禁止网络错误重放写操作
   const controller = new AbortController()
@@ -79,6 +90,7 @@ export async function requestStream(config: RequestConfig, options: RawResponseO
     const { data } = await execute({
       ...config,
       adapter: 'fetch',
+      env: { ...config.env, fetch: fetchStream },
       retry: false,
       signal,
     }, options, true)
