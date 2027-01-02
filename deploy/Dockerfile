@@ -15,11 +15,11 @@ COPY backend/crates ./crates
 COPY backend/migrations ./migrations
 COPY release/version.yaml /app/release/version.yaml
 
-# 契约和网关共用源码及 Cargo 缓存，前端只读取本次构建导出的契约。
+# 两个构建阶段可并行启动。独占共享的 Cargo 缓存，避免同时检出同一 Git 依赖。
 FROM backend-builder AS admin-contract
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/app/backend/target \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/app/backend/target,sharing=locked \
     CARGO_PROFILE_DEV_DEBUG=0 cargo run --locked -p gateway-api --features openapi --example admin_openapi > /app/admin.openapi.json
 
 FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS frontend-builder
@@ -42,9 +42,9 @@ ENV CPR_VERSION=${CPR_VERSION}
 ENV CPR_GIT_SHA=${CPR_GIT_SHA}
 ENV CPR_BUILD_TIME=${CPR_BUILD_TIME}
 ENV CPR_BUILD_TYPE=${CPR_BUILD_TYPE}
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/app/backend/target \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/app/backend/target,sharing=locked \
     cargo build --config apps/gateway/jemalloc.toml --release --locked --bin codex-proxy-rs \
     && cp "${CARGO_TARGET_DIR}/release/codex-proxy-rs" /tmp/codex-proxy-rs
 
