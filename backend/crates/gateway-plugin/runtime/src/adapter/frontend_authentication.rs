@@ -8,6 +8,7 @@ use gateway_admin::model::{
     plugins::instances::{
         PluginCapabilityBinding, PluginFailurePolicy, PluginFrontendIdentityBinding, PluginInstance,
     },
+    problem::RuntimeError,
 };
 use gateway_core::{
     engine::authentication::{
@@ -49,11 +50,11 @@ pub(crate) async fn prepare_entry(
             Vec::new(),
         )
         .await
-        .map_err(|_| AdminError::invalid("插件入口认证器注册失败"))?;
-    let identifier: FrontendAuthenticationIdentifier = serde_json::from_value(reply.result)
-        .map_err(|_| AdminError::invalid("插件入口认证器注册结果无效"))?;
+        .map_err(|_| RuntimeError::AuthRegistrationFailed)?;
+    let identifier: FrontendAuthenticationIdentifier =
+        serde_json::from_value(reply.result).map_err(|_| RuntimeError::InvalidAuthRegistration)?;
     if !valid_identifier(&identifier.identifier) {
-        return Err(AdminError::invalid("插件入口认证器标识无效"));
+        return Err(RuntimeError::InvalidAuthenticatorId.into());
     }
     Ok(Some(FrontendAuthenticationEntry {
         identities: compiled.identities,
@@ -88,16 +89,14 @@ pub(crate) fn compile_binding(
         || !binding.provider_ids.is_empty()
         || !binding.models.is_empty()
     {
-        return Err(AdminError::invalid("入口认证绑定不能指定请求范围"));
+        return Err(RuntimeError::AuthScopeUnsupported.into());
     }
     // 只有认证器主动返回未匹配时，才按管理员配置决定是否允许原生认证
     let exclusive = match binding.failure_policy {
         PluginFailurePolicy::Reject => true,
         PluginFailurePolicy::Delegate => false,
         PluginFailurePolicy::Observe => {
-            return Err(AdminError::invalid(
-                "入口认证绑定必须使用 reject 或 delegate",
-            ));
+            return Err(RuntimeError::InvalidAuthPolicy.into());
         }
     };
     Ok(CompiledBinding {
@@ -109,8 +108,9 @@ pub(crate) fn compile_binding(
 fn compile_identities(
     bindings: &[PluginFrontendIdentityBinding],
 ) -> Result<BTreeMap<String, ClientApiKeyId>, AdminError> {
-    if bindings.is_empty() || bindings.len() > 256 {
-        return Err(AdminError::invalid("入口认证身份映射不能为空或超过上限"));
+    let (min, max) = (1, 256);
+    if !(min..=max).contains(&bindings.len()) {
+        return Err(RuntimeError::AuthBindingRange { min, max }.into());
     }
     let mut identities = BTreeMap::new();
     for binding in bindings {
@@ -119,12 +119,12 @@ fn compile_identities(
             || binding.principal.len() > 256
             || binding.principal.chars().any(char::is_control)
         {
-            return Err(AdminError::invalid("入口认证 principal 无效"));
+            return Err(RuntimeError::InvalidPrincipal.into());
         }
         let key = ClientApiKeyId::new(binding.client_key_id.clone())
-            .map_err(|_| AdminError::invalid("入口认证 Client Key ID 无效"))?;
+            .map_err(|_| RuntimeError::InvalidAuthKeyId)?;
         if identities.insert(binding.principal.clone(), key).is_some() {
-            return Err(AdminError::invalid("入口认证 principal 重复"));
+            return Err(RuntimeError::DuplicatePrincipal.into());
         }
     }
     Ok(identities)
@@ -152,7 +152,7 @@ impl PluginFrontendAuthenticationPlan {
             1 => Ok(Some(Arc::new(Self {
                 entry: entries.pop().expect("one entry was checked"),
             }))),
-            _ => Err(AdminError::invalid("同一发布集合只能启用一个入口认证插件")),
+            _ => Err(RuntimeError::AuthPluginConflict.into()),
         }
     }
 }

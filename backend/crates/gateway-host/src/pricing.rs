@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use gateway_admin::{
-    model::AdminError,
+    model::{AdminError, problem::PricingError},
     ports::pricing::{ExternalModelPrice, ExternalPrices, PricingSource, PricingSourceScope},
 };
 use gateway_core::metering::{TokenPrice, TokenPriceOverride};
@@ -18,24 +18,28 @@ pub struct ModelsDevPricing;
 impl PricingSource for ModelsDevPricing {
     async fn fetch(&self, scope: &PricingSourceScope) -> Result<ExternalPrices, AdminError> {
         let client = gateway_egress::http_client(None)
-            .map_err(|_| source_error())?
+            .map_err(|_| PricingError::SourceUnavailable)?
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|_| source_error())?;
+            .map_err(|_| PricingError::SourceUnavailable)?;
         let mut response = client
             .get(SOURCE_URL)
             .send()
             .await
-            .map_err(|_| source_error())?
+            .map_err(|_| PricingError::SourceUnavailable)?
             .error_for_status()
-            .map_err(|_| source_error())?;
+            .map_err(|_| PricingError::SourceUnavailable)?;
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| source_error())? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| PricingError::SourceUnavailable)?
+        {
             if chunk.len() > MAX_BYTES.saturating_sub(body.len()) {
-                return Err(source_error());
+                return Err(PricingError::SourceUnavailable.into());
             }
             body.extend_from_slice(&chunk);
         }
@@ -43,16 +47,13 @@ impl PricingSource for ModelsDevPricing {
     }
 }
 
-fn source_error() -> AdminError {
-    AdminError::bad_gateway("无法读取 models.dev 价目，现有价格不变")
-}
-
 /// 读取文本参考价；外部模型如何对应网关模型由 Provider 登记
 pub fn decode_catalog(
     body: &[u8],
     scope: &PricingSourceScope,
 ) -> Result<ExternalPrices, AdminError> {
-    let catalog: Value = serde_json::from_slice(body).map_err(|_| source_error())?;
+    let catalog: Value =
+        serde_json::from_slice(body).map_err(|_| PricingError::SourceUnavailable)?;
     let mut result = ExternalPrices::new();
     for provider in scope.vendors() {
         let Some(models) = catalog
@@ -61,7 +62,7 @@ pub fn decode_catalog(
             .and_then(Value::as_object)
         else {
             if scope.requires_catalog(provider) {
-                return Err(source_error());
+                return Err(PricingError::SourceUnavailable.into());
             }
             continue;
         };
@@ -83,7 +84,7 @@ pub fn decode_catalog(
         .values()
         .any(|models| models.values().any(Option::is_some))
     {
-        return Err(source_error());
+        return Err(PricingError::SourceUnavailable.into());
     }
     Ok(result)
 }

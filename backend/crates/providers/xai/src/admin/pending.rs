@@ -9,6 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, TimeDelta, Utc};
 use gateway_admin::model::AdminError;
+use gateway_admin::model::problem::ProviderError;
 use gateway_admin::model::provider_credentials::{
     AuthorizationCommitGuard, AuthorizationOwner, PendingAuthorizationMutation,
 };
@@ -74,9 +75,7 @@ impl AuthorizationCommitGuard for XaiAuthorizationCommitGuard {
             OAuthPendingConsumeOutcome::Consumed => Ok(()),
             OAuthPendingConsumeOutcome::NotFound
             | OAuthPendingConsumeOutcome::OwnerMismatch
-            | OAuthPendingConsumeOutcome::ClaimMismatch => {
-                Err(AdminError::conflict("授权状态已变更，请核对账号状态"))
-            }
+            | OAuthPendingConsumeOutcome::ClaimMismatch => Err(ProviderError::AuthChanged.into()),
         }
     }
 
@@ -90,9 +89,9 @@ impl AuthorizationCommitGuard for XaiAuthorizationCommitGuard {
             OAuthPendingReleaseOutcome::Released => Ok(()),
             OAuthPendingReleaseOutcome::NotFound
             | OAuthPendingReleaseOutcome::OwnerMismatch
-            | OAuthPendingReleaseOutcome::ClaimMismatch => Err(AdminError::unavailable(
-                "授权流程未正常结束，请核对账号状态",
-            )),
+            | OAuthPendingReleaseOutcome::ClaimMismatch => {
+                Err(ProviderError::AuthIncomplete.into())
+            }
         }
     }
 }
@@ -209,7 +208,7 @@ fn map_pending_claim_settlement_error(error: ProviderStoreError) -> AdminError {
         ProviderStoreErrorKind::InvalidData => {
             AdminError::internal("xAI OAuth pending claim is invalid")
         }
-        ProviderStoreErrorKind::Conflict => AdminError::conflict("授权状态冲突，请核对账号状态"),
-        ProviderStoreErrorKind::Unavailable => AdminError::unavailable("授权状态存储暂不可用"),
+        ProviderStoreErrorKind::Conflict => ProviderError::AuthConflict.into(),
+        ProviderStoreErrorKind::Unavailable => ProviderError::AuthStoreUnavailable.into(),
     }
 }

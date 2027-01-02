@@ -1,6 +1,7 @@
 //! 客户端选择与冻结身份，不读取网络或运行时设置
 
-use gateway_admin::ports::provider::{ProviderAdminError, ProviderAdminErrorKind};
+use gateway_admin::model::problem::ProviderError;
+use gateway_admin::ports::provider::ProviderAdminError;
 use gateway_core::account::OpaqueProviderData;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -249,8 +250,7 @@ pub(crate) fn object(value: Value) -> OpaqueProviderData {
     OpaqueProviderData::new(value.as_object().cloned().unwrap_or_default())
 }
 fn invalid() -> ProviderAdminError {
-    ProviderAdminError::new(ProviderAdminErrorKind::Invalid)
-        .with_public_message("Antigravity 客户端配置无效；固定版本须为三段数字")
+    ProviderError::InvalidAntigravityProfile.into()
 }
 
 // AGY CLI 1.6.3 个人 OAuth 的默认交互身份，工具和工作区模板由各客户端管理
@@ -258,8 +258,7 @@ pub(crate) const DEFAULT_SYSTEM_PROMPT: &str = "You are Antigravity, a powerful 
 
 fn validate_system_prompt(prompt: &str) -> Result<(), ProviderAdminError> {
     if prompt.len() > 16 * 1024 || prompt.contains('\0') {
-        return Err(ProviderAdminError::new(ProviderAdminErrorKind::Invalid)
-            .with_public_message("Antigravity 系统提示词不得超过 16 KiB 或包含空字符"));
+        return Err(ProviderError::InvalidSystemPrompt.into());
     }
     Ok(())
 }

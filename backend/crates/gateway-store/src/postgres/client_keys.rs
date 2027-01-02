@@ -2025,10 +2025,10 @@ fn to_u64(value: i64) -> StoreResult<u64> {
         .map_err(|source| invalid("persisted numeric limit is negative").with_source(source))
 }
 
-fn invalid(message: &str) -> StoreError {
+fn invalid(message: impl ToString) -> StoreError {
     StoreError::InvalidData {
         source: None,
         entity: ENTITY,
-        message: message.to_owned(),
+        message: message.to_string(),
     }
 }

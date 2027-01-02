@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use chrono::Utc;
+use gateway_admin::model::problem::ProviderError;
 use gateway_admin::{
     model::{
         AdminError,
@@ -74,8 +75,8 @@ impl AuthorizationCommitGuard for Claim {
             .await
         {
             Ok(OAuthPendingConsumeOutcome::Consumed) => Ok(()),
-            Ok(_) => Err(AdminError::conflict("授权状态已变更，请核对账号状态")),
-            Err(_) => Err(AdminError::unavailable("无法结算授权流程")),
+            Ok(_) => Err(ProviderError::AuthChanged.into()),
+            Err(_) => Err(ProviderError::AuthCommitFailed.into()),
         }
     }
     async fn abort(self: Box<Self>) -> Result<(), AdminError> {
@@ -85,7 +86,7 @@ impl AuthorizationCommitGuard for Claim {
             .await
         {
             Ok(OAuthPendingReleaseOutcome::Released) => Ok(()),
-            _ => Err(AdminError::unavailable("无法释放授权流程")),
+            _ => Err(ProviderError::AuthReleaseFailed.into()),
         }
     }
 }

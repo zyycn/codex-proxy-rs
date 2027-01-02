@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use crate::support::{
-    RAW_KEY, auth_app, cookie_request, empty_request, json_request, response_json,
+    RAW_KEY, assert_no_content, auth_app, cookie_request, empty_request, json_request,
+    response_json,
 };
 
 fn session_cookie(response: &axum::response::Response) -> String {
@@ -105,7 +106,6 @@ async fn password_change_revokes_all_admin_sessions_but_preserves_key_sessions()
         "new-strong-admin-password",
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert!(
         response.headers()[header::SET_COOKIE]
@@ -113,6 +113,7 @@ async fn password_change_revokes_all_admin_sessions_but_preserves_key_sessions()
             .unwrap()
             .contains("Max-Age=0")
     );
+    assert_no_content(response).await;
     for cookie in [&first, &second] {
         assert_eq!(
             get(&app, "/api/admin/system/version", cookie)
@@ -122,7 +123,7 @@ async fn password_change_revokes_all_admin_sessions_but_preserves_key_sessions()
         );
     }
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &key).await).await["data"]["authenticated"],
+        response_json(get(&app, "/api/auth/status", &key).await).await["authenticated"],
         true
     );
     assert_eq!(
@@ -170,17 +171,29 @@ async fn password_change_requires_admin_session_and_keeps_session_on_validation_
         )
         .await,
     );
-    for (current, new) in [
-        ("wrong-current-password", "new-strong-password"),
-        ("strong-admin-password", "short"),
-        ("strong-admin-password", "strong-admin-password"),
+    for (current, new, problem_type) in [
+        (
+            "wrong-current-password",
+            "new-strong-password",
+            "/problems/auth/current-password-invalid",
+        ),
+        (
+            "strong-admin-password",
+            "short",
+            "/problems/auth/password-policy",
+        ),
+        (
+            "strong-admin-password",
+            "strong-admin-password",
+            "/problems/auth/password-unchanged",
+        ),
     ] {
-        assert_eq!(
-            change_password(&app, Some(&admin), current, new)
-                .await
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
+        let response = change_password(&app, Some(&admin), current, new).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem = response_json(response).await;
+        assert_eq!(problem["type"], problem_type);
+        assert!(!problem.to_string().contains(current));
+        assert!(!problem.to_string().contains(new));
         assert_eq!(
             get(&app, "/api/admin/system/version", &admin)
                 .await
@@ -238,12 +251,12 @@ async fn unified_login_returns_server_identity_and_rotates_the_previous_session(
     let key = login(&app, json!({"mode": "key", "apiKey": RAW_KEY}), None).await;
     assert_eq!(key.status(), StatusCode::OK);
     let key_cookie = session_cookie(&key);
-    let key_data = response_json(key).await["data"].clone();
+    let key_data = response_json(key).await;
     assert_eq!(key_data["role"], "key");
     assert!(key_data["expiresAt"].is_string());
     assert_eq!(key_data.as_object().expect("session object").len(), 2);
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &key_cookie).await).await["data"],
+        response_json(get(&app, "/api/auth/status", &key_cookie).await).await,
         json!({"authenticated": true, "session": key_data})
     );
 
@@ -255,17 +268,17 @@ async fn unified_login_returns_server_identity_and_rotates_the_previous_session(
     .await;
     assert_eq!(admin.status(), StatusCode::OK);
     let admin_cookie = session_cookie(&admin);
-    let admin_data = response_json(admin).await["data"].clone();
+    let admin_data = response_json(admin).await;
     assert_eq!(admin_data["role"], "admin");
     assert!(admin_data["expiresAt"].is_string());
     assert_eq!(admin_data.as_object().expect("session object").len(), 2);
     assert_ne!(key_cookie, admin_cookie);
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &admin_cookie).await).await["data"],
+        response_json(get(&app, "/api/auth/status", &admin_cookie).await).await,
         json!({"authenticated": true, "session": admin_data})
     );
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &key_cookie).await).await["data"],
+        response_json(get(&app, "/api/auth/status", &key_cookie).await).await,
         json!({"authenticated": false, "session": null})
     );
     assert_eq!(
@@ -291,7 +304,7 @@ async fn unified_login_returns_server_identity_and_rotates_the_previous_session(
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &renewed).await).await["data"]["authenticated"],
+        response_json(get(&app, "/api/auth/status", &renewed).await).await["authenticated"],
         true
     );
 }
@@ -316,7 +329,7 @@ async fn login_rejects_missing_mode_and_unknown_fields_without_replacing_the_ses
         assert!(!error.contains("strong-admin-password"));
     }
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &cookie).await).await["data"]["session"]["role"],
+        response_json(get(&app, "/api/auth/status", &cookie).await).await["session"]["role"],
         "key"
     );
 }
@@ -334,7 +347,10 @@ async fn valid_key_session_cannot_read_or_mutate_admin_resources() {
     ] {
         let response = get(&app, path, &cookie).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
-        assert_eq!(response_json(response).await["code"], 40301);
+        assert_eq!(
+            response_json(response).await["type"],
+            "/problems/auth/forbidden"
+        );
     }
     let mut request = json_request(
         Method::POST,
@@ -347,7 +363,7 @@ async fn valid_key_session_cannot_read_or_mutate_admin_resources() {
     let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &cookie).await).await["data"]["authenticated"],
+        response_json(get(&app, "/api/auth/status", &cookie).await).await["authenticated"],
         true
     );
 }
@@ -379,9 +395,12 @@ async fn declared_roles_and_foreign_key_ids_cannot_override_server_authority() {
     .await;
     assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
     assert!(!invalid.headers().contains_key(header::SET_COOKIE));
-    assert_eq!(response_json(invalid).await["code"], 40102);
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &cookie).await).await["data"]["session"]["role"],
+        response_json(invalid).await["type"],
+        "/problems/auth/invalid-credentials"
+    );
+    assert_eq!(
+        response_json(get(&app, "/api/auth/status", &cookie).await).await["session"]["role"],
         "key"
     );
 }
@@ -404,14 +423,11 @@ async fn data_plane_keys_and_browser_sessions_are_not_interchangeable() {
             .body(Body::empty())
             .unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
-        assert_eq!(
-            response_json(response).await["data"]["authenticated"],
-            false
-        );
+        assert_eq!(response_json(response).await["authenticated"], false);
     }
     assert_eq!(
         response_json(get(&app, "/api/auth/status", &format!("cpr_session={RAW_KEY}")).await).await
-            ["data"]["authenticated"],
+            ["authenticated"],
         false
     );
 }
@@ -423,7 +439,7 @@ async fn disabled_key_revokes_its_session_and_reenabling_does_not_restore_it() {
         session_cookie(&login(&app, json!({"mode": "key", "apiKey": RAW_KEY}), None).await);
     store.enabled.store(false, Ordering::SeqCst);
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &cookie).await).await["data"],
+        response_json(get(&app, "/api/auth/status", &cookie).await).await,
         json!({"authenticated": false, "session": null})
     );
     assert_eq!(
@@ -434,7 +450,7 @@ async fn disabled_key_revokes_its_session_and_reenabling_does_not_restore_it() {
     );
     store.enabled.store(true, Ordering::SeqCst);
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &cookie).await).await["data"]["authenticated"],
+        response_json(get(&app, "/api/auth/status", &cookie).await).await["authenticated"],
         false
     );
 }
@@ -452,7 +468,7 @@ async fn key_store_outage_is_unavailable_not_expired_or_authenticated() {
     }
     store.unavailable.store(false, Ordering::SeqCst);
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &cookie).await).await["data"]["authenticated"],
+        response_json(get(&app, "/api/auth/status", &cookie).await).await["authenticated"],
         true
     );
 }
@@ -465,7 +481,10 @@ async fn unknown_auth_routes_return_json_not_found() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(response_json(response).await["code"], 40401);
+    assert_eq!(
+        response_json(response).await["type"],
+        "/problems/common/route-not-found"
+    );
 }
 
 #[tokio::test]
@@ -475,7 +494,7 @@ async fn session_authentication_requires_the_configured_cookie_name() {
         session_cookie(&login(&app, json!({"mode": "key", "apiKey": RAW_KEY}), None).await);
     let unrelated_cookie = cookie.replace("cpr_session", "unrelated_session");
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &unrelated_cookie).await).await["data"]["authenticated"],
+        response_json(get(&app, "/api/auth/status", &unrelated_cookie).await).await["authenticated"],
         false
     );
 }
@@ -524,8 +543,8 @@ async fn key_auth_should_issue_restore_and_clear_a_unified_cookie() {
         .expect("cookie pair")
         .to_owned();
     let login_body = response_json(login).await;
-    assert_eq!(login_body["data"]["role"], "key");
-    assert!(login_body["data"].get("key").is_none());
+    assert_eq!(login_body["role"], "key");
+    assert!(login_body.get("key").is_none());
     assert!(!login_body.to_string().contains(RAW_KEY));
 
     let status = app
@@ -535,26 +554,26 @@ async fn key_auth_should_issue_restore_and_clear_a_unified_cookie() {
         .expect("client status response");
     assert_eq!(status.status(), StatusCode::OK);
     let status_body = response_json(status).await;
-    assert_eq!(status_body["data"]["authenticated"], true);
-    assert_eq!(status_body["data"]["session"]["role"], "key");
+    assert_eq!(status_body["authenticated"], true);
+    assert_eq!(status_body["session"]["role"], "key");
 
     let logout = app
         .clone()
         .oneshot(cookie_request(Method::POST, "/api/auth/logout", &cookie))
         .await
         .expect("client logout response");
-    assert_eq!(logout.status(), StatusCode::OK);
     let cleared = logout.headers()[header::SET_COOKIE]
         .to_str()
         .expect("cleared cookie");
     assert!(cleared.starts_with("cpr_session=;"));
     assert!(cleared.contains("Path=/;"));
     assert!(cleared.contains("Max-Age=0"));
+    assert_no_content(logout).await;
     let status = app
         .oneshot(cookie_request(Method::GET, "/api/auth/status", &cookie))
         .await
         .expect("logged out");
-    assert_eq!(response_json(status).await["data"]["authenticated"], false);
+    assert_eq!(response_json(status).await["authenticated"], false);
 }
 
 #[tokio::test]
@@ -583,7 +602,7 @@ async fn refresh_restores_expired_access_with_only_the_refresh_cookie() {
             .all(|value| value.contains("HttpOnly") && value.contains("SameSite=Lax"))
     );
     assert_eq!(
-        response_json(refresh(&app, &access).await).await["data"]["authenticated"],
+        response_json(refresh(&app, &access).await).await["authenticated"],
         false
     );
     fixture.set_session_expiry(
@@ -597,7 +616,7 @@ async fn refresh_restores_expired_access_with_only_the_refresh_cookie() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        response_json(get(&app, "/api/auth/status", &renewal).await).await["data"]["authenticated"],
+        response_json(get(&app, "/api/auth/status", &renewal).await).await["authenticated"],
         false
     );
 
@@ -608,7 +627,7 @@ async fn refresh_restores_expired_access_with_only_the_refresh_cookie() {
     let next_renewal = refresh_cookie(&response);
     assert_ne!(next_access, access);
     assert_ne!(next_renewal, renewal);
-    assert_eq!(response_json(response).await["data"]["authenticated"], true);
+    assert_eq!(response_json(response).await["authenticated"], true);
     assert_eq!(
         get(&app, "/api/admin/system/version", &next_access)
             .await
@@ -657,14 +676,14 @@ async fn key_refresh_preserves_fixed_expiry_and_clears_admin_refresh_cookie() {
             })
     );
     let cookie = session_cookie(&response);
-    let original = response_json(response).await["data"]["expiresAt"].clone();
+    let original = response_json(response).await["expiresAt"].clone();
     let response = refresh(&app, &cookie).await;
     assert_eq!(session_cookie(&response), cookie);
     let data = response_json(response).await;
-    assert_eq!(data["data"]["authenticated"], true);
-    assert_eq!(data["data"]["session"]["expiresAt"], original);
+    assert_eq!(data["authenticated"], true);
+    assert_eq!(data["session"]["expiresAt"], original);
     assert_eq!(
-        response_json(refresh(&app, &renewal).await).await["data"]["authenticated"],
+        response_json(refresh(&app, &renewal).await).await["authenticated"],
         false
     );
 }
@@ -699,7 +718,6 @@ async fn refresh_after_logout_or_password_change_cannot_recreate_a_session() {
                 .await
                 .unwrap()
         };
-        assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response
                 .headers()
@@ -715,6 +733,7 @@ async fn refresh_after_logout_or_password_change_cannot_recreate_a_session() {
                 .iter()
                 .all(|value| value.to_str().unwrap().contains("Max-Age=0"))
         );
+        assert_no_content(response).await;
         let response = app
             .clone()
             .oneshot(cookie_request(Method::POST, "/api/auth/refresh", &renewal))
@@ -722,10 +741,7 @@ async fn refresh_after_logout_or_password_change_cannot_recreate_a_session() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert!(!response.headers().contains_key(header::SET_COOKIE));
-        assert_eq!(
-            response_json(response).await["data"]["authenticated"],
-            false
-        );
+        assert_eq!(response_json(response).await["authenticated"], false);
         assert_eq!(
             get(&app, "/api/admin/system/version", &cookie)
                 .await

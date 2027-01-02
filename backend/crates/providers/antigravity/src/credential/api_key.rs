@@ -3,6 +3,7 @@
 use super::{CredentialService, oauth::error};
 use chrono::Utc;
 use gateway_admin::model::credential_file::CREDENTIAL_SCHEMA_VERSION;
+use gateway_admin::model::problem::ProviderError;
 use gateway_admin::{
     model::{
         Revision,
@@ -54,7 +55,7 @@ impl ApiKeyMaterial {
             || self.api_key.len() > 16 * 1024
             || !self.api_key.bytes().all(|byte| byte.is_ascii_graphic())
         {
-            return Err(error(Kind::Invalid).with_public_message("API Key 或上游地址无效"));
+            return Err(ProviderError::InvalidKeyOrEndpoint.into());
         }
         Ok(())
     }

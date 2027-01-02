@@ -16,8 +16,7 @@
       "disabled": "グループを無効にしました",
       "enabled": "グループを有効にしました",
       "groupDeleted": "グループを削除しました",
-      "deletedGroupDeletedGroups": "グループを {count} 件削除しました",
-      "partialDeletion": "グループを {count} 件削除しました。残りは削除されていません（{value}）"
+      "deletedGroupDeletedGroups": "グループを {count} 件削除しました"
     },
     "filters": {
       "searchAccountGroup": "アカウントグループを検索",

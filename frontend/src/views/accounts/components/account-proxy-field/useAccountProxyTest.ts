@@ -1,9 +1,10 @@
 import type { OutboundProxyRecord, OutboundProxyTest } from '@/api'
 import { computed, shallowRef, watch } from 'vue'
 import { probeProxy, testProxy } from '@/api'
+import { problemMessage } from '@/api/request'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
-import { notification as ZNotification } from '@/plugins/notification'
+import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { errorMessage } from '@/utils/operation'
 
 export function useAccountProxyTest(options: {
@@ -54,17 +55,20 @@ export function useAccountProxyTest(options: {
         if (!request.isCurrent(requestId))
           return
         if (response?.status !== 'succeeded') {
-          if (response?.status === 'failed' && response.httpStatus === 409)
+          if (response?.status === 'failed' && response.problem?.status === 409)
             await options.onConflict()
           throw new Error(response?.status === 'failed'
-            ? response.message
+            ? problemMessage(response.problem)
             : t('accounts.proxy.testIncomplete'))
         }
         options.onTested(response.data)
         result.value = response.data.lastTest
       }
-      if (result.value && !result.value.success)
-        request.fail(requestId, new Error(result.value.message || t('proxies.actions.testFailed')))
+      if (result.value && !result.value.success) {
+        ZNotification.error({
+          message: notificationMessage(t('proxies.actions.testFailed'), [result.value.message]),
+        })
+      }
     }
     catch (error) {
       request.fail(requestId, error)

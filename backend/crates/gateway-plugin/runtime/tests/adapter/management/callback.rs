@@ -153,19 +153,33 @@ async fn public_login_callbacks_consume_bound_state_once_and_reject_wrong_owner_
             .await
             .is_err()
     );
-    assert!(
-        service
+    for (path, ttl_seconds, expected) in [
+        ("oauth", 0, "/problems/runtime/invalid-callback-ttl"),
+        ("oauth", 601, "/problems/runtime/invalid-callback-ttl"),
+        ("missing", 60, "/problems/runtime/callback-missing"),
+    ] {
+        let Err(error) = service
             .start_callback(
                 target,
                 StartPluginManagementCallback {
-                    path: "oauth".into(),
-                    ttl_seconds: 601
+                    path: path.into(),
+                    ttl_seconds,
                 },
-                &context
+                &context,
             )
             .await
-            .is_err()
-    );
+        else {
+            panic!("invalid callback must be rejected");
+        };
+        let problem = serde_json::to_value(error.problem()).unwrap();
+        assert_eq!(problem["type"], expected);
+        if path == "oauth" {
+            assert_eq!(problem["status"], 422);
+            assert_eq!(problem["params"], json!({"min": 1, "max": 600}));
+        } else {
+            assert!(problem.get("params").is_none());
+        }
+    }
     drop(service);
     drop(core);
     drop(runtime);

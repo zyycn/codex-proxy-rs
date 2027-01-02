@@ -10,6 +10,7 @@ use gateway_admin::model::{
         PluginManagementCallbackTicket, PluginManagementRequest, PluginManagementResponse,
         PluginManagementTarget, StartPluginManagementCallback,
     },
+    problem::RuntimeError,
 };
 use gateway_core::{
     account::OpaqueProviderData,
@@ -42,16 +43,21 @@ impl ManagementEntry {
         command: StartPluginManagementCallback,
         context: &AdminRequestContext,
     ) -> Result<PluginManagementCallbackTicket, AdminError> {
-        if !(1..=600).contains(&command.ttl_seconds)
-            || !self
-                .view
-                .callbacks
-                .iter()
-                .any(|callback| callback.path == command.path)
+        let (min, max) = (1, 600);
+        if !(min..=max).contains(&command.ttl_seconds) {
+            return Err(RuntimeError::InvalidCallbackTtl {
+                min: min as usize,
+                max: max as usize,
+            }
+            .into());
+        }
+        if !self
+            .view
+            .callbacks
+            .iter()
+            .any(|callback| callback.path == command.path)
         {
-            return Err(AdminError::invalid(
-                "插件登录回调未注册或期限不在 1 至 600 秒内",
-            ));
+            return Err(RuntimeError::CallbackMissing.into());
         }
         let flow = uuid::Uuid::new_v4().simple().to_string();
         let mut owner = Sha256::new();
@@ -78,8 +84,9 @@ impl ManagementEntry {
             expires_at_ms,
             owner_digest: owner.clone(),
         })
-        .map_err(|_| unavailable())?;
-        let payload = serde_json::from_value(payload).map_err(|_| unavailable())?;
+        .map_err(|_| RuntimeError::StateUnavailable)?;
+        let payload =
+            serde_json::from_value(payload).map_err(|_| RuntimeError::StateUnavailable)?;
         let pending = NewOAuthPendingFlow::try_new(
             namespace(&self.view.target)?,
             binding(&flow)?,
@@ -87,14 +94,14 @@ impl ManagementEntry {
             Duration::from_secs(u64::from(command.ttl_seconds)),
             OpaqueProviderData::new(payload),
         )
-        .map_err(|_| unavailable())?;
+        .map_err(|_| RuntimeError::StateUnavailable)?;
         if store
             .put_if_absent(pending)
             .await
-            .map_err(|_| unavailable())?
+            .map_err(|_| RuntimeError::StateUnavailable)?
             != OAuthPendingPutOutcome::Stored
         {
-            return Err(unavailable());
+            return Err(RuntimeError::StateUnavailable.into());
         }
         Ok(PluginManagementCallbackTicket {
             state: format!("{flow}.{owner}"),
@@ -114,14 +121,14 @@ impl ManagementEntry {
             .callbacks
             .iter()
             .find(|callback| callback.path == request.path)
-            .ok_or_else(invalid_state)?;
+            .ok_or(RuntimeError::InvalidState)?;
         if request.method != "GET"
             || !request.body.is_empty()
             || request.content_type.is_some()
             || request.query.len() > 8192
             || request.query.bytes().any(|byte| byte.is_ascii_control())
         {
-            return Err(AdminError::invalid("插件登录回调请求无效"));
+            return Err(RuntimeError::InvalidCallbackRequest.into());
         }
         let (flow, owner) = state
             .split_once('.')
@@ -133,7 +140,7 @@ impl ManagementEntry {
                         .chain(owner.bytes())
                         .all(|byte| byte.is_ascii_hexdigit())
             })
-            .ok_or_else(invalid_state)?;
+            .ok_or(RuntimeError::InvalidState)?;
         let flow = binding(flow)?;
         let owner = binding(owner)?;
         let claim = binding(&uuid::Uuid::new_v4().simple().to_string())?;
@@ -141,29 +148,29 @@ impl ManagementEntry {
         let payload = match store
             .claim_if_owner(&namespace, &flow, &owner, &claim, Duration::from_secs(30))
             .await
-            .map_err(|_| unavailable())?
+            .map_err(|_| RuntimeError::StateUnavailable)?
         {
             OAuthPendingClaimOutcome::Claimed(payload) => payload,
-            _ => return Err(invalid_state()),
+            _ => return Err(RuntimeError::InvalidState.into()),
         };
         // 在任何插件执行之前消耗 state；崩溃或响应丢失不得重放登录回调
         if store
             .consume_claim(&namespace, &flow, &owner, &claim)
             .await
-            .map_err(|_| unavailable())?
+            .map_err(|_| RuntimeError::StateUnavailable)?
             != OAuthPendingConsumeOutcome::Consumed
         {
-            return Err(invalid_state());
+            return Err(RuntimeError::InvalidState.into());
         }
         let stored: CallbackState =
             serde_json::from_value(serde_json::Value::Object(payload.into_inner()))
-                .map_err(|_| invalid_state())?;
+                .map_err(|_| RuntimeError::InvalidState)?;
         if stored.target != self.view.target
             || stored.path != request.path
             || stored.expires_at_ms <= Utc::now().timestamp_millis()
             || stored.owner_digest != owner.expose_to_store()
         {
-            return Err(invalid_state());
+            return Err(RuntimeError::InvalidState.into());
         }
         let mut context = self.session.context(
             Stage::PublicManagement,
@@ -174,7 +181,7 @@ impl ManagementEntry {
         let _scope = self
             .callbacks
             .prepare_management(&context, None, request.request_context)
-            .map_err(|_| unavailable())?;
+            .map_err(|_| RuntimeError::StateUnavailable)?;
         let params = serde_json::to_value(ManagementRequest {
             method: request.method,
             path: request.path,
@@ -191,7 +198,7 @@ impl ManagementEntry {
                 )
                 .collect(),
         })
-        .map_err(|_| unavailable())?;
+        .map_err(|_| RuntimeError::StateUnavailable)?;
         let reply = self
             .session
             .call(
@@ -201,25 +208,16 @@ impl ManagementEntry {
                 Vec::new(),
             )
             .await
-            .map_err(|_| {
-                AdminError::unavailable("插件登录回调未完成；state 已消费，请重新发起登录")
-            })?;
+            .map_err(|_| RuntimeError::CallbackInterrupted)?;
         super::decode_response(reply, &descriptor.response_content_types, limits)
     }
 }
 
 fn namespace(target: &PluginManagementTarget) -> Result<ProviderKind, AdminError> {
     ProviderKind::new(format!("plugin-management-{}", target.instance_id))
-        .map_err(|_| unavailable())
+        .map_err(|_| RuntimeError::StateUnavailable.into())
 }
 
 fn binding(value: &str) -> Result<OAuthPendingBinding, AdminError> {
-    OAuthPendingBinding::try_new(value).map_err(|_| invalid_state())
-}
-
-fn invalid_state() -> AdminError {
-    AdminError::invalid("插件登录 state 无效、已过期或已消费")
-}
-fn unavailable() -> AdminError {
-    AdminError::unavailable("插件登录回调状态暂不可用")
+    OAuthPendingBinding::try_new(value).map_err(|_| RuntimeError::InvalidState.into())
 }

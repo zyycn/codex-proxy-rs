@@ -21,6 +21,7 @@ use crate::{
             },
             state::PluginStateCommit,
         },
+        problem::PluginError,
     },
     use_case::{map_store_error, publish_committed},
 };
@@ -33,16 +34,16 @@ impl PluginsService {
         context: &MutationContext,
     ) -> Result<PluginInstanceMutation, AdminError> {
         if id.is_some() && input.creation_id.is_some() {
-            return Err(AdminError::invalid("编辑配置不能使用创建标识"));
+            return Err(PluginError::UnexpectedCreationId.into());
         }
         if id.is_none() && input.expected_revision.is_some() {
-            return Err(AdminError::invalid("创建配置不能指定已有配置版本"));
+            return Err(PluginError::UnexpectedRevision.into());
         }
         if let Some(creation_id) = &input.creation_id {
-            let parsed = uuid::Uuid::parse_str(creation_id)
-                .map_err(|_| AdminError::invalid("配置创建标识必须是 UUID"))?;
+            let parsed =
+                uuid::Uuid::parse_str(creation_id).map_err(|_| PluginError::InvalidCreationId)?;
             if parsed.to_string() != *creation_id {
-                return Err(AdminError::invalid("配置创建标识必须使用标准 UUID 格式"));
+                return Err(PluginError::InvalidCreationId.into());
             }
         }
         let snapshot = self
@@ -57,7 +58,7 @@ impl PluginsService {
                     .iter()
                     .find(|instance| instance.id == id)
                     .cloned()
-                    .ok_or_else(|| AdminError::not_found("插件实例不存在"))?,
+                    .ok_or(PluginError::InstanceNotFound)?,
             ),
             None => input.creation_id.as_ref().and_then(|creation_id| {
                 snapshot
@@ -69,13 +70,13 @@ impl PluginsService {
         };
         if let Some(existing) = &existing {
             if id.is_none() && !same_creation_request(existing, &input) {
-                return Err(AdminError::conflict("此配置已创建，请加载最新配置后编辑"));
+                return Err(PluginError::ConfigurationExists.into());
             }
             if input
                 .expected_revision
                 .is_some_and(|revision| revision != existing.revision.get())
             {
-                return Err(AdminError::conflict("插件配置已变更，请加载最新配置后重试"));
+                return Err(PluginError::ConfigurationChanged.into());
             }
         }
         self.configure_from_snapshot(snapshot, existing, input, context)
@@ -108,9 +109,9 @@ impl PluginsService {
             .collect();
         let artifact = artifacts
             .get(input.artifact_sha256.as_str())
-            .ok_or_else(|| AdminError::not_found("插件制品不存在"))?;
+            .ok_or(PluginError::ArtifactNotFound)?;
         if artifact.accepted_at.is_none() {
-            return Err(AdminError::invalid("请先安装并确认完整信任该版本"));
+            return Err(PluginError::TrustRequired.into());
         }
         let confirmation = input.compatibility_confirmation.as_ref();
         if let Some(confirmed) = confirmation
@@ -122,9 +123,7 @@ impl PluginsService {
                 || input.artifact_sha256 != confirmed.artifact_sha256
                 || self.inspector.compatibility_host_fingerprint()? != confirmed.host_fingerprint)
         {
-            return Err(AdminError::conflict(
-                "宿主、插件包或配置已变化，请重新确认启动风险",
-            ));
+            return Err(PluginError::ConfirmationExpired.into());
         }
         let mut change = self
             .preparation
@@ -133,17 +132,11 @@ impl PluginsService {
             let status = self
                 .check_package(&input.artifact_sha256, Some(change.as_mut()))
                 .await?;
-            if let Some(reason) = status.load_error {
-                return Err(AdminError::invalid(format!(
-                    "{reason}，无法启动，请安装兼容版本"
-                )));
+            if status.load_error.is_some() {
+                return Err(PluginError::PackageUnloadable.into());
             }
-            if let Some(reason) = status.warning
-                && confirmation.is_none()
-            {
-                return Err(AdminError::conflict(format!(
-                    "插件版本不兼容：{reason}；请先确认启动风险"
-                )));
+            if status.warning.is_some() && confirmation.is_none() {
+                return Err(PluginError::ConfirmationRequired.into());
             }
         }
         let same_plugin = |digest: &str| {
@@ -155,7 +148,7 @@ impl PluginsService {
             .as_ref()
             .is_some_and(|previous| !same_plugin(&previous.artifact_sha256))
         {
-            return Err(AdminError::invalid("不能将已有配置切换为另一个插件"));
+            return Err(PluginError::PluginChangeForbidden.into());
         }
         if input.enabled {
             validate_activation(
@@ -219,33 +212,36 @@ impl PluginsService {
                 .configuration_ready(instance.clone(), &artifact.metadata)
                 .await?
         {
-            return Err(AdminError::invalid(
-                "目标版本仍缺少必填设置，请补充后再切换",
-            ));
+            return Err(PluginError::MissingTargetSettings.into());
         }
 
         let replacements = input.replace_instances;
         if !replacements.is_empty() {
-            if !instance.enabled || replacements.len() > 256 {
-                return Err(AdminError::invalid(
-                    "仅启用配置时可以切换其他配置，单次最多 256 项",
-                ));
+            if !instance.enabled {
+                return Err(PluginError::ReplacementRequiresActivation.into());
+            }
+            const MAX_REPLACEMENTS: usize = 256;
+            if replacements.len() > MAX_REPLACEMENTS {
+                return Err(PluginError::ReplacementLimit {
+                    limit: MAX_REPLACEMENTS,
+                }
+                .into());
             }
             let mut ids = BTreeSet::new();
             for replacement in &replacements {
                 if replacement.id == instance.id || !ids.insert(&replacement.id) {
-                    return Err(AdminError::invalid("停用列表不能重复或包含当前配置"));
+                    return Err(PluginError::InvalidReplacements.into());
                 }
                 let previous = snapshot
                     .instances
                     .iter()
                     .find(|item| item.id == replacement.id)
-                    .ok_or_else(|| AdminError::conflict("待停用配置已变更，请重新确认"))?;
-                if !previous.enabled || previous.revision.get() != replacement.expected_revision {
-                    return Err(AdminError::conflict("待停用配置已变更，请重新确认"));
-                }
+                    .filter(|item| {
+                        item.enabled && item.revision.get() == replacement.expected_revision
+                    })
+                    .ok_or(PluginError::ReplacementChanged)?;
                 if !same_plugin(&previous.artifact_sha256) {
-                    return Err(AdminError::invalid("只能切换同一插件的配置"));
+                    return Err(PluginError::ReplacementMismatch.into());
                 }
             }
         }
@@ -310,12 +306,12 @@ impl PluginsService {
                 ) || !confirmed.contains(&item.metadata.sha256)
             })
         {
-            return Err(uninstall_conflict());
+            return Err(PluginError::UninstallScopeChanged.into());
         }
         let detail = self
             .plugin_detail(&command.plugin_id)
             .await?
-            .ok_or_else(uninstall_conflict)?;
+            .ok_or(PluginError::UninstallScopeChanged)?;
         let expected = command
             .instances
             .iter()
@@ -325,22 +321,22 @@ impl PluginsService {
             || expected.len() != command.instances.len()
             || expected.len() != detail.configurations.len()
         {
-            return Err(uninstall_conflict());
+            return Err(PluginError::UninstallScopeChanged.into());
         }
         // 所有配置通过范围、版本、在途请求检查后，才能停用第一个实例
         for view in &detail.configurations {
             let instance = &view.instance;
-            let snapshot = expected.get(&instance.id).ok_or_else(uninstall_conflict)?;
+            let snapshot = expected
+                .get(&instance.id)
+                .ok_or(PluginError::UninstallScopeChanged)?;
             if instance.revision != snapshot.revision
                 || instance.artifact_sha256 != snapshot.artifact_sha256
                 || !confirmed.contains(&instance.artifact_sha256)
             {
-                return Err(uninstall_conflict());
+                return Err(PluginError::UninstallScopeChanged.into());
             }
             if removal_blocked(&view.runtime) {
-                return Err(AdminError::conflict(
-                    "插件实例仍有请求正在排空，请稍后再卸载",
-                ));
+                return Err(PluginError::InstanceDraining.into());
             }
         }
         for view in detail.configurations {
@@ -360,7 +356,7 @@ impl PluginsService {
             self.delete(&digest, context).await?;
         }
         if !self.plugin_artifacts(&command.plugin_id).await?.is_empty() {
-            return Err(uninstall_conflict());
+            return Err(PluginError::UninstallScopeChanged.into());
         }
         Ok(())
     }
@@ -388,12 +384,12 @@ impl PluginsService {
             .instances
             .iter()
             .find(|instance| instance.id == id)
-            .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
+            .ok_or(PluginError::InstanceNotFound)?;
         if expected.is_some_and(|revision| instance.revision != revision) {
-            return Err(uninstall_conflict());
+            return Err(PluginError::UninstallScopeChanged.into());
         }
         if instance.enabled {
-            return Err(AdminError::conflict("请先停用插件实例"));
+            return Err(PluginError::InstanceEnabled.into());
         }
         // 本机正在排空的旧版本可能仍持有实例资源，共享请求租约由删除事务复核
         if self
@@ -403,9 +399,7 @@ impl PluginsService {
             .get(id)
             .is_some_and(removal_blocked)
         {
-            return Err(AdminError::conflict(
-                "插件实例仍有请求正在排空，请稍后再删除",
-            ));
+            return Err(PluginError::InstanceDraining.into());
         }
         let revision = self
             .store
@@ -442,9 +436,9 @@ impl PluginsService {
         let mut instance = instances
             .into_iter()
             .find(|instance| instance.id == id)
-            .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
+            .ok_or(PluginError::InstanceNotFound)?;
         if expected.is_some_and(|revision| instance.revision != revision) {
-            return Err(uninstall_conflict());
+            return Err(PluginError::UninstallScopeChanged.into());
         }
         instance.enabled = false;
         let result = self
@@ -455,10 +449,6 @@ impl PluginsService {
         publish_committed(self.snapshots.as_ref(), result.config_revision).await?;
         Ok(result)
     }
-}
-
-fn uninstall_conflict() -> AdminError {
-    AdminError::conflict("插件配置或版本已变化，请刷新后重新确认卸载范围")
 }
 
 fn removal_blocked(runtime: &PluginInstanceRuntime) -> bool {

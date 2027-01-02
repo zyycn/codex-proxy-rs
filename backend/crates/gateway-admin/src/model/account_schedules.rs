@@ -1,6 +1,6 @@
 //! 账号排班的轻量目录与批量变更合同
 
-use super::AdminError;
+use super::{AdminError, problem::AccountError};
 use chrono::{DateTime, Offset, TimeDelta, Utc};
 use gateway_core::account::duty::{DailyShift, SchedulePolicy};
 use gateway_core::time::DeploymentTimeZone;
@@ -68,7 +68,7 @@ impl ScheduleChange {
                 .policy
                 .is_some_and(|p| !(1..=100).contains(&p.limit_percent))
         {
-            return Err(AdminError::invalid("排班策略或版本无效"));
+            return Err(AccountError::SchedulePolicyInvalid.into());
         }
         validate_targets(&self.targets)
     }
@@ -78,7 +78,7 @@ fn validate_targets(changes: &[TargetChange]) -> Result<(), AdminError> {
     let mut targets = BTreeSet::new();
     for target in changes {
         if !targets.insert((target.kind, &target.id)) || target.id.is_empty() {
-            return Err(AdminError::invalid("排班对象重复或无效"));
+            return Err(AccountError::ScheduleTargetInvalid.into());
         }
         if let ScheduleAction::Set(shifts) = &target.action {
             let mut ids = BTreeSet::new();
@@ -89,7 +89,7 @@ fn validate_targets(changes: &[TargetChange]) -> Result<(), AdminError> {
                     || uuid::Uuid::parse_str(&shift.id).is_err()
                     || !ids.insert(&shift.id)
                 {
-                    return Err(AdminError::invalid("班次标识或时间无效"));
+                    return Err(AccountError::ShiftInvalid.into());
                 }
                 if shift.start < shift.end {
                     spans.push((shift.start, shift.end));
@@ -102,7 +102,7 @@ fn validate_targets(changes: &[TargetChange]) -> Result<(), AdminError> {
             }
             spans.sort_unstable();
             if spans.windows(2).any(|w| w[0].1 > w[1].0) {
-                return Err(AdminError::invalid("同一排班对象的班次时间重叠"));
+                return Err(AccountError::ShiftsOverlap.into());
             }
         }
     }
@@ -143,7 +143,7 @@ impl ScheduleQuery {
             || !(1..=100).contains(&self.page_size)
             || self.summary_minute.is_some_and(|minute| minute >= 1440)
         {
-            return Err(AdminError::invalid("排班查询页码、每页数量或时间无效"));
+            return Err(AccountError::ScheduleQueryInvalid.into());
         }
         validate_targets(&self.targets)
     }

@@ -1,9 +1,9 @@
 //! 系统管理接口的查询与请求 wire contract
-
 //!
 //! 这里不依赖更新服务或进程控制；应用层通过窄端口提供系统操作事实
 
 use crate::SessionState;
+use gateway_admin::model::problem::CommonError;
 
 use std::convert::Infallible;
 
@@ -26,10 +26,7 @@ use gateway_admin::model::system::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-    AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse,
-    wire::map_admin_service_error,
-};
+use super::{AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -302,17 +299,16 @@ where
         .admin_services()
         .system()
         .probe_relay(&request.target_instance_id)
-        .await
-        .map_err(map_system_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(RelayProbeView {
+        RelayProbeView {
             source_instance_id: result.source_instance_id,
             target_instance_id: result.target_instance_id,
             elapsed_ms: result.elapsed_ms,
             success: result.failure.is_none(),
             failure: result.failure,
-        }),
+        },
     ))
 }
 
@@ -322,7 +318,7 @@ where
 {
     AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(state.admin_services().system().file_log_metrics()),
+        state.admin_services().system().file_log_metrics(),
     )
 }
 
@@ -333,15 +329,10 @@ async fn version<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let version = state
-        .admin_services()
-        .system()
-        .version()
-        .await
-        .map_err(map_system_error)?;
+    let version = state.admin_services().system().version().await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(SystemVersionView::from(version)),
+        SystemVersionView::from(version),
     ))
 }
 
@@ -357,14 +348,13 @@ where
         .admin_services()
         .system()
         .update_detail(query.check(), query.channel())
-        .await
-        .map_err(map_system_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(SystemUpdateDetailView::from((
+        SystemUpdateDetailView::from((
             detail,
             crate::time::TimePresenter::new(state.admin_services().timezone()),
-        ))),
+        )),
     ))
 }
 
@@ -405,8 +395,7 @@ where
         .admin_services()
         .system()
         .perform_update(target, channel)
-        .await
-        .map_err(map_system_error)?;
+        .await?;
     let SystemOperationAccepted::Update {
         operation_id,
         deployment_mode,
@@ -414,16 +403,16 @@ where
         target_version,
     } = result
     else {
-        return Err(AdminError::internal());
+        return Err(CommonError::Internal.into());
     };
     Ok(AdminResponse::new(
         StatusCode::ACCEPTED,
-        AdminEnvelope::ok(UpdateAcceptedView {
+        UpdateAcceptedView {
             operation_id,
             deployment_mode,
             message,
             target_version,
-        }),
+        },
     ))
 }
 
@@ -435,15 +424,10 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let status = state
-        .admin_services()
-        .system()
-        .update_status()
-        .await
-        .map_err(map_system_error)?;
+    let status = state.admin_services().system().update_status().await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(SystemUpdateStatusView::from((status, time))),
+        SystemUpdateStatusView::from((status, time)),
     ))
 }
 
@@ -454,27 +438,22 @@ async fn rollback<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let result = state
-        .admin_services()
-        .system()
-        .rollback()
-        .await
-        .map_err(map_system_error)?;
+    let result = state.admin_services().system().rollback().await?;
     let SystemOperationAccepted::Rollback {
         operation_id,
         message,
         need_restart,
     } = result
     else {
-        return Err(AdminError::internal());
+        return Err(CommonError::Internal.into());
     };
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(RollbackAcceptedView {
+        RollbackAcceptedView {
             message,
             need_restart,
             operation_id,
-        }),
+        },
     ))
 }
 
@@ -485,13 +464,8 @@ async fn restart_plan<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let plan = state
-        .admin_services()
-        .system()
-        .restart_plan()
-        .await
-        .map_err(map_system_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(plan)))
+    let plan = state.admin_services().system().restart_plan().await?;
+    Ok(AdminResponse::new(StatusCode::OK, plan))
 }
 
 #[derive(Deserialize)]
@@ -512,21 +486,20 @@ where
         .admin_services()
         .system()
         .restart(payload.and_then(|AdminJson(request)| request.confirmation))
-        .await
-        .map_err(map_system_error)?;
+        .await?;
     let SystemOperationAccepted::Restart {
         operation_id,
         message,
     } = result
     else {
-        return Err(AdminError::internal());
+        return Err(CommonError::Internal.into());
     };
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(RestartAcceptedView {
+        RestartAcceptedView {
             message,
             operation_id,
-        }),
+        },
     ))
 }
 
@@ -604,8 +577,4 @@ const fn update_event_level_name(level: SystemUpdateEventLevel) -> &'static str 
         SystemUpdateEventLevel::Success => "success",
         SystemUpdateEventLevel::Error => "error",
     }
-}
-
-fn map_system_error(error: gateway_admin::model::AdminError) -> AdminError {
-    map_admin_service_error(error)
 }

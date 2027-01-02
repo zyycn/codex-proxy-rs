@@ -1,6 +1,10 @@
 import type { AxiosRequestConfig, AxiosResponse } from 'axios'
 
+import type { FieldViolation } from '../types/problem'
+
 export interface RequestOptions {
+  // 返回 true 表示表单已展示字段错误，跳过全局通知
+  onValidationError?: (errors: readonly FieldViolation[]) => boolean
   // 静默只关闭提示，不吞掉异常或绕过会话恢复
   silent?: boolean
   signal?: AbortSignal

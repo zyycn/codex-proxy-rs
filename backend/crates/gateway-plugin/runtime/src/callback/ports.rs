@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
-use gateway_admin::model::AdminError;
+use gateway_admin::model::{
+    AdminError,
+    problem::{PluginError, RuntimeError},
+};
 use gateway_host::outbound::{HttpClient, NetworkPolicy};
 use tokio::sync::Semaphore;
 
@@ -130,9 +133,7 @@ impl PluginCallbacks {
                         .configuration
                         .get("provider_id")
                         .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| {
-                            AdminError::invalid("Provider 平台标识无效或与实例配置不符")
-                        })?;
+                        .ok_or(RuntimeError::ProviderMismatch)?;
                     Some(id.to_owned())
                 } else {
                     None
@@ -146,7 +147,7 @@ impl PluginCallbacks {
             keys: keys::PluginClientKeys::new(instance, ports.keys),
             affinity: affinity::PluginAffinity::new(ports.affinity),
             log: log::PluginLog::new(manifest, ports.log_slots)
-                .map_err(|_| AdminError::invalid("插件清单身份不合法"))?,
+                .map_err(|_| PluginError::InvalidId)?,
             clients: clients.clone(),
             models: model::PluginModels::new(
                 ports.models,

@@ -385,9 +385,17 @@ async fn update_reports_all_pending_repairs_in_migration_order() {
 
 #[tokio::test]
 async fn migration_conflicts_indicate_the_first_blocker_before_installation() {
-    for (migrations, blocker) in [
-        (b"history".as_slice(), "0007"),
-        (b"schema".as_slice(), "test_view"),
+    for (migrations, expected_type, params) in [
+        (
+            b"history".as_slice(),
+            "/problems/system/history-conflict",
+            serde_json::json!({"version":"0007"}),
+        ),
+        (
+            b"schema".as_slice(),
+            "/problems/system/schema-conflict",
+            serde_json::json!({"version":"0008", "object":"test_view"}),
+        ),
     ] {
         let fixture = Fixture::new(requirements("^1.0", "executor"), &[7]);
         let services = crate::use_case::AdminHarness::new()
@@ -404,7 +412,11 @@ async fn migration_conflicts_indicate_the_first_blocker_before_installation() {
             .await
             .expect_err("database conflict");
         assert_eq!(error.kind(), AdminErrorKind::Conflict);
-        assert!(error.message().contains(blocker));
+        assert_eq!(error.problem().type_uri, expected_type);
+        assert_eq!(
+            serde_json::to_value(error.problem()).unwrap()["params"],
+            params
+        );
     }
 }
 

@@ -7,6 +7,7 @@ use super::{
 };
 use chrono::{DateTime, Utc};
 use gateway_admin::model::credential_file::{CREDENTIAL_SCHEMA_VERSION, FileAccount};
+use gateway_admin::model::problem::ProviderError;
 use gateway_admin::{
     model::provider_credentials::{
         PrepareCredentialImport, PrepareCredentialRotation, PreparedCredentialImport,
@@ -156,8 +157,7 @@ impl CredentialService {
                         )
                         .await?;
                     if !subjects.insert(grant.material.subject.clone()) {
-                        return Err(error(Kind::Conflict)
-                            .with_public_message("导入文件包含重复的 Google 账号"));
+                        return Err(ProviderError::DuplicateGoogleAccount.into());
                     }
                     self.prepare_create(label, grant, proxy)?
                 }

@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use gateway_admin::model::{
     AdminError,
     plugins::{PluginCompatibilityRequirements, PluginHostCompatibility},
+    problem::RuntimeError,
 };
 use gateway_plugin_sdk::{Capability, MANIFEST_VERSION, Manifest, PROTOCOL_VERSION};
 
@@ -50,7 +51,7 @@ pub(crate) fn requirements(
     let package = manifest
         .package
         .as_ref()
-        .ok_or_else(|| AdminError::invalid("插件包缺少构建元数据"))?;
+        .ok_or(RuntimeError::BuildMetadataMissing)?;
     Ok(PluginCompatibilityRequirements {
         host_version: manifest.engines.codex_proxy_rs.to_string(),
         manifest_schema_version: manifest.manifest_version,

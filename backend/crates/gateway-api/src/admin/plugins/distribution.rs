@@ -16,10 +16,7 @@ use serde::Deserialize;
 use super::artifacts::{InstallResultView, VerifiedArtifactView};
 use crate::{
     SessionState,
-    admin::{
-        AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminResponse,
-        wire::map_admin_service_error,
-    },
+    admin::{AdminAuth, AdminError, AdminJson, AdminResponse},
 };
 
 pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
@@ -46,16 +43,8 @@ async fn update_sources<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let sources = state
-        .admin_services()
-        .plugins()
-        .update_sources()
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(sources),
-    ))
+    let sources = state.admin_services().plugins().update_sources().await?;
+    Ok(AdminResponse::new(StatusCode::OK, sources))
 }
 
 async fn change_update_source<S: SessionState + Send + Sync>(
@@ -67,11 +56,10 @@ async fn change_update_source<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .change_update_source(binding, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({"configRevision":revision.get()})),
+        serde_json::json!({"configRevision":revision.get()}),
     ))
 }
 
@@ -102,9 +90,8 @@ async fn check_update<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .check_update(&request.plugin_id, &request.credential_ids)
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(check)))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, check))
 }
 
 #[derive(Deserialize)]
@@ -130,12 +117,8 @@ async fn query<S: SessionState + Send + Sync>(
             &request.credential_ids,
             request.outbound_proxy_id.as_deref(),
         )
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(release),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, release))
 }
 
 async fn verify<S: SessionState + Send + Sync>(
@@ -147,11 +130,10 @@ async fn verify<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .verify_remote(request)
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(VerifiedArtifactView::new(result)),
+        VerifiedArtifactView::new(result),
     ))
 }
 
@@ -164,11 +146,10 @@ async fn install<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .install_remote(request, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
-        AdminEnvelope::ok(InstallResultView::new(result)),
+        InstallResultView::new(result),
     ))
 }
 
@@ -180,12 +161,8 @@ async fn credentials<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .source_credentials()
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(credentials),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, credentials))
 }
 
 async fn create_credential<S: SessionState + Send + Sync>(
@@ -208,12 +185,8 @@ async fn create_credential<S: SessionState + Send + Sync>(
             request.authentication,
             &auth.context().mutation_context(),
         )
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::CREATED,
-        AdminEnvelope::ok(info),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::CREATED, info))
 }
 
 async fn remove_credential<S: SessionState + Send + Sync>(
@@ -225,10 +198,9 @@ async fn remove_credential<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .delete_source_credential(&request.id, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({"configRevision":revision.get()})),
+        serde_json::json!({"configRevision":revision.get()}),
     ))
 }

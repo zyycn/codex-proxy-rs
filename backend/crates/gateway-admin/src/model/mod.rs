@@ -23,6 +23,7 @@ pub mod plugin_provider;
 pub mod plugin_resources;
 pub mod plugins;
 pub mod pricing;
+pub mod problem;
 pub mod provider_credentials;
 pub mod proxies;
 pub mod quota_forecast;
@@ -69,10 +70,11 @@ impl AdminErrorKind {
 
 /// 管理用例的安全消息与内部原因分离，原始来源不进入响应
 #[derive(Debug, Clone, thiserror::Error)]
-#[error("{message}")]
+#[error("{}", self.message())]
 pub struct AdminError {
     kind: AdminErrorKind,
-    message: String,
+    problem: Box<problem::Problem>,
+    diagnostic_message: Option<String>,
     source: Option<gateway_core::error::ErrorSource>,
     sensitive_context_redacted: bool,
 }
@@ -80,9 +82,29 @@ pub struct AdminError {
 impl AdminError {
     #[must_use]
     pub fn new(kind: AdminErrorKind, message: impl Into<String>) -> Self {
+        use problem::{AuthError, CommonError};
+        // 未建模的内部或依赖错误只能公开所属类别，原始诊断留给受信调用方
+        let mut error = match kind {
+            AdminErrorKind::Invalid => Self::from(CommonError::InvalidRequest),
+            AdminErrorKind::Unauthorized => Self::from(AuthError::SessionRequired),
+            AdminErrorKind::Forbidden => Self::from(AuthError::Forbidden),
+            AdminErrorKind::NotFound => Self::from(CommonError::NotFound),
+            AdminErrorKind::Conflict => Self::from(CommonError::Conflict),
+            AdminErrorKind::RateLimited => Self::from(CommonError::RateLimited),
+            AdminErrorKind::BadGateway => Self::from(CommonError::UpstreamFailure),
+            AdminErrorKind::UpstreamResultUnknown => Self::from(CommonError::UpstreamResultUnknown),
+            AdminErrorKind::Unavailable => Self::from(CommonError::ServiceUnavailable),
+            AdminErrorKind::Internal => Self::from(CommonError::Internal),
+        };
+        error.diagnostic_message = Some(message.into());
+        error
+    }
+
+    fn from_spec(spec: problem::ProblemSpec, params: Option<serde_json::Value>) -> Self {
         Self {
-            kind,
-            message: message.into(),
+            kind: spec.kind,
+            problem: Box::new(spec.build(params)),
+            diagnostic_message: None,
             source: None,
             sensitive_context_redacted: false,
         }
@@ -114,19 +136,37 @@ impl AdminError {
         self.kind
     }
 
-    /// 返回已脱敏、可公开给管理员的文案
+    #[must_use]
+    pub fn validation(errors: Vec<problem::FieldViolation>) -> Self {
+        Self {
+            kind: AdminErrorKind::Invalid,
+            problem: Box::new(problem::Problem::validation(errors)),
+            diagnostic_message: None,
+            source: None,
+            sensitive_context_redacted: false,
+        }
+    }
+
+    #[must_use]
+    pub fn problem(&self) -> &problem::Problem {
+        &self.problem
+    }
+
+    #[must_use]
+    pub fn into_problem(self) -> problem::Problem {
+        *self.problem
+    }
+
+    /// 内部服务的安全诊断，管理 HTTP 仅使用 problem
     #[must_use]
     pub fn message(&self) -> &str {
-        &self.message
+        self.diagnostic_message
+            .as_deref()
+            .unwrap_or(&self.problem.title)
     }
 
     #[must_use]
     pub fn invalid(message: impl Into<String>) -> Self {
-        Self::new(AdminErrorKind::Invalid, message)
-    }
-
-    #[must_use]
-    pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(AdminErrorKind::Invalid, message)
     }
 
@@ -138,16 +178,6 @@ impl AdminError {
     #[must_use]
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(AdminErrorKind::Conflict, message)
-    }
-
-    #[must_use]
-    pub fn bad_gateway(message: impl Into<String>) -> Self {
-        Self::new(AdminErrorKind::BadGateway, message)
-    }
-
-    #[must_use]
-    pub fn upstream_result_unknown(message: impl Into<String>) -> Self {
-        Self::new(AdminErrorKind::UpstreamResultUnknown, message)
     }
 
     #[must_use]

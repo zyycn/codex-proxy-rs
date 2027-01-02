@@ -13,6 +13,7 @@ use crate::{
                 PluginInstanceSnapshot, PluginInstanceView,
             },
         },
+        problem::PluginError,
     },
     ports::plugins::PluginConfigurationChange,
     use_case::map_store_error,
@@ -56,7 +57,7 @@ impl PluginsService {
             },
             Err(error) if error.kind() == AdminErrorKind::Invalid => PackageStatus {
                 warning: None,
-                load_error: Some(error.message().to_owned()),
+                load_error: Some(error.into_problem().title),
             },
             Err(error) => return Err(error),
         };
@@ -156,7 +157,7 @@ impl PluginsService {
         for instance in snapshot.instances {
             let artifact = artifacts
                 .get(&instance.artifact_sha256)
-                .ok_or_else(|| AdminError::not_found("插件制品不存在"))?;
+                .ok_or(PluginError::ArtifactNotFound)?;
             let view = self
                 .instance_view(instance, &artifact.metadata, &mut diagnostics)
                 .await?;
@@ -174,7 +175,7 @@ impl PluginsService {
         let runtime = diagnostics
             .instances
             .remove(&instance.id)
-            .ok_or_else(|| AdminError::unavailable("插件运行状态不可用"))?;
+            .ok_or(PluginError::RuntimeUnavailable)?;
         let package_status = self.package_status(&instance.artifact_sha256).await?;
         let configuration_required = package_status.load_error.is_none()
             && !self

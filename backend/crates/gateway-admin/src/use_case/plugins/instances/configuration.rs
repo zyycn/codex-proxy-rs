@@ -15,6 +15,7 @@ use crate::model::{
         },
         valid_artifact_sha256,
     },
+    problem::PluginError,
 };
 
 pub(super) fn apply_replacements(
@@ -62,23 +63,23 @@ pub(super) fn validate_activation(
 ) -> Result<(), AdminError> {
     let platform = target.provider_id(&input.configuration);
     if platform.is_none() && target.contributes.contains_key("provider") {
-        return Err(AdminError::invalid("插件平台标识不合法"));
+        return Err(PluginError::InvalidProviderId.into());
     }
     for other in snapshot.instances.iter().filter(|item| item.enabled) {
         let current = &artifacts
             .get(other.artifact_sha256.as_str())
-            .ok_or_else(|| AdminError::not_found("插件制品不存在"))?
+            .ok_or(PluginError::ArtifactNotFound)?
             .metadata;
         let other_platform = current.provider_id(&other.configuration);
         if existing.is_some_and(|instance| instance.id == other.id) {
             if other_platform.is_some() && platform != other_platform {
-                return Err(AdminError::conflict("已启用的插件平台不能变更标识"));
+                return Err(PluginError::ProviderIdLocked.into());
             }
             continue;
         }
         if let (Some(id), Some(previous)) = (platform, other_platform) {
             if id == previous {
-                return Err(AdminError::conflict("插件平台标识已被占用"));
+                return Err(PluginError::ProviderIdTaken.into());
             }
         } else if current.plugin_id == target.plugin_id
             && !input
@@ -86,9 +87,7 @@ pub(super) fn validate_activation(
                 .iter()
                 .any(|replacement| replacement.id == other.id)
         {
-            return Err(AdminError::conflict(
-                "此插件已有启用配置，请先切换或停用旧配置",
-            ));
+            return Err(PluginError::ActiveConfigurationExists.into());
         }
     }
     Ok(())
@@ -104,7 +103,7 @@ pub(super) fn validate_input(instance: &PluginInstance) -> Result<(), AdminError
         || instance.secrets.len() > 64
         || instance.bindings.len() > 64
     {
-        return Err(AdminError::invalid("插件实例配置不合法或超过大小限制"));
+        return Err(PluginError::InvalidConfiguration.into());
     }
     use secrecy::ExposeSecret as _;
     if instance
@@ -118,7 +117,7 @@ pub(super) fn validate_input(instance: &PluginInstance) -> Result<(), AdminError
             .sum::<usize>()
             > 48 * 1024
     {
-        return Err(AdminError::invalid("插件敏感配置超过大小限制"));
+        return Err(PluginError::SecretsTooLarge.into());
     }
     if instance.bindings.iter().any(|binding| {
         binding.contribution.is_empty()
@@ -161,7 +160,7 @@ pub(super) fn validate_input(instance: &PluginInstance) -> Result<(), AdminError
                     || ClientApiKeyId::new(identity.client_key_id.clone()).is_err()
             })
     }) {
-        return Err(AdminError::invalid("插件绑定的范围或入口认证身份不合法"));
+        return Err(PluginError::InvalidBinding.into());
     }
     Ok(())
 }

@@ -44,9 +44,7 @@ fn validate_delete_ids<'a>(
     let count = ids.len();
     if !(1..=1000).contains(&count) || ids.collect::<std::collections::HashSet<_>>().len() != count
     {
-        return Err(crate::model::AdminError::invalid(
-            "请选择 1 至 1000 个不同的项目",
-        ));
+        return Err(crate::model::problem::CommonError::InvalidSelection.into());
     }
     Ok(())
 }

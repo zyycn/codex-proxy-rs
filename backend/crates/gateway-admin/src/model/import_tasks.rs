@@ -4,9 +4,27 @@ use chrono::{DateTime, Utc};
 use gateway_core::{account::ProviderAccountId, routing::ProviderKind};
 use uuid::Uuid;
 
-use super::{MutationContext, provider_credentials::ImportCredentials};
+use super::{
+    AdminError, MutationContext,
+    problem::{AccountError, Problem},
+    provider_credentials::ImportCredentials,
+};
 
 pub const MAX_IMPORT_TASK_ITEMS: usize = 200;
+
+/// 请求解析和直接服务调用共用准入约束，先检查数量再处理凭据
+pub fn validate_import_count(count: usize) -> Result<(), AdminError> {
+    if count == 0 {
+        return Err(AccountError::ImportEmpty.into());
+    }
+    if count > MAX_IMPORT_TASK_ITEMS {
+        return Err(AccountError::ImportLimitExceeded {
+            limit: MAX_IMPORT_TASK_ITEMS,
+        }
+        .into());
+    }
+    Ok(())
+}
 
 #[derive(Debug)]
 pub struct ImportTaskInput {
@@ -63,7 +81,8 @@ pub struct ImportTaskItem {
     pub status: ImportItemStatus,
     #[serde(serialize_with = "serialize_ids", deserialize_with = "deserialize_ids")]
     pub account_ids: Vec<ProviderAccountId>,
-    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
 }
 
 #[derive(Debug, Clone, Default)]

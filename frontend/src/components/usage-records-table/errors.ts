@@ -120,17 +120,17 @@ function usageErrorReason(code: string | null): string | undefined {
     case 'account_pool_quota_exhausted':
     case 'quota_exhausted': return t('accounts.fields.quotaExhausted')
     case 'upstream_capacity_unavailable': return t('usage.error.upstreamCapacityUnavailable')
-    case 'rate_limit_exceeded': return t('common.errors.rateLimited')
-    case 'invalid_request': return t('common.errors.invalidParameters')
+    case 'rate_limit_exceeded': return t('errors.common.rate-limited')
+    case 'invalid_request': return t('errors.common.invalid-request')
     case 'upstream_connection_closed': return t('usage.error.upstreamConnectionClosed')
     case 'upstream_timeout': return t('common.errors.upstreamTimeout')
     case 'timeout':
     case 'request_timeout': return t('common.errors.timeout')
     case 'concurrency_queue_timeout': return t('usage.error.queueTimeout')
     case 'concurrency_queue_full': return t('usage.error.queueFull')
-    case 'message_too_big': return t('common.errors.payloadTooLarge')
+    case 'message_too_big': return t('errors.common.payload-too-large')
     case 'cancelled':
     case 'request_cancelled': return t('common.errors.canceled')
-    case 'internal_error': return t('common.errors.internal')
+    case 'internal_error': return t('errors.common.internal')
   }
 }

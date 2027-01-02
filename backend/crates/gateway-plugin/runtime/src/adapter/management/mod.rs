@@ -11,6 +11,7 @@ use gateway_admin::model::{
     plugins::management::{
         PluginManagementRequest, PluginManagementResponse, PluginManagementView,
     },
+    problem::RuntimeError,
 };
 use gateway_plugin_sdk::{
     Stage,
@@ -43,11 +44,11 @@ impl ManagementEntry {
             .resources
             .iter()
             .find(|resource| resource.path == path && (!public || resource.public))
-            .ok_or_else(|| AdminError::not_found("插件资源不存在"))?;
+            .ok_or(RuntimeError::ResourceMissing)?;
         let body = self
             .resources
             .get(path)
-            .ok_or_else(|| AdminError::not_found("插件资源不存在"))?;
+            .ok_or(RuntimeError::ResourceMissing)?;
         Ok(PluginManagementResponse {
             status: 200,
             content_type: resource.content_type.clone(),
@@ -65,7 +66,7 @@ impl ManagementEntry {
             .routes
             .iter()
             .find(|route| route.method == request.method && route.path == request.path)
-            .ok_or_else(|| AdminError::not_found("插件管理路由不存在"))?;
+            .ok_or(RuntimeError::RouteMissing)?;
         if request.body.len() > MAXIMUM_API_BODY_BYTES
             || request.query.len() > 8192
             || request.query.bytes().any(|byte| byte.is_ascii_control())
@@ -76,7 +77,7 @@ impl ManagementEntry {
             || (!request.body.is_empty() && request.content_type.is_none())
             || (matches!(route.method.as_str(), "GET" | "HEAD") && !request.body.is_empty())
         {
-            return Err(AdminError::invalid("插件管理请求正文或内容类型无效"));
+            return Err(RuntimeError::InvalidRequest.into());
         }
         let params = serde_json::to_value(ManagementRequest {
             method: request.method,
@@ -94,7 +95,7 @@ impl ManagementEntry {
                 )
                 .collect(),
         })
-        .map_err(|_| AdminError::invalid("插件管理请求无法编码"))?;
+        .map_err(|_| RuntimeError::RequestEncodingFailed)?;
         let mut context = self
             .session
             .context(Stage::Management, self.session.budget(Stage::Management));
@@ -103,7 +104,7 @@ impl ManagementEntry {
         let _scope = self
             .callbacks
             .prepare_management(&context, None, request.request_context)
-            .map_err(|_| AdminError::invalid("插件管理回调范围无效"))?;
+            .map_err(|_| RuntimeError::InvalidCallbackScope)?;
         let reply = self
             .session
             .call(
@@ -113,9 +114,7 @@ impl ManagementEntry {
                 request.body,
             )
             .await
-            .map_err(|_| {
-                AdminError::unavailable("插件管理调用未完成；副作用可能已发生，请查询后再重试")
-            })?;
+            .map_err(|_| RuntimeError::ManagementResultUnknown)?;
         decode_response(reply, &route.response_content_types, limits)
     }
 }
@@ -126,16 +125,14 @@ fn decode_response(
     allowed_content_types: &[String],
     limits: RpcLimits,
 ) -> Result<PluginManagementResponse, AdminError> {
-    let response: ManagementResponse = serde_json::from_value(reply.result)
-        .map_err(|_| AdminError::unavailable("插件管理响应元数据无效"))?;
+    let response: ManagementResponse =
+        serde_json::from_value(reply.result).map_err(|_| RuntimeError::InvalidResponseMetadata)?;
     if !(200..=599).contains(&response.status)
         || !allowed_content_types.contains(&response.content_type)
         || reply.payload.len() > MAXIMUM_API_BODY_BYTES.min(limits.maximum_buffered_body_bytes)
         || (matches!(response.status, 204 | 304) && !reply.payload.is_empty())
     {
-        return Err(AdminError::unavailable(
-            "插件管理响应状态、内容类型或正文无效",
-        ));
+        return Err(RuntimeError::InvalidResponse.into());
     }
     Ok(PluginManagementResponse {
         status: response.status,

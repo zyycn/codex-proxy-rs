@@ -11,10 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::presenter::{format_compact_number, format_decimal_currency, format_number};
-use super::{
-    AdminAuth, AdminEnvelope, AdminError, AdminQuery, AdminResponse, WireValidationError,
-    wire::map_admin_service_error,
-};
+use super::{AdminAuth, AdminError, AdminQuery, AdminResponse, WireValidationError};
 
 mod export;
 mod plugin_trace;

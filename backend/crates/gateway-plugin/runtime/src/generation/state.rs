@@ -2,18 +2,16 @@
 
 use super::PluginRuntime;
 use async_trait::async_trait;
-use gateway_admin::{
-    model::{
-        AdminError, Revision,
-        plugins::{
-            instances::PluginInstance,
-            state::{
-                ApplyPluginStateMigration, PluginStateMigrationAction, PluginStateMigrationChange,
-                PluginStateTransition,
-            },
+use gateway_admin::model::{
+    AdminError, Revision,
+    plugins::{
+        instances::PluginInstance,
+        state::{
+            ApplyPluginStateMigration, PluginStateMigrationAction, PluginStateMigrationChange,
+            PluginStateTransition,
         },
     },
-    ports::plugins::PluginStateStoreErrorKind,
+    problem::RuntimeError,
 };
 use gateway_core::routing::extensions::ExtensionSetReference;
 use gateway_plugin_sdk::{
@@ -22,6 +20,9 @@ use gateway_plugin_sdk::{
         StateMigrationChange, StateMigrationRecord, StateMigrationRequest, StateMigrationResult,
     },
 };
+
+const MAXIMUM_MIGRATION_BATCHES: usize = 200;
+
 impl PluginRuntime {
     async fn run_state_migration(
         &self,
@@ -36,19 +37,21 @@ impl PluginRuntime {
                 instance.instance_id == transition.instance_id
                     && instance.artifact_sha256 == transition.artifact_sha256
             })
-            .ok_or_else(|| AdminError::conflict("状态迁移候选插件已失效"))?;
+            .ok_or(RuntimeError::CandidateExpired)?;
         for namespace in &transition.namespaces {
             let mut batches = 0usize;
             loop {
                 batches += 1;
-                if batches > 200 {
-                    return Err(AdminError::invalid("插件状态迁移超过有界批次数"));
+                if batches > MAXIMUM_MIGRATION_BATCHES {
+                    return Err(RuntimeError::MigrationBatchLimit {
+                        limit: MAXIMUM_MIGRATION_BATCHES,
+                    }
+                    .into());
                 }
                 let batch = self
                     .state
                     .migration_batch(&transition.id, &namespace.namespace, 64)
-                    .await
-                    .map_err(map_state_admin_error)?;
+                    .await?;
                 let expected_keys = batch
                     .records
                     .iter()
@@ -63,8 +66,7 @@ impl PluginRuntime {
                             expected_keys,
                             changes: Vec::new(),
                         })
-                        .await
-                        .map_err(map_state_admin_error)?;
+                        .await?;
                     break;
                 }
                 let request = StateMigrationRequest {
@@ -94,12 +96,12 @@ impl PluginRuntime {
                             .map_err(|_| AdminError::internal("状态迁移批次无法编码"))?,
                     )
                     .await
-                    .map_err(|_| AdminError::invalid("插件状态迁移调用失败"))?;
+                    .map_err(|_| RuntimeError::MigrationCallFailed)?;
                 if reply.result != serde_json::json!({}) {
-                    return Err(AdminError::invalid("插件状态迁移结果信封无效"));
+                    return Err(RuntimeError::InvalidMigrationResult.into());
                 }
                 let result: StateMigrationResult = serde_json::from_slice(&reply.payload)
-                    .map_err(|_| AdminError::invalid("插件状态迁移结果无效"))?;
+                    .map_err(|_| RuntimeError::InvalidMigrationResult)?;
                 if result.changes.len() != batch.records.len()
                     || result
                         .changes
@@ -107,7 +109,7 @@ impl PluginRuntime {
                         .zip(&expected_keys)
                         .any(|(change, expected)| change.key() != expected)
                 {
-                    return Err(AdminError::invalid("插件状态迁移结果未逐项对应源批次"));
+                    return Err(RuntimeError::MigrationBatchMismatch.into());
                 }
                 let mut changes = Vec::with_capacity(result.changes.len());
                 for (change, source) in result.changes.into_iter().zip(&batch.records) {
@@ -138,8 +140,7 @@ impl PluginRuntime {
                         expected_keys,
                         changes,
                     })
-                    .await
-                    .map_err(map_state_admin_error)?;
+                    .await?;
             }
         }
         Ok(())
@@ -163,13 +164,12 @@ impl gateway_admin::ports::plugins::PluginStateLifecycle for PluginRuntime {
                 prepared.instance_id == instance.id
                     && prepared.artifact_sha256 == instance.artifact_sha256
             })
-            .ok_or_else(|| AdminError::conflict("插件候选实例已失效"))?;
+            .ok_or(RuntimeError::CandidateExpired)?;
         let owner = self
             .state
             .load_owner(prepared.private_state.owner_request(instance))
-            .await
-            .map_err(map_state_admin_error)?
-            .ok_or_else(|| AdminError::conflict("插件状态 fence 尚未提交"))?;
+            .await?
+            .ok_or(RuntimeError::MissingStateFence)?;
         prepared.private_state.activate(owner);
         Ok(())
     }
@@ -187,22 +187,8 @@ impl gateway_admin::ports::plugins::PluginStateLifecycle for PluginRuntime {
     ) -> Result<(), AdminError> {
         tokio::select! {
             biased;
-            () = self.generations.shutting_down.cancelled() => Err(AdminError::unavailable("插件运行时正在关闭")),
+            () = self.generations.shutting_down.cancelled() => Err(RuntimeError::ShuttingDown.into()),
             result = self.run_state_migration(prepared, transition) => result,
         }
-    }
-}
-pub(super) fn map_state_admin_error(
-    error: gateway_admin::ports::plugins::PluginStateStoreError,
-) -> AdminError {
-    match error.kind() {
-        PluginStateStoreErrorKind::Invalid => AdminError::invalid("插件状态请求不合法"),
-        PluginStateStoreErrorKind::NotFound => AdminError::not_found("插件状态迁移不存在"),
-        PluginStateStoreErrorKind::Conflict => AdminError::conflict("插件状态版本或迁移游标冲突"),
-        PluginStateStoreErrorKind::Quota => AdminError::conflict("插件状态超过声明配额"),
-        PluginStateStoreErrorKind::PermissionDenied => {
-            AdminError::conflict("插件状态 fence 已失效")
-        }
-        PluginStateStoreErrorKind::Unavailable => AdminError::unavailable("插件状态存储暂不可用"),
     }
 }

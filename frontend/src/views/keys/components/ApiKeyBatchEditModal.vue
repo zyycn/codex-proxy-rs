@@ -12,6 +12,7 @@ import AccountGroupCheckboxGrid from '@/components/AccountGroupCheckboxGrid.vue'
 import ProviderSettingsSection from '@/components/ProviderSettingsSection.vue'
 import ProviderRequestProfilesEditor from '@/components/request-profile/index.vue'
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { useFieldErrors } from '@/composables/useFieldErrors'
 import { notification as ZNotification } from '@/plugins/notification'
 import { PROVIDER_IDS } from '@/providers/catalog'
 import { isValidInstallationSeed } from '@/providers/openai/request-profile/installationSeed'
@@ -40,7 +41,7 @@ function emptyForm() {
   return {
     groupIds: undefined as string[] | undefined,
     peerSharing: {} as Partial<ApiKeyPeerSharing>,
-    profiles: {} as ProviderRequestProfileUpdates,
+    providerRequestProfileOverrides: {} as ProviderRequestProfileUpdates,
     installationSeed: '',
     dailyLimitUsd: '',
     weeklyLimitUsd: '',
@@ -49,6 +50,12 @@ function emptyForm() {
   }
 }
 const form = ref(emptyForm())
+const { fieldErrors, onValidationError } = useFieldErrors(form, open, [
+  'groupIds',
+  'providerRequestProfileOverrides',
+  'installationSeed',
+  ...apiKeyLimitFields,
+])
 const originals = computed(() => props.keys.map(apiKeyFormValue))
 const initialProfiles = computed(() => {
   const result: ProviderRequestProfileUpdates = {}
@@ -136,8 +143,8 @@ const changes = computed<ApiKeyBatchChanges>(() => {
     patch.groupIds = draft.groupIds
   if (Object.keys(sharingPatch.value).length)
     patch.peerSharing = sharingPatch.value
-  if (Object.keys(draft.profiles).length)
-    patch.providerRequestProfileOverrides = draft.profiles
+  if (Object.keys(draft.providerRequestProfileOverrides).length)
+    patch.providerRequestProfileOverrides = draft.providerRequestProfileOverrides
   if (draft.installationSeed.trim())
     patch.installationSeed = draft.installationSeed.trim()
   for (const field of touchedLimits.value) {
@@ -184,7 +191,7 @@ async function applyChanges() {
   confirmAll.value = false
   await run(async () => {
     const ids = props.keys.map(key => key.id)
-    const result = await batchUpdateApiKeys({ ids, ...changes.value })
+    const result = await batchUpdateApiKeys({ ids, ...changes.value }, { onValidationError })
     open.value = false
     emit('saved', ids)
     ZNotification.success({
@@ -205,7 +212,7 @@ async function applyChanges() {
       <KeyRound class="text-z-text" :size="20" aria-hidden="true" />
     </template>
     <ZForm ref="formElement" :model="form" :rules="rules" scroll-to-error focus-on-error novalidate class="grid gap-6" @submit="save">
-      <ZFormItem :label="t('groups.group')" :error="invalidScope ? t('keys.editor.peerGroupRequired') : undefined">
+      <ZFormItem :label="t('groups.group')" :error="invalidScope ? t('keys.editor.peerGroupRequired') : fieldErrors.groupIds">
         <AccountGroupCheckboxGrid
           :model-value="form.groupIds ?? initialGroups ?? []" :groups="groups" :loading="groupLoading" :disabled="loading"
           @update:model-value="updateGroups"
@@ -218,15 +225,16 @@ async function applyChanges() {
       <ApiKeyPeerSharingField :sharing="sharing" :disabled="loading" @change="updateSharing" />
 
       <ApiKeyLimitFields
-        v-model:daily-limit-usd="form.dailyLimitUsd" v-model:weekly-limit-usd="form.weeklyLimitUsd"
-        v-model:max-concurrency="form.maxConcurrency" v-model:requests-per-minute="form.requestsPerMinute"
+        v-model:daily-limit-usd="form.dailyLimitUsd"
+        v-model:weekly-limit-usd="form.weeklyLimitUsd" v-model:max-concurrency="form.maxConcurrency"
+        v-model:requests-per-minute="form.requestsPerMinute" :errors="fieldErrors"
         :mixed="mixedLimits" :disabled="loading" @edit="touchedLimits.add($event)"
       />
       <ProviderSettingsSection v-model="provider" :disabled="loading">
-        <ZFormItem :label="t('keys.editor.upstreamIdentity')">
-          <ProviderRequestProfilesEditor v-model:updates="form.profiles" :initial-profiles="initialProfiles" allow-inherit :active="open" :provider="provider" :disabled="loading" />
+        <ZFormItem :error="fieldErrors.providerRequestProfileOverrides" :label="t('keys.editor.upstreamIdentity')">
+          <ProviderRequestProfilesEditor v-model:updates="form.providerRequestProfileOverrides" :initial-profiles="initialProfiles" allow-inherit :active="open" :provider="provider" :disabled="loading" />
         </ZFormItem>
-        <InstallationSeedField v-if="provider === 'openai'" ref="seedField" v-model="form.installationSeed" :disabled="loading" :error="seedError" :placeholder="hasExistingSeed ? t('accounts.modelAccess.reserve') : t('settings.clientProfile.installationSeedPlaceholder')" />
+        <InstallationSeedField v-if="provider === 'openai'" ref="seedField" v-model="form.installationSeed" :disabled="loading" :error="seedError || fieldErrors.installationSeed || ''" :placeholder="hasExistingSeed ? t('accounts.modelAccess.reserve') : t('settings.clientProfile.installationSeedPlaceholder')" />
       </ProviderSettingsSection>
     </ZForm>
 

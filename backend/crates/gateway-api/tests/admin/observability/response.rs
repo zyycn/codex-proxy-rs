@@ -82,9 +82,9 @@ async fn usage_summary_keeps_request_attempt_cost_and_average_latency_wire_field
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status, StatusCode::OK, "{value}");
         assert_eq!(
-            value["data"],
+            value,
             json!({
-                "analytics": value["data"]["analytics"],
+                "analytics": value["analytics"],
                 "totalRequests": "5", "inputTokens": "400", "outputTokens": "80",
                 "cachedInputTokens": "30", "cacheWriteInputTokens": "7", "totalTokens": "480",
                 "averageLatencyMs": display,
@@ -177,22 +177,22 @@ async fn dashboard_summary_separates_model_rate_limits_from_unavailable_accounts
         .expect("dashboard response body");
     let value: serde_json::Value = serde_json::from_slice(&body).expect("dashboard response JSON");
     assert_eq!(status, StatusCode::OK, "{value}");
-    assert_eq!(value["data"]["poolSummary"]["normal"], 942);
-    assert_eq!(value["data"]["poolSummary"]["rateLimited"], 1);
-    assert_eq!(value["data"]["analytics"]["state"], "lagging");
-    assert_eq!(value["data"]["analytics"]["lagSeconds"], 12);
-    assert_eq!(value["data"]["analytics"]["percentilesApproximate"], true);
-    assert_eq!(value["data"]["analytics"]["schemaVersion"], 1);
-    assert_eq!(value["data"]["analytics"]["histogramVersion"], 1);
-    assert!(value["data"]["analytics"]["coverageStart"].is_string());
-    assert!(value["data"]["analytics"]["generatedAtDisplay"].is_string());
-    assert!(value["data"]["analytics"].get("generation").is_none());
+    assert_eq!(value["poolSummary"]["normal"], 942);
+    assert_eq!(value["poolSummary"]["rateLimited"], 1);
+    assert_eq!(value["analytics"]["state"], "lagging");
+    assert_eq!(value["analytics"]["lagSeconds"], 12);
+    assert_eq!(value["analytics"]["percentilesApproximate"], true);
+    assert_eq!(value["analytics"]["schemaVersion"], 1);
+    assert_eq!(value["analytics"]["histogramVersion"], 1);
+    assert!(value["analytics"]["coverageStart"].is_string());
+    assert!(value["analytics"]["generatedAtDisplay"].is_string());
+    assert!(value["analytics"].get("generation").is_none());
 
     assert_eq!(
         (
-            &value["data"]["cards"]["credentials"]["totalValue"],
-            &value["data"]["cards"]["credentials"]["availableValue"],
-            &value["data"]["cards"]["credentials"]["unavailableValue"],
+            &value["cards"]["credentials"]["totalValue"],
+            &value["cards"]["credentials"]["availableValue"],
+            &value["cards"]["credentials"]["unavailableValue"],
         ),
         (
             &serde_json::json!(1002),
@@ -202,9 +202,9 @@ async fn dashboard_summary_separates_model_rate_limits_from_unavailable_accounts
     );
     assert_eq!(
         (
-            &value["data"]["cards"]["credentials"]["total"],
-            &value["data"]["cards"]["credentials"]["available"],
-            &value["data"]["cards"]["credentials"]["unavailable"],
+            &value["cards"]["credentials"]["total"],
+            &value["cards"]["credentials"]["available"],
+            &value["cards"]["credentials"]["unavailable"],
         ),
         (
             &serde_json::json!("1002"),
@@ -278,26 +278,26 @@ async fn dashboard_summary_should_keep_yesterday_comparison_separate_from_today_
         .expect("dashboard response body");
     let value: serde_json::Value = serde_json::from_slice(&body).expect("dashboard response JSON");
     assert_eq!(status, StatusCode::OK, "{value}");
-    let cards = &value["data"]["cards"];
+    let cards = &value["cards"];
     assert_eq!(cards["traffic"]["todayRequestsValue"], 0);
     assert_eq!(cards["traffic"]["yesterdayRequestsValue"], 7);
     assert_eq!(cards["tokens"]["yesterdayTokensValue"], 500);
     assert_eq!(cards["cache"]["yesterdayHitRateValue"], 0.5);
     assert_eq!(
-        value["data"]["analytics"]["coverageStartDisplay"],
+        value["analytics"]["coverageStartDisplay"],
         serde_json::Value::Null
     );
     assert_eq!(
-        value["data"]["analytics"]["coverageEndDisplay"],
+        value["analytics"]["coverageEndDisplay"],
         serde_json::Value::Null
     );
 
     assert_eq!(
         (
-            &value["data"]["cards"]["traffic"]["totalRequests"],
-            &value["data"]["cards"]["tokens"]["totalTokens"],
-            &value["data"]["cards"]["cache"]["totalHitRate"],
-            &value["data"]["cards"]["cache"]["totalCachedInputTokens"],
+            &value["cards"]["traffic"]["totalRequests"],
+            &value["cards"]["tokens"]["totalTokens"],
+            &value["cards"]["cache"]["totalHitRate"],
+            &value["cards"]["cache"]["totalCachedInputTokens"],
         ),
         (
             &serde_json::json!("42"),
@@ -467,8 +467,7 @@ async fn usage_detail_projects_nested_call_phases_without_exposing_trace_payload
         ),
         attempts: Vec::new(),
     });
-    let response = request_detail(&fixture).await;
-    let data = &response["data"];
+    let data = request_detail(&fixture).await;
     assert!(data.get("trace").is_none());
     assert!(!data.to_string().contains("private"));
     let trace = &data["pluginTrace"];
@@ -562,7 +561,7 @@ async fn replay_detail_and_export_only_compare_attempts_from_one_registered_prov
             attempts: Vec::new(),
         });
         let value = request_detail(&fixture).await;
-        let replay = &value["data"]["replay"];
+        let replay = &value["replay"];
         assert_eq!(replay["recovery"]["id"], "req_recovery");
         assert_eq!(replay["first"]["uncachedInputTokens"], 100);
         assert_eq!(replay["cacheKeyEqual"], json!(comparable.then_some(true)));
@@ -607,11 +606,11 @@ async fn free_count_tokens_detail_reports_non_billable_without_estimated_cost() 
     });
     let value = request_detail(&fixture).await;
     assert_eq!(
-        value["data"]["costCoverage"],
+        value["costCoverage"],
         serde_json::json!({"known":0,"partial":0,"unknown":0,"notBillable":1})
     );
-    assert_eq!(value["data"]["costs"], serde_json::json!([]));
-    assert!(value["data"]["billing"].is_null());
+    assert_eq!(value["costs"], serde_json::json!([]));
+    assert!(value["billing"].is_null());
 }
 
 #[tokio::test]
@@ -698,66 +697,51 @@ async fn usage_detail_should_keep_attempt_snapshot_contract() {
             }],
         });
     let value = request_detail(&fixture).await;
-    assert_eq!(value["data"]["errorOrigin"], "upstream");
-    assert!(value["data"]["attempts"][0]["downstreamCommitted"].is_null());
-    assert_eq!(value["data"]["errorKind"], "continuation_recovery_required");
-    assert_eq!(value["data"]["errorCode"], "previous_response_not_found");
+    assert_eq!(value["errorOrigin"], "upstream");
+    assert!(value["attempts"][0]["downstreamCommitted"].is_null());
+    assert_eq!(value["errorKind"], "continuation_recovery_required");
+    assert_eq!(value["errorCode"], "previous_response_not_found");
     assert_eq!(
-        value["data"]["upstreamError"]["message"],
+        value["upstreamError"]["message"],
         "Previous response is unavailable."
     );
+    assert_eq!(value["upstreamError"]["errorType"], "invalid_request_error");
+    assert_eq!(value["upstreamError"]["param"], "previous_response_id");
+    assert_eq!(value["retryAfterMs"], 206_000);
     assert_eq!(
-        value["data"]["upstreamError"]["errorType"],
-        "invalid_request_error"
-    );
-    assert_eq!(
-        value["data"]["upstreamError"]["param"],
-        "previous_response_id"
-    );
-    assert_eq!(value["data"]["retryAfterMs"], 206_000);
-    assert_eq!(
-        value["data"]["continuationUnavailableReason"],
+        value["continuationUnavailableReason"],
         "reused_connection_lost"
     );
+    assert_eq!(value["upstreamConnectionExitReason"], "max_age_expired");
+    assert_eq!(value["websocketCloseCode"], serde_json::Value::Null);
+    assert_eq!(value["recovered"], true);
+    assert_eq!(value["firstTokenLatencyMs"], 20);
+    assert_eq!(value["latencyDetails"]["upstreamResponseMs"], 1_000);
     assert_eq!(
-        value["data"]["upstreamConnectionExitReason"],
-        "max_age_expired"
-    );
-    assert_eq!(value["data"]["websocketCloseCode"], serde_json::Value::Null);
-    assert_eq!(value["data"]["recovered"], true);
-    assert_eq!(value["data"]["firstTokenLatencyMs"], 20);
-    assert_eq!(value["data"]["latencyDetails"]["upstreamResponseMs"], 1_000);
-    assert_eq!(
-        value["data"]["latencyDetails"]["upstreamApiOverheadMs"],
+        value["latencyDetails"]["upstreamApiOverheadMs"],
         json!(120.25)
     );
+    assert_eq!(value["latencyDetails"]["upstreamEngineMs"], json!(6400.0));
+    assert_eq!(value["latencyDetails"]["upstreamModelTtftMs"], json!(0.0));
     assert_eq!(
-        value["data"]["latencyDetails"]["upstreamEngineMs"],
-        json!(6400.0)
-    );
-    assert_eq!(
-        value["data"]["latencyDetails"]["upstreamModelTtftMs"],
-        json!(0.0)
-    );
-    assert_eq!(
-        value["data"]["latencyDetails"]["upstreamModelGenerationMs"],
+        value["latencyDetails"]["upstreamModelGenerationMs"],
         json!(1.75)
     );
     assert_eq!(
-        value["data"]["latencyDetails"]["upstreamPreVisibleInferenceMs"],
+        value["latencyDetails"]["upstreamPreVisibleInferenceMs"],
         json!(1.25)
     );
     assert_eq!(
         serde_json::json!({
-            "accountId": value["data"]["accountId"],
-            "accountName": value["data"]["accountName"],
-            "accountEmail": value["data"]["accountEmail"],
-            "authenticationKind": value["data"]["authenticationKind"],
-            "attemptCredentialName": value["data"]["attempts"][0]["credentialName"],
-            "attemptAccountId": value["data"]["attempts"][0]["accountId"],
-            "attemptAccountName": value["data"]["attempts"][0]["accountName"],
-            "attemptAccountEmail": value["data"]["attempts"][0]["accountEmail"],
-            "attemptAuthenticationKind": value["data"]["attempts"][0]["authenticationKind"],
+            "accountId": value["accountId"],
+            "accountName": value["accountName"],
+            "accountEmail": value["accountEmail"],
+            "authenticationKind": value["authenticationKind"],
+            "attemptCredentialName": value["attempts"][0]["credentialName"],
+            "attemptAccountId": value["attempts"][0]["accountId"],
+            "attemptAccountName": value["attempts"][0]["accountName"],
+            "attemptAccountEmail": value["attempts"][0]["accountEmail"],
+            "attemptAuthenticationKind": value["attempts"][0]["authenticationKind"],
         }),
         serde_json::json!({
             "accountId": "acct_snap_a",
@@ -840,8 +824,7 @@ async fn zero_attempt_failure_detail_omits_trace_and_keeps_missing_upstream_fact
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let data = &value["data"];
+    let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(data["requestId"], "req_early");
     assert_eq!(data["attemptCount"], 0);
     assert_eq!(data["attempts"], json!([]));
@@ -903,29 +886,29 @@ async fn ops_errors_should_keep_account_label_and_authentication_contract() {
         .await
         .expect("ops errors body");
     let value: serde_json::Value = serde_json::from_slice(&body).expect("ops errors JSON");
-    assert_eq!(value["data"]["items"][0]["clientApiKeyName"], "Production");
+    assert_eq!(value["items"][0]["clientApiKeyName"], "Production");
     assert_eq!(
         serde_json::json!({
-            "provider": value["data"]["items"][0]["provider"],
-            "authenticationKind": value["data"]["items"][0]["authenticationKind"],
-            "kind": value["data"]["items"][0]["kind"],
-            "accountId": value["data"]["items"][0]["accountId"],
-            "accountLabel": value["data"]["items"][0]["metadata"]["accountLabel"],
-            "accountPlanType": value["data"]["items"][0]["accountPlanType"],
-            "accountPlanTypeDisplay": value["data"]["items"][0]["accountPlanTypeDisplay"],
-            "clientStatusCode": value["data"]["items"][0]["clientStatusCode"],
-            "upstreamStatusCode": value["data"]["items"][0]["upstreamStatusCode"],
-            "route": value["data"]["items"][0]["route"],
-            "requestedModel": value["data"]["items"][0]["requestedModel"],
-            "clientTransport": value["data"]["items"][0]["clientTransport"],
-            "clientIp": value["data"]["items"][0]["clientIp"],
-            "userAgent": value["data"]["items"][0]["userAgent"],
-            "providerErrorCode": value["data"]["items"][0]["providerErrorCode"],
-            "upstreamSendState": value["data"]["items"][0]["upstreamSendState"],
-            "errorDetails": value["data"]["items"][0]["errorDetails"],
-            "continuationUnavailableReason": value["data"]["items"][0]["metadata"]["continuationUnavailableReason"],
-            "upstreamConnectionExitReason": value["data"]["items"][0]["metadata"]["upstreamConnectionExitReason"],
-            "upstreamConnectionAgeMs": value["data"]["items"][0]["metadata"]["upstreamConnectionAgeMs"],
+            "provider": value["items"][0]["provider"],
+            "authenticationKind": value["items"][0]["authenticationKind"],
+            "kind": value["items"][0]["kind"],
+            "accountId": value["items"][0]["accountId"],
+            "accountLabel": value["items"][0]["metadata"]["accountLabel"],
+            "accountPlanType": value["items"][0]["accountPlanType"],
+            "accountPlanTypeDisplay": value["items"][0]["accountPlanTypeDisplay"],
+            "clientStatusCode": value["items"][0]["clientStatusCode"],
+            "upstreamStatusCode": value["items"][0]["upstreamStatusCode"],
+            "route": value["items"][0]["route"],
+            "requestedModel": value["items"][0]["requestedModel"],
+            "clientTransport": value["items"][0]["clientTransport"],
+            "clientIp": value["items"][0]["clientIp"],
+            "userAgent": value["items"][0]["userAgent"],
+            "providerErrorCode": value["items"][0]["providerErrorCode"],
+            "upstreamSendState": value["items"][0]["upstreamSendState"],
+            "errorDetails": value["items"][0]["errorDetails"],
+            "continuationUnavailableReason": value["items"][0]["metadata"]["continuationUnavailableReason"],
+            "upstreamConnectionExitReason": value["items"][0]["metadata"]["upstreamConnectionExitReason"],
+            "upstreamConnectionAgeMs": value["items"][0]["metadata"]["upstreamConnectionAgeMs"],
         }),
         serde_json::json!({
             "provider": "openai",
@@ -1043,33 +1026,33 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
             .expect("diagnostics body");
         let value: serde_json::Value = serde_json::from_slice(&body).expect("diagnostics JSON");
         assert_eq!(
-            value["data"]["items"][0]["accountUpstreamPeer"],
+            value["items"][0]["accountUpstreamPeer"],
             json!(peer.map(|(d, o)| d && o))
         );
-        assert_eq!(value["data"]["items"][0]["providers"], json!(["openai"]));
-        assert_eq!(value["data"]["items"][0]["platformIcon"], "Adobe");
-        assert_eq!(value["data"]["items"][0]["requestShare"], 0.5);
-        assert_eq!(value["data"]["items"][0]["retryCount"], 3);
-        assert_eq!(value["data"]["items"][0]["retryRate"], 0.5);
+        assert_eq!(value["items"][0]["providers"], json!(["openai"]));
+        assert_eq!(value["items"][0]["platformIcon"], "Adobe");
+        assert_eq!(value["items"][0]["requestShare"], 0.5);
+        assert_eq!(value["items"][0]["retryCount"], 3);
+        assert_eq!(value["items"][0]["retryRate"], 0.5);
         assert_eq!(
-            value["data"]["items"][0]["authenticationKind"],
+            value["items"][0]["authenticationKind"],
             serde_json::json!(authentication_kind)
         );
         assert_eq!(
-            value["data"]["items"][0]["accountPlanType"],
+            value["items"][0]["accountPlanType"],
             serde_json::json!(plan_type)
         );
         assert_eq!(
-            value["data"]["items"][0]["accountPlanTypeDisplay"],
+            value["items"][0]["accountPlanTypeDisplay"],
             serde_json::json!(plan_display)
         );
         assert_eq!(
             (
-                &value["data"]["items"][0]["key"],
-                &value["data"]["items"][0]["name"],
-                &value["data"]["items"][0]["accountEmail"],
-                &value["data"]["items"][0]["latencyP95Ms"],
-                &value["data"]["dimension"],
+                &value["items"][0]["key"],
+                &value["items"][0]["name"],
+                &value["items"][0]["accountEmail"],
+                &value["items"][0]["latencyP95Ms"],
+                &value["dimension"],
             ),
             (
                 &serde_json::json!("acct_diag"),
@@ -1392,108 +1375,96 @@ async fn usage_route_projects_request_facts_and_billing() {
         .expect("usage response body");
     let value: serde_json::Value = serde_json::from_slice(&body).expect("usage response JSON");
 
-    assert_eq!(value["data"]["items"][0]["quotaCreditsUsed"], true);
-    assert_eq!(value["data"]["items"][3]["quotaCreditsUsed"], false);
-    assert!(value["data"]["items"][0].get("rateLimitHeaders").is_none());
-    assert_eq!(value["data"]["items"][5]["accountPlanType"], "g1-pro-tier");
+    assert_eq!(value["items"][0]["quotaCreditsUsed"], true);
+    assert_eq!(value["items"][3]["quotaCreditsUsed"], false);
+    assert!(value["items"][0].get("rateLimitHeaders").is_none());
+    assert_eq!(value["items"][5]["accountPlanType"], "g1-pro-tier");
     assert_eq!(
-        value["data"]["items"][5]["accountPlanTypeDisplay"],
+        value["items"][5]["accountPlanTypeDisplay"],
         "Pro subscription"
     );
-    assert!(value["data"]["items"][0]["errorCode"].is_null());
-    assert!(value["data"]["items"][0]["errorMessage"].is_null());
-    assert_eq!(value["data"]["items"][3]["errorCode"], "server_error");
+    assert!(value["items"][0]["errorCode"].is_null());
+    assert!(value["items"][0]["errorMessage"].is_null());
+    assert_eq!(value["items"][3]["errorCode"], "server_error");
     assert_eq!(
-        value["data"]["items"][3]["upstreamErrorMessage"],
+        value["items"][3]["upstreamErrorMessage"],
         "Retry once capacity is available."
     );
-    assert_eq!(value["data"]["items"][3]["retryAfterMs"], 30_000);
-    assert_eq!(value["data"]["items"][3]["clientStatusCode"], 503);
-    assert_eq!(value["data"]["items"][3]["upstreamStatusCode"], 429);
-    assert_eq!(value["data"]["items"][3]["errorOrigin"], "upstream");
-    assert_eq!(value["data"]["items"][4]["errorOrigin"], "upstream");
-    assert_eq!(value["data"]["items"][0]["errorOrigin"], "unknown");
+    assert_eq!(value["items"][3]["retryAfterMs"], 30_000);
+    assert_eq!(value["items"][3]["clientStatusCode"], 503);
+    assert_eq!(value["items"][3]["upstreamStatusCode"], 429);
+    assert_eq!(value["items"][3]["errorOrigin"], "upstream");
+    assert_eq!(value["items"][4]["errorOrigin"], "upstream");
+    assert_eq!(value["items"][0]["errorOrigin"], "unknown");
     assert_eq!(
-        value["data"]["items"][4].get("upstreamStatusCode"),
+        value["items"][4].get("upstreamStatusCode"),
         Some(&serde_json::Value::Null)
     );
     assert_eq!(
-        value["data"]["items"][4].get("clientStatusCode"),
+        value["items"][4].get("clientStatusCode"),
         Some(&serde_json::Value::Null)
     );
-    assert_eq!(value["data"]["items"][4]["logicalOutcome"], "incomplete");
+    assert_eq!(value["items"][4]["logicalOutcome"], "incomplete");
+    assert_eq!(value["items"][4]["errorKind"], "upstream_unavailable");
+    assert_eq!(value["items"][4]["websocketCloseCode"], 1012);
+    assert_eq!(value["items"][4]["errorCode"], serde_json::Value::Null);
+    assert_eq!(value["items"][4]["recovered"], false);
     assert_eq!(
-        value["data"]["items"][4]["errorKind"],
-        "upstream_unavailable"
-    );
-    assert_eq!(value["data"]["items"][4]["websocketCloseCode"], 1012);
-    assert_eq!(
-        value["data"]["items"][4]["errorCode"],
-        serde_json::Value::Null
-    );
-    assert_eq!(value["data"]["items"][4]["recovered"], false);
-    assert_eq!(
-        value["data"]["items"][3]["errorMessage"],
+        value["items"][3]["errorMessage"],
         "The upstream service is temporarily unavailable."
     );
-    assert_eq!(value["data"]["items"][0]["clientApiKeyName"], "Production");
-    assert_eq!(value["data"]["items"][0]["accountNotes"], "Team workspace");
+    assert_eq!(value["items"][0]["clientApiKeyName"], "Production");
+    assert_eq!(value["items"][0]["accountNotes"], "Team workspace");
+    assert_eq!(value["items"][0]["accountPlanType"], "supergrok_plus");
+    assert_eq!(value["items"][0]["accountPlanTypeDisplay"], "SupergrokPlus");
     assert_eq!(
-        value["data"]["items"][0]["accountPlanType"],
-        "supergrok_plus"
-    );
-    assert_eq!(
-        value["data"]["items"][0]["accountPlanTypeDisplay"],
-        "SupergrokPlus"
-    );
-    assert_eq!(
-        value["data"]["items"][0]["billing"]["longContextBillingApplied"],
+        value["items"][0]["billing"]["longContextBillingApplied"],
         true
     );
     assert_eq!(
-        value["data"]["items"][1]["billing"]["longContextBillingApplied"],
+        value["items"][1]["billing"]["longContextBillingApplied"],
         false
     );
     assert_eq!(
-        value["data"]["items"][0]["billing"]["inputPriceDisplay"],
+        value["items"][0]["billing"]["inputPriceDisplay"],
         "$10 / 1M Token"
     );
     assert_eq!(
-        value["data"]["items"][0]["billing"]["outputPriceDisplay"],
+        value["items"][0]["billing"]["outputPriceDisplay"],
         "$60 / 1M Token"
     );
     assert_eq!(
-        value["data"]["items"][0]["billing"]["cacheWritePriceDisplay"],
+        value["items"][0]["billing"]["cacheWritePriceDisplay"],
         "$12.5 / 1M Token"
     );
     assert_eq!(
-        value["data"]["items"][0]["billing"]["serviceTierDisplay"],
+        value["items"][0]["billing"]["serviceTierDisplay"],
         "Standard"
     );
 
     assert_eq!(
         serde_json::json!({
-            "route": value["data"]["items"][0]["route"],
-            "serviceTier": value["data"]["items"][0]["serviceTier"],
-            "accountId": value["data"]["items"][0]["accountId"],
-            "accountName": value["data"]["items"][0]["accountName"],
-            "accountEmail": value["data"]["items"][0]["accountEmail"],
-            "authenticationKind": value["data"]["items"][0]["authenticationKind"],
-            "imageInputTokens": value["data"]["items"][0]["tokenDetails"]["imageInputTokens"],
-            "imageOutputTokens": value["data"]["items"][0]["tokenDetails"]["imageOutputTokens"],
-            "requestedModel": value["data"]["items"][0]["requestedModel"],
-            "upstreamModel": value["data"]["items"][0]["upstreamModel"],
-            "reasoningEffort": value["data"]["items"][0]["reasoningEffort"],
-            "reasoningPreset": value["data"]["items"][0]["reasoningPreset"],
-            "subagentKind": value["data"]["items"][0]["subagentKind"],
-            "compact": value["data"]["items"][0]["compact"],
-            "clientTransport": value["data"]["items"][0]["clientTransport"],
-            "upstreamTransport": value["data"]["items"][0]["upstreamTransport"],
-            "latencyDetails": value["data"]["items"][0]["latencyDetails"],
-            "firstTokenLatencyMs": value["data"]["items"][0]["firstTokenLatencyMs"],
-            "latencyMs": value["data"]["items"][0]["latencyMs"],
-            "clientIp": value["data"]["items"][0]["clientIp"],
-            "userAgent": value["data"]["items"][0]["userAgent"],
+            "route": value["items"][0]["route"],
+            "serviceTier": value["items"][0]["serviceTier"],
+            "accountId": value["items"][0]["accountId"],
+            "accountName": value["items"][0]["accountName"],
+            "accountEmail": value["items"][0]["accountEmail"],
+            "authenticationKind": value["items"][0]["authenticationKind"],
+            "imageInputTokens": value["items"][0]["tokenDetails"]["imageInputTokens"],
+            "imageOutputTokens": value["items"][0]["tokenDetails"]["imageOutputTokens"],
+            "requestedModel": value["items"][0]["requestedModel"],
+            "upstreamModel": value["items"][0]["upstreamModel"],
+            "reasoningEffort": value["items"][0]["reasoningEffort"],
+            "reasoningPreset": value["items"][0]["reasoningPreset"],
+            "subagentKind": value["items"][0]["subagentKind"],
+            "compact": value["items"][0]["compact"],
+            "clientTransport": value["items"][0]["clientTransport"],
+            "upstreamTransport": value["items"][0]["upstreamTransport"],
+            "latencyDetails": value["items"][0]["latencyDetails"],
+            "firstTokenLatencyMs": value["items"][0]["firstTokenLatencyMs"],
+            "latencyMs": value["items"][0]["latencyMs"],
+            "clientIp": value["items"][0]["clientIp"],
+            "userAgent": value["items"][0]["userAgent"],
         }),
         serde_json::json!({
             "route": "/v1/responses",
@@ -1533,15 +1504,12 @@ async fn usage_route_projects_request_facts_and_billing() {
         })
     );
     assert_eq!(
-        value["data"]["items"][1]["billing"]["totalAmountDisplay"],
+        value["items"][1]["billing"]["totalAmountDisplay"],
         "≈ $0.007"
     );
-    assert_eq!(
-        value["data"]["items"][2]["billing"]["totalAmountDisplay"],
-        "$0.007"
-    );
+    assert_eq!(value["items"][2]["billing"]["totalAmountDisplay"], "$0.007");
 
-    let value_before_peer_refresh = value["data"]["items"].as_array().unwrap();
+    let value_before_peer_refresh = value["items"].as_array().unwrap();
     // 互联标识随当前摘要变化，重复请求共享同一账号，既有请求快照保持原值
     for peer in [
         Some((true, true)),
@@ -1565,7 +1533,7 @@ async fn usage_route_projects_request_facts_and_billing() {
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        for item in value["data"]["items"].as_array().unwrap() {
+        for item in value["items"].as_array().unwrap() {
             assert_eq!(
                 item["accountUpstreamPeer"],
                 json!(peer.map(|(d, o)| d && o))
@@ -1686,9 +1654,9 @@ async fn calendar_queries_and_display_follow_deployment_timezone_with_one_anchor
             start.parse::<chrono::DateTime<Utc>>().unwrap()
         );
         assert_eq!(queried.end, end);
-        assert_eq!(value["data"]["asOf"], anchor);
-        assert_eq!(value["data"]["asOfDisplay"], display);
-        let analytics = &value["data"]["analytics"];
+        assert_eq!(value["asOf"], anchor);
+        assert_eq!(value["asOfDisplay"], display);
+        let analytics = &value["analytics"];
         assert_eq!(analytics["coverageStart"], start);
         assert_eq!(analytics["coverageEnd"], anchor);
         assert_eq!(
@@ -1697,9 +1665,7 @@ async fn calendar_queries_and_display_follow_deployment_timezone_with_one_anchor
         );
         assert_eq!(analytics["coverageEndDisplay"], display);
         assert_eq!(analytics["generatedAtDisplay"], display);
-        let points = value["data"]["healthTimeline"]["points"]
-            .as_array()
-            .unwrap();
+        let points = value["healthTimeline"]["points"].as_array().unwrap();
         assert_eq!(points.len(), slots);
         let labels = points
             .iter()
@@ -1829,7 +1795,7 @@ async fn usage_insights_maps_load_summary_and_points_to_camel_case() {
     let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, StatusCode::OK, "{value}");
-    let performance = &value["data"]["performance"];
+    let performance = &value["performance"];
     assert_eq!(
         performance["load"],
         json!({
@@ -1962,9 +1928,8 @@ async fn usage_card_routes_return_only_the_selected_metric_and_validate_options(
             .unwrap();
         let status = response.status();
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(status, StatusCode::OK, "{path}: {value}");
-        let result = &value["data"];
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::OK, "{path}: {result}");
         assert_eq!(result["metric"], metric);
         assert_eq!(result.as_object().unwrap().len(), 4);
         let data = &result["data"];
@@ -2131,33 +2096,35 @@ async fn usage_record_query_accepts_error_sources_only_for_error_status() {
     use tower::ServiceExt as _;
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
+    let invalid = StatusCode::UNPROCESSABLE_ENTITY;
+    let bad_combination = StatusCode::BAD_REQUEST;
     for (query, expected) in [
-        ("", Some(UsageRecordStatus::Success)),
-        ("status=success", Some(UsageRecordStatus::Success)),
-        ("status=error", Some(UsageRecordStatus::Error(None))),
-        ("status=all", Some(UsageRecordStatus::All)),
+        ("", Ok(UsageRecordStatus::Success)),
+        ("status=success", Ok(UsageRecordStatus::Success)),
+        ("status=error", Ok(UsageRecordStatus::Error(None))),
+        ("status=all", Ok(UsageRecordStatus::All)),
         (
             "status=error&errorOrigin=proxy",
-            Some(UsageRecordStatus::Error(Some(UsageErrorOrigin::Proxy))),
+            Ok(UsageRecordStatus::Error(Some(UsageErrorOrigin::Proxy))),
         ),
         (
             "status=error&errorOrigin=upstream",
-            Some(UsageRecordStatus::Error(Some(UsageErrorOrigin::Upstream))),
+            Ok(UsageRecordStatus::Error(Some(UsageErrorOrigin::Upstream))),
         ),
         (
             "status=error&errorOrigin=connection",
-            Some(UsageRecordStatus::Error(Some(UsageErrorOrigin::Connection))),
+            Ok(UsageRecordStatus::Error(Some(UsageErrorOrigin::Connection))),
         ),
         (
             "status=error&errorOrigin=unknown",
-            Some(UsageRecordStatus::Error(Some(UsageErrorOrigin::Unknown))),
+            Ok(UsageRecordStatus::Error(Some(UsageErrorOrigin::Unknown))),
         ),
-        ("status=failed", None),
-        ("errorOrigin=proxy", None),
-        ("status=success&errorOrigin=proxy", None),
-        ("status=all&errorOrigin=unknown", None),
-        ("status=error&errorOrigin=other", None),
-        ("status=error&errorOrigin=", None),
+        ("status=failed", Err(invalid)),
+        ("errorOrigin=proxy", Err(bad_combination)),
+        ("status=success&errorOrigin=proxy", Err(bad_combination)),
+        ("status=all&errorOrigin=unknown", Err(bad_combination)),
+        ("status=error&errorOrigin=other", Err(invalid)),
+        ("status=error&errorOrigin=", Err(invalid)),
     ] {
         let response = observability::router::<AdminTestState>()
             .with_state(fixture.state())
@@ -2173,20 +2140,23 @@ async fn usage_record_query_accepts_error_sources_only_for_error_status() {
             .unwrap();
         let actual = response.status();
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        assert_eq!(
-            actual,
-            if expected.is_some() {
-                StatusCode::OK
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            "{query}: {}",
-            String::from_utf8_lossy(&body)
-        );
-        if let Some(status_value) = expected {
-            let observed = fixture.observations.lock().unwrap();
-            let query = observed.records.last().unwrap();
-            assert_eq!(query.status, status_value);
+        match expected {
+            Err(status) => {
+                assert_eq!(actual, status, "{query}");
+                let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let problem_type = if status == bad_combination {
+                    "/problems/input/error-origin-requires-failure"
+                } else {
+                    "/problems/validation"
+                };
+                assert_eq!(problem["type"], problem_type, "{query}");
+            }
+            Ok(status_value) => {
+                assert_eq!(actual, StatusCode::OK, "{query}");
+                let observed = fixture.observations.lock().unwrap();
+                let query = observed.records.last().unwrap();
+                assert_eq!(query.status, status_value);
+            }
         }
     }
 }
@@ -2351,7 +2321,7 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status, StatusCode::OK, "{kind}: {value}");
-        let accounts = value["data"]["accountUsage"].as_array().unwrap();
+        let accounts = value["accountUsage"].as_array().unwrap();
         assert_eq!(accounts.len(), 5);
         let window = &accounts[3]["usageWindow"];
         assert_eq!(window.get("resetAt"), Some(&serde_json::Value::Null));
@@ -2367,7 +2337,7 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
             assert_eq!(account["metricValueRaw"], json!(raw));
             assert_eq!(account["lastUsedAt"], json!(last_used_at));
         }
-        let summary = value["data"]["trend"]["summary"].as_array().unwrap();
+        let summary = value["trend"]["summary"].as_array().unwrap();
         assert_eq!(summary.len(), metrics.len());
         for (item, metric) in summary.iter().zip(metrics) {
             assert_eq!(item["metric"], metric);
@@ -2377,10 +2347,7 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
             assert_eq!(summary[0]["value"], "501 ms");
             assert_eq!(summary[1]["value"], "47.3 s");
             assert_eq!(summary[2]["value"], "29 tok/s");
-            assert_eq!(
-                value["data"]["trend"]["points"][0]["firstTokenP95Ms"],
-                500.5
-            );
+            assert_eq!(value["trend"]["points"][0]["firstTokenP95Ms"], 500.5);
         }
     }
 }
@@ -2511,7 +2478,7 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
             let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(status, StatusCode::OK, "{zone}: {value}");
-            let account = &value["data"]["accountUsage"][0];
+            let account = &value["accountUsage"][0];
             assert_eq!(
                 account["lastUsedRelative"], expected,
                 "{zone}: {elapsed_ms:?}"
@@ -2561,18 +2528,28 @@ async fn live_queues_require_admin_and_reject_invalid_or_unbounded_queries() {
     assert_eq!(query(page, true).await.status(), StatusCode::OK);
     for body in [
         json!({}),
-        json!({"accountIds":["invalid"]}),
-        json!({"clientKeyIds":[""]}),
         json!({"accountIds":["acct_a"],"clientKeyIds":vec!["key";200]}),
     ] {
-        assert_eq!(query(body, true).await.status(), StatusCode::BAD_REQUEST);
+        let response = query(body, true).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem = crate::support::response_json(response).await;
+        assert_eq!(problem["type"], "/problems/usage/queue-selection-invalid");
+        assert_eq!(problem["params"], json!({"limit": 200}));
+    }
+    for (body, pointer) in [
+        (json!({"accountIds":["invalid"]}), "/accountIds"),
+        (json!({"clientKeyIds":[""]}), "/clientKeyIds"),
+    ] {
+        let response = query(body, true).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let problem = crate::support::response_json(response).await;
+        assert_eq!(problem["errors"][0]["pointer"], pointer);
     }
     let response = query(valid, true).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let body: serde_json::Value =
+    let data: serde_json::Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
-    let data = &body["data"];
     assert_eq!(
         data["accounts"][1],
         json!({"accountId":"acct_b","ordinary":{"inFlight":null,"waiting":2},"reserved":{"inFlight":null,"waiting":0}})

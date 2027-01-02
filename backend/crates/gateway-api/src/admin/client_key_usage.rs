@@ -3,6 +3,8 @@
 use axum::{Router, extract::State, http::StatusCode, response::IntoResponse, routing::get};
 use chrono::{DateTime, Utc};
 use gateway_admin::model::observability::{KeyStatisticsOverview, KeyUsageMetric, TimeRange};
+use gateway_admin::model::problem::CommonError;
+use gateway_admin::model::problem::InputError;
 use gateway_admin::{
     AdminServices,
     model::client_keys::{
@@ -14,8 +16,7 @@ use gateway_core::{account::ProviderAccountId, policy::ClientApiKeyId};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse,
-    client_keys::ClientBudgetView, wire::map_admin_service_error,
+    AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse, client_keys::ClientBudgetView,
 };
 use crate::{SessionState, time::TimePresenter};
 
@@ -44,7 +45,7 @@ struct StatisticsQuery {
 }
 
 fn key_id(value: String) -> Result<ClientApiKeyId, AdminError> {
-    ClientApiKeyId::new(value).map_err(|_| AdminError::bad_request("API Key ID 无效"))
+    ClientApiKeyId::new(value).map_err(|_| AdminError::invalid_field("id"))
 }
 
 #[derive(Serialize)]
@@ -66,16 +67,11 @@ async fn statistics<S: SessionState>(
     let id = key_id(query.id.clone())?;
     let tz = services.timezone();
     let range = statistics_range(&query, tz)?;
-    let budget = services
-        .client_keys()
-        .budget(&id)
-        .await
-        .map_err(map_admin_service_error)?;
+    let budget = services.client_keys().budget(&id).await?;
     let overview = services
         .observability()
         .client_key_statistics(range, &id, query.metric)
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     let end = tz.local(range.end).date_naive();
     let dates = tz
         .local(range.start)
@@ -85,12 +81,12 @@ async fn statistics<S: SessionState>(
         .collect();
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(Statistics {
+        Statistics {
             budget: ClientBudgetView::new(&budget, TimePresenter::new(tz)),
             dates,
             as_of: range.end.timestamp_millis(),
             overview,
-        }),
+        },
     ))
 }
 
@@ -100,7 +96,7 @@ fn statistics_range(
 ) -> Result<TimeRange, AdminError> {
     let period = query.period.as_deref().unwrap_or("7d");
     if !matches!(period, "7d" | "30d") {
-        return Err(AdminError::bad_request("统计周期须为 7 天或 30 天"));
+        return Err(InputError::StatisticsPeriodInvalid.into());
     }
     crate::time::query_range(
         None,
@@ -110,7 +106,7 @@ fn statistics_range(
         tz,
         "7d",
     )
-    .map_err(|_| AdminError::bad_request("统计时间范围无效"))
+    .map_err(|_| CommonError::InvalidTimeRange.into())
 }
 
 async fn models<S: SessionState>(
@@ -121,17 +117,12 @@ async fn models<S: SessionState>(
     let services = state.admin_services();
     let range = statistics_range(&query, services.timezone())?;
     let id = key_id(query.id)?;
-    services
-        .client_keys()
-        .budget(&id)
-        .await
-        .map_err(map_admin_service_error)?;
+    services.client_keys().budget(&id).await?;
     let items = services
         .observability()
         .client_key_models(range, &id)
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(items)))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, items))
 }
 
 #[derive(Deserialize)]
@@ -153,9 +144,8 @@ async fn accounts<S: SessionState>(
         .admin_services()
         .client_keys()
         .budget_reference_accounts(&key_id(query.id)?, &query.search, &query.cursor)
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(page)))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, page))
 }
 
 #[derive(Deserialize)]
@@ -189,17 +179,13 @@ async fn reference_windows(
     account: String,
 ) -> Result<Vec<ClientKeyBudgetReference>, AdminError> {
     let account_id =
-        ProviderAccountId::new(account).map_err(|_| AdminError::bad_request("参考账号 ID 无效"))?;
-    let key = services
-        .client_keys()
-        .get(id)
-        .await
-        .map_err(map_admin_service_error)?;
+        ProviderAccountId::new(account).map_err(|_| AdminError::invalid_field("accountId"))?;
+    let key = services.client_keys().get(id).await?;
     services
         .accounts()
         .key_budget_references(&account_id, &key.groups)
         .await
-        .map_err(map_admin_service_error)
+        .map_err(AdminError::from)
 }
 
 async fn preview<S: SessionState>(
@@ -234,12 +220,11 @@ async fn preview<S: SessionState>(
     let revision = services
         .client_keys()
         .budget_window(&id, ClientKeyBudgetWindowPeriod::Weekly)
-        .await
-        .map_err(map_admin_service_error)?
+        .await?
         .revision;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(Preview { revision, windows }),
+        Preview { revision, windows },
     ))
 }
 
@@ -269,7 +254,7 @@ async fn align<S: SessionState>(
                 && reference.bounds.starts_at == input.starts_at
                 && reference.bounds.ends_at == input.ends_at
         })
-        .ok_or_else(|| AdminError::conflict("参考窗口已变化，请重新预览"))?;
+        .ok_or(InputError::ReferenceWindowChanged)?;
     let revision = services
         .client_keys()
         .set_budget_window(
@@ -282,10 +267,6 @@ async fn align<S: SessionState>(
             },
             ClientKeyBudgetMutationOrigin::Admin,
         )
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(revision),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, revision))
 }

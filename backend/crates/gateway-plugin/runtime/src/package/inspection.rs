@@ -12,6 +12,7 @@ use gateway_admin::{
             PluginArtifactIconVariants, PluginArtifactMetadata, PluginCompatibilityRequirements,
             PluginContribution, PluginIconTheme,
         },
+        problem::{PluginError, RuntimeError},
     },
     ports::plugins::PluginPackageInspector,
 };
@@ -25,7 +26,7 @@ pub(crate) fn configuration_validator(
         .offline()
         .with_pattern_options(jsonschema::PatternOptions::fancy_regex().backtrack_limit(20_000))
         .build(schema)
-        .map_err(|_| AdminError::invalid("插件配置 schema 无效或引用外部资源"))
+        .map_err(|_| RuntimeError::InvalidConfigSchema.into())
 }
 
 pub struct PackageInspector {
@@ -51,7 +52,7 @@ impl PackageInspector {
     ) -> Result<(InspectedPluginArtifact, PluginCompatibilityRequirements), AdminError> {
         let permit = Arc::clone(&self.slots)
             .try_acquire_owned()
-            .map_err(|_| AdminError::unavailable("插件包校验繁忙，请稍后重试"))?;
+            .map_err(|_| RuntimeError::ValidationBusy)?;
         let limits = self.limits;
         tokio::task::spawn_blocking(move || {
             // blocking 任务取消后仍可能运行，容量引用由任务持有直到真正结束
@@ -72,13 +73,11 @@ impl ValidatedPackage {
         let manifest = self.manifest();
         let target = manifest
             .package_for_platform(std::env::consts::OS, std::env::consts::ARCH)
-            .map_err(|_| AdminError::invalid("插件不支持当前运行平台"))?;
+            .map_err(|_| RuntimeError::PlatformUnsupported)?;
         // 只校验声明本身，实例配置在实际创建或切换时验证
         configuration_validator(&manifest.configuration_schema)?;
         let metadata = PluginArtifactMetadata {
-            plugin_id: manifest
-                .plugin_id()
-                .map_err(|_| AdminError::invalid("插件身份不合法"))?,
+            plugin_id: manifest.plugin_id().map_err(|_| PluginError::InvalidId)?,
             version: manifest.version.to_string(),
             name: manifest.name.clone(),
             display_name: manifest.display_name.clone(),
@@ -107,28 +106,28 @@ impl ValidatedPackage {
                 .iter()
                 .map(|(capability, declaration)| {
                     Ok((
-                        identifier(*capability)?,
+                        capability.identifier().to_owned(),
                         PluginContribution {
                             id: declaration.id.clone(),
                             version: declaration.version,
                             stages: declaration
                                 .stages
                                 .iter()
-                                .map(|stage| identifier(*stage))
+                                .map(stage_identifier)
                                 .collect::<Result<_, _>>()?,
                             input_formats: declaration.input_formats.clone(),
                             output_formats: declaration.output_formats.clone(),
                             omit_body_at: declaration
                                 .omit_body_at
                                 .iter()
-                                .map(|stage| identifier(*stage))
+                                .map(stage_identifier)
                                 .collect::<Result<_, _>>()?,
                             http_paths: declaration.http_paths.clone(),
                             websocket_error_codes: declaration.websocket_error_codes.clone(),
                         },
                     ))
                 })
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, AdminError>>()?,
             configuration_schema: manifest.configuration_schema.clone(),
             secret_fields: manifest.secret_fields.iter().cloned().collect(),
             state_namespaces: super::state_configuration(manifest)?.namespaces,
@@ -191,8 +190,8 @@ impl PluginPackageInspector for PackageInspector {
         let permit = Arc::clone(&self.slots).acquire_owned();
         let permit = tokio::time::timeout(Duration::from_secs(5), permit)
             .await
-            .map_err(|_| AdminError::unavailable("插件图标读取繁忙，请稍后重试"))?
-            .map_err(|_| AdminError::unavailable("插件包校验繁忙，请稍后重试"))?;
+            .map_err(|_| RuntimeError::IconBusy)?
+            .map_err(|_| RuntimeError::ValidationBusy)?;
         let limits = self.limits;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -206,11 +205,11 @@ impl PluginPackageInspector for PackageInspector {
                 .resources
                 .get(path)
                 .cloned()
-                .ok_or_else(|| AdminError::invalid("插件图标资源声明无效"))?;
+                .ok_or(RuntimeError::InvalidIcon)?;
             let body = package
                 .resource(path)
                 .map(<[u8]>::to_vec)
-                .ok_or_else(|| AdminError::invalid("插件图标资源缺失"))?;
+                .ok_or(RuntimeError::IconMissing)?;
             Ok(Some(PluginArtifactIconResource { content_type, body }))
         })
         .await
@@ -224,7 +223,7 @@ impl PluginPackageInspector for PackageInspector {
     ) -> Result<gateway_admin::model::plugins::PluginCompatibilityRequirements, AdminError> {
         let permit = Arc::clone(&self.slots)
             .try_acquire_owned()
-            .map_err(|_| AdminError::unavailable("插件包校验繁忙，请稍后重试"))?;
+            .map_err(|_| RuntimeError::ValidationBusy)?;
         let limits = self.limits;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -244,30 +243,31 @@ impl PluginPackageInspector for PackageInspector {
 pub(crate) fn inspection_error(error: PackageError) -> AdminError {
     match error {
         PackageError::Manifest(gateway_plugin_sdk::ManifestError::Incompatible) => {
-            AdminError::invalid("插件清单或协议版本不兼容，请使用当前 SDK 重新构建")
+            RuntimeError::IncompatibleManifest
         }
         PackageError::Manifest(gateway_plugin_sdk::ManifestError::Platform) => {
-            AdminError::invalid("插件不支持当前运行平台")
+            RuntimeError::PlatformUnsupported
         }
         PackageError::Manifest(gateway_plugin_sdk::ManifestError::Invalid) => {
-            AdminError::invalid("插件清单格式不合法")
+            RuntimeError::InvalidManifest
         }
-        PackageError::Digest => AdminError::invalid("插件包摘要校验失败，请重新安装"),
-        PackageError::Archive => AdminError::invalid("插件包损坏或归档格式不合法"),
-        PackageError::Path => AdminError::invalid("插件包包含不安全或重复路径"),
-        PackageError::Limit => AdminError::invalid("插件包超过大小或文件数量限制"),
-        PackageError::Cache => AdminError::unavailable("插件制品缓存暂不可用"),
+        PackageError::Digest => RuntimeError::InvalidDigest,
+        PackageError::Archive => RuntimeError::InvalidArchive,
+        PackageError::Path => RuntimeError::InvalidPackagePath,
+        PackageError::Limit => RuntimeError::PackageLimit,
+        PackageError::Cache => RuntimeError::CacheUnavailable,
     }
+    .into()
 }
 
 fn icon_error(error: PackageError) -> AdminError {
     tracing::warn!(error = ?error, "installed plugin icon validation failed");
-    AdminError::unavailable("插件图标读取失败")
+    PluginError::IconUnavailable.into()
 }
 
-fn identifier(value: impl serde::Serialize) -> Result<String, AdminError> {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .ok_or_else(|| AdminError::internal("插件描述转换失败"))
+pub(crate) fn stage_identifier(stage: &gateway_plugin_sdk::Stage) -> Result<String, AdminError> {
+    match serde_json::to_value(stage) {
+        Ok(serde_json::Value::String(name)) => Ok(name),
+        _ => Err(AdminError::internal("插件调用阶段转换失败")),
+    }
 }

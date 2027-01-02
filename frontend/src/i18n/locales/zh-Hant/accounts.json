@@ -441,7 +441,6 @@
       "exportUnsupported": "所選帳號中有帳號不支援匯出憑據",
       "deleted": "賬號已刪除",
       "deletedAccountDeletedAccounts": "已刪除 {count} 個賬號",
-      "partialDeletion": "已刪除 {count} 個賬號，其餘未刪除：{value}",
       "exportSelectionRequired": "請選擇要導出的賬號",
       "exported": "已導出 {count} 個賬號",
       "exportFailed": "導出失敗",
@@ -723,7 +722,7 @@
       "confirmReset": "確認重置",
       "lastResetCompleted": "上次重置已完成",
       "resetSuccess": "額度已重置",
-      "resultUnknown": "消費結果暫不確定，重試會複用同一個請求標識",
+      "resultUnknown": "重設結果未知，請先核對",
       "quotaResetFailed": "額度重置失敗",
       "alreadyProcessed": "該重置操作已被處理，請先刷新重置卡列表",
       "noCredits": "當前沒有可用的主動重置卡",
@@ -846,7 +845,7 @@
       "confirmAll": "當前設備和其他設備都需重新登錄",
       "allRequested": "設備全部登出成功",
       "completed": "設備登出成功",
-      "requestUnconfirmed": "{message}\n無法確認登出結果，請刷新列表核對後再操作",
+      "requestUnconfirmed": "登出結果未知，請重新整理核對",
       "confirmAllTitle": "登出全部設備？"
     }
   }

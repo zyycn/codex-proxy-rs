@@ -23,6 +23,7 @@ use crate::{
             AccountGroupPage, AccountGroupRecord, CreateAccountGroup, DeleteAccountGroup,
             NewAccountGroup, SetAccountGroupEnabled, UpdateAccountGroup,
         },
+        problem::GroupError,
     },
     ports::store::{
         AccountGroupStore, AccountRuntimeStore, AdminStoreError, AdminStoreErrorKind,
@@ -142,7 +143,7 @@ impl AccountGroupService for DefaultAccountGroupService {
         let snapshot = self
             .published_snapshot
             .acquire()
-            .map_err(|_| AdminError::unavailable("模型目录尚未就绪"))?;
+            .map_err(|_| GroupError::CatalogUnavailable)?;
         Ok(snapshot.upstream_models_for_group(group))
     }
 
@@ -301,11 +302,11 @@ fn map_delete_error(error: AdminStoreError) -> AdminError {
     if error.kind() != AdminStoreErrorKind::Conflict {
         return map_store_error(error, "account group");
     }
-    let message = match error.resource() {
-        PLUGIN_OWNERSHIP => "分组由插件托管，仅在删除所属插件实例后解除托管",
-        CLIENT_KEY_REFERENCE => "请先在 API 密钥中解除对该分组的引用",
-        PLUGIN_ACCOUNT_REFERENCE => "请先在所属插件中将账号移出该分组",
-        _ => "分组仍在使用，暂时无法删除",
+    let problem = match error.resource() {
+        PLUGIN_OWNERSHIP => GroupError::PluginManaged,
+        CLIENT_KEY_REFERENCE => GroupError::KeyReference,
+        PLUGIN_ACCOUNT_REFERENCE => GroupError::PluginAccountReference,
+        _ => GroupError::InUse,
     };
-    AdminError::conflict(message).with_source(error)
+    AdminError::from(problem).with_source(error)
 }

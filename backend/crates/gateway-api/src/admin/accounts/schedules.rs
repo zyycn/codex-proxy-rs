@@ -1,9 +1,7 @@
 //! 管理端账号排班的读取与原子保存
 
 use crate::SessionState;
-use crate::admin::{
-    AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminResponse, wire::map_admin_service_error,
-};
+use crate::admin::{AdminAuth, AdminError, AdminJson, AdminResponse};
 use axum::{Router, extract::State, http::StatusCode, response::IntoResponse, routing::post};
 use gateway_admin::model::account_schedules::{ScheduleChange, ScheduleQuery};
 
@@ -22,9 +20,8 @@ async fn query<S: SessionState + Send + Sync>(
         .admin_services()
         .account_schedules()
         .query(query)
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(page)))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, page))
 }
 
 async fn save<S: SessionState + Send + Sync>(
@@ -36,10 +33,6 @@ async fn save<S: SessionState + Send + Sync>(
         .admin_services()
         .account_schedules()
         .save(change, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(revision),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, revision))
 }

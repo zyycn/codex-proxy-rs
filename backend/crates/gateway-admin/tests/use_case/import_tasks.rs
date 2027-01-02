@@ -306,6 +306,20 @@ async fn failed_and_unknown_items_should_not_abort_the_batch_or_retry_credential
             ),
             (3, failed, unknown)
         );
+        let problems: Vec<_> = result
+            .items
+            .iter()
+            .filter_map(|item| item.problem.as_ref())
+            .collect();
+        assert_eq!(problems.len(), 1);
+        let problem = serde_json::to_value(problems[0]).unwrap();
+        if unknown == 1 {
+            assert_eq!(problem["type"], "/problems/common/upstream-result-unknown");
+            assert_eq!(problem["outcome"], "unknown");
+        } else {
+            assert_eq!(problem["type"], "/problems/provider/invalid-request");
+            assert!(problem.get("outcome").is_none());
+        }
         assert_eq!(
             recorded(&log)
                 .iter()

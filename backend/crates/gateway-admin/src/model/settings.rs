@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 
 use gateway_core::routing::{ProviderKind, PublicModelId, UpstreamModelId};
 
-use super::Revision;
+use super::{Revision, problem::SettingsError};
 
 /// 客户端模型到上游模型的全局精确映射
 pub type ModelMappings = BTreeMap<PublicModelId, UpstreamModelId>;
@@ -73,22 +73,26 @@ pub const MAX_REQUEST_PROFILES: u16 = 256;
 /// 全局与 Key 画像共用数量及编码大小限制，显式删除也占一个更新项
 pub fn validate_request_profiles<'a>(
     profiles: impl ExactSizeIterator<Item = Option<&'a gateway_core::account::OpaqueProviderData>>,
-) -> Result<(), &'static str> {
+) -> Result<(), SettingsError> {
+    const MAX_PROFILE_KIB: usize = 64;
     validate_request_profile_count(profiles.len())?;
     for profile in profiles.flatten() {
         if serde_json::to_vec(profile.expose_to_provider())
-            .map_or(true, |encoded| encoded.len() > 64 * 1024)
+            .map_or(true, |encoded| encoded.len() > MAX_PROFILE_KIB * 1024)
         {
-            return Err("单个客户端身份配置不能超过 64 KiB");
+            return Err(SettingsError::ProfileSizeExceeded {
+                limit: MAX_PROFILE_KIB,
+            });
         }
     }
     Ok(())
 }
 
 /// 局部更新与保留项合并后仍需满足总量约束
-pub fn validate_request_profile_count(count: usize) -> Result<(), &'static str> {
-    if count > usize::from(MAX_REQUEST_PROFILES) {
-        return Err("客户端身份配置不能超过 256 项");
+pub fn validate_request_profile_count(count: usize) -> Result<(), SettingsError> {
+    let limit = usize::from(MAX_REQUEST_PROFILES);
+    if count > limit {
+        return Err(SettingsError::ProfileCountExceeded { limit });
     }
     Ok(())
 }

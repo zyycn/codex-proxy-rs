@@ -32,6 +32,12 @@ async fn send(
         .unwrap();
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let status = response.status();
+    let content_type = if status.is_success() {
+        "application/json"
+    } else {
+        "application/problem+json"
+    };
+    assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
     let bytes = to_bytes(response.into_body(), 8 * 1024 * 1024)
         .await
         .unwrap();
@@ -58,7 +64,7 @@ async fn import_tasks_should_accept_list_restore_stop_and_deduplicate_without_ec
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    let id = accepted["data"]["taskId"].as_str().unwrap();
+    let id = accepted["taskId"].as_str().unwrap();
     let (_, retried) = send(
         &fixture,
         "POST",
@@ -67,7 +73,7 @@ async fn import_tasks_should_accept_list_restore_stop_and_deduplicate_without_ec
         true,
     )
     .await;
-    assert_eq!(retried["data"]["taskId"], id);
+    assert_eq!(retried["taskId"], id);
     let (_, list) = send(
         &fixture,
         "GET",
@@ -76,7 +82,7 @@ async fn import_tasks_should_accept_list_restore_stop_and_deduplicate_without_ec
         true,
     )
     .await;
-    assert_eq!(list["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
     let (_, detail) = send(
         &fixture,
         "GET",
@@ -85,7 +91,7 @@ async fn import_tasks_should_accept_list_restore_stop_and_deduplicate_without_ec
         true,
     )
     .await;
-    assert_eq!(detail["data"]["items"][0]["status"], "pending");
+    assert_eq!(detail["items"][0]["status"], "pending");
     let (_, stopped) = send(
         &fixture,
         "POST",
@@ -94,8 +100,8 @@ async fn import_tasks_should_accept_list_restore_stop_and_deduplicate_without_ec
         true,
     )
     .await;
-    assert_eq!(stopped["data"]["counts"]["skipped"], 1);
-    assert!(stopped["data"]["finishedAt"].is_string());
+    assert_eq!(stopped["counts"]["skipped"], 1);
+    assert!(stopped["finishedAt"].is_string());
     let mut changed = input();
     changed["items"][0]["data"]["refreshToken"] = json!("changed-synthetic-input");
     assert_eq!(
@@ -135,21 +141,26 @@ async fn import_tasks_should_require_admin_and_enforce_input_bounds() {
             StatusCode::UNAUTHORIZED
         );
     }
-    for count in [0, 201] {
+    for (count, problem_type) in [
+        (0, "/problems/account/import-empty"),
+        (201, "/problems/account/import-limit-exceeded"),
+    ] {
         let mut body = input();
         body["items"] = json!(vec![body["items"][0].clone(); count]);
-        assert_eq!(
-            send(
-                &fixture,
-                "POST",
-                "/api/admin/accounts/import-tasks",
-                body,
-                true
-            )
-            .await
-            .0,
-            StatusCode::BAD_REQUEST
-        );
+        let (status, problem) = send(
+            &fixture,
+            "POST",
+            "/api/admin/accounts/import-tasks",
+            body,
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(problem["status"], status.as_u16());
+        assert_eq!(problem["type"], problem_type);
+        if count > 0 {
+            assert_eq!(problem["params"], json!({"limit": 200}));
+        }
     }
     let mut body = input();
     body["items"][0]["data"]["refreshToken"] = json!("x".repeat(4 * 1024 * 1024));
@@ -174,5 +185,5 @@ async fn import_tasks_should_require_admin_and_enforce_input_bounds() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["data"]["items"], json!([]));
+    assert_eq!(list["items"], json!([]));
 }

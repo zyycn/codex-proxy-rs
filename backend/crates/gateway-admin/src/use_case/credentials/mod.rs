@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gateway_core::{account::ProviderAccountId, routing::ProviderKind, runtime::SnapshotControl};
 
 use crate::{
-    model::AdminError,
+    model::{AdminError, problem::AccountError},
     ports::{provider::ProviderAdminRegistry, proxy::ProxyStore, store::AccountStore},
 };
 
@@ -50,7 +50,7 @@ impl CredentialsService {
             .load_account_record(account_id)
             .await
             .map_err(|error| super::map_store_error(error, "provider credentials"))?
-            .ok_or_else(|| AdminError::not_found("账号不存在"))?;
+            .ok_or(AccountError::NotFound)?;
         self.for_provider(&account.provider_kind)
     }
 

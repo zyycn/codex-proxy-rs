@@ -167,7 +167,6 @@ export function useAccountGroups() {
     success: (count, single) => single
       ? t('groups.actions.groupDeleted')
       : t('groups.actions.deletedGroupDeletedGroups', { count }),
-    partial: (count, value) => t('groups.actions.partialDeletion', { count, value }),
   })
 
   function handlePageChange(page: number) {

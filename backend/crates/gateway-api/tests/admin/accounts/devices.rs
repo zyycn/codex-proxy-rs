@@ -24,7 +24,7 @@ async fn device_mutations_require_admin_confirmation_and_hashed_targets() {
         (
             json!({"scope":"all","confirmed":false}),
             true,
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
             json!({"scope":"all"}),
@@ -34,7 +34,7 @@ async fn device_mutations_require_admin_confirmation_and_hashed_targets() {
         (
             json!({"scope":"one","deviceId":"upstream-session-id"}),
             true,
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
             json!({"scope":"others"}),
@@ -63,7 +63,7 @@ async fn device_mutations_require_admin_confirmation_and_hashed_targets() {
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         let payload: Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(payload["data"].is_null());
+        assert_eq!(payload["status"], expected.as_u16());
         assert!(!String::from_utf8_lossy(&bytes).contains("upstream-session-id"));
     }
 }

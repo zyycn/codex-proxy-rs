@@ -1,6 +1,7 @@
 //! 管理端 HTTP adapter、wire contract 与固定路由
 
 use crate::SessionState;
+use gateway_admin::model::problem::CommonError;
 
 use axum::{
     Router,
@@ -29,11 +30,9 @@ pub mod system;
 pub mod wire;
 
 pub use auth::AdminAuth;
+pub(crate) use extract::AdminPath;
 pub use extract::{AdminJson, AdminQuery};
-pub use wire::{
-    ADMIN_OK_CODE, ADMIN_OK_MESSAGE, AdminEnvelope, AdminError, AdminErrorBody, AdminErrorCode,
-    AdminPageData, AdminResponse, PageMeta, WireValidationError,
-};
+pub use wire::{AdminError, AdminPageData, AdminResponse, PageMeta, WireValidationError};
 
 pub(crate) fn model_router() -> Router<crate::ApiState> {
     plugins::model_router().layer(middleware::map_response(no_store))
@@ -67,11 +66,11 @@ where
 }
 
 async fn method_not_allowed() -> AdminError {
-    AdminError::method_not_allowed()
+    CommonError::MethodNotAllowed.into()
 }
 
 async fn admin_not_found() -> AdminError {
-    AdminError::admin_route_not_found()
+    CommonError::RouteNotFound.into()
 }
 
 async fn no_store(mut response: Response) -> Response {

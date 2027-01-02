@@ -15,6 +15,7 @@ use crate::{
 use gateway_admin::model::{
     AdminError,
     plugins::{PluginContribution, instances::PluginInstance},
+    problem::{PluginError, RuntimeError},
 };
 use gateway_core::{account::AccountRelation, engine::middleware::MiddlewareMount};
 use gateway_plugin_sdk::call::middleware::AccountRelation as WireAccountRelation;
@@ -67,18 +68,16 @@ pub(crate) fn compile_entries(
     if bindings.is_empty() {
         return Ok(Vec::new());
     }
-    let plugin_id = manifest
-        .plugin_id()
-        .map_err(|_| AdminError::invalid("插件身份无效"))?;
+    let plugin_id = manifest.plugin_id().map_err(|_| PluginError::InvalidId)?;
     let declaration = manifest
         .contributes
         .get(&Capability::Middleware)
-        .ok_or_else(|| AdminError::invalid("插件未声明中间件"))?;
+        .ok_or(RuntimeError::MiddlewareMissing)?;
     bindings
         .into_iter()
         .map(|binding| {
-            let mount = middleware_mount(binding.stage)
-                .ok_or_else(|| AdminError::invalid("插件中间件阶段无效"))?;
+            let mount =
+                middleware_mount(binding.stage).ok_or(RuntimeError::InvalidMiddlewareStage)?;
             let invocation = MiddlewareInvocationPorts {
                 session: Arc::clone(&session),
                 callbacks: Arc::clone(&callbacks),

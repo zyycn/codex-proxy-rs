@@ -23,6 +23,7 @@ use crate::{
             SetClientKeyBudgetWindow, SetClientKeyEnabled, UpdateClientKey,
             UpdateClientKeyBudgetLimits,
         },
+        problem::KeyError,
         settings::validate_request_profiles,
     },
     ports::store::{
@@ -148,8 +149,7 @@ impl DefaultClientKeyService {
                 .request_profile_override_updates
                 .values()
                 .map(Option::as_ref),
-        )
-        .map_err(AdminError::invalid)?;
+        )?;
         let seed_owner = command
             .installation_seed
             .map(|_| self.providers.installation_seed_owner())
@@ -209,8 +209,9 @@ impl ClientKeyService for DefaultClientKeyService {
         context: &MutationContext,
         command: BatchUpdateClientKeys,
     ) -> Result<crate::model::Revision, AdminError> {
+        const MAX_KEYS: usize = 1000;
         if command.ids.is_empty()
-            || command.ids.len() > 1000
+            || command.ids.len() > MAX_KEYS
             || command
                 .ids
                 .iter()
@@ -218,14 +219,14 @@ impl ClientKeyService for DefaultClientKeyService {
                 .len()
                 != command.ids.len()
         {
-            return Err(AdminError::invalid("请选择 1 至 1000 个不同的 API Key"));
+            return Err(KeyError::BatchSelectionInvalid { limit: MAX_KEYS }.into());
         }
         if !command.has_changes() {
-            return Err(AdminError::invalid("请至少选择一项要修改的密钥设置"));
+            return Err(KeyError::BatchChangesRequired.into());
         }
         if let Some(groups) = &command.group_ids {
             crate::model::client_keys::validate_group_ids(groups)
-                .map_err(|_| AdminError::invalid("API Key 分组不合法"))?;
+                .map_err(|_| KeyError::GroupsInvalid)?;
         }
         let merge_profiles = self.batch_profile_merger(&command)?;
         let revision = self
@@ -270,7 +271,7 @@ impl ClientKeyService for DefaultClientKeyService {
             .window
             .is_some_and(|window| window.starts_at >= window.ends_at)
         {
-            return Err(AdminError::invalid("预算窗口结束时间必须晚于开始时间"));
+            return Err(KeyError::BudgetWindowInvalid.into());
         }
         self.store
             .set_client_key_budget_window(command, origin, context)
@@ -283,7 +284,7 @@ impl ClientKeyService for DefaultClientKeyService {
             .get_client_key(id)
             .await
             .map_err(|error| map_store_error(error, "client API key"))?
-            .ok_or_else(|| AdminError::not_found("API Key 不存在"))
+            .ok_or_else(|| KeyError::NotFound.into())
     }
 
     async fn budget(&self, id: &ClientApiKeyId) -> Result<ClientBudgetStatus, AdminError> {
@@ -291,7 +292,7 @@ impl ClientKeyService for DefaultClientKeyService {
             .client_key_budget(id)
             .await
             .map_err(|error| map_store_error(error, "client API key"))?
-            .ok_or_else(|| AdminError::not_found("API Key 不存在"))
+            .ok_or_else(|| KeyError::NotFound.into())
     }
 
     async fn update_budget_limits(
@@ -301,7 +302,7 @@ impl ClientKeyService for DefaultClientKeyService {
         origin: ClientKeyBudgetMutationOrigin,
     ) -> Result<ClientApiKeyId, AdminError> {
         if command.daily_limit_usd.is_none() && command.weekly_limit_usd.is_none() {
-            return Err(AdminError::invalid("至少指定一个预算上限"));
+            return Err(KeyError::BudgetLimitRequired.into());
         }
         let id = command.id.clone();
         if let Some(revision) = self
@@ -353,7 +354,7 @@ impl ClientKeyService for DefaultClientKeyService {
             .reveal_client_key(id)
             .await
             .map_err(|error| map_store_error(error, "client API key"))?
-            .ok_or_else(|| AdminError::not_found("API Key 不存在"))
+            .ok_or_else(|| KeyError::NotFound.into())
     }
 
     async fn create(
@@ -362,14 +363,11 @@ impl ClientKeyService for DefaultClientKeyService {
         command: CreateClientKey,
     ) -> Result<CreatedClientKey, AdminError> {
         if !command.validity.is_valid() {
-            return Err(AdminError::invalid(
-                "请填写完整有效期，到期时间须晚于生效时间",
-            ));
+            return Err(KeyError::ValidityInvalid.into());
         }
         crate::model::client_keys::validate_group_ids(&command.group_ids)
-            .map_err(|_| AdminError::invalid("API Key 分组不合法"))?;
-        validate_request_profiles(command.request_profile_overrides.values().map(Some))
-            .map_err(AdminError::invalid)?;
+            .map_err(|_| KeyError::GroupsInvalid)?;
+        validate_request_profiles(command.request_profile_overrides.values().map(Some))?;
         for (provider, profile) in &command.request_profile_overrides {
             self.validate_profile(provider, Some(profile))?;
         }
@@ -413,19 +411,16 @@ impl ClientKeyService for DefaultClientKeyService {
         command: UpdateClientKey,
     ) -> Result<ClientKeyMutation, AdminError> {
         crate::model::client_keys::validate_group_ids(&command.group_ids)
-            .map_err(|_| AdminError::invalid("API Key 分组不合法"))?;
+            .map_err(|_| KeyError::GroupsInvalid)?;
         if command.validity.is_some_and(|range| !range.is_valid()) {
-            return Err(AdminError::invalid(
-                "请填写完整有效期，到期时间须晚于生效时间",
-            ));
+            return Err(KeyError::ValidityInvalid.into());
         }
         validate_request_profiles(
             command
                 .request_profile_override_updates
                 .values()
                 .map(Option::as_ref),
-        )
-        .map_err(AdminError::invalid)?;
+        )?;
         for (provider, profile) in &command.request_profile_override_updates {
             self.validate_profile(provider, profile.as_ref())?;
         }
@@ -482,7 +477,7 @@ impl ClientKeyService for DefaultClientKeyService {
 
 fn map_client_key_write_error(error: AdminStoreError) -> AdminError {
     match error.kind() {
-        AdminStoreErrorKind::Conflict => AdminError::conflict("API Key 已存在，请使用其他密钥"),
+        AdminStoreErrorKind::Conflict => KeyError::AlreadyExists.into(),
         _ => map_store_error(error, "client API key"),
     }
 }
@@ -495,12 +490,12 @@ fn validate_cursor(
         return Ok(());
     };
     if cursor.sort != sort {
-        return Err(AdminError::invalid("分页游标与排序条件不一致"));
+        return Err(KeyError::CursorSortMismatch.into());
     }
     cursor
         .value
         .validate_for(sort.field)
-        .map_err(|_| AdminError::invalid("API Key 分页游标不合法"))
+        .map_err(|_| KeyError::CursorInvalid.into())
 }
 
 // 原生与插件创建共用相同的密钥生成规则
@@ -516,10 +511,10 @@ fn validate_peer_sharing(
 ) -> Result<(), AdminError> {
     sharing.validate(!groups.is_empty()).map_err(|error| {
         use gateway_core::policy::ClientPeerSharingError;
-        AdminError::invalid(match error {
-            ClientPeerSharingError::MissingGroupScope => "开启 CPR 互联需要指定账号分组",
-            ClientPeerSharingError::PlansWithoutPool => "公开套餐分布需要先公开账号池",
-        })
+        match error {
+            ClientPeerSharingError::MissingGroupScope => KeyError::SharingGroupsRequired.into(),
+            ClientPeerSharingError::PlansWithoutPool => KeyError::SharingPoolRequired.into(),
+        }
     })
 }
 
@@ -527,10 +522,10 @@ fn map_delete_error(error: AdminStoreError) -> AdminError {
     if error.kind() != AdminStoreErrorKind::Conflict {
         return map_store_error(error, "client API key");
     }
-    let message = match error.resource() {
-        PLUGIN_OWNERSHIP => "API Key 由插件托管，仅在删除所属插件实例后解除托管",
-        PLUGIN_TASK_BINDING => "API Key 仍有任务绑定，请等待插件释放绑定或绑定到期",
-        _ => "API Key 仍在使用，暂时无法删除",
+    let problem = match error.resource() {
+        PLUGIN_OWNERSHIP => KeyError::PluginManaged,
+        PLUGIN_TASK_BINDING => KeyError::TaskBound,
+        _ => KeyError::InUse,
     };
-    AdminError::conflict(message).with_source(error)
+    AdminError::from(problem).with_source(error)
 }

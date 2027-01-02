@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use crate::{
     AuthService, SystemService,
     model::{
-        AdminError, AdminErrorKind,
+        AdminError,
         auth::SessionSubject,
         client_keys::ClientKeySecret,
         key_usage::{
@@ -15,6 +15,7 @@ use crate::{
             KeyUsageRecordsQuery,
         },
         observability::{Granularity, TimeRange, UsageFilter, UsageQuery, UsageRecordStatus},
+        problem::{AuthError, KeyError},
         system::SystemVersion,
     },
     ports::store::{ClientKeyStore, ObservabilityStore},
@@ -94,10 +95,7 @@ impl DefaultKeyUsageService {
             .map(|session| session.subject)
         {
             Some(SessionSubject::Key { client_key_id }) => Ok(Some(client_key_id)),
-            Some(SessionSubject::Admin { .. }) => Err(AdminError::new(
-                AdminErrorKind::Forbidden,
-                "当前身份无权访问密钥用量接口",
-            )),
+            Some(SessionSubject::Admin { .. }) => Err(AuthError::Forbidden.into()),
             None => Ok(None),
         }
     }
@@ -121,10 +119,7 @@ impl KeyUsageService for DefaultKeyUsageService {
                 ClientAuthenticationError::SnapshotUnavailable
                 | ClientAuthenticationError::ProviderUnavailable,
             ) => {
-                return Err(AdminError::new(
-                    AdminErrorKind::Unavailable,
-                    "密钥验证暂时不可用",
-                ));
+                return Err(KeyError::VerificationUnavailable.into());
             }
         };
         self.budget_for_client(&id).await

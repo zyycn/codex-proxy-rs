@@ -1,6 +1,9 @@
 //! 账号订阅与自动重置的公开操作声明，复用账号用例及宿主签发的审计上下文
 
-use crate::{AccountsService, model::AdminError};
+use crate::{
+    AccountsService,
+    model::{AdminError, problem::AccountError},
+};
 use gateway_core::account::ProviderAccountId;
 use std::sync::Arc;
 
@@ -22,7 +25,7 @@ pub(super) fn register(
         subscription,
         (String, Option<String>),
         (account_id, expected_proxy_id),
-        &ProviderAccountId::new(account_id).map_err(|_| AdminError::invalid("账号 ID 无效"))?,
+        &ProviderAccountId::new(account_id).map_err(|_| AccountError::IdInvalid)?,
         expected_proxy_id.as_deref()
     );
     register!(
@@ -30,7 +33,7 @@ pub(super) fn register(
         reset_credit_automation_status,
         String,
         account_id,
-        ProviderAccountId::new(account_id).map_err(|_| AdminError::invalid("账号 ID 无效"))?
+        ProviderAccountId::new(account_id).map_err(|_| AccountError::IdInvalid)?
     );
     register!(
         SetResetCreditAutomation,
@@ -38,7 +41,7 @@ pub(super) fn register(
         (String, bool),
         (account_id, enabled),
         &super::actor::mutation_context()?,
-        ProviderAccountId::new(account_id).map_err(|_| AdminError::invalid("账号 ID 无效"))?,
+        ProviderAccountId::new(account_id).map_err(|_| AccountError::IdInvalid)?,
         enabled
     );
     Ok(())

@@ -1,6 +1,7 @@
 //! Provider 的 OAuth 客户端、PKCE 及 Google 身份校验
 
 use gateway_admin::model::credential_file::CREDENTIAL_SCHEMA_VERSION;
+use gateway_admin::model::problem::ProviderError;
 use std::{fmt, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -186,19 +187,19 @@ impl TokenResponse {
             .or_else(|| previous.map(|p| p.scopes.clone()))
             .ok_or_else(invalid)?;
         if !required_scopes.iter().all(|s| scopes.contains(s)) {
-            return Err(error(if previous.is_some() {
-                ProviderAdminErrorKind::CredentialRefreshRequired
+            return Err(if previous.is_some() {
+                error(ProviderAdminErrorKind::CredentialRefreshRequired)
+                    .with_problem(ProviderError::GoogleScopesChanged)
             } else {
-                ProviderAdminErrorKind::Invalid
-            })
-            .with_public_message("Google 未授予该客户端配置的权限范围"));
+                ProviderError::GoogleScopesMissing.into()
+            });
         }
         let refresh_token = self
             .refresh_token
             .take()
             .or_else(|| previous.map(|p| p.refresh_token.clone()))
             .filter(|s| valid_token(s))
-            .ok_or_else(|| invalid().with_public_message("未取得可续期凭据，请重新授权"))?;
+            .ok_or(ProviderError::MissingRefreshToken)?;
         Ok((scopes, refresh_token))
     }
 }
@@ -462,7 +463,7 @@ impl GoogleOAuth {
             let refresh_token = token
                 .refresh_token
                 .filter(|s| valid_token(s))
-                .ok_or_else(|| invalid().with_public_message("未取得可续期凭据，请重新授权"))?;
+                .ok_or(ProviderError::MissingRefreshToken)?;
             token = read_json(
                 egress,
                 client.post(&self.token_endpoint).form(&[
@@ -577,7 +578,7 @@ async fn read_json<T: DeserializeOwned>(
                 .is_ok_and(|body| body.error == "invalid_grant")
         {
             return Err(error(ProviderAdminErrorKind::CredentialRefreshRequired)
-                .with_public_message("Google 已撤销刷新授权，请重新授权"));
+                .with_problem(ProviderError::GoogleGrantRevoked));
         }
         return Err(if status.is_server_error() || status.as_u16() == 429 {
             unavailable()

@@ -1,6 +1,6 @@
 import type { RawResponse, RawResponseMeta, RequestContext, RequestNext } from '../types'
 import { t } from '@/i18n'
-import { ApiError, httpFallback, normalizeApiResponseError } from './error'
+import { ApiError, normalizeApiResponseError, responseHeader } from './error'
 
 export async function rawPlugin(context: RequestContext, next: RequestNext) {
   const options = context.raw
@@ -14,8 +14,11 @@ export async function rawPlugin(context: RequestContext, next: RequestNext) {
   const response = await next()
   const meta: RawResponseMeta = {
     status: response.status,
-    header: name => rawHeader(response.headers, name),
+    header: name => responseHeader(response.headers, name),
   }
+  const requestId = meta.header('x-request-id')
+  if (!context.stream && (response.data as ArrayBuffer).byteLength > options.maximumBytes)
+    throw new ApiError(t('common.errors.responseTooLarge'), 502, 'http', requestId)
   if (options.accept(meta)) {
     if (context.stream) {
       const headers = new Headers()
@@ -33,37 +36,28 @@ export async function rawPlugin(context: RequestContext, next: RequestNext) {
       }
     }
     const body = response.data as ArrayBuffer
-    if (body.byteLength > options.maximumBytes)
-      throw new ApiError(t('common.errors.responseTooLarge'), 502, undefined, rawHeader(response.headers, 'x-request-id'), 'http')
     return {
       ...response,
       data: {
         status: response.status,
-        contentType: rawHeader(response.headers, 'content-type') ?? 'application/octet-stream',
+        contentType: responseHeader(response.headers, 'content-type') ?? 'application/octet-stream',
         body,
       } satisfies RawResponse,
     }
   }
 
   const body = context.stream
-    ? await readErrorBody(response.data as ReadableStream<Uint8Array> | null, options.maximumBytes)
+    ? await readErrorBody(response.data as ReadableStream<Uint8Array> | null, options.maximumBytes, requestId)
     : response.data as ArrayBuffer
-  const decoded = decodeRawEnvelope(body)
-  const normalized = normalizeApiResponseError({ ...response, data: decoded })
-  if (normalized)
-    throw normalized
-  throw new ApiError(
-    response.status >= 400
-      ? httpFallback(response.status)
-      : t('common.errors.unsupportedResponse'),
-    response.status,
-    undefined,
-    rawHeader(response.headers, 'x-request-id'),
-    'http',
-  )
+  if (response.status < 400)
+    throw new ApiError(t('common.errors.unsupportedResponse'), response.status, 'http', requestId)
+  throw normalizeApiResponseError({
+    ...response,
+    data: decodeProblem(body),
+  })
 }
 
-async function readErrorBody(body: ReadableStream<Uint8Array> | null, maximumBytes: number) {
+async function readErrorBody(body: ReadableStream<Uint8Array> | null, maximumBytes: number, requestId?: string) {
   const reader = body?.getReader()
   if (!reader)
     return new ArrayBuffer(0)
@@ -76,7 +70,7 @@ async function readErrorBody(body: ReadableStream<Uint8Array> | null, maximumByt
         break
       length += value.byteLength
       if (length > maximumBytes)
-        throw new ApiError(t('common.errors.responseTooLarge'), 502, undefined, undefined, 'http')
+        throw new ApiError(t('common.errors.responseTooLarge'), 502, 'http', requestId)
       chunks.push(value)
     }
   }
@@ -92,19 +86,7 @@ async function readErrorBody(body: ReadableStream<Uint8Array> | null, maximumByt
   return bytes.buffer
 }
 
-function rawHeader(headers: unknown, name: string) {
-  if (!headers || typeof headers !== 'object')
-    return undefined
-  const source = headers as { get?: (key: string) => unknown, [key: string]: unknown }
-  const value = typeof source.get === 'function'
-    ? source.get(name)
-    : source[name]
-  return typeof value === 'string' && value
-    ? value
-    : undefined
-}
-
-function decodeRawEnvelope(body: ArrayBuffer): unknown {
+function decodeProblem(body: ArrayBuffer): unknown {
   if (body.byteLength === 0)
     return undefined
   try {

@@ -114,7 +114,10 @@ async fn provider_rejects_duplicate_id_and_keeps_same_named_models_of_other_inst
     let error = PluginPreparation::prepare(&runtime, snapshot.clone())
         .await
         .unwrap_err();
-    assert_eq!(error.message(), "Provider 平台标识重复");
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/runtime/duplicate-provider"
+    );
 
     let second = &mut snapshot.instances[1].configuration;
     second["provider_id"] = json!("p-team-b");
@@ -569,8 +572,8 @@ async fn adapted_catalog_freezes_adapter_accounts_and_preserves_the_active_gener
             .await
             .unwrap_err();
         assert_eq!(
-            error.message(),
-            "适配模型必须关联同实例的静态账号适配器",
+            error.problem().type_uri,
+            "/problems/runtime/static-adapter-required",
             "{scenario}"
         );
         assert!(active.is_ready());
@@ -618,7 +621,10 @@ async fn adapted_catalog_freezes_adapter_accounts_and_preserves_the_active_gener
         }
         let result = PluginPreparation::prepare(&runtime, candidate).await;
         if conflict.is_some() {
-            assert_eq!(result.unwrap_err().message(), "适配模型目录声明冲突");
+            assert_eq!(
+                result.unwrap_err().problem().type_uri,
+                "/problems/runtime/adapted-catalog-conflict"
+            );
         } else {
             let prepared = result.unwrap();
             assert_eq!(prepared.models().len(), 2);
@@ -681,7 +687,10 @@ async fn adapted_catalog_requires_its_registered_adapter() {
     let error = PluginPreparation::prepare(&runtime, snapshot)
         .await
         .unwrap_err();
-    assert_eq!(error.message(), "适配模型必须关联同实例的静态账号适配器");
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/runtime/static-adapter-required"
+    );
     runtime.shutdown().await;
     super::wait_until_empty(cache.path()).await;
 }

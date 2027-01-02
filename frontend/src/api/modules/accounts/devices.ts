@@ -1,4 +1,5 @@
 import type { RequestOptions } from '../../request'
+import type { ApiProblem } from '../../types/problem'
 import type { AccountIdParam } from './types'
 import request from '../../request'
 
@@ -28,7 +29,7 @@ export type DeviceSignOut = { scope: 'one', deviceId: string } | { scope: 'all',
 export interface DeviceSignOutResult {
   completed: number
   allRequested: boolean
-  problem: { code: string, message: string } | null
+  problem: ApiProblem | null
 }
 
 export function getAccountDevices(params: AccountIdParam, options: RequestOptions = {}) {

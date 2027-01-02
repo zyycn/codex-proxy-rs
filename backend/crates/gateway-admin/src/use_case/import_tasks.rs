@@ -18,8 +18,9 @@ use crate::{
         AdminError, AdminErrorKind, MutationContext,
         import_tasks::{
             ImportItemStatus, ImportTaskClaim, ImportTaskCounts, ImportTaskDetail, ImportTaskInput,
-            ImportTaskItem, ImportTaskSummary, MAX_IMPORT_TASK_ITEMS, SubmitImportTask,
+            ImportTaskItem, ImportTaskSummary, SubmitImportTask, validate_import_count,
         },
+        problem::ImportError,
     },
     ports::import_tasks::{ImportTaskRecord, ImportTaskScope, ImportTaskStore},
 };
@@ -28,7 +29,12 @@ const CONCURRENCY: usize = 3;
 const MAX_ACTIVE_TASKS: usize = 8;
 const MAX_RETAINED_TASKS: usize = 100;
 const LEASE: chrono::Duration = chrono::Duration::seconds(90);
-const UNKNOWN_RESULT: &str = "导入结果未知，重新导入前请核对账号列表";
+impl ImportTaskItem {
+    fn mark_unknown(&mut self) {
+        self.status = ImportItemStatus::Unknown;
+        self.problem = Some(AdminError::from(ImportError::ResultUnknown).into_problem());
+    }
+}
 
 #[async_trait]
 pub trait ImportTasksService: Send + Sync {
@@ -112,8 +118,7 @@ impl ImportTaskRecord {
             match item.status {
                 ImportItemStatus::Pending => item.status = ImportItemStatus::Skipped,
                 ImportItemStatus::Running => {
-                    item.status = ImportItemStatus::Unknown;
-                    item.message = Some(UNKNOWN_RESULT.to_owned());
+                    item.mark_unknown();
                 }
                 _ => {}
             }
@@ -185,7 +190,7 @@ impl DefaultImportTasksService {
                 let task = tasks
                     .iter_mut()
                     .find(|task| task.task_id == id && task.actor == context.actor)
-                    .ok_or_else(|| AdminError::not_found("导入任务不存在或已过期"))?;
+                    .ok_or_else(|| AdminError::from(ImportError::Expired))?;
                 if stop {
                     task.stop(now);
                 }
@@ -323,22 +328,20 @@ impl DefaultImportTasksService {
                     item.status = ImportItemStatus::Succeeded;
                     item.account_ids.clone_from(&result.credential_ids);
                 }
+                Ok(Err(error)) if error.kind() == AdminErrorKind::Internal => item.mark_unknown(),
                 Ok(Err(error)) => {
                     item.status = if matches!(
                         error.kind(),
-                        AdminErrorKind::UpstreamResultUnknown
-                            | AdminErrorKind::Internal
-                            | AdminErrorKind::Unavailable
+                        AdminErrorKind::UpstreamResultUnknown | AdminErrorKind::Unavailable
                     ) {
                         ImportItemStatus::Unknown
                     } else {
                         ImportItemStatus::Failed
                     };
-                    item.message = Some(error.message().to_owned());
+                    item.problem = Some(error.problem().clone());
                 }
                 Err(_) => {
-                    item.status = ImportItemStatus::Unknown;
-                    item.message = Some(UNKNOWN_RESULT.to_owned());
+                    item.mark_unknown();
                 }
             }
             task.finish_if_done(now);
@@ -351,14 +354,12 @@ impl DefaultImportTasksService {
 #[async_trait]
 impl ImportTasksService for DefaultImportTasksService {
     async fn submit(&self, command: SubmitImportTask) -> Result<ImportTaskSummary, AdminError> {
-        if command.items.is_empty()
-            || command.items.len() > MAX_IMPORT_TASK_ITEMS
-            || command.items.iter().any(|item| {
-                self.credentials.for_provider(&item.provider).is_err()
-                    || item.command.context.actor != command.context.actor
-            })
-        {
-            return Err(AdminError::invalid("导入任务需包含 1–200 条有效输入"));
+        validate_import_count(command.items.len())?;
+        if command.items.iter().any(|item| {
+            self.credentials.for_provider(&item.provider).is_err()
+                || item.command.context.actor != command.context.actor
+        }) {
+            return Err(AdminError::from(ImportError::InvalidInput));
         }
         let mut queue = self.queue.lock().await;
         let id = Uuid::now_v7();
@@ -371,11 +372,11 @@ impl ImportTasksService for DefaultImportTasksService {
                     return if existing.fingerprint == command.fingerprint {
                         Ok(existing.summary())
                     } else {
-                        Err(AdminError::conflict("提交标识已用于其他导入内容"))
+                        Err(AdminError::from(ImportError::SubmissionConflict))
                     };
                 }
                 if queue.shutting_down {
-                    return Err(AdminError::unavailable("服务正在关闭，暂不接受导入任务"));
+                    return Err(AdminError::from(ImportError::Stopping));
                 }
                 if tasks
                     .iter()
@@ -384,10 +385,7 @@ impl ImportTasksService for DefaultImportTasksService {
                     >= MAX_ACTIVE_TASKS
                     || tasks.len() >= MAX_RETAINED_TASKS
                 {
-                    return Err(AdminError::new(
-                        AdminErrorKind::RateLimited,
-                        "导入任务已满，请稍后再试",
-                    ));
+                    return Err(AdminError::from(ImportError::QueueFull));
                 }
                 let task = ImportTaskRecord {
                     task_id: id,
@@ -409,7 +407,7 @@ impl ImportTasksService for DefaultImportTasksService {
                             provider: input.provider.clone(),
                             status: ImportItemStatus::Pending,
                             account_ids: Vec::new(),
-                            message: None,
+                            problem: None,
                         })
                         .collect(),
                 };

@@ -2,7 +2,7 @@
 
 use axum::extract::DefaultBodyLimit;
 use gateway_admin::model::import_tasks::{
-    ImportTaskDetail, ImportTaskInput, ImportTaskSummary, MAX_IMPORT_TASK_ITEMS, SubmitImportTask,
+    ImportTaskDetail, ImportTaskInput, ImportTaskSummary, SubmitImportTask, validate_import_count,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -101,7 +101,8 @@ struct ItemView {
     provider: String,
     status: &'static str,
     account_ids: Vec<String>,
-    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<gateway_admin::model::problem::Problem>,
 }
 
 impl From<(ImportTaskDetail, crate::time::TimePresenter)> for DetailView {
@@ -120,7 +121,7 @@ impl From<(ImportTaskDetail, crate::time::TimePresenter)> for DetailView {
                         .into_iter()
                         .map(|id| id.to_string())
                         .collect(),
-                    message: item.message,
+                    problem: item.problem,
                 })
                 .collect(),
         }
@@ -142,23 +143,19 @@ where
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
     let submission_id = Uuid::parse_str(&request.submission_id)
-        .map_err(|_| map_wire_error(WireValidationError::new("submissionId")))?;
+        .map_err(|_| AdminError::invalid_field("submissionId"))?;
     if submission_id.is_nil() {
-        return Err(map_wire_error(WireValidationError::new("submissionId")));
+        return Err(AdminError::invalid_field("submissionId"));
     }
-    if request.items.is_empty() || request.items.len() > MAX_IMPORT_TASK_ITEMS {
-        return Err(AdminError::bad_request(format!(
-            "每个导入任务须包含 1 至 {MAX_IMPORT_TASK_ITEMS} 条输入"
-        )));
-    }
+    validate_import_count(request.items.len())?;
     let icons: Vec<_> = request
         .items
         .iter()
         .filter_map(|item| item.settings.as_ref()?.platform_icon.as_deref())
         .collect();
     super::credentials::validate_platform_icons(&state, &icons).await?;
-    let encoded = serde_json::to_vec(&request.items)
-        .map_err(|_| map_wire_error(WireValidationError::new("items")))?;
+    let encoded =
+        serde_json::to_vec(&request.items).map_err(|_| AdminError::invalid_field("items"))?;
     let fingerprint = Sha256::digest(&encoded).into();
     drop(encoded);
     let context = auth.context().mutation_context();
@@ -169,8 +166,7 @@ where
             let (provider, command) = item.into_command(context.clone())?;
             Ok(ImportTaskInput { provider, command })
         })
-        .collect::<Result<Vec<_>, WireValidationError>>()
-        .map_err(map_wire_error)?;
+        .collect::<Result<Vec<_>, WireValidationError>>()?;
     let task = state
         .admin_services()
         .import_tasks()
@@ -180,11 +176,10 @@ where
             context,
             items,
         })
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::ACCEPTED,
-        AdminEnvelope::ok(SummaryView::from((task, time))),
+        SummaryView::from((task, time)),
     ))
 }
 
@@ -197,15 +192,11 @@ where
         .admin_services()
         .import_tasks()
         .list(&auth.context().mutation_context())
-        .await
-        .map_err(map_service_error)?
+        .await?
         .into_iter()
         .map(|value| SummaryView::from((value, time)))
         .collect();
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(ListView { items }),
-    ))
+    Ok(AdminResponse::new(StatusCode::OK, ListView { items }))
 }
 
 async fn detail<S>(
@@ -224,11 +215,10 @@ where
             &auth.context().mutation_context(),
             parse_task_id(&query.task_id)?,
         )
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(DetailView::from((task, time))),
+        DetailView::from((task, time)),
     ))
 }
 
@@ -248,14 +238,13 @@ where
             &auth.context().mutation_context(),
             parse_task_id(&request.task_id)?,
         )
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(DetailView::from((task, time))),
+        DetailView::from((task, time)),
     ))
 }
 
 fn parse_task_id(value: &str) -> Result<Uuid, AdminError> {
-    Uuid::parse_str(value).map_err(|_| map_wire_error(WireValidationError::new("taskId")))
+    Uuid::parse_str(value).map_err(|_| AdminError::invalid_field("taskId"))
 }

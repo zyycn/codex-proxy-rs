@@ -10,6 +10,7 @@ use rand_core::{OsRng, RngCore as _};
 use crate::{
     model::{
         AdminError, MutationContext,
+        problem::{PricingError, SettingsError},
         settings::{
             AdminApiKey, AdminApiKeyMutation, RegeneratedAdminApiKey, ReplaceRuntimeSettings,
             RuntimeSettings, take_plugin_mappings,
@@ -43,14 +44,14 @@ pub trait SettingsService: BuiltinSettingsService {
         request
             .rule
             .preview(&request.text)
-            .map_err(|_| AdminError::invalid("正则表达式无效或超出编译大小限制"))
+            .map_err(|_| SettingsError::RegexInvalid.into())
     }
 
     async fn preview_privacy_policy(
         &self,
         _request: gateway_core::settings::privacy::PrivacyPreviewRequest,
     ) -> Result<gateway_core::settings::privacy::PrivacyPreviewResult, AdminError> {
-        Err(AdminError::invalid("隐私预览不可用"))
+        Err(SettingsError::PreviewUnavailable.into())
     }
 
     async fn preview_pricing_sync(
@@ -71,14 +72,14 @@ pub trait SettingsService: BuiltinSettingsService {
         &self,
         _provider: &str,
     ) -> Result<gateway_core::account::OpaqueProviderData, AdminError> {
-        Err(AdminError::invalid("该服务商不支持客户端身份配置"))
+        Err(SettingsError::ProfileUnsupported.into())
     }
     async fn preview_client_profile(
         &self,
         _provider: &str,
         _configuration: Option<&gateway_core::account::OpaqueProviderData>,
     ) -> Result<gateway_core::account::OpaqueProviderData, AdminError> {
-        Err(AdminError::invalid("该服务商不支持客户端身份配置"))
+        Err(SettingsError::ProfileUnsupported.into())
     }
     async fn load(&self) -> Result<RuntimeSettings, AdminError>;
     async fn replace(
@@ -118,7 +119,7 @@ impl DefaultSettingsService {
         provider: &str,
     ) -> Result<std::sync::Arc<dyn crate::ports::provider::ProviderAdmin>, AdminError> {
         let kind = gateway_core::routing::ProviderKind::new(provider)
-            .map_err(|_| AdminError::invalid("服务商无效"))?;
+            .map_err(|_| SettingsError::ProviderInvalid)?;
         self.providers
             .require(&kind)
             .map_err(|error| super::map_provider_error(error, "provider registry"))
@@ -143,42 +144,37 @@ impl DefaultSettingsService {
 fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError> {
     crate::model::settings::validate_request_profiles(
         command.request_profile_updates.values().map(Option::as_ref),
-    )
-    .map_err(AdminError::invalid)?;
+    )?;
     crate::model::settings::validate_model_mappings(
         command
             .model_mappings
             .iter()
             .map(|(requested, upstream)| (requested.as_str(), upstream.as_str())),
     )
-    .map_err(|_| AdminError::invalid("运行时设置不满足约束"))?;
+    .map_err(|_| SettingsError::ModelMappingsInvalid)?;
     command.values.validate().map_err(|field| match field {
-        "prompt_rewrite_rules" => AdminError::invalid("正则表达式无效或超出编译大小限制"),
-        "openai_websocket_pool.fast_path_budget_ms" => {
-            AdminError::invalid("WS 建连等待时间须为 1–15000 毫秒")
-        }
+        "prompt_rewrite_rules" => SettingsError::RegexInvalid.into(),
+        "openai_websocket_pool.fast_path_budget_ms" => SettingsError::WsWaitInvalid.into(),
         "openai_websocket_pool.max_age_ms"
         | "openai_websocket_pool.idle_timeout_ms"
-        | "openai_websocket_pool.max_connecting" => {
-            AdminError::invalid("WS 连接寿命、空闲回收时间和最大并发建连数必须大于零")
-        }
+        | "openai_websocket_pool.max_connecting" => SettingsError::WsPoolInvalid.into(),
         "openai_request_settings.residency"
         | "openai_request_settings.account_routing_override" => {
-            AdminError::invalid("数据驻留和账号路由必须是有效的单行请求头值")
+            SettingsError::HeadersInvalid.into()
         }
-        "openai_request_settings.request_country" => {
-            AdminError::invalid("请求国家必须是两位大写 ASCII 字母")
+        "openai_request_settings.request_country" => SettingsError::CountryInvalid.into(),
+        "usage_retention_days" | "ops_event_retention_days" | "audit_retention_days" => {
+            SettingsError::RetentionInvalid.into()
         }
-        _ => AdminError::invalid("运行时设置不满足约束"),
+        _ => SettingsError::Invalid.into(),
     })
 }
 
 fn privacy_error(error: PrivacyError) -> AdminError {
-    AdminError::invalid(format!(
-        "第 {} 条规则：{}",
-        error.rule_index + 1,
-        error.reason
-    ))
+    AdminError::from(SettingsError::PrivacyRuleInvalid {
+        index: error.rule_index + 1,
+    })
+    .with_source(error)
 }
 
 #[async_trait]
@@ -205,19 +201,23 @@ impl SettingsService for DefaultSettingsService {
         context: &MutationContext,
         command: crate::model::pricing::SyncPricing,
     ) -> Result<(), AdminError> {
+        const MAX_SYNC_MODELS: usize = 10_000;
         let count = command
             .models
             .values()
             .map(std::collections::BTreeSet::len)
             .sum::<usize>();
         if count == 0
-            || count > 10_000
+            || count > MAX_SYNC_MODELS
             || command
                 .models
                 .values()
                 .any(std::collections::BTreeSet::is_empty)
         {
-            return Err(AdminError::invalid("请选择 1 至 10000 个模型"));
+            return Err(PricingError::SelectionInvalid {
+                limit: MAX_SYNC_MODELS,
+            }
+            .into());
         }
         let providers = self.providers.pricing_catalog();
         if command
@@ -225,13 +225,11 @@ impl SettingsService for DefaultSettingsService {
             .keys()
             .any(|provider| !providers.contains_key(provider))
         {
-            return Err(AdminError::invalid("该服务商不支持价目管理"));
+            return Err(PricingError::Unsupported.into());
         }
         let mut current = self.preview_pricing_sync().await?;
         if current != command.preview {
-            return Err(AdminError::invalid(
-                "models.dev 价目已变化，请重新预览后确认",
-            ));
+            return Err(PricingError::CatalogChanged.into());
         }
         let stored = self
             .store
@@ -252,7 +250,7 @@ impl SettingsService for DefaultSettingsService {
                         .get(&provider)
                         .is_some_and(|prices| prices.contains_key(&model))
                 {
-                    return Err(AdminError::invalid("所选模型不在来源价目中，请重新预览"));
+                    return Err(PricingError::ModelMissing.into());
                 }
                 selected.insert(model, price);
             }
@@ -286,21 +284,27 @@ impl SettingsService for DefaultSettingsService {
         command: crate::model::pricing::UpdatePricing,
     ) -> Result<(), AdminError> {
         use crate::model::pricing::PricingChange;
+        const MAX_UPDATE_MODELS: usize = 500;
+        const MAX_MULTIPLIER_BPS: u32 = 1_000_000;
         let catalog = self.pricing().await?;
-        let Some(supported) = catalog.supported_bands.get(&command.provider) else {
-            return Err(AdminError::invalid("服务商、模型 ID 或批量数量不合法"));
-        };
-        if command.models.is_empty()
-            || command.models.len() > 500
-            || command.models.iter().any(|model| {
-                model.is_empty()
-                    || model.len() > 128
-                    || model.trim() != model
-                    || model.chars().any(char::is_whitespace)
-                    || model.chars().any(char::is_control)
-            })
-        {
-            return Err(AdminError::invalid("服务商、模型 ID 或批量数量不合法"));
+        let supported = catalog
+            .supported_bands
+            .get(&command.provider)
+            .ok_or(PricingError::Unsupported)?;
+        if !(1..=MAX_UPDATE_MODELS).contains(&command.models.len()) {
+            return Err(PricingError::SelectionInvalid {
+                limit: MAX_UPDATE_MODELS,
+            }
+            .into());
+        }
+        if command.models.iter().any(|model| {
+            model.is_empty()
+                || model.len() > 128
+                || model.trim() != model
+                || model.chars().any(char::is_whitespace)
+                || model.chars().any(char::is_control)
+        }) {
+            return Err(PricingError::ModelInvalid.into());
         }
         if command.change == PricingChange::Delete
             && command.models.iter().any(|model| {
@@ -310,15 +314,21 @@ impl SettingsService for DefaultSettingsService {
                     .is_some_and(|models| models.contains_key(model))
             })
         {
-            return Err(AdminError::invalid("内置价目只能覆盖，不能删除"));
+            return Err(PricingError::BuiltinDelete.into());
         }
         let defaults = gateway_core::metering::merge_pricing(catalog.defaults, &catalog.synced);
         let defaults = defaults.get(&command.provider);
         match &command.change {
             PricingChange::Replace(pricing) => {
-                pricing.validate().map_err(AdminError::invalid)?;
+                pricing.validate().map_err(|_| {
+                    if pricing.multiplier_bps > MAX_MULTIPLIER_BPS {
+                        PricingError::MultiplierInvalid
+                    } else {
+                        PricingError::BandUnsupported
+                    }
+                })?;
                 if pricing.bands.keys().any(|band| !supported.contains(band)) {
-                    return Err(AdminError::invalid("当前平台不支持此价格档位"));
+                    return Err(PricingError::BandUnsupported.into());
                 }
                 if !pricing.bands.contains_key("standard")
                     && command
@@ -326,11 +336,11 @@ impl SettingsService for DefaultSettingsService {
                         .iter()
                         .any(|model| !defaults.is_some_and(|p| p.contains_key(model)))
                 {
-                    return Err(AdminError::invalid("未知模型必须提供标准档价格"));
+                    return Err(PricingError::StandardRequired.into());
                 }
             }
-            PricingChange::Multiplier(bps) if *bps > 1_000_000 => {
-                return Err(AdminError::invalid("倍率必须在 0 至 100 倍之间"));
+            PricingChange::Multiplier(bps) if *bps > MAX_MULTIPLIER_BPS => {
+                return Err(PricingError::MultiplierInvalid.into());
             }
             PricingChange::Multiplier(_)
                 if command.models.iter().any(|model| {
@@ -342,7 +352,7 @@ impl SettingsService for DefaultSettingsService {
                             .is_some_and(|p| p.bands.contains_key("standard"))
                 }) =>
             {
-                return Err(AdminError::invalid("请先为未知模型配置标准档价格"));
+                return Err(PricingError::StandardRequired.into());
             }
             _ => {}
         }
@@ -494,12 +504,12 @@ impl BuiltinSettingsService for DefaultSettingsService {
             .chain(command.values.provider_settings.keys())
             .any(|id| id.is_plugin())
         {
-            return Err(AdminError::invalid("不能修改该服务商的运行设置"));
+            return Err(SettingsError::ProviderReadOnly.into());
         }
         // 预读同时用于恢复保留项与校验画像，提交仍在同一事务内复核草稿版本
         let mut current = self.load().await?;
         if command.expected_revision > current.config_revision {
-            return Err(AdminError::conflict("运行设置已变更，请刷新核对后提交"));
+            return Err(SettingsError::Changed.into());
         }
         let reserved = take_plugin_mappings(&mut current.model_mappings);
         if command.model_mappings.iter().any(|(name, target)| {
@@ -508,7 +518,7 @@ impl BuiltinSettingsService for DefaultSettingsService {
                 || reserved.contains_key(name)
                 || reserved.contains_key(target.as_str())
         }) {
-            return Err(AdminError::invalid("模型映射使用了保留的名称或目标"));
+            return Err(SettingsError::ReservedMapping.into());
         }
         command.model_mappings.extend(reserved);
         self.replace_with_current(context, command, Some(current))
@@ -587,7 +597,7 @@ impl DefaultSettingsService {
                     crate::ports::store::AdminStoreErrorKind::Conflict
                         | crate::ports::store::AdminStoreErrorKind::StaleRevision
                 ) {
-                    AdminError::conflict("运行设置已变更，请刷新核对后提交")
+                    AdminError::from(SettingsError::Changed).with_source(error)
                 } else {
                     map_store_error(error, "runtime settings")
                 }

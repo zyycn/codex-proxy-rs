@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use gateway_admin::model::account_devices::DeviceSignOut;
+use gateway_admin::model::{AdminError, account_devices::DeviceSignOut};
 use gateway_core::account::{AccountErrorReason, AccountStatus, CredentialState};
 use serde_json::{Value, json};
 use wiremock::{
@@ -104,25 +104,32 @@ async fn current_missing_and_changed_credential_never_post() {
         .await;
     let (service, id, _) = service(&server, "fixture-token").await;
     let list = service.devices(&id).await.unwrap();
-    for (version, operation, code) in [
+    for (version, operation, expected_type) in [
         (
             list.version.as_str(),
             DeviceSignOut::One(list.devices[0].id.clone()),
-            "current_protected",
+            "/problems/provider/device-protected",
         ),
         (
             list.version.as_str(),
             DeviceSignOut::One("unknown-hash".into()),
-            "device_missing",
+            "/problems/provider/device-missing",
         ),
-        ("stale-version", DeviceSignOut::All, "account_changed"),
+        (
+            "stale-version",
+            DeviceSignOut::All,
+            "/problems/provider/device-account-changed",
+        ),
     ] {
         let result = service
             .sign_out_devices(&id, version, operation)
             .await
             .unwrap();
         assert_eq!(result.completed, 0);
-        assert_eq!(result.problem.unwrap().code, code);
+        assert_eq!(
+            AdminError::from(result.problem.unwrap()).problem().type_uri,
+            expected_type
+        );
     }
     assert!(
         server
@@ -161,7 +168,10 @@ async fn individual_does_not_retry_when_upstream_rejects_credential() {
         .await
         .unwrap();
     assert_eq!(result.completed, 0);
-    assert_eq!(result.problem.unwrap().code, "cpr_voided_early");
+    assert_eq!(
+        AdminError::from(result.problem.unwrap()).problem().type_uri,
+        "/problems/provider/device-credential-expired"
+    );
 }
 
 #[tokio::test]
@@ -253,12 +263,17 @@ async fn html_success_and_unconfirmed_removal_are_not_reported_as_signed_out() {
         assert_eq!(result.completed, 0);
         assert!(!result.all_requested);
         assert_eq!(store.account(id.as_str()).unwrap(), before);
+        let problem = AdminError::from(result.problem.unwrap()).into_problem();
         assert_eq!(
-            result.problem.unwrap().code,
+            serde_json::to_value(&problem).unwrap()["outcome"],
+            "unknown"
+        );
+        assert_eq!(
+            problem.type_uri,
             if html {
-                "request_unconfirmed"
+                "/problems/provider/device-request-unknown"
             } else {
-                "sign_out_unconfirmed"
+                "/problems/provider/device-sign-out-unknown"
             }
         );
     }

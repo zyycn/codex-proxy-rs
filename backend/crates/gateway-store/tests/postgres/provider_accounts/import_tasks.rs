@@ -3,7 +3,9 @@
 use super::*;
 use gateway_admin::{
     model::{
+        AdminError,
         import_tasks::{ImportItemStatus, ImportTaskClaim, ImportTaskItem},
+        problem::AccountError,
         provider_credentials::{CredentialImportCommit, PreparedCredentialImport},
     },
     ports::import_tasks::{ImportTaskRecord, ImportTaskScope, ImportTaskStore},
@@ -26,6 +28,7 @@ async fn import_tasks_fence_account_writes_and_commit_item_results_atomically() 
         request_id: "test-import".into(),
     };
     let provider = ProviderKind::new("openai").unwrap();
+    let problem = AdminError::from(AccountError::ImportLimitExceeded { limit: 200 }).into_problem();
     origin
         .transact(ImportTaskScope::Active, &mut |tasks, now| {
             assert!(tasks.is_empty());
@@ -46,8 +49,15 @@ async fn import_tasks_fence_account_writes_and_commit_item_results_atomically() 
                         provider: provider.clone(),
                         status: ImportItemStatus::Running,
                         account_ids: vec![],
-                        message: None,
+                        problem: None,
                     })
+                    .chain([ImportTaskItem {
+                        index: 3,
+                        provider: provider.clone(),
+                        status: ImportItemStatus::Failed,
+                        account_ids: vec![],
+                        problem: Some(problem.clone()),
+                    }])
                     .collect(),
             });
             Ok(())
@@ -115,9 +125,9 @@ async fn import_tasks_fence_account_writes_and_commit_item_results_atomically() 
         .transact(ImportTaskScope::Retained, &mut |tasks, _| {
             assert!(tasks[0].finished_at.is_some());
             assert!(tasks[0].stop_requested);
+            assert_eq!(tasks[0].items[2].problem.as_ref(), Some(&problem));
             assert!(
-                tasks[0]
-                    .items
+                tasks[0].items[..2]
                     .iter()
                     .all(|item| item.status == ImportItemStatus::Succeeded)
             );

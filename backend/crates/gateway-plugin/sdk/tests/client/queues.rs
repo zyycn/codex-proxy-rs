@@ -1,4 +1,4 @@
-//! 队列快照的内部 HTTP 路径、状态与信封、正文回收和取消
+//! 队列快照的内部 HTTP 路径、直接响应、Problem、正文回收和取消
 
 use super::session::{
     HostPeer, receive, reply_callback, send_call, send_control, shutdown, start_session,
@@ -121,7 +121,7 @@ async fn snapshot_preserves_duplicate_ids_order_and_unknown_counts_across_frames
         matches!(settings.message, Message::Callback{parent_id:1,params,..} if params["operation"]=="settings.admin_api_key_exists")
     );
     dispatch(&mut host, query, 200).await;
-    let bytes = serde_json::to_vec(&json!({"code":200,"message":"OK","data":data})).unwrap();
+    let bytes = serde_json::to_vec(&data).unwrap();
     for chunk in bytes.chunks(100) {
         read(&mut host, chunk, false).await;
     }
@@ -187,43 +187,88 @@ async fn snapshot_checks_combined_limit_before_dispatch_and_keeps_unavailable_fa
     shutdown(&mut host, task).await;
 }
 
+async fn snapshot_error(status: u16, body: &Value) -> PluginFault {
+    let (mut host, task) = start_session(QueueHandler).await;
+    open(&mut host, query(), status).await;
+    read(&mut host, &serde_json::to_vec(body).unwrap(), false).await;
+    read(&mut host, &[], true).await;
+    let Message::Error { id: 1, error } = receive(&mut host).await.message else {
+        panic!("错误响应不应被接受或重放")
+    };
+    assert_eq!(error.http_status, Some(status));
+    shutdown(&mut host, task).await;
+    error
+}
+
 #[tokio::test]
-async fn snapshot_rejects_error_status_business_failures_and_malformed_data_after_eof() {
-    let data =
-        json!({"accounts": [],"clientKeys":[{"clientKeyId":"key_one","waiting":1,"inFlight":0}]});
-    for (status, code, data, expected) in [
-        (503, 200, data.clone(), ErrorCode::Rejected),
-        (200, 40001, Value::Null, ErrorCode::Rejected),
-        (200, 200, Value::Null, ErrorCode::Fault),
+async fn snapshot_preserves_problem_details_after_eof() {
+    for (status, problem) in [
         (
-            200,
-            200,
-            json!({"accounts":[],"clientKeys":[]}),
-            ErrorCode::Fault,
+            422,
+            json!({
+                "type":"/problems/validation", "title":"Validation failed", "status":422,
+                "errors":[{"pointer":"/clientKeyIds","type":"/problems/validation/invalid"}]
+            }),
         ),
         (
-            200,
-            200,
-            json!({"accounts":[],"clientKeys":[{"clientKeyId":"key_one","waiting":1}]}),
-            ErrorCode::Fault,
+            400,
+            json!({
+                "type":"/problems/usage/queue-selection-invalid", "title":"Invalid queue query size",
+                "status":400, "params":{"limit":200}
+            }),
+        ),
+        (
+            503,
+            json!({
+                "type":"/problems/common/service-unavailable", "title":"Service unavailable", "status":503
+            }),
         ),
     ] {
-        let (mut host, task) = start_session(QueueHandler).await;
-        open(&mut host, query(), status).await;
-        let bytes =
-            serde_json::to_vec(&json!({"code":code,"message":"queue error","data":data})).unwrap();
-        read(&mut host, &bytes, false).await;
-        read(&mut host, &[], true).await;
-        let Message::Error { id: 1, error } = receive(&mut host).await.message else {
-            panic!("错误响应不应被接受或重放")
-        };
-        assert_eq!(error.http_status, Some(status));
-        assert_eq!(error.code, expected);
-        if expected == ErrorCode::Rejected {
-            assert_eq!(error.message, "queue error");
-            assert_eq!(error.details.unwrap()["code"], code);
-        }
-        shutdown(&mut host, task).await;
+        let error = snapshot_error(status, &problem).await;
+        assert_eq!(error.code, ErrorCode::Rejected);
+        assert_eq!(error.message, problem["title"].as_str().unwrap());
+        assert_eq!(error.details, Some(problem));
+    }
+}
+
+#[tokio::test]
+async fn snapshot_rejects_mismatched_status_and_malformed_responses() {
+    let snapshot =
+        json!({"accounts":[],"clientKeys":[{"clientKeyId":"key_one","waiting":1,"inFlight":0}]});
+    let problem = json!({
+        "type":"/problems/common/service-unavailable", "title":"Service unavailable", "status":503
+    });
+    for (status, body) in [
+        (503, snapshot),
+        (200, problem.clone()),
+        (400, problem),
+        (503, json!({"title":"Missing type","status":503})),
+        (
+            503,
+            json!({"type":"/problems/","title":"Missing type","status":503}),
+        ),
+        (
+            503,
+            json!({"type":"/problems/common/service-unavailable","title":"Service unavailable","status":503,"params":[]}),
+        ),
+        (
+            503,
+            json!({"type":"/problems/common/service-unavailable","title":" ","status":503}),
+        ),
+        (
+            422,
+            json!({"type":"/problems/validation","title":"Validation failed","status":422,"errors":[]}),
+        ),
+        (200, Value::Null),
+        (200, json!({"accounts":[],"clientKeys":[]})),
+        (
+            200,
+            json!({"accounts":[],"clientKeys":[{"clientKeyId":"key_one","waiting":1}]}),
+        ),
+    ] {
+        let error = snapshot_error(status, &body).await;
+        assert_eq!(error.code, ErrorCode::Fault);
+        assert!(error.details.is_none());
     }
 }
 

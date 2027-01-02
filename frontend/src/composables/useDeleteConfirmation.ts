@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import type { BatchResult } from '@/api/types/batch'
 import { computed, shallowRef } from 'vue'
-import { notification as ZNotification } from '@/plugins/notification'
+import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { deletionRequestFailure, summarizeDeletion } from '@/utils/batchResult'
 import { checkBatchSelection } from '@/utils/batchSelection'
 import { useAsyncAction } from './useAsyncAction'
@@ -12,7 +12,6 @@ interface DeleteOptions<Row> {
   submit: (ids: string[], single: Row | null) => Promise<BatchResult<unknown>[]>
   reload: () => Promise<unknown>
   success: (count: number, single: boolean) => string
-  partial?: (count: number, message: string) => string
 }
 
 export function useDeleteConfirmation<Row extends { id: string }>(options: DeleteOptions<Row>) {
@@ -56,10 +55,9 @@ export function useDeleteConfirmation<Row extends { id: string }>(options: Delet
 
       await options.reload()
       if (result.failure) {
-        const message = !result.uncertain && result.deletedCount && options.partial
-          ? options.partial(result.deletedCount, result.failure)
-          : result.failure
-        ZNotification.error({ message })
+        ZNotification.error({
+          message: notificationMessage(result.failure, result.details),
+        })
       }
       else {
         ZNotification.success({

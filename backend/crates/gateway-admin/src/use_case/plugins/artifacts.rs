@@ -23,6 +23,7 @@ use crate::{
             },
             valid_artifact_sha256,
         },
+        problem::PluginError,
     },
     ports::plugins::{
         PluginDistribution, PluginPackageInspector, PluginPreparation, PluginStateStore,
@@ -100,7 +101,7 @@ impl PluginsService {
         theme: PluginIconTheme,
     ) -> Result<PluginArtifactIconResource, AdminError> {
         if !valid_artifact_sha256(digest) {
-            return Err(AdminError::invalid("插件制品摘要不合法"));
+            return Err(PluginError::InvalidDigest.into());
         }
         let artifact = self
             .store
@@ -108,12 +109,12 @@ impl PluginsService {
             .await
             .map_err(|error| map_store_error(error, "plugin"))?;
         if artifact.metadata.icon.is_none() {
-            return Err(AdminError::not_found("插件制品未提供图标"));
+            return Err(PluginError::IconNotFound.into());
         }
         self.inspector
             .icon(artifact.archive, digest.to_owned(), theme)
             .await?
-            .ok_or_else(|| AdminError::not_found("插件制品未提供图标"))
+            .ok_or_else(|| PluginError::IconNotFound.into())
     }
 
     pub async fn verify_upload(
@@ -135,7 +136,7 @@ impl PluginsService {
         context: &MutationContext,
     ) -> Result<PluginInstallResult, AdminError> {
         if expected_sha256.is_none() {
-            return Err(AdminError::invalid("安装需要已校验的插件包摘要"));
+            return Err(PluginError::VerifiedDigestRequired.into());
         }
         let artifact = self.inspector.inspect(archive, expected_sha256).await?;
         let mutation = self
@@ -151,7 +152,7 @@ impl PluginsService {
         context: &MutationContext,
     ) -> Result<PluginInstallResult, AdminError> {
         if !valid_artifact_sha256(digest) {
-            return Err(AdminError::invalid("插件制品摘要不合法"));
+            return Err(PluginError::InvalidDigest.into());
         }
         let mutation = self
             .store
@@ -231,9 +232,7 @@ impl PluginsService {
                 Err(error) => return Err(error),
             }
         }
-        Err(AdminError::conflict(
-            "插件安装期间配置持续变化，请刷新后重试",
-        ))
+        Err(PluginError::InstallConflict.into())
     }
 
     async fn existing_plugin_instance(

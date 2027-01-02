@@ -685,7 +685,10 @@ mod errors {
             .unwrap_err();
         let profile_error = provider.profile_statistics(&account_id).await.unwrap_err();
         for error in [quota_error, profile_error] {
-            assert_eq!(error.public_message(), Some("请先刷新令牌"));
+            assert_eq!(
+                error.public_problem().unwrap().type_uri,
+                "/problems/provider/token-refresh-required"
+            );
         }
         assert!(server.received_requests().await.unwrap().is_empty());
     }
@@ -715,38 +718,43 @@ mod errors {
         )
         .await
         .expect("OpenAI bundle");
-        for (status, code, expected_kind, expected_message) in [
+        for (status, code, expected_kind, expected_type) in [
             (
                 401,
                 "token_revoked",
                 Kind::BadGateway,
-                "访问令牌已撤销，请刷新令牌或重新授权",
+                "/problems/provider/access-token-revoked",
             ),
             (
                 401,
                 "unknown_code",
                 Kind::BadGateway,
-                "账号认证失败，请检查授权状态",
+                "/problems/provider/account-auth-failed",
             ),
             (
                 403,
                 "forbidden",
                 Kind::BadGateway,
-                "额度查询被拒绝，请检查账号权限",
+                "/problems/provider/quota-denied",
             ),
             (
                 429,
                 "rate_limited",
                 Kind::BadGateway,
-                "额度查询过于频繁，请稍后重试",
+                "/problems/provider/quota-rate-limited",
             ),
             (
                 503,
                 "unavailable",
                 Kind::BadGateway,
-                "额度服务异常，请稍后重试",
+                "/problems/provider/quota-upstream-error",
             ),
-            (400, "invalid_request", Kind::Unavailable, "额度查询失败"),
+            (
+                400,
+                "invalid_request",
+                Kind::Unavailable,
+                "/problems/provider/quota-failed",
+            ),
         ] {
             server.reset().await;
             Mock::given(method("GET"))
@@ -766,7 +774,13 @@ mod errors {
                 .await
                 .expect_err("quota rejection");
             assert_eq!(error.kind(), expected_kind);
-            assert_eq!(error.public_message(), Some(expected_message));
+            let problem = error.public_problem().unwrap();
+            assert_eq!(problem.type_uri, expected_type);
+            assert!(
+                !serde_json::to_string(problem)
+                    .unwrap()
+                    .contains("raw-secret-marker")
+            );
             assert!(!format!("{error:?} {error}").contains("raw-secret-marker"));
             let current = store.account(account_id).expect("account after rejection");
             if code == "token_revoked" {
@@ -816,9 +830,9 @@ mod errors {
 
     #[tokio::test]
     async fn manual_refresh_preserves_banned_evidence_without_promoting_401_to_terminal() {
-        for (status, kind, message) in [
-            (400, Kind::Invalid, "上游账号已停用"),
-            (401, Kind::BadGateway, "令牌刷新被拒绝，请检查账号授权"),
+        for (status, kind, expected_type) in [
+            (400, Kind::Invalid, "/problems/provider/account-disabled"),
+            (401, Kind::BadGateway, "/problems/provider/refresh-rejected"),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
@@ -841,7 +855,13 @@ mod errors {
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), kind);
-            assert_eq!(error.public_message(), Some(message));
+            let problem = error.public_problem().unwrap();
+            assert_eq!(problem.type_uri, expected_type);
+            assert!(
+                !serde_json::to_string(problem)
+                    .unwrap()
+                    .contains("raw-secret-marker")
+            );
             assert!(!format!("{error:?} {error}").contains("raw-secret-marker"));
             assert_eq!(store.account("acct_refresh_error").unwrap(), before);
         }
@@ -849,72 +869,72 @@ mod errors {
 
     #[tokio::test]
     async fn manual_refresh_reports_known_upstream_failures_without_changing_account_state() {
-        for (status, code, expected_kind, expected_message) in [
+        for (status, code, expected_kind, expected_type) in [
             (
                 401,
                 "refresh_token_reused",
                 Kind::Invalid,
-                "刷新令牌已被使用，请重新授权",
+                "/problems/provider/refresh-token-reused",
             ),
             (
                 401,
                 "refresh_token_expired",
                 Kind::Invalid,
-                "刷新令牌已过期，请重新授权",
+                "/problems/provider/refresh-token-expired",
             ),
             (
                 401,
                 "refresh_token_invalidated",
                 Kind::Invalid,
-                "刷新令牌已被撤销，请重新授权",
+                "/problems/provider/refresh-token-revoked",
             ),
             (
                 401,
                 "token_expired",
                 Kind::BadGateway,
-                "刷新令牌不可用，请重新授权",
+                "/problems/provider/refresh-token-unusable",
             ),
             (
                 401,
                 "unknown",
                 Kind::BadGateway,
-                "令牌刷新被拒绝，请检查账号授权",
+                "/problems/provider/refresh-rejected",
             ),
             (
                 400,
                 "refresh_token_reused",
                 Kind::Invalid,
-                "刷新令牌已被使用，请重新授权",
+                "/problems/provider/refresh-token-reused",
             ),
             (
                 400,
                 "refresh_token_expired",
                 Kind::Invalid,
-                "刷新令牌已过期，请重新授权",
+                "/problems/provider/refresh-token-expired",
             ),
             (
                 400,
                 "refresh_token_invalidated",
                 Kind::Invalid,
-                "刷新令牌已被撤销，请重新授权",
+                "/problems/provider/refresh-token-revoked",
             ),
             (
                 400,
                 "INVALID_GRANT",
                 Kind::BadGateway,
-                "刷新令牌无效，请重新授权",
+                "/problems/provider/refresh-grant-invalid",
             ),
             (
                 429,
                 "unknown",
                 Kind::BadGateway,
-                "令牌刷新过于频繁，请稍后重试",
+                "/problems/provider/refresh-rate-limited",
             ),
             (
                 503,
                 "unknown",
                 Kind::BadGateway,
-                "令牌刷新服务异常，请稍后重试",
+                "/problems/provider/refresh-upstream-error",
             ),
         ] {
             let server = MockServer::start().await;
@@ -936,7 +956,13 @@ mod errors {
                 .await
                 .expect_err("upstream rejection");
             assert_eq!(error.kind(), expected_kind, "HTTP {status} {code}");
-            assert_eq!(error.public_message(), Some(expected_message));
+            let problem = error.public_problem().unwrap();
+            assert_eq!(problem.type_uri, expected_type);
+            assert!(
+                !serde_json::to_string(problem)
+                    .unwrap()
+                    .contains("raw-secret-marker")
+            );
             assert!(!format!("{error:?} {error}").contains("raw-secret-marker"));
             assert_eq!(store.account("acct_refresh_error").unwrap(), before);
         }
@@ -944,27 +970,27 @@ mod errors {
 
     #[tokio::test]
     async fn manual_refresh_distinguishes_busy_missing_token_and_stale_account_before_exchange() {
-        for (busy, has_token, stale, kind, message) in [
+        for (busy, has_token, stale, kind, expected_type) in [
             (
                 true,
                 true,
                 false,
                 Kind::Conflict,
-                "令牌刷新繁忙，请稍后重试",
+                "/problems/provider/refresh-busy",
             ),
             (
                 false,
                 false,
                 false,
                 Kind::Invalid,
-                "账号没有刷新令牌，请重新授权",
+                "/problems/provider/missing-refresh-token",
             ),
             (
                 false,
                 true,
                 true,
                 Kind::Conflict,
-                "凭据已更新，请刷新账号列表",
+                "/problems/provider/credentials-changed",
             ),
         ] {
             let server = MockServer::start().await;
@@ -980,7 +1006,7 @@ mod errors {
                 .await
                 .expect_err("local refresh failure");
             assert_eq!(error.kind(), kind);
-            assert_eq!(error.public_message(), Some(message));
+            assert_eq!(error.public_problem().unwrap().type_uri, expected_type);
             assert!(server.received_requests().await.unwrap().is_empty());
             assert_eq!(store.account("acct_refresh_error").unwrap(), before);
         }
@@ -1005,8 +1031,8 @@ mod errors {
         let error = bundle.admin.prepare_refresh(command()).await.unwrap_err();
         assert_eq!(error.kind(), Kind::Ambiguous);
         assert_eq!(
-            error.public_message(),
-            Some("刷新结果未知，核对账号状态前请勿重试")
+            error.public_problem().unwrap().type_uri,
+            "/problems/provider/refresh-unknown"
         );
         assert!(!format!("{error:?}").contains("invalid-success-secret-marker"));
 
@@ -1021,8 +1047,8 @@ mod errors {
         let error = bundle.admin.prepare_refresh(command()).await.unwrap_err();
         assert_eq!(error.kind(), Kind::Ambiguous);
         assert_eq!(
-            error.public_message(),
-            Some("刷新结果未知，核对账号状态前请勿重试")
+            error.public_problem().unwrap().type_uri,
+            "/problems/provider/refresh-unknown"
         );
         assert_eq!(store.account("acct_refresh_error").unwrap(), before);
     }

@@ -188,6 +188,9 @@ async fn rate_limit_applies_to_other_repositories_using_the_same_identity_and_eg
         .await
         .unwrap_err();
     assert_eq!(failure.kind(), AdminErrorKind::RateLimited);
+    let problem = serde_json::to_value(failure.problem()).unwrap();
+    assert_eq!(problem["type"], "/problems/plugin/source-rate-limited");
+    assert_eq!(problem["params"], json!({ "seconds": 60 }));
     let mut another = query(None);
     another.repository = "another/plugin".into();
     assert_eq!(
@@ -203,7 +206,7 @@ async fn rate_limit_applies_to_other_repositories_using_the_same_identity_and_eg
         .await
         .unwrap_err();
     assert_eq!(cached_failure.kind(), failure.kind());
-    assert_eq!(cached_failure.message(), failure.message());
+    assert_eq!(cached_failure.problem(), failure.problem());
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
@@ -218,11 +221,13 @@ async fn pre_releases_require_an_explicit_choice_and_mismatched_tags_are_rejecte
         .mount(&server)
         .await;
     let distribution = transport(&server);
-    assert!(
-        distribution
-            .query_release(query(Some("v1.0.0")), vec![], None)
-            .await
-            .is_err()
+    let error = distribution
+        .query_release(query(Some("v1.0.0")), vec![], None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/plugin/prerelease-not-allowed"
     );
     let mut explicit = query(Some("v1.0.0"));
     explicit.allow_prerelease = true;
@@ -237,11 +242,13 @@ async fn pre_releases_require_an_explicit_choice_and_mismatched_tags_are_rejecte
         .respond_with(ResponseTemplate::new(200).set_body_json(release()))
         .mount(&server)
         .await;
-    assert!(
-        distribution
-            .query_release(query(Some("v2.0.0")), vec![], None)
-            .await
-            .is_err()
+    let error = distribution
+        .query_release(query(Some("v2.0.0")), vec![], None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/plugin/release-mismatch"
     );
 }
 
@@ -294,10 +301,14 @@ async fn oversized_metadata_is_rejected_before_json_parsing() {
         .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b' '; 1024 * 1024 + 1]))
         .mount(&server)
         .await;
-    assert!(
-        transport(&server)
-            .query_release(query(None), vec![], None)
-            .await
-            .is_err()
+    let error = transport(&server)
+        .query_release(query(None), vec![], None)
+        .await
+        .unwrap_err();
+    let problem = serde_json::to_value(error.problem()).unwrap();
+    assert_eq!(
+        problem["type"],
+        "/problems/plugin/source-response-too-large"
     );
+    assert_eq!(problem["params"], json!({ "limit": 1 }));
 }

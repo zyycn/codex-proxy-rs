@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use gateway_admin::model::{
     AdminError,
     plugins::instances::{PluginCapabilityBinding, PluginFailurePolicy},
+    problem::RuntimeError,
 };
 use gateway_core::{
     engine::{
@@ -36,30 +37,25 @@ impl BindingScope {
             || binding.provider_ids.len() > 64
             || binding.models.len() > 256
         {
-            return Err(AdminError::invalid("插件绑定范围过大"));
+            return Err(RuntimeError::ScopeLimit.into());
         }
         let client_keys: BTreeSet<ClientApiKeyId> = binding
             .client_key_ids
             .iter()
-            .map(|key| {
-                ClientApiKeyId::new(key.clone())
-                    .map_err(|_| AdminError::invalid("插件绑定 Client Key 范围无效"))
-            })
+            .map(|key| ClientApiKeyId::new(key.clone()).map_err(|_| RuntimeError::InvalidKeyScope))
             .collect::<Result<_, _>>()?;
         let account_groups: BTreeSet<AccountGroupId> = binding
             .account_group_ids
             .iter()
             .map(|group| {
-                AccountGroupId::new(group.clone())
-                    .map_err(|_| AdminError::invalid("插件绑定账号组范围无效"))
+                AccountGroupId::new(group.clone()).map_err(|_| RuntimeError::InvalidGroupScope)
             })
             .collect::<Result<_, _>>()?;
         let providers: BTreeSet<ProviderKind> = binding
             .provider_ids
             .iter()
             .map(|provider| {
-                ProviderKind::new(provider.clone())
-                    .map_err(|_| AdminError::invalid("插件绑定 Provider 范围无效"))
+                ProviderKind::new(provider.clone()).map_err(|_| RuntimeError::InvalidProviderScope)
             })
             .collect::<Result<_, _>>()?;
         let models: BTreeSet<String> = binding
@@ -68,7 +64,7 @@ impl BindingScope {
             .map(|model| {
                 PublicModelId::new(model.clone())
                     .map(|model| model.as_str().to_owned())
-                    .map_err(|_| AdminError::invalid("插件绑定模型范围无效"))
+                    .map_err(|_| RuntimeError::InvalidModelScope)
             })
             .collect::<Result<_, _>>()?;
         if client_keys.len() != binding.client_key_ids.len()
@@ -76,7 +72,7 @@ impl BindingScope {
             || providers.len() != binding.provider_ids.len()
             || models.len() != binding.models.len()
         {
-            return Err(AdminError::invalid("插件绑定范围重复"));
+            return Err(RuntimeError::DuplicateScope.into());
         }
         Ok(Self {
             client_keys,
@@ -187,19 +183,15 @@ impl BoundStage {
         binding: &PluginCapabilityBinding,
     ) -> Result<Self, AdminError> {
         if binding.failure_policy != PluginFailurePolicy::Reject {
-            return Err(AdminError::invalid("请求处理绑定的故障策略必须为 reject"));
+            return Err(RuntimeError::RejectRequired.into());
         }
         let scope = BindingScope::compile(binding)?;
         match stage {
             Stage::Http | Stage::WebSocket | Stage::Service if !scope.is_global() => {
-                return Err(AdminError::invalid(
-                    "入口和公开服务不能绑定 Key、分组、Provider 或模型条件",
-                ));
+                return Err(RuntimeError::UnsupportedScope.into());
             }
             Stage::Request | Stage::Routing if scope.has_provider_condition() => {
-                return Err(AdminError::invalid(
-                    "Provider 尚未冻结的阶段不能绑定 Provider 条件",
-                ));
+                return Err(RuntimeError::ProviderScopeUnsupported.into());
             }
             Stage::Upstream
                 if binding
@@ -207,7 +199,7 @@ impl BoundStage {
                     .iter()
                     .any(|id| !matches!(id.as_str(), "openai" | "xai")) =>
             {
-                return Err(AdminError::invalid("上游适配器只能绑定内置 OpenAI 或 xAI"));
+                return Err(RuntimeError::InvalidAdapterTarget.into());
             }
             _ => {}
         }

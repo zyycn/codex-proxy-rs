@@ -1,6 +1,7 @@
 //! Provider-owned 凭据请求、命令转换与敏感材料校验
 
 use super::*;
+use gateway_admin::model::problem::CommonError;
 
 pub(super) async fn validate_platform_icons(
     state: &impl crate::SessionState,
@@ -10,12 +11,12 @@ pub(super) async fn validate_platform_icons(
         let catalog = state
             .platform_icon_names()
             .await
-            .map_err(|_| AdminError::service_unavailable())?;
+            .map_err(|_| CommonError::ServiceUnavailable)?;
         if names
             .iter()
             .any(|&name| !name.is_empty() && !catalog.contains(name))
         {
-            return Err(map_wire_error(WireValidationError::new("platformIcon")));
+            return Err(AdminError::invalid_field("platformIcon"));
         }
     }
     Ok(())

@@ -12,14 +12,11 @@ use axum::{
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
-use gateway_admin::model::{
-    PageSize,
-    account_groups::{
-        AccountGroupAccountSummary, AccountGroupCapacity, AccountGroupColor, AccountGroupListQuery,
-        AccountGroupMutation, AccountGroupOptionsPage, AccountGroupPage, AccountGroupRecord,
-        AccountGroupUsage, CreateAccountGroup, DeleteAccountGroup, GroupPermissionsPatch,
-        SetAccountGroupEnabled, UpdateAccountGroup,
-    },
+use gateway_admin::model::account_groups::{
+    AccountGroupAccountSummary, AccountGroupCapacity, AccountGroupColor, AccountGroupListQuery,
+    AccountGroupMutation, AccountGroupOptionsPage, AccountGroupPage, AccountGroupRecord,
+    AccountGroupUsage, CreateAccountGroup, DeleteAccountGroup, GroupPermissionsPatch,
+    SetAccountGroupEnabled, UpdateAccountGroup,
 };
 use gateway_core::{
     account::{AccountModelAccess, FastMode, GroupPermissions},
@@ -28,8 +25,8 @@ use gateway_core::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta,
-    WireValidationError, accounts::AccountModelView, wire::map_admin_service_error,
+    AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta, WireValidationError,
+    accounts::AccountModelView,
 };
 
 /// 账号、代理与 Client Key 共用的分组引用
@@ -53,8 +50,6 @@ impl From<gateway_admin::model::account_groups::AccountGroupRef> for AccountGrou
     }
 }
 
-const DEFAULT_PAGE_SIZE: u32 = 50;
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListAccountGroupsQuery {
@@ -66,11 +61,7 @@ struct ListAccountGroupsQuery {
 
 impl ListAccountGroupsQuery {
     fn into_command(self) -> Result<AccountGroupListQuery, WireValidationError> {
-        let page = self.page.unwrap_or(1);
-        let page_size = self.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
-        if page == 0 {
-            return Err(WireValidationError::new("page"));
-        }
+        let (page, page_size) = crate::validation::pagination(self.page, self.page_size)?;
         let search = self
             .search
             .map(|value| value.trim().to_owned())
@@ -83,10 +74,7 @@ impl ListAccountGroupsQuery {
         }
         Ok(AccountGroupListQuery {
             page,
-            page_size: PageSize::new(
-                u16::try_from(page_size).map_err(|_| WireValidationError::new("pageSize"))?,
-            )
-            .map_err(|_| WireValidationError::new("pageSize"))?,
+            page_size,
             search,
             enabled: self.enabled,
         })
@@ -357,12 +345,11 @@ where
     let result = state
         .admin_services()
         .account_groups()
-        .list_options(query.into_command().map_err(map_wire_error)?)
-        .await
-        .map_err(map_service_error)?;
+        .list_options(query.into_command()?)
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountGroupOptionsPageData::from(result)),
+        AccountGroupOptionsPageData::from(result),
     ))
 }
 
@@ -382,13 +369,12 @@ where
     let models = state
         .admin_services()
         .account_groups()
-        .models(&group_id(query.id)?)
-        .map_err(map_service_error)?;
+        .models(&group_id(query.id)?)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountGroupModelsData {
+        AccountGroupModelsData {
             models: models.into_iter().map(AccountModelView::from).collect(),
-        }),
+        },
     ))
 }
 
@@ -404,12 +390,11 @@ where
     let result = state
         .admin_services()
         .account_groups()
-        .list(query.into_command().map_err(map_wire_error)?)
-        .await
-        .map_err(map_service_error)?;
+        .list(query.into_command()?)
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountGroupPageData::from((result, time))),
+        AccountGroupPageData::from((result, time)),
     ))
 }
 
@@ -515,7 +500,7 @@ async fn set_enabled<S>(
     state: S,
     request: AccountGroupIdRequest,
     enabled: bool,
-) -> Result<AdminResponse<AdminEnvelope<AccountGroupMutationData>>, AdminError>
+) -> Result<AdminResponse<AccountGroupMutationData>, AdminError>
 where
     S: SessionState + Send + Sync,
 {
@@ -549,8 +534,7 @@ async fn delete<S: SessionState + Send + Sync>(
         .admin_services()
         .account_groups()
         .delete_batch(&auth.context().mutation_context(), commands)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(super::wire::batch_response(
         results,
         |revision| serde_json::json!({"configRevision":revision}),
@@ -561,36 +545,23 @@ fn mutation_response(
     status: StatusCode,
     result: Result<AccountGroupMutation, gateway_admin::model::AdminError>,
     time: crate::time::TimePresenter,
-) -> Result<AdminResponse<AdminEnvelope<AccountGroupMutationData>>, AdminError> {
-    let result = result.map_err(map_service_error)?;
+) -> Result<AdminResponse<AccountGroupMutationData>, AdminError> {
+    let result = result?;
     Ok(AdminResponse::new(
         status,
-        AdminEnvelope::ok(AccountGroupMutationData::from((result, time))),
+        AccountGroupMutationData::from((result, time)),
     ))
 }
 
 fn group_id(value: String) -> Result<AccountGroupId, AdminError> {
-    AccountGroupId::new(value).map_err(|_| AdminError::bad_request("账号组 ID 不合法"))
+    AccountGroupId::new(value).map_err(|_| AdminError::invalid_field("id"))
 }
 
 fn group_color(value: &str) -> Result<AccountGroupColor, AdminError> {
-    AccountGroupColor::parse(value).ok_or_else(|| AdminError::bad_request("账号组颜色不合法"))
+    AccountGroupColor::parse(value).ok_or_else(|| AdminError::invalid_field("color"))
 }
 
 fn validate_group_fields(name: &str, description: Option<&str>) -> Result<(), AdminError> {
     gateway_admin::model::account_groups::validate_group_fields(name, description)
-        .map_err(map_admin_service_error)
-}
-
-fn map_wire_error(error: WireValidationError) -> AdminError {
-    match error.field() {
-        "page" => AdminError::bad_request("页码须大于 0"),
-        "pageSize" => AdminError::bad_request(format!("每页数量须为 1 至 {}", PageSize::MAX)),
-        "search" => AdminError::bad_request("搜索内容最多 256 字节，不能包含控制字符"),
-        field => AdminError::bad_request(format!("{field} 字段不合法")),
-    }
-}
-
-fn map_service_error(error: gateway_admin::model::AdminError) -> AdminError {
-    map_admin_service_error(error)
+        .map_err(AdminError::from)
 }

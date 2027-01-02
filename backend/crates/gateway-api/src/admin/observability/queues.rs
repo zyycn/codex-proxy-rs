@@ -65,22 +65,21 @@ where
         .into_iter()
         .map(ProviderAccountId::new)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| map_wire_error(WireValidationError::new("accountIds")))?;
+        .map_err(|_| AdminError::invalid_field("accountIds"))?;
     let keys = query
         .client_key_ids
         .into_iter()
         .map(ClientApiKeyId::new)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| map_wire_error(WireValidationError::new("clientKeyIds")))?;
+        .map_err(|_| AdminError::invalid_field("clientKeyIds"))?;
     let snapshot = state
         .admin_services()
         .observability()
         .queue_snapshot(&auth.context().principal, accounts, keys)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(Snapshot {
+        Snapshot {
             accounts: snapshot
                 .accounts
                 .into_iter()
@@ -98,6 +97,6 @@ where
                     counts: counts.into(),
                 })
                 .collect(),
-        }),
+        },
     ))
 }

@@ -169,6 +169,7 @@ async fn missing_account_should_stop_credential_dispatch_before_provider_or_stor
         .expect("missing account must fail before selecting a provider");
 
     assert_eq!(error.kind(), AdminErrorKind::NotFound);
+    assert_eq!(error.problem().type_uri, "/problems/account/not-found");
     assert_eq!(recorded(&store_events), ["store.load_account_record"]);
     assert!(recorded(&provider_events).is_empty());
     assert!(store.audit_requests().is_empty());

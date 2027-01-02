@@ -1,8 +1,9 @@
-//! 验证管理接口的错误封装、状态码与输入信息脱敏
+//! 验证管理接口的 Problem Details、状态码与输入信息脱敏
 
+use crate::support::response_json;
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Method, Request, StatusCode, header},
 };
 use gateway_api::SessionState;
@@ -28,23 +29,32 @@ fn request(method: Method, uri: &str, body: Body) -> Request<Body> {
         .expect("build admin error request")
 }
 
-async fn response_json(response: axum::response::Response) -> (StatusCode, String, Value) {
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
-    let body = to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .expect("read admin error response body");
-    let body = serde_json::from_slice(&body).expect("parse admin error response JSON");
-    (status, content_type, body)
+async fn assert_problem(
+    response: axum::response::Response,
+    status: StatusCode,
+    problem_type: &str,
+) -> Value {
+    assert_eq!(response.status(), status);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/problem+json"
+    );
+    let problem = response_json(response).await;
+    assert_eq!(problem["status"], status.as_u16());
+    assert_eq!(problem["type"], problem_type);
+    assert!(
+        problem["title"]
+            .as_str()
+            .is_some_and(|title| !title.trim().is_empty())
+    );
+    for legacy_field in ["code", "message", "data"] {
+        assert!(problem.get(legacy_field).is_none());
+    }
+    problem
 }
 
 #[tokio::test]
-async fn malformed_login_json_should_use_the_admin_error_envelope() {
+async fn malformed_login_json_returns_a_problem() {
     let fixture = AdminTestFixture::new().await;
     let mut request = request(
         Method::POST,
@@ -59,20 +69,12 @@ async fn malformed_login_json_should_use_the_admin_error_envelope() {
         .oneshot(request)
         .await
         .expect("malformed JSON response");
-    let actual = response_json(response).await;
-
-    assert_eq!(
-        actual,
-        (
-            StatusCode::BAD_REQUEST,
-            "application/json".to_owned(),
-            json!({
-                "code": 40000,
-                "message": "请求体不是合法 JSON",
-                "data": null
-            })
-        )
-    );
+    assert_problem(
+        response,
+        StatusCode::BAD_REQUEST,
+        "/problems/common/malformed-json",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -94,25 +96,17 @@ async fn invalid_login_json_data_should_not_echo_the_submitted_value() {
         .oneshot(request)
         .await
         .expect("invalid JSON data response");
-    let actual = response_json(response).await;
-
-    assert_eq!(
-        actual,
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "application/json".to_owned(),
-            json!({
-                "code": 40001,
-                "message": "请求字段不合法",
-                "data": null
-            })
-        )
-    );
-    assert!(!actual.2.to_string().contains(submitted));
+    let problem = assert_problem(
+        response,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "/problems/common/invalid-body",
+    )
+    .await;
+    assert!(!problem.to_string().contains(submitted));
 }
 
 #[tokio::test]
-async fn login_without_json_content_type_should_keep_415_with_an_admin_envelope() {
+async fn login_requires_json_content_type() {
     let fixture = AdminTestFixture::new().await;
     let response = app(fixture.state())
         .oneshot(request(
@@ -122,24 +116,16 @@ async fn login_without_json_content_type_should_keep_415_with_an_admin_envelope(
         ))
         .await
         .expect("missing JSON content type response");
-    let actual = response_json(response).await;
-
-    assert_eq!(
-        actual,
-        (
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "application/json".to_owned(),
-            json!({
-                "code": 40001,
-                "message": "请求必须使用 application/json",
-                "data": null
-            })
-        )
-    );
+    assert_problem(
+        response,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "/problems/common/json-required",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn malformed_admin_query_should_use_a_safe_bad_request_envelope() {
+async fn malformed_admin_query_returns_an_invalid_query_problem() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let mut request = request(
@@ -155,88 +141,69 @@ async fn malformed_admin_query_should_use_a_safe_bad_request_envelope() {
         .oneshot(request)
         .await
         .expect("invalid query response");
-    let actual = response_json(response).await;
-
-    assert_eq!(
-        actual,
-        (
-            StatusCode::BAD_REQUEST,
-            "application/json".to_owned(),
-            json!({
-                "code": 40001,
-                "message": "请求参数不合法",
-                "data": null
-            })
-        )
-    );
+    assert_problem(
+        response,
+        StatusCode::BAD_REQUEST,
+        "/problems/common/invalid-query",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn client_key_validation_should_identify_the_invalid_field_without_echoing_values() {
+async fn client_key_validation_reports_all_invalid_fields_without_echoing_values() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let secret = "private-key-must-not-leak\n";
-    for (field, value, message) in [
-        ("name", json!(" "), "API Key 名称不能为空"),
-        (
-            "customKey",
-            json!(secret),
-            "自定义 API Key 仅支持英文字母、数字和英文符号",
-        ),
-        (
-            "dailyLimitUsd",
-            json!("-1"),
-            "每日美元限额须非负，整数和小数各最多 10 位",
-        ),
-        (
-            "weeklyLimitUsd",
-            json!("0.00000000001"),
-            "每周美元限额须非负，整数和小数各最多 10 位",
-        ),
-        (
-            "maxConcurrency",
-            json!(u64::MAX),
-            "并发请求上限超出支持范围",
-        ),
-    ] {
-        for path in [
-            "/api/admin/client-keys/create",
-            "/api/admin/client-keys/update",
-        ] {
-            if path.ends_with("/update") && field == "customKey" {
-                continue;
-            }
-            let mut payload = json!({
-                "name": "key",
-                "groupIds": [],
-                "maxConcurrency": 0,
-                "requestsPerMinute": 0,
-            });
-            if path.ends_with("/update") {
-                payload["id"] = json!("key_existing");
-            }
-            payload[field] = value.clone();
-            let mut request = request(Method::POST, path, Body::from(payload.to_string()));
-            request
-                .headers_mut()
-                .insert(header::COOKIE, SESSION_COOKIE.parse().unwrap());
-            request
-                .headers_mut()
-                .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-            let response = app(fixture.state()).oneshot(request).await.unwrap();
-            let (status, _, body) = response_json(response).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST);
-            assert_eq!(
-                body,
-                json!({"code": 40001, "message": message, "data": null})
+    for action in ["create", "update"] {
+        let mut payload = json!({
+            "name": " ",
+            "groupIds": [],
+            "maxConcurrency": u64::MAX,
+            "requestsPerMinute": 0,
+            "dailyLimitUsd": "-1",
+            "weeklyLimitUsd": "0.00000000001",
+        });
+        let mut expected = vec![
+            ("/name", "/problems/validation/required"),
+            ("/maxConcurrency", "/problems/validation/invalid"),
+            ("/dailyLimitUsd", "/problems/validation/invalid"),
+            ("/weeklyLimitUsd", "/problems/validation/invalid"),
+        ];
+        if action == "update" {
+            payload["id"] = json!("key_existing");
+        } else {
+            payload["customKey"] = json!(secret);
+            expected.push(("/customKey", "/problems/validation/invalid"));
+        }
+        let path = format!("/api/admin/client-keys/{action}");
+        let mut request = request(Method::POST, &path, Body::from(payload.to_string()));
+        request
+            .headers_mut()
+            .insert(header::COOKIE, SESSION_COOKIE.parse().unwrap());
+        request
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        let response = app(fixture.state()).oneshot(request).await.unwrap();
+        let problem = assert_problem(
+            response,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/validation",
+        )
+        .await;
+        assert!(!problem.to_string().contains(secret.trim()));
+        let errors = problem["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), expected.len(), "{action}");
+        for (pointer, rule) in expected {
+            assert!(
+                errors.contains(&json!({"pointer": pointer, "type": rule})),
+                "{action}: {pointer}"
             );
-            assert!(!body.to_string().contains(secret.trim()));
         }
     }
 }
 
 #[tokio::test]
-async fn invalid_time_range_should_use_its_published_business_code() {
+async fn invalid_time_range_returns_a_specific_problem() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let mut request = request(
@@ -252,20 +219,12 @@ async fn invalid_time_range_should_use_its_published_business_code() {
         .oneshot(request)
         .await
         .expect("invalid time range response");
-    let actual = response_json(response).await;
-
-    assert_eq!(
-        actual,
-        (
-            StatusCode::BAD_REQUEST,
-            "application/json".to_owned(),
-            json!({
-                "code": 40002,
-                "message": "时间范围不合法",
-                "data": null
-            })
-        )
-    );
+    assert_problem(
+        response,
+        StatusCode::BAD_REQUEST,
+        "/problems/common/invalid-time-range",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -279,56 +238,32 @@ async fn unknown_admin_path_should_not_fall_through_to_the_spa() {
         ))
         .await
         .expect("unknown admin path response");
-    let actual = response_json(response).await;
-
-    assert_eq!(
-        actual,
-        (
-            StatusCode::NOT_FOUND,
-            "application/json".to_owned(),
-            json!({
-                "code": 40401,
-                "message": "管理接口不存在",
-                "data": null
-            })
-        )
-    );
+    assert_problem(
+        response,
+        StatusCode::NOT_FOUND,
+        "/problems/common/route-not-found",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn unsupported_admin_method_should_keep_allow_and_return_an_envelope() {
+async fn unsupported_admin_method_preserves_the_allow_header() {
     let fixture = AdminTestFixture::new().await;
     let response = app(fixture.state())
         .oneshot(request(Method::POST, "/api/auth/status", Body::empty()))
         .await
         .expect("unsupported admin method response");
-    let allow = response
-        .headers()
-        .get(header::ALLOW)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
-    let actual = response_json(response).await;
-
-    assert_eq!(
-        (allow, actual),
-        (
-            "GET,HEAD".to_owned(),
-            (
-                StatusCode::METHOD_NOT_ALLOWED,
-                "application/json".to_owned(),
-                json!({
-                    "code": 40001,
-                    "message": "请求方法不受支持",
-                    "data": null
-                })
-            )
-        )
-    );
+    assert_eq!(response.headers()[header::ALLOW], "GET,HEAD");
+    assert_problem(
+        response,
+        StatusCode::METHOD_NOT_ALLOWED,
+        "/problems/common/method-not-allowed",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn admin_auth_failures_should_use_stable_chinese_contracts() {
+async fn admin_auth_problems_distinguish_session_login_and_api_key_failures() {
     let fixture = AdminTestFixture::new().await;
     let unauthenticated = app(fixture.state())
         .clone()
@@ -357,28 +292,13 @@ async fn admin_auth_failures_should_use_stable_chinese_contracts() {
         .await
         .expect("invalid credentials response");
 
-    let actual = [
-        response_json(unauthenticated).await,
-        response_json(invalid_login).await,
-        response_json(invalid_api_key).await,
-    ];
-
-    assert_eq!(
-        actual.map(|(status, _, body)| (status, body["code"].clone(), body["message"].clone())),
-        [
-            (StatusCode::UNAUTHORIZED, json!(40101), json!("需要登录")),
-            (
-                StatusCode::UNAUTHORIZED,
-                json!(40102),
-                json!("登录凭据错误")
-            ),
-            (
-                StatusCode::UNAUTHORIZED,
-                json!(40103),
-                json!("管理 API Key 无效")
-            ),
-        ]
-    );
+    for (response, problem_type) in [
+        (unauthenticated, "/problems/auth/session-required"),
+        (invalid_login, "/problems/auth/invalid-credentials"),
+        (invalid_api_key, "/problems/auth/invalid-api-key"),
+    ] {
+        assert_problem(response, StatusCode::UNAUTHORIZED, problem_type).await;
+    }
 }
 
 mod provider {
@@ -389,6 +309,7 @@ mod provider {
         model::{
             Revision,
             accounts::{AccountPageItem, AccountRecord},
+            problem::ProviderError,
         },
         ports::provider::{ProviderAdminError, ProviderAdminErrorKind as Kind},
     };
@@ -422,10 +343,10 @@ mod provider {
                 .headers_mut()
                 .insert(header::COOKIE, SESSION_COOKIE.parse().unwrap());
             let response = app(fixture.state()).oneshot(request).await.unwrap();
-            let (status, _, body) = response_json(response).await;
-            assert_eq!(status, StatusCode::OK);
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response_json(response).await;
             assert_eq!(
-                body["data"]["account"]["capacity"],
+                body["account"]["capacity"],
                 json!({
                     "usedSlots": used_slots,
                     "totalSlots": total_slots,
@@ -440,22 +361,36 @@ mod provider {
         fixture.auth.insert_session("valid-session");
         for provider in ["openai", "xai"] {
             *fixture.account.lock().unwrap() = Some(account(provider));
-            for (kind, status, code, message) in [
-                (Kind::Invalid, 400, 40001, "刷新令牌已被使用，请重新授权"),
-                (Kind::Conflict, 409, 40901, "令牌刷新繁忙，请稍后重试"),
-                (Kind::BadGateway, 502, 50201, "PAT 身份信息无效"),
-                (Kind::Unavailable, 503, 50301, "PAT 验证服务暂不可用"),
+            for (problem, status, problem_type) in [
                 (
-                    Kind::Ambiguous,
-                    502,
-                    50202,
-                    "刷新结果未知，核对账号状态前请勿重试",
+                    ProviderError::RefreshTokenReused,
+                    StatusCode::BAD_REQUEST,
+                    "/problems/provider/refresh-token-reused",
+                ),
+                (
+                    ProviderError::RefreshBusy,
+                    StatusCode::CONFLICT,
+                    "/problems/provider/refresh-busy",
+                ),
+                (
+                    ProviderError::InvalidPatProfile,
+                    StatusCode::BAD_GATEWAY,
+                    "/problems/provider/invalid-pat-profile",
+                ),
+                (
+                    ProviderError::PatUnavailable,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "/problems/provider/pat-unavailable",
+                ),
+                (
+                    ProviderError::RefreshUnknown,
+                    StatusCode::BAD_GATEWAY,
+                    "/problems/provider/refresh-unknown",
                 ),
             ] {
+                let unknown = matches!(problem, ProviderError::RefreshUnknown);
                 *fixture.provider_error.lock().unwrap() = Some(
-                    ProviderAdminError::new(kind)
-                        .with_public_message(message)
-                        .with_message("raw-upstream-secret-marker"),
+                    ProviderAdminError::from(problem).with_message("raw-upstream-secret-marker"),
                 );
                 for (path, body) in [
                     (
@@ -473,16 +408,12 @@ mod provider {
                 ] {
                     let response = send(&fixture, path, body).await;
                     assert_eq!(response.headers()["x-request-id"], "req_admin_errors");
-                    let actual = response_json(response).await;
+                    let actual = assert_problem(response, status, problem_type).await;
                     assert_eq!(
-                        actual,
-                        (
-                            StatusCode::from_u16(status).unwrap(),
-                            "application/json".to_owned(),
-                            json!({"code": code, "message": message, "data": null}),
-                        )
+                        actual.get("outcome").and_then(Value::as_str),
+                        unknown.then_some("unknown")
                     );
-                    assert!(!actual.2.to_string().contains("raw-upstream-secret-marker"));
+                    assert!(!actual.to_string().contains("raw-upstream-secret-marker"));
                     assert_eq!(fixture.auth.audit_count(), 0);
                 }
             }
@@ -490,47 +421,66 @@ mod provider {
     }
 
     #[tokio::test]
-    async fn provider_diagnostics_without_public_messages_still_use_safe_fallbacks() {
+    async fn provider_diagnostics_cannot_override_safe_fallbacks() {
         let fixture = AdminTestFixture::new().await;
         fixture.auth.insert_session("valid-session");
-        for (kind, status, code, message) in [
-            (Kind::Invalid, 400, 40001, "服务商请求参数不合法"),
-            (Kind::Unsupported, 400, 40001, "该服务商不支持此操作"),
-            (Kind::BadGateway, 502, 50201, "上游服务请求失败"),
-            (Kind::Unavailable, 503, 50301, "服务商暂不可用"),
+        for (kind, status, problem_type) in [
+            (
+                Kind::Invalid,
+                StatusCode::BAD_REQUEST,
+                "/problems/provider/invalid-request",
+            ),
+            (
+                Kind::Unsupported,
+                StatusCode::BAD_REQUEST,
+                "/problems/provider/unsupported",
+            ),
+            (
+                Kind::BadGateway,
+                StatusCode::BAD_GATEWAY,
+                "/problems/common/upstream-failure",
+            ),
+            (
+                Kind::Unavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "/problems/provider/unavailable",
+            ),
             (
                 Kind::CredentialRefreshRequired,
-                503,
-                50301,
-                "账号凭据需要刷新",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "/problems/provider/credential-refresh-required",
             ),
             (
                 Kind::Ambiguous,
-                502,
-                50202,
-                "上游执行结果未知，请刷新状态后再决定是否重试",
+                StatusCode::BAD_GATEWAY,
+                "/problems/common/upstream-result-unknown",
             ),
-            (Kind::Internal, 500, 50001, "服务内部错误"),
+            (
+                Kind::Internal,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "/problems/common/internal",
+            ),
         ] {
             let error = ProviderAdminError::new(kind).with_message("private-provider-diagnostics");
-            // 即使 Provider 错标了公开文案，未知内部异常仍不得通过 500 信封下发
-            *fixture.provider_error.lock().unwrap() = Some(if kind == Kind::Internal {
-                error.with_public_message("internal-detail-must-stay-hidden")
-            } else {
-                error
-            });
+            // 上游误标了可重试错误时，内部异常仍需脱敏，未确认结果也必须保留。
+            *fixture.provider_error.lock().unwrap() =
+                Some(if matches!(kind, Kind::Internal | Kind::Ambiguous) {
+                    error.with_problem(ProviderError::RefreshBusy)
+                } else {
+                    error
+                });
             let response = send(
                 &fixture,
                 "/api/admin/accounts/import",
                 json!({"provider": "openai", "data": {}}),
             )
             .await;
-            let (actual_status, _, body) = response_json(response).await;
-            assert_eq!(actual_status.as_u16(), status);
+            let body = assert_problem(response, status, problem_type).await;
             assert_eq!(
-                body,
-                json!({"code": code, "message": message, "data": null})
+                body.get("outcome").and_then(Value::as_str),
+                (kind == Kind::Ambiguous).then_some("unknown")
             );
+            assert!(!body.to_string().contains("private-provider-diagnostics"));
         }
     }
 

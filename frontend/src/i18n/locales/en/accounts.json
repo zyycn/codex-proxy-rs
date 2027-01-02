@@ -441,7 +441,6 @@
       "exportUnsupported": "Some selected accounts do not support credential export",
       "deleted": "Account deleted",
       "deletedAccountDeletedAccounts": "Deleted {count} account | Deleted {count} accounts",
-      "partialDeletion": "Deleted {count} accounts, the remaining accounts were not deleted: {value}",
       "exportSelectionRequired": "Select at least one account to export",
       "exported": "Exported {count} account | Exported {count} accounts",
       "exportFailed": "Export failed",
@@ -723,7 +722,7 @@
       "confirmReset": "Confirm reset",
       "lastResetCompleted": "Last reset completed",
       "resetSuccess": "Quota reset",
-      "resultUnknown": "The result is uncertain, retrying will reuse the same request ID",
+      "resultUnknown": "Reset unclear, check before retry",
       "quotaResetFailed": "Quota reset failed",
       "alreadyProcessed": "This reset was already processed, refresh the reset credit list",
       "noCredits": "No reset credits available",
@@ -846,7 +845,7 @@
       "confirmAll": "You’ll need to sign in again on all devices, including this one",
       "allRequested": "Logged out of all devices successfully",
       "completed": "Device logged out successfully",
-      "requestUnconfirmed": "{message}\nCould not confirm logout, please refresh the list before trying again",
+      "requestUnconfirmed": "Sign-out unclear, refresh to check",
       "confirmAllTitle": "Log out of all devices?"
     }
   }

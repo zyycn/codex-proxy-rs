@@ -41,8 +41,8 @@ async fn version_should_expose_runtime_identity_and_restart_capability() {
         .expect("version response");
     assert_eq!(response.status(), StatusCode::OK);
     let body = crate::support::response_json(response).await;
-    assert_eq!(body["data"]["instanceId"], "test-instance");
-    assert_eq!(body["data"]["restartSupported"], true);
+    assert_eq!(body["instanceId"], "test-instance");
+    assert_eq!(body["restartSupported"], true);
 }
 
 #[tokio::test]
@@ -67,7 +67,7 @@ async fn logging_metrics_require_admin_and_preserve_channel_counters() {
         }
         assert_eq!(response.status(), StatusCode::OK);
         let body = crate::support::response_json(response).await;
-        let metric = &body["data"][0];
+        let metric = &body[0];
         assert_eq!(metric["channel"], "request-dump");
         assert_eq!(metric["rejectedBytes"], 3);
         assert_eq!(metric["regular"]["peakBytes"], 0);
@@ -179,12 +179,12 @@ async fn relay_probe_returns_the_actual_direction_and_releases_its_slot() {
     let response = in_flight.await.unwrap().unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = crate::support::response_json(response).await;
-    let report = &body["data"];
-    assert_eq!(report["sourceInstanceId"], SOURCE);
-    assert_eq!(report["targetInstanceId"], TARGET);
-    assert_eq!(report["success"], true);
-    assert!(report["failure"].is_null());
-    assert!(report["elapsedMs"].is_u64());
+
+    assert_eq!(body["sourceInstanceId"], SOURCE);
+    assert_eq!(body["targetInstanceId"], TARGET);
+    assert_eq!(body["success"], true);
+    assert!(body["failure"].is_null());
+    assert!(body["elapsedMs"].is_u64());
 
     let response = router
         .oneshot(probe_request(&uuid::Uuid::now_v7().to_string(), true))
@@ -192,8 +192,8 @@ async fn relay_probe_returns_the_actual_direction_and_releases_its_slot() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = crate::support::response_json(response).await;
-    assert_eq!(body["data"]["success"], false);
-    assert_eq!(body["data"]["failure"], "target_unavailable");
+    assert_eq!(body["success"], false);
+    assert_eq!(body["failure"], "target_unavailable");
 }
 
 #[test]
@@ -295,8 +295,8 @@ async fn update_should_return_accepted_and_expose_restart_status() {
     let body: serde_json::Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.expect("body"))
             .expect("JSON");
-    assert_eq!(body["data"]["operationId"], "update-1");
-    assert_eq!(body["data"]["targetVersion"], "0.2.0");
+    assert_eq!(body["operationId"], "update-1");
+    assert_eq!(body["targetVersion"], "0.2.0");
     let response = router
         .oneshot(
             Request::builder()
@@ -312,8 +312,8 @@ async fn update_should_return_accepted_and_expose_restart_status() {
     let body: serde_json::Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.expect("body"))
             .expect("JSON");
-    assert_eq!(body["data"]["operation"]["status"], "succeeded");
-    assert_eq!(body["data"]["needRestart"], true);
+    assert_eq!(body["operation"]["status"], "succeeded");
+    assert_eq!(body["needRestart"], true);
 }
 
 fn app(state: AdminTestState) -> Router {
@@ -360,7 +360,7 @@ async fn update_detail_should_compress_json_starting_at_one_kib() {
                 .unwrap();
             assert_eq!(decoded.len(), size);
             let body: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
-            assert_eq!(body["data"]["notes"], "x".repeat(size - base.len()));
+            assert_eq!(body["notes"], "x".repeat(size - base.len()));
         }
     }
 }
@@ -512,12 +512,9 @@ async fn update_detail_should_validate_and_forward_the_temporary_channel() {
             let body: serde_json::Value =
                 serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.expect("body"))
                     .expect("json");
+            assert_eq!(body["notes"].is_null(), query.contains("summaryOnly"));
             assert_eq!(
-                body["data"]["notes"].is_null(),
-                query.contains("summaryOnly")
-            );
-            assert_eq!(
-                body["data"]["policy"]["channel"],
+                body["policy"]["channel"],
                 if query.is_empty() { "stable" } else { "beta" }
             );
         }

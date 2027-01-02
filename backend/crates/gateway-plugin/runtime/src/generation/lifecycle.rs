@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use gateway_admin::model::{AdminError, Revision};
+use gateway_admin::model::{AdminError, Revision, problem::RuntimeError};
 use gateway_core::{lifecycle::CancellationToken, routing::extensions::ExtensionSetReference};
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -32,7 +32,7 @@ impl Generations {
     ) -> Result<MutexGuard<'_, InstanceIndex>, AdminError> {
         let instances = self.preparing.lock().await;
         if self.shutting_down.is_cancelled() {
-            return Err(AdminError::unavailable("插件运行时正在关闭"));
+            return Err(RuntimeError::ShuttingDown.into());
         }
         Ok(instances)
     }
@@ -67,7 +67,7 @@ impl Generations {
             .values()
             .filter_map(Weak::upgrade)
             .find(|set| set.id == *reference.id())
-            .ok_or_else(|| AdminError::conflict("插件候选已过期，请重试"))
+            .ok_or_else(|| RuntimeError::CandidateExpired.into())
     }
 
     pub(super) async fn live_sets(&self) -> Vec<Arc<PreparedSet>> {

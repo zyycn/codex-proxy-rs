@@ -21,7 +21,7 @@ import { checkSystemRestart } from '@/api'
 import { useRequestState } from '@/composables/useRequestState'
 import { normalizeSystemVersion, useSystemUpdate } from '@/layout/composables/useSystemUpdate'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
-import { notification as ZNotification } from '@/plugins/notification'
+import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { dialogBusyProps } from '@/utils/dialog'
 import { errorMessage } from '@/utils/operation'
 import {
@@ -66,7 +66,7 @@ const updateLogScrollbar = useTemplateRef<InstanceType<typeof ZScrollbar>>('upda
 const restartButton = useTemplateRef<InstanceType<typeof ZButton>>('restartButton')
 const restartCheck = useRequestState((error) => {
   ZNotification.error({
-    message: errorMessage(error, t('systemUpdate.errors.preRestartCheck')),
+    message: notificationMessage(t('systemUpdate.errors.preRestartCheck'), errorMessage(error)),
   })
 })
 const { loading: checkingRestart } = restartCheck

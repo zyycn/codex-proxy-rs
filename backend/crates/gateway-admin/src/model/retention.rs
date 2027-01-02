@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Days, Utc};
 
-use super::AdminError;
+use super::{AdminError, problem::SettingsError};
 
 /// 按 UTC 整天回溯，未启用按天清理或窗口覆盖全部可表示时间时没有截止点
 #[must_use]
@@ -49,9 +49,7 @@ impl RetentionPolicy {
 
     pub fn try_new(usage_days: u32, ops_days: u32, audit_days: u32) -> Result<Self, AdminError> {
         if Self::validate_values(usage_days, ops_days, audit_days).is_err() {
-            return Err(AdminError::invalid(
-                "请求、事件与审计保留期必须为正整数天数",
-            ));
+            return Err(SettingsError::RetentionInvalid.into());
         }
         Ok(Self {
             usage_days,

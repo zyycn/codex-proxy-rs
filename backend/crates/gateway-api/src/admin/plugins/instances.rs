@@ -2,7 +2,7 @@
 
 use axum::{
     Router,
-    extract::{Query, State},
+    extract::State,
     http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
@@ -16,10 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     SessionState,
-    admin::{
-        AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminResponse,
-        wire::map_admin_service_error,
-    },
+    admin::{AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse},
 };
 
 pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
@@ -201,15 +198,11 @@ async fn list<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .instances()
-        .await
-        .map_err(map_admin_service_error)?
+        .await?
         .into_iter()
         .map(Into::into)
         .collect();
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(instances),
-    ))
+    Ok(AdminResponse::new(StatusCode::OK, instances))
 }
 
 async fn create<S: SessionState + Send + Sync>(
@@ -221,13 +214,10 @@ async fn create<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .configure_instance(None, input, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
-        AdminEnvelope::ok(
-            serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
-        ),
+        serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
     ))
 }
 
@@ -251,13 +241,10 @@ async fn configure<S: SessionState + Send + Sync>(
             request.instance,
             &auth.context().mutation_context(),
         )
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(
-            serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
-        ),
+        serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
     ))
 }
 
@@ -270,11 +257,10 @@ async fn disable<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .disable_instance(&request.id, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({"configRevision":result.config_revision.get()})),
+        serde_json::json!({"configRevision":result.config_revision.get()}),
     ))
 }
 
@@ -288,15 +274,14 @@ struct RollbackRequest {
 async fn rollback_plan<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
-    Query(request): Query<super::IdRequest>,
+    AdminQuery(request): AdminQuery<super::IdRequest>,
 ) -> Result<impl IntoResponse, AdminError> {
     let plan = state
         .admin_services()
         .plugins()
         .rollback_plan(&request.id)
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(plan)))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, plan))
 }
 
 async fn rollback<S: SessionState + Send + Sync>(
@@ -312,13 +297,10 @@ async fn rollback<S: SessionState + Send + Sync>(
             request.target,
             &auth.context().mutation_context(),
         )
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(
-            serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
-        ),
+        serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
     ))
 }
 
@@ -331,11 +313,10 @@ async fn remove<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .delete_instance(&request.id, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({"configRevision":revision.get()})),
+        serde_json::json!({"configRevision":revision.get()}),
     ))
 }
 
@@ -349,15 +330,14 @@ struct VersionPlanQuery {
 async fn version_plan<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
-    Query(request): Query<VersionPlanQuery>,
+    AdminQuery(request): AdminQuery<VersionPlanQuery>,
 ) -> Result<impl IntoResponse, AdminError> {
     let plan = state
         .admin_services()
         .plugins()
         .version_plan(&request.id, &request.artifact_sha256)
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(plan)))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, plan))
 }
 
 async fn switch_version<S: SessionState + Send + Sync>(
@@ -373,12 +353,9 @@ async fn switch_version<S: SessionState + Send + Sync>(
             request.target,
             &auth.context().mutation_context(),
         )
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(
-            serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
-        ),
+        serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
     ))
 }

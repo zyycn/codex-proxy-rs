@@ -8,7 +8,7 @@ mod presenter;
 mod personal_info {
     use chrono::{TimeZone as _, Utc};
     use gateway_admin::model::{
-        AdminError,
+        problem::{CommonError, ProviderError},
         provider_credentials::{AccountPersonalInfo, ProviderSubscription},
     };
     use gateway_api::admin::accounts::{AccountPersonalInfoData, AccountSubscriptionData};
@@ -56,7 +56,7 @@ mod personal_info {
         let observed = Utc.with_ymd_and_hms(2026, 9, 14, 0, 0, 0).unwrap();
         let response = AccountPersonalInfoData::from((
             AccountPersonalInfo {
-                profile: Err(AdminError::bad_gateway("上游服务请求失败")),
+                profile: Err(CommonError::UpstreamFailure.into()),
                 subscription: Some(ProviderSubscription {
                     upstream: OpaqueProviderData::new(Default::default()),
                     starts_at: None,
@@ -76,7 +76,11 @@ mod personal_info {
         ));
         let value = serde_json::to_value(response).unwrap();
         assert!(value["profile"].is_null());
-        assert_eq!(value["profileError"], "上游服务请求失败");
+        assert_eq!(
+            value["profileError"]["type"],
+            "/problems/common/upstream-failure"
+        );
+        assert_eq!(value["profileError"]["status"], 502);
         assert!(value["subscription"].get("upstream").is_none());
         assert!(value["subscription"]["delinquentSinceDisplay"].is_null());
         assert!(value["subscription"]["graceEndsAtDisplay"].is_null());
@@ -91,19 +95,19 @@ mod personal_info {
     fn personal_info_response_preserves_unknown_subscription_and_profile_error() {
         let response = AccountPersonalInfoData::from((
             AccountPersonalInfo {
-                profile: Err(AdminError::unavailable("服务商暂不可用")),
+                profile: Err(ProviderError::Unavailable.into()),
                 subscription: None,
             },
             gateway_api::TimePresenter::new(Default::default()),
         ));
+        let value = serde_json::to_value(response).unwrap();
+        assert_eq!(value.get("profile"), Some(&serde_json::Value::Null));
+        assert_eq!(value.get("subscription"), Some(&serde_json::Value::Null));
         assert_eq!(
-            serde_json::to_value(response).unwrap(),
-            json!({
-                "profile": null,
-                "profileError": "服务商暂不可用",
-                "subscription": null,
-            })
+            value["profileError"]["type"],
+            "/problems/provider/unavailable"
         );
+        assert_eq!(value["profileError"]["status"], 503);
     }
 }
 

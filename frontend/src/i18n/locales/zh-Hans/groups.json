@@ -16,8 +16,7 @@
       "disabled": "分组已禁用",
       "enabled": "分组已启用",
       "groupDeleted": "分组已删除",
-      "deletedGroupDeletedGroups": "已删除 {count} 个分组",
-      "partialDeletion": "已删除 {count} 个分组，其余未删除：{value}"
+      "deletedGroupDeletedGroups": "已删除 {count} 个分组"
     },
     "filters": {
       "searchAccountGroup": "搜索账号分组",

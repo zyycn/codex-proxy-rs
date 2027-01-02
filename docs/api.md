@@ -4,7 +4,7 @@
 
 | 任务 | 入口 |
 | --- | --- |
-| 选择凭据与处理响应 | [Client Key 鉴权](#数据面客户端接口) · [管理鉴权](#管理接口) · [错误码](#管理响应与错误码) · [浏览器会话](#统一登录与会话) · [Key 自助页](#key-用量与客户端配置) |
+| 选择凭据与处理响应 | [Client Key 鉴权](#数据面客户端接口) · [管理鉴权](#管理接口) · [错误响应](#管理响应与错误) · [浏览器会话](#统一登录与会话) · [Key 自助页](#key-用量与客户端配置) |
 | 选择模型与协议 | [路由与上游支持矩阵](#3-模型数据面与模型目录) · [模型目录](#模型目录) · [Provider 自有操作](#provider-自有操作) · [独立 Provider 端点](#独立-provider-端点) |
 | 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [视频直传与读取](#视频直传与读取) · [Sound](#sound-声音生成) · [语音听写](#语音听写) · [Live](#codex-live-语音通话) |
 | 处理断线与失败 | [请求 ID 与错误头](#响应标识与错误头) · [WebSocket 与续接](#websocket-与上游传输) · [透传与重试](#透传与错误恢复) · [额度耗尽](#额度耗尽与续写) |
@@ -74,7 +74,7 @@ Responses 与 Chat 低版本错误示例
 
 ### 管理接口
 
-`/api/admin/*` 接受身份为 `admin` 的 `cpr_session` Cookie 或 `x-api-key: <admin-api-key>`。非空管理 Key 优先，错误返回 `40103`，不回退 Cookie
+`/api/admin/*` 接受身份为 `admin` 的 `cpr_session` Cookie 或 `x-api-key: <admin-api-key>`。非空管理 Key 优先，无效时返回 HTTP 401 和 `/problems/auth/invalid-api-key`，不回退 Cookie
 
 [插件主动分派](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#调用宿主管理接口)由内部路由传入实例身份，写入走系统审计，外部 HTTP 头不能声明
 
@@ -88,65 +88,62 @@ Responses 与 Chat 低版本错误示例
 配置了 CORS 白名单 origin 时，跨域请求以凭据模式放行，仅允许 `GET`/`POST` 方法和
 `authorization`、`content-type`、`x-api-key`、`x-goog-api-key`、`anthropic-version`、`anthropic-beta` 和 request ID 请求头，不使用通配符
 
-#### 管理响应与错误码
+#### 管理响应与错误
 
-普通成功响应使用以下信封：
+管理端、登录和 Key 会话接口通过 HTTP 状态区分成功与失败。成功时直接返回 JSON 资源，创建通常返回 201，任务受理返回 202 和任务摘要，无返回值的操作返回 204 空体。批量请求使用[逐项结果](#批量添加测试与删除)。模型协议、插件原始响应和已开始的事件流遵循各自的接口约定。
 
-```json
-{
-  "code": 200,
-  "message": "OK",
-  "data": {}
-}
-```
-
-宿主生成的管理错误返回 `application/json`，包括请求体或查询参数解析失败、未知路由和不支持的 HTTP 方法。插件原始响应和模型桥沿用[扩展接口合同](#122-管理扩展页面与原始-api)。管理错误示例：
+失败响应使用 [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html) 的 `application/problem+json`。示例为账号重置卡仍在处理中的 HTTP 409 响应。
 
 ```json
 {
-  "code": 40001,
-  "message": "请求参数不合法",
-  "data": null
+  "type": "/problems/account/reset-credit-busy",
+  "title": "Credit reset in progress",
+  "status": 409
 }
 ```
 
-管理端本地产生的 `message` 是可安全展示的中文文案，不包含内部异常或原始上游正文。稳定业务码如下：
+| 字段 | 约定 |
+| --- | --- |
+| `type` | 稳定的 URI 路径，用于程序分支和本地化。客户端只识别已知类型 |
+| `title` | 固定英文标题。界面按当前语言显示，未知错误使用通用提示 |
+| `status` | 与 HTTP 状态一致。嵌入资源中的错误保留该项自己的状态 |
+| `params` | 可选的具名公开参数，如 `{ "limit": 200 }`。不含凭据、原始上游响应或内部异常 |
+| `outcome` | `"unknown"` 表示操作结果无法确认。先核对状态，禁止自动重放 |
+| `errors` | `/problems/validation` 的非空字段错误数组，每项有 JSON Pointer、规则类型和可选参数 |
 
-| HTTP | `code` | 含义 |
-| ---: | ---: | --- |
-| 400 | `40000` | 请求体不是合法 JSON |
-| 400 / 405 / 415 / 422 | `40001` | 通用请求、方法、Content-Type 或字段错误；HTTP 状态保留具体语义 |
-| 400 | `40002` | 时间范围不合法 |
-| 401 | `40101` / `40102` / `40103` | 会话缺失、过期或吊销 / 登录凭据错误 / 管理 API Key 错误 |
-| 403 | `40301` | 有效会话的身份无权访问目标接口；不清除会话 |
-| 404 | `40401` | 资源或管理接口不存在 |
-| 409 | `40901` | 资源状态冲突 |
-| 429 | `42901` | 登录尝试过多 |
-| 429 | `42902` | 管理操作请求过于频繁；安全文案可说明具体受限操作 |
-| 500 | `50001` | 服务内部错误 |
-| 502 | `50201` | 上游服务请求失败 |
-| 502 | `50202` | 不可逆上游操作的执行结果未知；刷新状态后再决定是否重试 |
-| 503 | `50301` | 依赖服务暂不可用 |
+例如表单一次返回两个字段问题，HTTP 状态为 422。
 
-未知 `/api/admin/*` 路径使用 `40401`，不会落入 SPA；已存在路径使用错误 method 时返回 `405`、
-`40001`，并保留标准 `Allow` header。request ID 继续通过配置的响应 header 返回
+```json
+{
+  "type": "/problems/validation",
+  "title": "Validation failed",
+  "status": 422,
+  "errors": [
+    { "pointer": "/name", "type": "/problems/validation/required" },
+    {
+      "pointer": "/maxConcurrency",
+      "type": "/problems/validation/invalid"
+    }
+  ]
+}
+```
 
-`50201`、`50202` 和 `50301` 的 `message` 提供可安全展示的具体原因；缺少安全消息时使用通用提示。
-认证错误和未知内部错误使用固定文案，不公开 Provider 内部 message、原始响应或凭据
+未知管理路径返回 404，方法不匹配返回 405 并保留 `Allow`。限流返回 429，有等待时间时读取 `Retry-After` 秒数。排障时保留响应头中的请求 ID。
+在 `backend/` 运行 `cargo run --locked -p gateway-admin --example admin_problems` 输出 OpenAPI 3.1 错误组件，覆盖所有公开类型、状态和参数。
 
 手动刷新令牌时，按错误类型处理：
 
-| `code` | 场景 | 调用方处理 |
+| HTTP 与结果 | 场景 | 调用方处理 |
 | --- | --- | --- |
-| `40901` | 刷新容量、账号租约占用或账号快照冲突 | 按提示等待，或重新查询账号后操作 |
-| `40001` | 缺少或无效的凭据、已确认刷新令牌失效或账号停用 | 检查凭据或重新授权 |
-| `50201` | 明确的上游失败，且未归类为凭据永久失效 | 根据安全消息处理上游拒绝、限流或服务异常 |
-| `50202` | 无法确认令牌轮换结果，包括 xAI 返回无效的新凭据 | 先核对账号状态，不要自动重发可能已轮换的一次性令牌 |
-| `50301` | 刷新服务或依赖暂不可用 | 检查出站连接与依赖服务后重试 |
+| `409` | 刷新容量、账号租约占用或账号快照冲突 | 按提示等待，或重新查询账号后操作 |
+| `400` | 缺少或无效的凭据、已确认刷新令牌失效或账号停用 | 检查凭据或重新授权 |
+| `502` | 明确的上游失败，且未归类为凭据永久失效 | 根据错误类型处理上游拒绝、限流或服务异常 |
+| `502` 且 `outcome: "unknown"` | 无法确认令牌轮换结果，包括 xAI 返回无效的新凭据 | 先核对账号状态，不要自动重发可能已轮换的一次性令牌 |
+| `503` | 刷新服务或依赖暂不可用 | 检查出站连接与依赖服务后重试 |
 
-手动刷新 OpenAI 令牌时，上游 `401` 若明确指出[刷新令牌失效](#openai-codex-oauth-错误)，返回 `40001`，其余 `401` 返回 `50201`。
+手动刷新 OpenAI 令牌时，上游 `401` 若明确指出[刷新令牌失效](#openai-codex-oauth-错误)，返回 `400`，其余 `401` 返回 `502`。
 两种情况都无需重新登录管理端。
-Codex PAT 验证服务不可用和身份响应无效分别返回 `50301`、`50201` 及对应的安全提示
+Codex PAT 验证服务不可用和身份响应无效分别返回 `503`、`502` 及对应的安全提示
 
 ### 页面时间合同
 
@@ -1128,7 +1125,7 @@ OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `
 只返回当前 Key 在内置与插件平台共用的日、周额度，不包含明文 Key、账号资料或其他 Key 的数据。查询本身不执行模型推理、扣费或占用推理并发/RPM，
 不更新最近使用时间或开启预算窗口；额度耗尽后仍可查询。已配置的入口认证和 request 中间件仍按授权执行
 
-成功响应直接返回以下 JSON，不使用管理接口信封，所有响应带 `Cache-Control: no-store`：
+成功响应直接返回以下 JSON，所有响应带 `Cache-Control: no-store`：
 
 ```json
 {
@@ -1507,15 +1504,15 @@ sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关�
 | `POST` | `/api/auth/login` | `{ mode: "admin", username?, password }` 或 `{ mode: "key", apiKey }` | 验证凭据、创建会话；成功后撤销请求携带的旧会话 |
 | `GET` | `/api/auth/status` | 无 | 只读校验 Cookie 对应身份，返回 `{ authenticated, session }` |
 | `POST` | `/api/auth/refresh` | 无 | 使用管理员续期 Cookie 恢复访问凭据；返回同 status 的结构并同步 Cookie，Key 会话保持原期限 |
-| `POST` | `/api/auth/logout` | 无 | 删除当前会话并清除 Cookie；存储失败返回 503，不假装退出成功 |
+| `POST` | `/api/auth/logout` | 无 | 删除当前会话并清除 Cookie，成功返回 204。存储失败返回 503，不假装退出成功 |
 | `POST` | `/api/auth/password` | `{ currentPassword, newPassword }` | 仅管理员会话可用；验证当前密码后修改密码，撤销全部管理员会话并清除当前 Cookie |
 
-登录返回 `data: { role: "admin" | "key", expiresAt }`；status 和 refresh 已登录时的 `session` 使用同一结构，
+登录返回 `{ role: "admin" | "key", expiresAt }`；status 和 refresh 已登录时的 `session` 使用同一结构，
 未登录时为 `{ authenticated: false, session: null }`。`role` 由服务端已验证身份推导，不接受客户端声明。
 不返回凭据或绑定 ID
 
 修改密码要求新密码至少 12 个字符、最多 1024 字节，不能包含控制字符、使用常见弱口令或与当前密码相同。
-成功返回 `{ message }`，需要重新登录；当前密码错误或新密码不合法返回 400，并保留原会话。
+成功返回 204，需要重新登录；当前密码错误或新密码不合法返回 400，并保留原会话。
 并发修改中只有旧密码哈希仍匹配的请求可以提交，冲突返回 409；密码更新与安全审计在同一事务提交。
 该入口共用登录尝试限流，超限返回 429。普通设置变更和管理员 API Key 变更不撤销密码登录会话，密钥身份会话也不受改密影响
 
@@ -1538,15 +1535,15 @@ sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关�
 
 所有 `/api/auth/*` 响应带 `Cache-Control: no-store`；未知路径和错误 method 返回 JSON，不落入 SPA。
 两种登录共享来源桶和全局桶，分别为每 60 秒 10 次 / 200 次；来源取连接 IP，不信任任意转发头。
-拒绝时使用 `42901` 和 `Retry-After`
+拒绝时返回 HTTP 429、`/problems/auth/login-rate-limited` 和 `Retry-After`
 
-认证错误共用 `40101`（会话失效）、`40102`（凭据错误）和 `40301`（权限不足）。
-`40102` 和 `40301` 不触发会话恢复，网络或依赖故障不清除身份；浏览器的统一恢复与请求重放职责见[登录与查询身份](architecture.md#登录与查询身份)
+认证错误共用 `/problems/auth/session-required`（会话失效）、`/problems/auth/invalid-credentials`（凭据错误）和 `/problems/auth/forbidden`（权限不足）。
+`/problems/auth/invalid-credentials` 和 `/problems/auth/forbidden` 不触发会话恢复，网络或依赖故障不清除身份；浏览器的统一恢复与请求重放职责见[登录与查询身份](architecture.md#登录与查询身份)
 
 ### Key 用量与客户端配置
 
-以下接口仅接受 Key 身份的 `cpr_session`，不接受 Bearer Key 或管理 API Key。管理员会话返回 `40301`；
-缺失、失效或已停用的 Key 会话返回 `40101`。所有响应带 `Cache-Control: no-store`，未知路径和错误方法返回 JSON
+以下接口仅接受 Key 身份的 `cpr_session`，不接受 Bearer Key 或管理 API Key。管理员会话返回 `/problems/auth/forbidden`；
+缺失、失效或已停用的 Key 会话返回 `/problems/auth/session-required`。所有响应带 `Cache-Control: no-store`，未知路径和错误方法返回 JSON
 
 | 方法 | 路由 | 查询 | 说明 |
 | --- | --- | --- | --- |
@@ -1930,13 +1927,13 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 | `GET` | `/api/admin/proxies` | `page`、`pageSize`（1-200）、`search`（名称） | `{ items, page }` |
 | `GET` | `/api/admin/proxies/accounts` | `proxyId`、`page`、`pageSize`（1-200）、`search`（账号名称或邮箱） | `{ items, page }` |
 | `POST` | `/api/admin/proxies/accounts/remove` | `{ proxyId, accountId }` | `{ configRevision }` |
-| `POST` | `/api/admin/proxies/create` | `[{ name, proxyUrl, location?, autoLocation?, maxWebsocketConnections? }]` | 逐项结果数组，成功项的 `data` 为 `{ record, configRevision }` |
+| `POST` | `/api/admin/proxies/create` | `[{ name, proxyUrl, location?, autoLocation?, maxWebsocketConnections? }]` | 逐项结果 `{ items }`，成功项的 `data` 为 `{ record, configRevision }` |
 | `POST` | `/api/admin/proxies/update` | `{ id, revision, name, enabled?, disabledPolicy?, proxyUrl?, location?, autoLocation?, maxWebsocketConnections? }` | `{ record, configRevision }` |
 | `POST` | `/api/admin/proxies/probe` | `{ proxyUrl, useDeploymentProxy?, detectLocation? }` | 测试未保存的地址、部署默认出口或服务器直连出口，返回连通性及可选位置结果，不创建代理 |
-| `POST` | `/api/admin/proxies/test` | `[{ id, revision, detectLocation? }]` | 逐项结果数组，成功项的 `data` 为最新代理记录 |
+| `POST` | `/api/admin/proxies/test` | `[{ id, revision, detectLocation? }]` | 逐项结果 `{ items }`，成功项的 `data` 为最新代理记录 |
 | `GET` / `POST` | `/api/admin/proxies/targets` | GET 读取；POST 用 `{ revision, targets: [{ name, url }] }` 替换 | 返回当前目标列表及其版本，版本冲突返回 409 |
 | `POST` | `/api/admin/proxies/targets/test` | `{ proxyIds, targetName, revision }`，1–100 个不同代理，使用目标列表的版本 | 按输入顺序返回逐项结果，成功项为 `{ proxyName, result }`。目标版本冲突或容量不足时停止派发，保留已开始的结果 |
-| `POST` | `/api/admin/proxies/delete` | `[{ id, revision }]` | 逐项结果数组，成功项的 `data` 为 `{ configRevision }` |
+| `POST` | `/api/admin/proxies/delete` | `[{ id, revision }]` | 逐项结果 `{ items }`，成功项的 `data` 为 `{ configRevision }` |
 
 `probe` 的 `proxyUrl` 必填，空字符串默认测试服务器直连，同时传 `useDeploymentProxy: true` 则测试部署默认出口。指定代理地址时不能同时传 `useDeploymentProxy: true`；非空值须为合法代理 URL，`null`、省略或非法地址均拒绝。
 探测不创建代理或修改账号绑定
@@ -1944,8 +1941,8 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 #### 批量添加、测试与删除
 
 账号、分组、密钥和代理删除都使用对应的 `/delete` 接口。单条操作传一个元素的数组，批量操作一次提交完整数组。空数组、超出接口上限或 ID 重复时整批返回 4xx，不执行任何删除。
-代理添加、常规测试与删除统一接收 1–100 项数组。响应 `data` 按输入顺序返回等长数组。
-每项为 `{ status: "succeeded", data }`、`{ status: "failed", httpStatus, code, message, data: null }`
+代理添加、常规测试与删除统一接收 1–100 项数组。响应为 `{ items: [...] }`，按输入顺序返回等长数组。
+每项为 `{ status: "succeeded", data }`、`{ status: "failed", problem }`
 或 `{ status: "skipped" }`。请求的 JSON 格式、数组形状或数量不合法，或同批测试、删除包含重复的代理 ID 时，返回 4xx，不执行任何项。
 请求成功时返回 HTTP 200，调用方按每项的状态展示结果。请求中断后先刷新核对，禁止自动重试整批。
 
@@ -1962,7 +1959,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 `lastTest: { success, latencyMs, exitIp, exitIpv4, exitIpv6, message, location }`、`createdAt`、`updatedAt`。
 未测试时 `lastTestAt` / `lastTest` 为 `null`。连通性失败返回 HTTP 200 和 `lastTest.success=false`；
 记录版本过期、重复 URL 或代理正在用于账号导入时对应 409，并发测试满载对应 429；
-添加、测试和删除在各项的 `httpStatus` 返回这些状态，其他单项接口使用 HTTP 状态码
+添加、测试和删除在各项的 `problem.status` 返回这些状态，其他单项接口使用 HTTP 状态码
 
 #### 关联账号与解绑
 
@@ -1977,7 +1974,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 若账号已不再绑定请求中的代理，则返回 409
 
 删除时传入各代理的 `revision`。每个代理的删除与账号解绑在同一事务内完成。删除成功后，关联的内置账号清除代理绑定与连接地址，保留其余设置，新请求使用部署默认出口。
-版本冲突、账号导入占用或插件来源、插件包、插件账号仍在引用时，该项返回 `httpStatus: 409`，代理与账号绑定保持不变，其余项继续执行。即使 `accountCount` 为零也要先[解除依赖](plugins.md#独立-provider)。提示区分当前阻断原因，不列出插件账号
+版本冲突、账号导入占用或插件来源、插件包、插件账号仍在引用时，该项返回 `problem.status: 409`，代理与账号绑定保持不变，其余项继续执行。即使 `accountCount` 为零也要先[解除依赖](plugins.md#独立-provider)。提示区分当前阻断原因，不列出插件账号
 
 #### 连接上限与启停
 
@@ -2105,8 +2102,8 @@ OAuth 等待回调期间允许修改代理。提交时若代理已删除、停�
 
 摘要字段为 `taskId`、`createdAt`、`finishedAt`（未结束为 null）、`stopRequested`、`total`、`counts`。
 `counts` 包含 `pending`、`running`、`succeeded`、`failed`、`unknown`、`skipped` 和 `importedAccounts`。
-详情追加 `items: [{ index, provider, status, accountIds, message }]`，`index` 从 1 开始；`status` 对应上述前六类状态。
-列表返回 `{ items: [摘要] }`。结果未知时保留 `unknown`，先核对账号目录再决定是否重新导入；服务端不自动重试凭据交换。
+详情追加 `items: [{ index, provider, status, accountIds, problem }]`，`index` 从 1 开始；`status` 对应上述前六类状态。
+失败及结果未知的条目保存结构化 `problem`，可按当前语言重新显示。其余条目该字段为空。列表返回 `{ items: [摘要] }`。结果未知时保留 `unknown`，先核对账号目录再决定是否重新导入；服务端不自动重试凭据交换。
 停止请求可重复调用，已结束的任务保持原结果；未知、已过期或其他管理员的任务 ID 返回 404
 
 所有后台导入共享 3 个执行槽位；
@@ -2333,7 +2330,7 @@ OAuth start 使用：
 }
 ```
 
-`start` 成功返回 HTTP 201，`data` 为 `{ flowId, authorizationUrl, expiresAt }`。打开 `authorizationUrl` 完成登录，将同一 `provider`、原样的 `flowId` 和平台要求的回调地址或授权码作为 `callbackUrl` 提交到 `complete`。完成后也返回 HTTP 201，`data` 为 `{ accountId }`。未完成且已过期时重新发起授权
+`start` 成功返回 HTTP 201，正文为 `{ flowId, authorizationUrl, expiresAt }`。打开 `authorizationUrl` 完成登录，将同一 `provider`、原样的 `flowId` 和平台要求的回调地址或授权码作为 `callbackUrl` 提交到 `complete`。完成后也返回 HTTP 201，正文为 `{ accountId }`。未完成且已过期时重新发起授权
 
 `name` 必填，可传空字符串使用上游邮箱展示；非空名称按[账号名称规则](#查询与账号字段)校验。重新授权时只在 `start` 中指定目标 `accountId`，无需传凭据版本或旧令牌。仅发起流程的管理员可完成授权。首次授权可提交[导入设置](#账号能力导入与-oauth)，重新授权保留原设置
 
@@ -2375,14 +2372,14 @@ Google 授权后跳转至 `https://antigravity.google/oauth-callback`，将页�
 #### OpenAI Codex OAuth 错误
 
 令牌刷新接口返回 `refresh_token_expired`、`refresh_token_reused` 或 `refresh_token_invalidated` 时，需重新授权。
-手动刷新和仅用 refresh token 的同步导入返回 `40001`，保留已有凭据。
+手动刷新和仅用 refresh token 的同步导入返回 `400`，保留已有凭据。
 后台续期遇到这三个错误码会将当前凭据标记为过期，停止自动重试。
 遇到其他 `401` 时，后台按退避策略重试，恢复期限为访问令牌到期后两小时
 
 OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上游请求总超时为 60 秒
 
-- 授权码交换未能建立连接时返回 `50301`，提示区分连接超时与其他连接失败
-- 无法确认发送结果或未完整接收响应时返回 `50202`，应先核对账号状态，不立即重复提交授权码
+- 授权码交换未能建立连接时返回 `503`，提示区分连接超时与其他连接失败
+- 无法确认发送结果或未完整接收响应时返回 `502` 且 `outcome: "unknown"`，应先核对账号状态，不立即重复提交授权码
 - 代理出口探测成功不代表 OpenAI 授权端点可达
 
 ### OpenAI 身份、额度与状态
@@ -2475,7 +2472,7 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
 
 查询预测不刷新上游额度。需要重新观测且 `capabilities.quotaRefresh` 为 `true` 时，先调用 `POST /api/admin/accounts/quota/refresh`，再查询预测
 
-响应 `data` 包含 `accountId`、`generatedAt` 和 `forecasts`（`weekly`、`monthly`）：
+响应包含 `accountId`、`generatedAt` 和 `forecasts`（`weekly`、`monthly`）：
 
 - `targetDays`、`extrapolated`：对应周期存在真实账号级窗口时采用实际时长；缺少对应窗口时，使用
   可统计的周/月窗口按 7/30 天折算，明确标记 `extrapolated: true`。不把短期限流或模型专属桶当作账号容量
@@ -2550,7 +2547,7 @@ OAuth 账号的额度、个人资料、订阅、登录设备与重置卡请求�
 - `scope: "all"` 必须携带 `confirmed: true`，前端使用应用内二次确认。一次调用官方 `POST /backend-api/accounts/logout_all`，不逐台撤销，也不在之后使用可能失效的令牌查询
 
 返回 `completed`（仅单台登出经查询确认后为 1，其余为 0）、`allRequested`（上游已接受全局登出）以及可空的
-`problem: { code, message }`。`cpr_voided_early` 表示上游返回 401。
+`problem` 对象。`/problems/provider/device-credential-expired` 表示上游返回 401，`/problems/provider/device-account-changed` 表示账号已变更。
 单台登出不改变账号状态。上游接受全局登出后，CPR 立即将本次操作使用的访问令牌标为过期，已启用账号显示 `error`，原因为 `access_token_expired`，需重新授权。
 若凭据已变更或状态写入失败，`allRequested` 仍为 `true`，同时返回 `problem`，不重放登出。
 全局登出在上游最多需要 30 分钟生效。[官方设备管理说明](https://help.openai.com/en/articles/20001257-managing-active-sessions-in-chatgpt)指出列表不包含 Codex CLI 会话。
@@ -2565,12 +2562,12 @@ OAuth 账号的额度、个人资料、订阅、登录设备与重置卡请求�
 一次返回；每次请求均重新查询，不刷新 credential，不读取本地 usage/billing 记录，也不缓存或估算统计结果。
 查询沿用上述 OpenAI 404 路由回退
 
-响应 `data` 包含：
+响应包含：
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
 | `profile` | object 或 null | 官方个人资料、累计统计与活动洞察；查询失败为 null |
-| `profileError` | string 或 null | 资料查询失败时的安全错误提示；成功为 null |
+| `profileError` | Problem 或 null | 资料查询失败时的结构化错误；成功为 null |
 | `subscription` | object 或 null | 当前绑定账号的订阅周期；无可用周期或查询失败为 null |
 
 两部分的查询结果独立：资料失败时仍返回可用订阅，订阅失败时仍返回资料。账号不存在、查询参数不合法或
@@ -2594,7 +2591,7 @@ OAuth 账号的额度、个人资料、订阅、登录设备与重置卡请求�
 `GET /api/admin/accounts/subscription?accountId=...` 使用管理鉴权，每次只查询订阅，不同时读取个人资料。
 可选 `expectedProxyId` 只检查账号现有绑定，不能用于更换出口。发送前发现绑定不符、代理停用、账号身份变化或凭据版本冲突时返回 409，不发起订阅请求
 
-独立查询的 `data` 在有套餐或有效周期结束时间时返回下表的对象，否则为 `null`。
+独立查询在有套餐或有效周期结束时间时返回下表的对象，否则为 `null`。
 有套餐但没有可用的结束时间时仍可读取付款状态，`expiresAt` 与 `expiresAtDisplay` 均为 `null`。
 `personal-info` 的 `subscription` 仅在有有效结束时间时返回对象
 
@@ -2648,8 +2645,8 @@ OpenAI 使用当前凭据、绑定的上游账号 ID 和账号出站代理访问
 
 手动消费、自动用卡和自动用卡开关共用跨实例的账号锁。账号正在处理其他用卡操作时，手动消费和开关变更返回 `409`，自动任务跳过本轮。查询仍可返回上游库存，未取得锁时不会改写本地计划。锁会话不可用时停止发起新的消费
 
-若服务无法确认不可逆消费是否完成，返回 HTTP `502` / 业务码 `50202`；客户端应先刷新卡片与额度状态，
-并在确需重试时复用原 `redeemRequestId`。明确的上游 HTTP 拒绝仍使用 `50201`，不会误标为结果未知
+若服务无法确认不可逆消费是否完成，返回 HTTP 502 且 `outcome: "unknown"`；客户端应先刷新卡片与额度状态，
+并在确需重试时复用原 `redeemRequestId`。明确的上游 HTTP 拒绝仍使用 `502`，不会误标为结果未知
 
 ```json
 {
@@ -2712,7 +2709,7 @@ GET 和 POST 均返回 `enabled`、`leadMinutes`、`alsoOnExpiry`、`weeklyTrigg
 | `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive?, allowTranscription? }` | 更新分组信息和请求权限 |
 | `POST` | `/api/admin/account-groups/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/account-groups/disable` | `{ id }` | 禁用；已绑定 Key 保持受限，不回退到全部账号 |
-| `POST` | `/api/admin/account-groups/delete` | `string[]`，1–1,000 个不同 ID | 按[逐项结果](#批量添加测试与删除)返回，成功项为 `{ configRevision }`。引用冲突项的 `httpStatus` 为 409，按插件托管、Key 引用、插件账号关联的顺序提示首个原因，不返回插件成员信息。保留该组，继续处理其余组 |
+| `POST` | `/api/admin/account-groups/delete` | `string[]`，1–1,000 个不同 ID | 按[逐项结果](#批量添加测试与删除)返回，成功项为 `{ configRevision }`。引用冲突项的 `problem.status` 为 409，按插件托管、Key 引用、插件账号关联的顺序提示首个原因，不返回插件成员信息。保留该组，继续处理其余组 |
 
 - **写入**　返回 `{ id, record, configRevision }`。删除或提交后展示数据暂不可用时 `record` 为 `null`，可重查列表
 - **列表**　两类均返回 `{ items, page, configRevision }`。完整项的 `memberCount` 和按平台汇总的 `providerCounts` 只统计内置账号，`clientKeyCount` 为关联密钥数。按账号列表 `groupId` 查内置成员。成员数为零不代表可以删除
@@ -2792,7 +2789,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 | `POST` | `/api/admin/client-keys/budget-alignment` | `id`、`accountId`、`windowKey`、`startsAt`、`endsAt`、`revision` | 按预览对齐本期并返回新版本 |
 | `POST` | `/api/admin/client-keys/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/client-keys/disable` | `{ id }` | 禁用 |
-| `POST` | `/api/admin/client-keys/delete` | `string[]`，1–1,000 个不同 ID | 按[逐项结果](#批量添加测试与删除)返回，成功项为 `{ configRevision }`。插件托管或存在未到期的[任务绑定](../backend/crates/gateway-plugin/sdk/docs/providers.md#任务账号绑定)时该项 `httpStatus` 为 409，优先提示托管，不返回任务标识。遇到首个失败后停止，后续标记为 `skipped` |
+| `POST` | `/api/admin/client-keys/delete` | `string[]`，1–1,000 个不同 ID | 按[逐项结果](#批量添加测试与删除)返回，成功项为 `{ configRevision }`。插件托管或存在未到期的[任务绑定](../backend/crates/gateway-plugin/sdk/docs/providers.md#任务账号绑定)时该项 `problem.status` 为 409，优先提示托管，不返回任务标识。遇到首个失败后停止，后续标记为 `skipped` |
 
 ### 密钥选择项
 
@@ -2812,9 +2809,9 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 | `sortDirection` | `desc` | `asc` 或 `desc` |
 | `cursor` | 从第一页开始 | 原样传入上次返回的 `nextCursor`；非空且最多 512 字节，不自行构造或解析 |
 
-响应 `data` 为 `{ items, nextCursor, total }`。`total` 为满足搜索条件的总数，`nextCursor: null` 表示已到末尾。
+响应为 `{ items, nextCursor, total }`。`total` 为满足搜索条件的总数，`nextCursor: null` 表示已到末尾。
 翻页时保持搜索和排序条件，`limit` 可调整；切换搜索或排序时省略 `cursor`，重新读取第一页。
-游标绑定排序字段和方向；非法参数、未知查询字段、无效游标或排序不匹配均返回 `400` / `40001`
+游标绑定排序字段和方向；非法参数、未知查询字段、无效游标或排序不匹配按参数类型返回 HTTP 400 或 422
 
 搜索仅匹配名称和标签，不匹配密钥值或可见前缀；不区分大小写，使用字面量包含匹配，`%`、`_` 和 `\` 按普通字符处理。
 名称排序不区分大小写。按 `lastUsedAt` 排序时，未使用过的 Key 始终排在最后。排序值相同时按 Key ID 同方向排序
@@ -2838,7 +2835,7 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 `groupIds` 必须显式提交：空数组派生 `routingScope: "all"`，非空数组派生
 `routingScope: "groups"`。`all` 只覆盖内置平台。独立 Provider 账号须由管理员在插件页加入 Key 绑定的启用分组。列表项返回分组引用 `groups`，以及从当前有效内置账号池派生的 `providerKinds`。该字段仅供展示，不能据此判断插件授权
 
-创建成功返回 `201`，`data` 为 `{ id, prefix, plaintextKey }`；reveal 返回 `{ id, plaintextKey }`。
+创建成功返回 `201`，正文为 `{ id, prefix, plaintextKey }`；reveal 返回 `{ id, plaintextKey }`。
 这两个响应包含完整明文 Key，调用方须安全保存。单个 Key 的更新、启用、禁用和删除返回 `{ id }`，完整配置通过列表查询读取
 
 `peerSharing` 为 `{ enabled, sharePool, shareQuota, sharePlans }`，各项均为布尔值且默认 `false`。
@@ -2981,7 +2978,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | `GET` | `/api/admin/settings/client-profiles/{provider}` | 读取指定 Provider 的可选配置和 `globalConfiguration` |
 | `POST` | `/api/admin/settings/client-profiles/{provider}/preview` | `{ configuration }`，完整配置对象或 `null`（解析当前通用设置）；使用已加载版本与最近检查时间，不触发上游检查或保存 |
 | `GET` | `/api/admin/settings/admin-api-key` | 只返回管理 API Key 是否存在 |
-| `POST` | `/api/admin/settings/admin-api-key/delete` | 删除管理 API Key |
+| `POST` | `/api/admin/settings/admin-api-key/delete` | 删除管理 API Key，成功返回 204 |
 | `POST` | `/api/admin/settings/admin-api-key/regenerate` | 重新生成并一次性返回完整管理 API Key |
 
 更新须带读取时的 `configRevision`，版本校验、替换与审计原子提交。设置已修改或版本超前时返回 `409`，重读并确认差异后再提交。独立调价或轮换管理密钥只推进发布版本，不使草稿失效。成功返回新版本，新请求使用发布快照
@@ -3432,9 +3429,9 @@ OpenAI OAuth 账号开启自动用卡并选择「混合触发」，或选择「�
 | 方法 | 路由 | 请求与返回 |
 | --- | --- | --- |
 | `GET` | `/api/admin/settings/pricing` | 返回 `{ defaults, synced, overrides, supportedBands, syncedAt, syncedAtDisplay }` |
-| `POST` | `/api/admin/settings/pricing/update` | `{ provider, models, change }`，成功返回 `{ saved: true }` |
+| `POST` | `/api/admin/settings/pricing/update` | `{ provider, models, change }`，成功返回 204 |
 | `POST` | `/api/admin/settings/pricing/sync/preview` | 无 body；返回 `{ prices, skipped }`，不写入配置 |
-| `POST` | `/api/admin/settings/pricing/sync` | `{ preview: { prices, skipped }, models: { openai: ["gpt-5.4"] } }`；成功返回 `{ saved: true }` |
+| `POST` | `/api/admin/settings/pricing/sync` | `{ preview: { prices, skipped }, models: { openai: ["gpt-5.4"] } }`；成功返回 204 |
 
 `supportedBands` 按 Provider 列出可设置的计费档位，修改价目时使用同一范围校验
 
@@ -3754,7 +3751,7 @@ Desktop 三段 SemVer 门禁，也不会自动回写最低版本设置。门禁�
 
 ## 9. 备份
 
-`/api/admin/settings/backups/*` 沿用管理信封、camelCase 和 `Cache-Control: no-store`
+`/api/admin/settings/backups/*` 沿用管理响应约定、camelCase 和 `Cache-Control: no-store`
 
 `.sql.gz` 包含账号、Key、设置、插件、已用额度、按平台发布的小时用量汇总与插件维护的聚合贡献，排除请求明细和诊断、审计日志。[仅离线恢复](../deploy/README.md#备份内容与限制)。统计重建中或时间桶未发布完返回 `backup.analytics_not_ready`，就绪后重建备份
 
@@ -3883,7 +3880,7 @@ Dashboard、用量汇总与热点诊断的平均延迟只计入有延迟记录�
 {"accountIds":["acct_example"],"clientKeyIds":["key_example"]}
 ```
 
-响应的 `data` 示例
+响应示例
 
 ```json
 {
@@ -4057,7 +4054,7 @@ Antigravity 在请求时记录已观测到的官方 `paidTier.description` 或 `
 标记来源链截断；存在附属清理失败时，`causes.cleanup` 保存各自的原因快照。
 `upstream` 保存上游正文，`redacted` 标记令牌等敏感上下文的移除；没有对应来源时为 `null`。
 稳定错误分类、原始上游 code 和该详情分别保留，不以公共错误文案代替原始原因。
-详情不出现在 Key 用量接口和普通错误信封中；[诊断导出](#诊断与恢复关联)在服务端重新脱敏后包含已存详情。
+详情不出现在 Key 用量接口和普通错误响应中；[诊断导出](#诊断与恢复关联)在服务端重新脱敏后包含已存详情。
 记录仍受异步观测写入与保留周期约束
 
 #### 模型与文本筛选
@@ -4383,15 +4380,15 @@ OpenAI Responses 的 `serviceTier` 与本地估价取最终出站 `service_tier`
 
 - **版本**　只查本机构建和通道缓存。未就绪返回 `updateCached=false`、`latestVersion=null`。`updateChannel` 由运行版本推导，取 `stable`、`alpha`、`beta`、`rc`、`exp` 或 `unknown`
 - **重启**　`restartSupported` 独立于更新。`instanceId` 每次启动随机生成，进程内不变。重启后须确认 ID 已变且版本符合目标
-- **集群**　`deploymentMode="cluster"`、`restartSupported=false`。更新、回滚、重启及预检均返回 `40901`，由部署方[统一操作](../deploy/cluster.md#变更和扩缩容)
+- **集群**　`deploymentMode="cluster"`、`restartSupported=false`。更新、回滚、重启及预检均返回 `409`，由部署方[统一操作](../deploy/cluster.md#变更和扩缩容)
 
 ### 中继探测
 
 管理员在集群 Gateway 上调用 `POST /api/admin/system/relay/probe`。只接受目标实例的 `instanceId`，从目标的版本接口获取。传入本机 ID 或无效 UUID 返回 `400`，额外字段返回 `422`。单机返回 `409`，同一来源已有手动探测在途时返回 `429`
 
-探测完成返回 `200`。检查 `data.success` 判断是否通过，`sourceInstanceId`、`targetInstanceId` 标明方向，`elapsedMs` 为本机耗时，含目录查询。成功时 `failure=null`，失败时按下表排查
+探测完成返回 `200`。检查 `success` 判断是否通过，`sourceInstanceId`、`targetInstanceId` 标明方向，`elapsedMs` 为本机耗时，含目录查询。成功时 `failure=null`，失败时按下表排查
 
-| `data.failure` | 含义 |
+| `failure` | 含义 |
 | --- | --- |
 | `draining` | 发起端正在排空 |
 | `source_unavailable`、`target_unavailable` | 无法取得来源或目标登记，或来源登记与本机通告地址不符。检查心跳及 Redis |
@@ -4403,7 +4400,7 @@ OpenAI Responses 的 `serviceTier` 与本地估价取最终出站 `service_tier`
 
 ### 文件日志指标
 
-管理员读取 `GET /api/admin/system/logging`。响应 `data` 数组每项对应一个启用的文件通道，无文件输出时为空。
+管理员读取 `GET /api/admin/system/logging`。响应数组每项对应一个启用的文件通道，无文件输出时为空。
 仅返回当前进程的即时采样和启动以来的累计值，重启后重新计数。各计数器独立采样，并发写入期间可能有瞬时差异
 
 | 字段 | 含义 |
@@ -4417,7 +4414,7 @@ OpenAI Responses 的 `serviceTier` 与本地估价取最终出站 `service_tier`
 ### 更新通道与版本检查
 
 详情与安装接口的 `channel` 只对本次操作有效，省略时取运行通道。响应的 `policy` 包含 `channel` 和 `availableChannels`。普通实例可选 `stable`、`rc`、`beta`、`alpha`，实验实例仅可选 `exp`。
-未知枚举值返回参数错误。禁用通道、跨实验线、跨大版本、降级或同版本重装返回 `40901`。安装时同时提交已确认的 `channel` 和 `targetVersion`，服务端按[升级规则](../deploy/README.md#版本命名与升级规则)复核目标
+未知枚举值返回参数错误。禁用通道、跨实验线、跨大版本、降级或同版本重装返回 `409`。安装时同时提交已确认的 `channel` 和 `targetVersion`，服务端按[升级规则](../deploy/README.md#版本命名与升级规则)复核目标
 
 | 详情查询结果 | `hasUpdate` | `latestVersion` | `releaseUrl`、`notes` |
 | --- | --- | --- | --- |
@@ -4443,10 +4440,10 @@ OpenAI Responses 的 `serviceTier` 与本地估价取最终出站 `service_tier`
 客户端重启前调用 `restart/check`，返回 `targetVersion`、`releaseManifestSha256`、`configRevision` 和 `incompatiblePlugins`，
 每项包含 `instanceId`、`name`、`reason`，检查不修改插件状态。源码运行的目标版本与发行摘要为空，检查当前宿主兼容性。
 存在不兼容插件时，客户端展示列表并取得确认后，将完整检查结果作为 `confirmation` 提交重启请求。
-服务端在重启锁内重新检查，目标或配置变化返回 `40901`，须重新检查并确认。确认后保留启用配置，重启时不兼容实例保持未启动，不挂载能力或故障占位；插件额外认证和拦截停止生效，宿主原生认证继续执行。
+服务端在重启锁内重新检查，目标或配置变化返回 `409`，须重新检查并确认。确认后保留启用配置，重启时不兼容实例保持未启动，不挂载能力或故障占位；插件额外认证和拦截停止生效，宿主原生认证继续执行。
 没有兼容性风险时可省略确认，不切换插件版本、接受其他制品或改写配置版本
 
-重启受理后，旧服务拒绝更新、回滚和重复重启，返回 `40901`；客户端等待新进程就绪后重新连接
+重启受理后，旧服务拒绝更新、回滚和重复重启，返回 `409`；客户端等待新进程就绪后重新连接
 
 ### 安装状态与回滚判断
 
@@ -4463,7 +4460,7 @@ Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行
 
 [安装与来源](#安装包与来源) · [图标](#图标读取) · [运行实例](#121-运行实例) · [切换版本](#版本切换与私有状态) · [绑定范围](#能力绑定与范围) · [发布状态](#发布状态) · [管理扩展](#122-管理扩展页面与原始-api)
 
-除公开入口外均需管理身份。图标与[管理扩展](#122-管理扩展页面与原始-api)标明的原始接口直接返回资源、插件或模型响应，其余用[管理信封](#管理接口)
+除公开入口外均需管理身份。图标与[管理扩展](#122-管理扩展页面与原始-api)标明的原始接口直接返回资源、插件或模型响应，其余遵循[管理响应约定](#管理响应与错误)
 
 [首次安装](plugins.md)按摘要确认完整信任，尝试创建默认配置。兼容且配置完整时启用，缺必填项时待配置。开发见 [SDK](../backend/crates/gateway-plugin/sdk/README.md)
 
@@ -4474,7 +4471,7 @@ Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | GET | `/api/admin/plugins/catalog` | 按插件搜索、筛选和分页，返回当前页摘要与本地版本数 |
-| GET | `/api/admin/plugins/catalog/{pluginId}` | 查询单个插件的配置及关联制品，未安装时 `data` 为 `null` |
+| GET | `/api/admin/plugins/catalog/{pluginId}` | 查询单个插件的配置及关联制品，未安装时响应为 `null` |
 | GET | `/api/admin/plugins/artifacts` | 可用 `pluginId` 限定单个插件，省略时返回全部制品。列出制品的 `metadata`、固定 `source`、`installedAt` 与可为 `null` 的 `acceptedAt` |
 | GET | `/api/admin/plugins/artifacts/{sha256}/icon?theme=light\|dark` | 管理身份；按不可变制品摘要读取已校验图标；无图标返回 404 |
 | POST | `/api/admin/plugins/artifacts/upload` | 上传原始 tar.gz 包体，最多 32 MiB；查询参数 `sha256` 必须固定已解析的包；确认信任并完成安装 |
@@ -4483,7 +4480,7 @@ Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行
 | POST | `/api/admin/plugins/artifacts/verify` | 按远程来源只读解析并校验完整包，返回 `metadata` 与固定 `source`，不持久化或启动插件 |
 | POST | `/api/admin/plugins/artifacts/accept` | 严格请求 `{ "sha256": "<小写 SHA-256>" }`，确认信任已导入制品并完成安装 |
 | POST | `/api/admin/plugins/artifacts/delete` | 请求 `{ "sha256": "<小写 SHA-256>" }`，删除未被引用的制品 |
-| POST | `/api/admin/plugins/uninstall` | 请求 `{ pluginId, instances: [{ id, revision, artifactSha256 }], artifacts: [sha256] }`。仅支持可卸载的非内置插件。核对全部实例、在途调用及已安装版本后分步停用、删除。范围或版本变化返回 409，失败时先刷新，再确认剩余步骤 |
+| POST | `/api/admin/plugins/uninstall` | 请求 `{ pluginId, instances: [{ id, revision, artifactSha256 }], artifacts: [sha256] }`。成功返回 204。仅支持可卸载的非内置插件。核对全部实例、在途调用及已安装版本后分步停用、删除。范围或版本变化返回 409，失败时先刷新，再确认剩余步骤 |
 | POST | `/api/admin/plugins/releases/query` | 查询指定 GitHub 仓库的最新稳定版或明确 tag |
 | POST | `/api/admin/plugins/updates/check` | 按插件已保存的来源和策略查询 Release，只读，不下载或切换实例 |
 | GET / POST | `/api/admin/plugins/source-credentials` | 列出公开授权范围，或创建独立下载凭据 |
@@ -4532,7 +4529,7 @@ Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行
 读取浅色主题图标使用 `GET /api/admin/plugins/artifacts/{sha256}/icon?theme=light`：
 
 - `sha256` 为制品的 64 位小写十六进制摘要；`theme` 必填，值为 `light` 或 `dark`。单路径图标在两种主题下返回相同内容
-- 成功返回图片原始字节，`Content-Type` 为清单声明的 MIME，不使用 JSON 信封、不转换图片格式。制品不存在或未提供图标时返回 `404`
+- 成功返回图片原始字节，`Content-Type` 为清单声明的 MIME，保留原图片格式。制品不存在或未提供图标时返回 `404`
 - 响应包含 `X-Content-Type-Options: nosniff` 和 `Cache-Control: private, max-age=31536000, immutable`；缓存按制品摘要与主题区分
 - SVG 使用 sandbox CSP 隔离，允许内联样式和 data 图片，禁止脚本执行与外部资源请求
 
@@ -4821,7 +4818,7 @@ CLI 插件也须在具体调用中选择当前 Key。管理员身份本身不提
 
 使用 Client Key 调用模型与自定义服务见[独立 Provider 端点](#独立-provider-端点)
 
-`GET /api/admin/plugins/extensions` 需要管理身份，返回统一信封，`data` 为当前已发布的扩展数组。
+`GET /api/admin/plugins/extensions` 需要管理身份，直接返回当前已发布的扩展数组。
 每项包含 `target: { instanceId, artifactSha256, revision }`、`name`、`configurationSchema`、
 `pages`、`routes`、`resources` 和 `callbacks`。schema 不是实例配置，不包含 secret 值。
 页面目录的 `pages[].title` 与 `pages[].description` 分别用于宿主页面标题、副标题；未声明副标题时为 `null`。
@@ -4831,11 +4828,11 @@ CLI 插件也须在具体调用中选择当前 Key。管理员身份本身不提
 
 | 方法 | 路径 | 身份与响应 |
 | --- | --- | --- |
-| 已注册方法 | `/api/admin/plugins/extensions/{target}/api/{path}` | 管理身份；插件原始响应，不套管理信封 |
+| 已注册方法 | `/api/admin/plugins/extensions/{target}/api/{path}` | 管理身份；插件原始响应 |
 | GET | `/api/admin/plugins/extensions/{target}/resources/{path}` | 管理身份；已校验的静态字节 |
 | POST | `/api/admin/plugins/extensions/{target}/resources` | 管理身份。提交 1–128 个不同的资源路径组成的数组，按顺序返回 `[{ contentType, body }]`。正文为 Base64，单项原始字节最多 1 MiB，合计最多 8 MiB。只读取目标版本已声明的资源 |
-| POST | `/api/admin/plugins/extensions/{target}/models/responses?clientKeyId=<ID>` | 管理身份；原生 Responses JSON 或 SSE，不套管理信封 |
-| POST | `/api/admin/plugins/extensions/{target}/callback-tickets` | 管理身份；统一信封中的一次性回调票据 |
+| POST | `/api/admin/plugins/extensions/{target}/models/responses?clientKeyId=<ID>` | 管理身份；原生 Responses JSON 或 SSE |
+| POST | `/api/admin/plugins/extensions/{target}/callback-tickets` | 管理身份；返回一次性回调票据 |
 | GET | `/plugins/resources/{target}/{path}` | 无须登录，但资源须声明公开且制品已被接受 |
 | GET | `/plugins/callbacks/{target}/{path}` | 无须登录，但必须携带有效且未消费的 `state` 票据 |
 
@@ -4850,7 +4847,7 @@ CLI 插件也须在具体调用中选择当前 Key。管理员身份本身不提
 插件返回的完整响应头在 HTTP 语法校验后覆盖默认值。插件操作失败可能发生在副作用之后，不自动重试
 
 插件原始响应与模型协议响应带宿主保留的 `X-CPR-Plugin-Response: 1`，插件不能覆盖此字段。
-宿主管理错误不带此标记；页面桥据此区分管理信封与插件正文，仅宿主 `40101` 触发[统一会话恢复](#统一登录与会话)
+宿主管理错误不带此标记；页面桥据此区分宿主 Problem 与插件正文，仅宿主 `/problems/auth/session-required` 触发[统一会话恢复](#统一登录与会话)
 
 - **缓存**　动态 API 与登录回调用 `Cache-Control: no-store`。静态资源成功返回 `private, no-cache` 和内容 ETag。复用前重验管理员身份（公开资源除外）、实例版本及授权。通过且 `If-None-Match` 匹配才返回空 `304`。停用、换版或授权变化后拒绝旧目标
 - **隔离**　默认 nosniff、no-referrer 及限制性 CSP，动态处理器可显式覆盖。管理页 iframe 只允许脚本，无父页同源权限，禁用联网、弹窗、表单、嵌套页及顶层导航

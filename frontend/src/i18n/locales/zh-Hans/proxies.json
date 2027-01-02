@@ -23,8 +23,8 @@
       "deleteProxy": "删除代理",
       "testInProgress": "代理正在测试，请等待当前测试结束",
       "testFailed": "代理测试失败",
-      "connectedWithDetails": "{name}：连接成功，{message}",
-      "timeZoneMismatch": "{name}：连接成功，IPv4 与 IPv6 出口时区不一致",
+      "connectedWithDetails": "已连接，无法定位出口",
+      "timeZoneMismatch": "已连接，出口时区不一致",
       "connected": "{name}：连接成功",
       "fillInProxyConnectionAddress": "请填写代理连接地址",
       "connectedInMs": "连接成功，耗时 {latencyMs} ms",
@@ -37,8 +37,7 @@
       "proxyEnabled": "代理已启用",
       "disabled": "代理已禁用",
       "deleted": "代理已删除",
-      "deleteSummary": "已删除 {removed} / {total} 个代理",
-      "refreshFailed": "列表刷新失败，请刷新后核对"
+      "refreshFailed": "刷新失败，请重新核对"
     },
     "batchCreate": {
       "proxyList": "代理列表",
@@ -57,8 +56,7 @@
       "defaultProtocol": "默认协议",
       "defaultProtocolLabel": "无协议代理的默认协议",
       "namePrefix": "名称前缀",
-      "proxy": "代理",
-      "conflict": "代理已存在或配置冲突，未覆盖已有记录"
+      "proxy": "代理"
     },
     "batchTest": {
       "resultsTitle": "批量添加结果",
@@ -75,10 +73,6 @@
       "addedStatus": "已添加",
       "connectionIsNormal": "连接正常",
       "proxyMissing": "所选代理已不存在，请刷新列表",
-      "batchTestCompletedConnected": "批量测试完成，连接正常 {succeeded} 条",
-      "unsuccessful": "未成功 {count} 条",
-      "locationsPending": "地区待处理 {locationPending} 条",
-      "proxiesNoLongerAvailable": "{missing} 条代理已不存在",
       "toBeExecuted": "待执行",
       "requestFailed": "请求失败",
       "configurationConflict": "配置冲突",
@@ -91,9 +85,9 @@
       "formatHelp": "格式不正确，请参考格式说明",
       "proxyListCannotExceedKib": "代理列表不能超过 512 KiB",
       "addUpToProxiesAtTime": "一次最多添加 {value} 条代理",
-      "resultUnknown": "未取得确定结果，请刷新列表核对",
-      "interrupted": "请求中断或服务异常，请刷新列表核对结果",
-      "skippedAfterFailure": "前序操作异常，未执行"
+      "resultUnknown": "结果未知，请刷新核对",
+      "skippedAfterFailure": "前序操作异常，未执行",
+      "connectionSummary": "连接正常 {succeeded} / {total} 项"
     },
     "editor": {
       "single": "单条",

@@ -1,7 +1,6 @@
 import type { RequestOptions } from '../request'
-import type { BatchResult } from '../types/batch'
 import type { AccountModelAccess } from './accounts'
-import request, { requestOnce } from '../request'
+import request, { requestBatch } from '../request'
 
 export const MAX_ACCOUNT_GROUP_BATCH_SIZE = 1000
 
@@ -163,7 +162,7 @@ export function disableAccountGroup(data: AccountGroupIdParam) {
 }
 
 export function deleteAccountGroups(ids: string[], options: RequestOptions = {}) {
-  return requestOnce<BatchResult<{ configRevision: number }>[]>({
+  return requestBatch<{ configRevision: number }>({
     url: '/api/admin/account-groups/delete',
     method: 'POST',
     data: ids,

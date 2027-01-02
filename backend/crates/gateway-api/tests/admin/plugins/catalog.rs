@@ -48,8 +48,7 @@ async fn catalog_separates_list_detail_history_and_runtime_projections() {
                 "{path}: {}",
                 String::from_utf8_lossy(&bytes)
             );
-            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            body["data"].clone()
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
         }
     };
     let page = fetch("catalog?search=ICON&page=1&pageSize=10", StatusCode::OK).await;
@@ -144,10 +143,10 @@ async fn catalog_separates_list_detail_history_and_runtime_projections() {
         fetch("artifacts?pluginId=test.icon", StatusCode::OK).await[0]["metadata"],
         fetch("artifacts", StatusCode::OK).await[0]["metadata"]
     );
+    fetch("catalog?pageSize=0", StatusCode::UNPROCESSABLE_ENTITY).await;
     for query in [
         "catalog?page=0",
         "catalog?status=bogus",
-        "catalog?pageSize=0",
         "artifacts?pluginId=",
     ] {
         fetch(query, StatusCode::BAD_REQUEST).await;

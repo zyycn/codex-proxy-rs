@@ -5,11 +5,12 @@ use axum::{
     http::{HeaderMap, request::Parts},
 };
 use gateway_admin::model::auth::{AdminPrincipal, AdminRequestContext};
+use gateway_admin::model::problem::{AuthError, CommonError};
 use tower_http::request_id::RequestId;
 
 use crate::{SessionState, session};
 
-use super::{AdminError, wire::map_admin_service_error};
+use super::AdminError;
 
 const REQUEST_ID_HEADER: &str = "x-request-id";
 
@@ -39,7 +40,7 @@ where
             });
         }
         let principal = require_admin_auth(state, &parts.headers).await?;
-        let request_id = admin_request_id(parts).ok_or_else(AdminError::internal)?;
+        let request_id = admin_request_id(parts).ok_or(CommonError::Internal)?;
         Ok(Self {
             context: AdminRequestContext {
                 principal,
@@ -68,16 +69,12 @@ pub async fn require_admin_session<S>(state: &S, headers: &HeaderMap) -> Result<
 where
     S: SessionState + Send + Sync,
 {
-    match state
+    state
         .admin_services()
         .auth()
         .resolve_admin_user_id(session::value(headers).as_deref())
-        .await
-    {
-        Ok(Some(admin_user_id)) => Ok(admin_user_id),
-        Ok(None) => Err(AdminError::session_required()),
-        Err(error) => Err(map_admin_service_error(error)),
-    }
+        .await?
+        .ok_or_else(|| AuthError::SessionRequired.into())
 }
 
 async fn require_admin_auth<S>(state: &S, headers: &HeaderMap) -> Result<AdminPrincipal, AdminError>
@@ -85,16 +82,15 @@ where
     S: SessionState + Send + Sync,
 {
     if let Some(api_key) = admin_api_key_header(headers) {
-        return match state
+        if state
             .admin_services()
             .auth()
             .verify_admin_api_key(&api_key)
-            .await
+            .await?
         {
-            Ok(true) => Ok(AdminPrincipal::ApiKey),
-            Ok(false) => Err(AdminError::invalid_admin_api_key()),
-            Err(error) => Err(map_admin_service_error(error)),
-        };
+            return Ok(AdminPrincipal::ApiKey);
+        }
+        return Err(AuthError::InvalidApiKey.into());
     }
 
     require_admin_session(state, headers)

@@ -455,7 +455,7 @@ export function uninstallPlugin(data: {
   instances: Pick<PluginInstance, 'id' | 'revision' | 'artifactSha256'>[]
   artifacts: string[]
 }, options: RequestOptions = {}) {
-  return requestOnce<null>({
+  return requestOnce<void>({
     url: '/api/admin/plugins/uninstall',
     method: 'POST',
     data,

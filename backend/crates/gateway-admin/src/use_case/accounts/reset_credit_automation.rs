@@ -119,7 +119,7 @@ impl DefaultAccountsService {
     ) -> Result<Box<dyn ResetCreditGuard>, AdminError> {
         self.try_reset_credit_lock(account_id)
             .await?
-            .ok_or_else(|| AdminError::conflict("该账号正在处理重置卡，请稍后刷新"))
+            .ok_or_else(|| AccountError::ResetCreditBusy.into())
     }
 
     pub(super) async fn reset_credits_upstream(
@@ -257,7 +257,7 @@ impl DefaultAccountsService {
         let capabilities =
             provider.account_capabilities(account_id, &stored.account.authentication_kind);
         if !capabilities.reset_credits || !capabilities.consume_reset_credit {
-            return Err(AdminError::invalid("当前账号不支持自动重置卡"));
+            return Err(AccountError::AutoResetUnsupported.into());
         }
         Ok(stored.account.effectively_enabled())
     }

@@ -3,7 +3,7 @@ import type { BatchResult } from '../types/batch'
 import type { RequestLocation, RequestLocationDetection } from '../types/location'
 import type { AccountUpstream } from './accounts'
 import type { AccountGroupRef } from './groups'
-import request, { requestOnce } from '../request'
+import request, { requestBatch } from '../request'
 
 export interface DetectedProxyLocation {
   location: RequestLocation
@@ -161,7 +161,7 @@ export function getProxies(data: ProxyListParams, options: RequestOptions = {}) 
 }
 
 export function createProxy(data: ProxyCreateParam[], options: RequestOptions & { params?: { testAfterCreate: boolean } } = {}) {
-  return requestOnce<ProxyBatchResult<CreatedProxy>[]>({
+  return requestBatch<CreatedProxy>({
     url: '/api/admin/proxies/create',
     method: 'POST',
     data,
@@ -180,7 +180,7 @@ export function updateProxy(data: ProxyUpdateParam) {
 }
 
 export function deleteProxies(data: ProxyIdParam[], options: RequestOptions = {}) {
-  return requestOnce<ProxyBatchResult<ProxyMutationResponse>[]>({
+  return requestBatch<ProxyMutationResponse>({
     url: '/api/admin/proxies/delete',
     method: 'POST',
     data,
@@ -189,7 +189,7 @@ export function deleteProxies(data: ProxyIdParam[], options: RequestOptions = {}
 }
 
 export function testProxy(data: ProxyTestParam[], options: RequestOptions = {}) {
-  return requestOnce<ProxyBatchResult<OutboundProxyRecord>[]>({
+  return requestBatch<OutboundProxyRecord>({
     url: '/api/admin/proxies/test',
     method: 'POST',
     data,
@@ -242,7 +242,7 @@ export function saveProxyTestTargets(data: ProxyTestTargets, options: RequestOpt
 }
 
 export function testProxyTargets(data: { proxyIds: string[], targetName: string, revision: number }, options: RequestOptions = {}) {
-  return requestOnce<ProxyBatchResult<{ proxyName: string, result: TargetProbeResult }>[]>({
+  return requestBatch<{ proxyName: string, result: TargetProbeResult }>({
     url: '/api/admin/proxies/targets/test',
     method: 'POST',
     data,

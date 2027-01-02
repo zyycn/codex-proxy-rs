@@ -8,6 +8,7 @@ use gateway_core::{account::ProviderAccountId, routing::ProviderKind, runtime::S
 use crate::{
     model::{
         AdminError, MutationContext,
+        problem::{AccountError, PluginError},
         provider_credentials::{
             CredentialImportCommit, CredentialRotationCommit, PluginAccountCredential,
             PluginAccountListQuery, PluginAccountPage, PluginAccountSaveResult,
@@ -119,7 +120,7 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
             .await
             .map_err(|error| map_store_error(error, "plugin credential"))?
             .filter(|item| !item.account.provider_kind.is_plugin())
-            .ok_or_else(|| AdminError::not_found("服务商凭据不存在"))?;
+            .ok_or(AccountError::CredentialNotFound)?;
         Ok(PluginAccountCredential {
             account: credential.account,
             provider_material: credential.provider_material,
@@ -145,7 +146,7 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
             .load_account_record(account_id)
             .await
             .map_err(|error| map_store_error(error, "plugin quota history"))?
-            .ok_or_else(|| AdminError::not_found("账号不存在"))?;
+            .ok_or(AccountError::NotFound)?;
         let Some(parse) = self
             .provider(&account.provider_kind)?
             .quota_history_parser()
@@ -254,7 +255,7 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
                 .credential;
                 validate_prepared_rotation_facts(&account, &facts)?;
                 if account.authentication_kind != authentication_kind {
-                    return Err(AdminError::conflict("插件准备结果与当前认证类型不一致"));
+                    return Err(PluginError::AuthTypeChanged.into());
                 }
                 let command = CredentialRotationCommit {
                     prepared: facts,

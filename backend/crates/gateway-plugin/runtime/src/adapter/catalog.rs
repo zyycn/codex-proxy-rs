@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use gateway_admin::model::{AdminError, plugins::instances::PluginInstance};
+use gateway_admin::model::{AdminError, plugins::instances::PluginInstance, problem::RuntimeError};
 use gateway_core::{
     account::ProviderAccountId,
     operation::{Feature, OperationKind},
@@ -23,6 +23,8 @@ pub(crate) struct PreparedCatalog {
     pub(crate) models: Vec<ContributedModel>,
 }
 
+const MAXIMUM_MODELS: usize = 256;
+
 pub(crate) async fn prepare(
     manifest: &Manifest,
     instance: &PluginInstance,
@@ -38,24 +40,26 @@ pub(crate) async fn prepare(
     let ModelCatalogRegistrationV2 { aliases, models } = super::read_registration(
         session,
         gateway_plugin_sdk::client::methods::MODEL_CATALOG_REGISTER_V2.name(),
-        "插件模型目录",
+        Capability::ModelCatalog,
     )
     .await?;
-    if aliases.len().saturating_add(models.len()) > 256 {
-        return Err(AdminError::invalid("单个插件最多贡献 256 个模型条目"));
+    if aliases.len().saturating_add(models.len()) > MAXIMUM_MODELS {
+        return Err(RuntimeError::ModelLimit {
+            limit: MAXIMUM_MODELS,
+        }
+        .into());
     }
     let aliases: Vec<_> = aliases
         .into_iter()
         .map(|model| {
-            let id = PublicModelId::new(model.id)
-                .map_err(|_| AdminError::invalid("模型别名 ID 无效"))?;
+            let id = PublicModelId::new(model.id).map_err(|_| RuntimeError::InvalidAliasId)?;
             Ok(ContributedModelAlias {
                 owner: instance.id.clone(),
                 id,
                 provider: ProviderKind::new(model.provider)
-                    .map_err(|_| AdminError::invalid("模型别名 Provider 无效"))?,
+                    .map_err(|_| RuntimeError::InvalidAliasProvider)?,
                 target: UpstreamModelId::new(model.model)
-                    .map_err(|_| AdminError::invalid("模型别名目标无效"))?,
+                    .map_err(|_| RuntimeError::InvalidAliasTarget)?,
             })
         })
         .collect::<Result<_, AdminError>>()?;
@@ -68,20 +72,20 @@ pub(crate) async fn prepare(
             let target = targets
                 .next()
                 .filter(|_| targets.next().is_none())
-                .ok_or_else(|| AdminError::invalid("适配模型必须关联同实例的静态账号适配器"))?;
+                .ok_or(RuntimeError::StaticAdapterRequired)?;
             Ok(ContributedModel {
                 owner: instance.id.clone(),
                 protocol: target.protocol.clone(),
                 id: PublicModelId::new(model.id)
-                    .map_err(|_| AdminError::invalid("适配模型 ID 无效"))?,
+                    .map_err(|_| RuntimeError::InvalidAdaptedModelId)?,
                 provider: ProviderKind::new(target.provider.as_str())
-                    .map_err(|_| AdminError::invalid("适配模型 Provider 无效"))?,
+                    .map_err(|_| RuntimeError::InvalidAdaptedModelProvider)?,
                 accounts: target
                     .account_ids
                     .iter()
                     .map(|id| {
                         ProviderAccountId::new(id.clone())
-                            .map_err(|_| AdminError::invalid("适配模型账号无效"))
+                            .map_err(|_| RuntimeError::InvalidAdaptedModelAccount)
                     })
                     .collect::<Result<BTreeSet<_>, _>>()
                     .map(Arc::new)?,
@@ -103,9 +107,7 @@ pub(crate) async fn prepare(
         .iter()
         .any(|model: &ContributedModel| model.id.is_plugin_qualified())
     {
-        return Err(AdminError::invalid(
-            "插件平台限定名仅允许由所属 Provider 发布",
-        ));
+        return Err(RuntimeError::ModelOwnerMismatch.into());
     }
     Ok(PreparedCatalog { aliases, models })
 }
@@ -125,7 +127,7 @@ pub(crate) fn validate_models(
                         || !other.accounts.is_disjoint(&model.accounts))
             })
         {
-            return Err(AdminError::invalid("适配模型目录声明冲突"));
+            return Err(RuntimeError::AdaptedCatalogConflict.into());
         }
     }
     Ok(())

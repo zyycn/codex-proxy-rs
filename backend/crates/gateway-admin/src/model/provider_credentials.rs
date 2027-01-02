@@ -20,6 +20,7 @@ use super::{
     accounts::{
         AccountImportSettings, AccountRecord, AccountSummary, AccountUsage, CredentialState,
     },
+    problem::AccountError,
 };
 
 /// Provider-owned JSON；公共层只搬运且 Debug 不输出值
@@ -328,7 +329,7 @@ impl PendingAuthorizationMutation {
     ///
     /// 文档字段、Provider kind 或账号身份非法时返回错误，不携带原始 pending 内容
     pub fn from_storage_v1(value: Value) -> Result<Self, AdminError> {
-        let invalid = || AdminError::invalid("invalid pending authorization mutation");
+        let invalid = || AdminError::from(AccountError::PendingAuthInvalid);
         let document: StoredAuthorizationMutationV1 =
             serde_json::from_value(value).map_err(|_| invalid())?;
         let provider_kind = ProviderKind::new(document.provider_kind).map_err(|_| invalid())?;
@@ -499,7 +500,7 @@ impl AuthorizationReceiptKey {
     ) -> Result<Self, AdminError> {
         use sha2::{Digest as _, Sha256};
         if flow.trim().is_empty() || flow.len() > 1024 || flow.chars().any(char::is_control) {
-            return Err(AdminError::invalid("授权流程标识无效"));
+            return Err(AccountError::AuthFlowIdInvalid.into());
         }
         Ok(Self {
             provider_kind,

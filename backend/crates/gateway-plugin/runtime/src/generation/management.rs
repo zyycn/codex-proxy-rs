@@ -2,7 +2,7 @@
 
 use super::PluginRuntime;
 use async_trait::async_trait;
-use gateway_admin::model::AdminError;
+use gateway_admin::model::{AdminError, problem::RuntimeError};
 use gateway_core::routing::extensions::ExtensionSetReference;
 
 impl PluginRuntime {
@@ -12,7 +12,7 @@ impl PluginRuntime {
             .store
             .load_instances()
             .await
-            .map_err(|_| AdminError::unavailable("无法读取已安装插件"))?;
+            .map_err(|_| RuntimeError::InstalledPluginsUnavailable)?;
         let reference = self.prepare_snapshot(snapshot, None, None).await?;
         let set = self.generations.resolve(&reference).await?;
         Ok(crate::PluginCommandSession::new(
@@ -38,7 +38,7 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
         set.management
             .iter()
             .find(|entry| &entry.view.target == target)
-            .ok_or_else(|| AdminError::conflict("插件页面版本已变化，请刷新页面"))?;
+            .ok_or(RuntimeError::PageChanged)?;
 
         Ok(())
     }
@@ -54,14 +54,14 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
         let store = self
             .oauth_pending
             .as_ref()
-            .ok_or_else(|| AdminError::unavailable("插件登录状态端口不可用"))?;
+            .ok_or(RuntimeError::StateUnavailable)?;
         self.generations
             .resolve(published)
             .await?
             .management
             .iter()
             .find(|entry| &entry.view.target == target)
-            .ok_or_else(|| AdminError::conflict("插件页面版本已变化，请刷新页面"))?
+            .ok_or(RuntimeError::PageChanged)?
             .start_callback(store.as_ref(), command, context)
             .await
     }
@@ -77,14 +77,14 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
         let store = self
             .oauth_pending
             .as_ref()
-            .ok_or_else(|| AdminError::unavailable("插件登录状态端口不可用"))?;
+            .ok_or(RuntimeError::StateUnavailable)?;
         self.generations
             .resolve(published)
             .await?
             .management
             .iter()
             .find(|entry| &entry.view.target == target)
-            .ok_or_else(|| AdminError::conflict("插件页面版本已变化，请刷新页面"))?
+            .ok_or(RuntimeError::PageChanged)?
             .callback(store.as_ref(), state, request, self.config.rpc_limits)
             .await
     }
@@ -118,7 +118,7 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
             .management
             .iter()
             .find(|entry| &entry.view.target == target)
-            .ok_or_else(|| AdminError::conflict("插件页面版本已变化，请刷新页面"))?
+            .ok_or(RuntimeError::PageChanged)?
             .resource(path, public)
     }
 
@@ -135,7 +135,7 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
             .management
             .iter()
             .find(|entry| &entry.view.target == target)
-            .ok_or_else(|| AdminError::conflict("插件页面版本已变化，请刷新页面"))?
+            .ok_or(RuntimeError::PageChanged)?
             .handle(request, self.config.rpc_limits)
             .await
     }

@@ -11,9 +11,10 @@ mod availability;
 
 use super::DefaultObservabilityService;
 use crate::model::{
-    AdminError, AdminErrorKind,
+    AdminError,
     diagnostics::{DiagnosticBundle, DiagnosticGap, DiagnosticRequest, DiagnosticTarget},
     observability::OpsError,
+    problem::UsageError,
 };
 use crate::use_case::map_store_error;
 
@@ -26,7 +27,7 @@ impl DefaultObservabilityService {
         target: DiagnosticTarget,
     ) -> Result<DiagnosticBundle, AdminError> {
         if target.id().trim().is_empty() || target.id().len() > 256 {
-            return Err(AdminError::invalid("诊断目标 ID 不合法"));
+            return Err(UsageError::TargetIdInvalid.into());
         }
         let deadline = Instant::now() + Duration::from_secs(20);
         let (collected, environment) = tokio::join!(
@@ -59,9 +60,7 @@ impl DefaultObservabilityService {
             DiagnosticTarget::Request(id) => Some(id.clone()),
             DiagnosticTarget::Operation(_) => {
                 let mut errors = self.export_errors(&bundle.target, 1, deadline).await?;
-                let error = errors
-                    .pop()
-                    .ok_or_else(|| AdminError::not_found("错误记录不存在或已过期"))?;
+                let error = errors.pop().ok_or(UsageError::ErrorNotFound)?;
                 let id = error.request_id.clone();
                 bundle.error = Some(error);
                 remaining_errors -= 1;
@@ -93,10 +92,7 @@ impl DefaultObservabilityService {
             let (detail, detail_error) = match detail {
                 Ok(Ok(detail)) => (Some(detail), None),
                 Ok(Err(error)) => (None, Some(map_store_error(error, "diagnostic request"))),
-                Err(_) => (
-                    None,
-                    Some(AdminError::new(AdminErrorKind::Unavailable, "诊断采集超时")),
-                ),
+                Err(_) => (None, Some(UsageError::DiagnosticsTimeout.into())),
             };
             let mut errors = match errors {
                 Ok(mut errors) => {
@@ -124,9 +120,7 @@ impl DefaultObservabilityService {
                 && bundle.requests.is_empty()
                 && bundle.error.is_none()
             {
-                return Err(
-                    detail_error.unwrap_or_else(|| AdminError::not_found("请求记录不存在或已过期"))
-                );
+                return Err(detail_error.unwrap_or_else(|| UsageError::RequestNotFound.into()));
             }
             if errors.len() > usize::from(remaining_errors) {
                 gap(
@@ -180,7 +174,7 @@ impl DefaultObservabilityService {
     ) -> Result<Vec<OpsError>, AdminError> {
         timeout_at(deadline, self.store.diagnostic_errors(target, limit))
             .await
-            .map_err(|_| AdminError::new(AdminErrorKind::Unavailable, "诊断采集超时"))?
+            .map_err(|_| UsageError::DiagnosticsTimeout)?
             .map_err(|error| map_store_error(error, "diagnostic errors"))
     }
 }

@@ -617,11 +617,11 @@ fn delete_proxy(id: &str) -> DeleteProxy {
 #[tokio::test]
 async fn batch_delete_submits_valid_commands_once_and_restores_input_order() {
     use super::accounts::{context, recorded};
-    use gateway_admin::model::{AdminError, AdminErrorKind};
+    use gateway_admin::model::{AdminErrorKind, problem::InputError};
 
     let (services, events) = deletion_fixture().await;
     let commands = vec![
-        Err(AdminError::invalid("invalid revision")),
+        Err(InputError::ProxyRevisionInvalid.into()),
         Ok(delete_proxy("plugin_bound")),
         Ok(delete_proxy("proxy_0")),
         Ok(delete_proxy("")),
@@ -644,12 +644,21 @@ async fn batch_delete_submits_valid_commands_once_and_restores_input_order() {
     };
     assert_eq!(first.get(), 2);
     assert_eq!(first, last);
-    assert_eq!(decode.message(), "invalid revision");
-    assert_eq!(invalid_id.kind(), AdminErrorKind::Invalid);
+    assert_eq!(
+        decode.problem().type_uri,
+        "/problems/input/proxy-revision-invalid"
+    );
+    assert_eq!(invalid_id.problem().type_uri, "/problems/proxy/id-invalid");
     assert_eq!(conflict.kind(), AdminErrorKind::Conflict);
-    assert!(conflict.message().contains("已安装的插件版本"));
-    assert!(!conflict.message().contains("更新来源"));
-    assert!(!conflict.message().contains("private conflict detail"));
+    assert_eq!(
+        conflict.problem().type_uri,
+        "/problems/proxy/artifact-reference"
+    );
+    assert!(
+        !serde_json::to_string(conflict.problem())
+            .unwrap()
+            .contains("private conflict detail")
+    );
     assert_eq!(
         recorded(&events),
         ["proxy.delete", "snapshot.publish_committed"]

@@ -1,5 +1,6 @@
 import type { AccountImportTask, AccountImportTaskItem, ImportItemStatus } from '@/api'
 import { computed } from 'vue'
+import { problemMessage } from '@/api/request'
 import { t } from '@/i18n'
 
 export const itemStates = computed<Record<ImportItemStatus, { label: string, color: string, fill: string }>>(() => ({
@@ -64,8 +65,8 @@ export function processed(task: AccountImportTask) {
 }
 
 export function itemDescription(item: AccountImportTaskItem) {
-  if (item.message)
-    return item.message.replace(/[。.]\s*$/u, '')
+  if (item.problem)
+    return problemMessage(item.problem)
   switch (item.status) {
     case 'succeeded': return t('accounts.importTasks.savedAccountSavedAccounts', { count: item.accountIds.length })
     case 'running': return t('accounts.importTasks.verifying')

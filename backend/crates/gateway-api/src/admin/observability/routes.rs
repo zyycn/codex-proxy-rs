@@ -54,7 +54,7 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let kind = query.trend_kind().map_err(map_wire_error)?;
+    let kind = query.trend_kind()?;
     // 概览与独立趋势使用同一部署日界
     let range = dashboard_today_range(
         query.start_time.as_deref(),
@@ -62,17 +62,15 @@ where
         query.period.as_deref(),
         query.as_of,
         state.admin_services().timezone(),
-    )
-    .map_err(map_wire_error)?;
+    )?;
     let result = state
         .admin_services()
         .observability()
         .dashboard_summary(range, domain_trend_kind(kind))
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(dashboard_view(result, kind, time)),
+        dashboard_view(result, kind, time),
     ))
 }
 
@@ -85,24 +83,22 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let kind = query.trend_kind().map_err(map_wire_error)?;
+    let kind = query.trend_kind()?;
     let range = dashboard_today_range(
         query.start_time.as_deref(),
         query.end_time.as_deref(),
         query.period.as_deref(),
         query.as_of,
         state.admin_services().timezone(),
-    )
-    .map_err(map_wire_error)?;
+    )?;
     let result = state
         .admin_services()
         .observability()
         .dashboard_trend(range, domain_trend_kind(kind))
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(trend_view(result, kind, time)),
+        trend_view(result, kind, time),
     ))
 }
 
@@ -115,16 +111,14 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let command =
-        usage_command(&query, state.admin_services().timezone()).map_err(map_wire_error)?;
+    let command = usage_command(&query, state.admin_services().timezone())?;
     let result = state
         .admin_services()
         .observability()
         .usage_records(command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let data = usage_page_view(result, time);
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 pub(crate) async fn usage_record_detail<S>(
@@ -136,16 +130,15 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    query.validate().map_err(map_wire_error)?;
+    query.validate()?;
     let result = state
         .admin_services()
         .observability()
         .usage_record_detail(query.id.trim())
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(usage_detail_view(result, time)),
+        usage_detail_view(result, time),
     ))
 }
 
@@ -163,8 +156,7 @@ where
         query.period.as_deref(),
         query.as_of,
         state.admin_services().timezone(),
-    )
-    .map_err(map_wire_error)?;
+    )?;
     let filter = domain::UsageFilter {
         provider_kind: non_empty(query.provider),
         ..Default::default()
@@ -173,14 +165,13 @@ where
         .admin_services()
         .observability()
         .usage_summary(range, filter)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(usage_summary_view(
+        usage_summary_view(
             result,
             crate::time::TimePresenter::new(state.admin_services().timezone()),
-        )),
+        ),
     ))
 }
 
@@ -199,8 +190,7 @@ where
         query.period.as_deref(),
         query.as_of,
         state.admin_services().timezone(),
-    )
-    .map_err(map_wire_error)?;
+    )?;
     let filter = domain::UsageFilter {
         provider_kind: non_empty(query.provider),
         ..Default::default()
@@ -209,11 +199,10 @@ where
         .admin_services()
         .observability()
         .usage_insights(range, filter)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(usage_insights_view(result, time)),
+        usage_insights_view(result, time),
     ))
 }
 
@@ -267,8 +256,7 @@ where
         query.period.as_deref(),
         query.as_of,
         state.admin_services().timezone(),
-    )
-    .map_err(map_wire_error)?;
+    )?;
     let filter = domain::UsageFilter {
         provider_kind: non_empty(query.provider),
         ..Default::default()
@@ -277,11 +265,10 @@ where
         .admin_services()
         .observability()
         .usage_metric(range, filter, metric)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(usage_metric_view(result, time)),
+        usage_metric_view(result, time),
     ))
 }
 
@@ -293,34 +280,32 @@ pub(crate) async fn usage_insights_diagnostics<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let dimension = query.dimension().map_err(map_wire_error)?;
+    let dimension = query.dimension()?;
     let range = usage_range(
         query.start_time.as_deref(),
         query.end_time.as_deref(),
         query.period.as_deref(),
         query.as_of,
         state.admin_services().timezone(),
-    )
-    .map_err(map_wire_error)?;
+    )?;
     let filter = domain::UsageFilter {
         provider_kind: non_empty(query.provider),
         model: non_empty(query.model),
-        status_code: parse_status(query.status_code).map_err(map_wire_error)?,
+        status_code: parse_status(query.status_code)?,
         ..domain::UsageFilter::default()
     };
     let result = state
         .admin_services()
         .observability()
         .diagnostics(range, filter, domain_diagnostic_dimension(dimension))
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(diagnostics_view(
+        diagnostics_view(
             result,
             dimension,
             crate::time::TimePresenter::new(state.admin_services().timezone()),
-        )),
+        ),
     ))
 }
 
@@ -333,13 +318,12 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let command = ops_command(&query, state.admin_services().timezone()).map_err(map_wire_error)?;
+    let command = ops_command(&query, state.admin_services().timezone())?;
     let result = state
         .admin_services()
         .observability()
         .ops_errors(command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let data = ops_page_view(result, time);
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }

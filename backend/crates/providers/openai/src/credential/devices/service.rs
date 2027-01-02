@@ -7,6 +7,7 @@ use std::{
 };
 
 use chrono::Utc;
+use gateway_admin::model::problem::{AccountError, ProviderError};
 use gateway_admin::{
     model::account_devices::{AccountDevices, DeviceSignOut, DeviceSignOutResult},
     ports::provider::{ProviderAdminError, ProviderAdminErrorKind},
@@ -16,7 +17,6 @@ use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
 
 use super::response::{ListedDevice, parse_devices, token_session};
-use super::{DeviceProblem, problem};
 use crate::credential::{
     CodexCredentialRepository, CredentialRepositoryError, account_request::AccountRequestIdentity,
 };
@@ -76,50 +76,39 @@ impl CodexCredentialDevicesService {
             .store()
             .get_account(id)
             .await
-            .map_err(|_| admin_error(ProviderAdminErrorKind::Internal, "无法读取账号"))?
-            .ok_or_else(|| admin_error(ProviderAdminErrorKind::NotFound, "账号不存在"))?;
+            .map_err(|_| ProviderAdminError::new(ProviderAdminErrorKind::Internal))?
+            .ok_or(AccountError::NotFound)?;
         if account.provider().as_str() != "openai"
             || account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
         {
-            return Err(admin_error(
-                ProviderAdminErrorKind::Unsupported,
-                "该账号不支持登录设备管理",
-            ));
+            return Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported)
+                .with_problem(ProviderError::DeviceUnsupported));
         }
         if account
             .access_token_expires_at()
             .is_some_and(|expiration| expiration <= SystemTime::now())
         {
-            return Err(admin_error(
-                ProviderAdminErrorKind::CredentialRefreshRequired,
-                "账号凭据已过期，请刷新凭据或重新授权",
-            ));
+            return Err(
+                ProviderAdminError::new(ProviderAdminErrorKind::CredentialRefreshRequired)
+                    .with_problem(ProviderError::DeviceTokenExpired),
+            );
         }
         let credential = self
             .repository
             .load_runtime_credential(&account)
             .await
-            .map_err(|_| {
-                admin_error(
-                    ProviderAdminErrorKind::Conflict,
-                    "账号凭据已变化，请重新打开登录设备",
-                )
-            })?;
+            .map_err(|_| ProviderError::DeviceAccountChanged)?;
         let token_session = credential
             .authentication
             .oauth()
             .and_then(|secret| token_session(secret.access_token.expose_secret()));
-        let request = AccountRequestIdentity::new(account, credential).map_err(|_| {
-            admin_error(
-                ProviderAdminErrorKind::Invalid,
-                "账号凭据不可用，请重新授权",
-            )
-        })?;
+        let request = AccountRequestIdentity::new(account, credential)
+            .map_err(|_| ProviderError::DeviceCredentialInvalid)?;
         let profile = self
             .profile
             .resolve_global_request_profile(self.runtime_policy.as_ref())
             .await
-            .map_err(|_| admin_error(ProviderAdminErrorKind::Unavailable, "无法读取请求设置"))?;
+            .map_err(|_| ProviderError::RequestSettingsUnavailable)?;
         let client = CodexBackendClient::new_with_policy(
             self.http.clone(),
             self.base_url.clone(),
@@ -129,7 +118,7 @@ impl CodexCredentialDevicesService {
         .with_request_profile(profile);
         let client = request
             .client(&client)
-            .map_err(|_| admin_error(ProviderAdminErrorKind::Unavailable, "账号出口不可用"))?;
+            .map_err(|_| ProviderError::EgressUnavailable)?;
         Ok(Identity {
             request,
             token_session,
@@ -137,24 +126,21 @@ impl CodexCredentialDevicesService {
         })
     }
 
-    async fn ensure_current(&self, identity: &Identity) -> Result<(), DeviceProblem> {
+    async fn ensure_current(&self, identity: &Identity) -> Result<(), ProviderError> {
         let selected = &identity.request.account;
         let current = self
             .repository
             .store()
             .get_account(selected.id())
             .await
-            .map_err(|_| problem("account_unavailable", "无法核对账号，操作已停止"))?;
+            .map_err(|_| ProviderError::DeviceAccountUnavailable)?;
         if !current.is_some_and(|account| {
             account.provider() == selected.provider()
                 && account.revision() == selected.revision()
                 && account.upstream_account_id() == selected.upstream_account_id()
                 && account.upstream_user_id() == selected.upstream_user_id()
         }) {
-            return Err(problem(
-                "account_changed",
-                "账号凭据或身份已变化，请重新打开登录设备",
-            ));
+            return Err(ProviderError::DeviceAccountChanged);
         }
         Ok(())
     }
@@ -163,34 +149,23 @@ impl CodexCredentialDevicesService {
         &self,
         identity: &Identity,
         operation: DeviceRequest<'_>,
-    ) -> Result<String, DeviceProblem> {
+    ) -> Result<String, ProviderError> {
         self.ensure_current(identity).await?;
         let result = identity
             .client
             .device_request(identity.request.context("account_devices"), operation)
             .await
-            .map_err(|_| {
-                problem(
-                    "request_unconfirmed",
-                    "设备请求未能确认，请刷新列表核对后再操作",
-                )
-            })?;
+            .map_err(|_| ProviderError::DeviceRequestUnknown)?;
         if result.status.as_u16() == 401 {
-            return Err(problem(
-                "cpr_voided_early",
-                "账号凭据已失效，操作已停止，请重新授权",
-            ));
+            return Err(ProviderError::DeviceCredentialExpired);
         }
         if !result.status.is_success() {
-            return Err(problem(
-                "upstream_rejected",
-                "ChatGPT 未接受设备请求，操作已停止",
-            ));
+            return Err(ProviderError::DeviceRequestRejected);
         }
         Ok(result.body)
     }
 
-    async fn listed(&self, identity: &Identity) -> Result<Vec<ListedDevice>, DeviceProblem> {
+    async fn listed(&self, identity: &Identity) -> Result<Vec<ListedDevice>, ProviderError> {
         let body = self.request(identity, DeviceRequest::List).await?;
         self.ensure_current(identity).await?;
         parse_devices(
@@ -205,15 +180,13 @@ impl CodexCredentialDevicesService {
         id: &ProviderAccountId,
     ) -> Result<AccountDevices, ProviderAdminError> {
         let identity = self.identity(id).await?;
-        let listed = self.listed(&identity).await.map_err(|error| {
-            admin_error(
-                if error.code == "cpr_voided_early" {
-                    ProviderAdminErrorKind::CredentialRefreshRequired
-                } else {
-                    ProviderAdminErrorKind::BadGateway
-                },
-                error.message,
-            )
+        let listed = self.listed(&identity).await.map_err(|problem| {
+            let kind = if matches!(problem, ProviderError::DeviceCredentialExpired) {
+                ProviderAdminErrorKind::CredentialRefreshRequired
+            } else {
+                ProviderAdminErrorKind::BadGateway
+            };
+            ProviderAdminError::new(kind).with_problem(problem)
         })?;
         Ok(AccountDevices {
             version: identity.version(),
@@ -246,10 +219,7 @@ impl CodexCredentialDevicesService {
         let _guard = lock.lock().await;
         let identity = self.identity(id).await?;
         let outcome = if identity.version() != version {
-            Err(problem(
-                "account_changed",
-                "账号凭据已变化，请重新打开登录设备",
-            ))
+            Err(ProviderError::DeviceAccountChanged)
         } else {
             match operation {
                 DeviceSignOut::One(target) => {
@@ -272,7 +242,7 @@ impl CodexCredentialDevicesService {
     async fn sign_out_all(
         &self,
         identity: &Identity,
-    ) -> Result<DeviceSignOutResult, DeviceProblem> {
+    ) -> Result<DeviceSignOutResult, ProviderError> {
         self.request(identity, DeviceRequest::All).await?;
         let problem = match self
             .repository
@@ -280,14 +250,10 @@ impl CodexCredentialDevicesService {
             .await
         {
             Ok(()) => None,
-            Err(CredentialRepositoryError::RevisionConflict(_)) => Some(problem(
-                "account_changed",
-                "已提交全部设备登出请求，账号凭据已变化，请核对账号状态",
-            )),
-            Err(_) => Some(problem(
-                "account_unavailable",
-                "已提交全部设备登出请求，无法更新账号状态，请核对账号",
-            )),
+            Err(CredentialRepositoryError::RevisionConflict(_)) => {
+                Some(ProviderError::DeviceSignOutAccountChanged)
+            }
+            Err(_) => Some(ProviderError::DeviceSignOutUpdateFailed),
         };
         Ok(DeviceSignOutResult {
             all_requested: true,
@@ -296,29 +262,22 @@ impl CodexCredentialDevicesService {
         })
     }
 
-    async fn revoke(&self, identity: &Identity, target: &str) -> Result<(), DeviceProblem> {
+    async fn revoke(&self, identity: &Identity, target: &str) -> Result<(), ProviderError> {
         let row = self
             .listed(identity)
             .await?
             .into_iter()
             .find(|row| row.view.id == target)
-            .ok_or_else(|| problem("device_missing", "该设备已不在当前列表，请刷新后核对"))?;
+            .ok_or(ProviderError::DeviceMissing)?;
         if !row.view.can_sign_out {
-            return Err(problem("current_protected", "不可单独登出"));
+            return Err(ProviderError::DeviceProtected);
         }
         self.request(identity, DeviceRequest::Revoke(&row.session))
             .await?;
         let after = self.listed(identity).await?;
         if after.iter().any(|device| device.view.id == row.view.id) {
-            return Err(problem(
-                "sign_out_unconfirmed",
-                "尚未确认该设备登出，请稍后刷新列表核对",
-            ));
+            return Err(ProviderError::DeviceSignOutUnknown);
         }
         Ok(())
     }
-}
-
-fn admin_error(kind: ProviderAdminErrorKind, message: &'static str) -> ProviderAdminError {
-    ProviderAdminError::new(kind).with_public_message(message)
 }

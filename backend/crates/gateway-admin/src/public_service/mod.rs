@@ -19,7 +19,7 @@ use gateway_core::{
     middleware::compose,
 };
 
-use crate::model::{AdminError, AdminErrorKind};
+use crate::model::AdminError;
 
 pub type PlanSource = Arc<dyn Fn() -> Option<FrozenMiddlewarePlan> + Send + Sync>;
 
@@ -116,19 +116,7 @@ pub(crate) async fn invoke(
 
 pub(crate) fn encode_error(error: AdminError) -> Error {
     Error {
-        kind: match error.kind() {
-            AdminErrorKind::Invalid => "invalid",
-            AdminErrorKind::Unauthorized => "unauthorized",
-            AdminErrorKind::Forbidden => "forbidden",
-            AdminErrorKind::NotFound => "not_found",
-            AdminErrorKind::Conflict => "conflict",
-            AdminErrorKind::RateLimited => "rate_limited",
-            AdminErrorKind::BadGateway => "bad_gateway",
-            AdminErrorKind::UpstreamResultUnknown => "upstream_result_unknown",
-            AdminErrorKind::Unavailable => "unavailable",
-            AdminErrorKind::Internal => "internal",
-        }
-        .into(),
+        kind: error.kind().as_str().into(),
         message: error.message().to_owned(),
         details: None,
     }

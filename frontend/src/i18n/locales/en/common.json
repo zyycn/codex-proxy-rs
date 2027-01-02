@@ -1,37 +1,22 @@
 {
   "common": {
     "errors": {
-      "deletionUnconfirmed": "Some deletions could not be confirmed. Refresh the list and check the remaining items before selecting again.",
+      "deletionUnconfirmed": "Deletion unclear, refresh to check",
       "canceled": "Request canceled",
       "timeout": "Request timed out",
-      "network": "Could not connect to the service",
-      "invalidParameters": "Invalid request parameters",
-      "signInRequired": "Sign-in required",
-      "forbidden": "You do not have permission to perform this action",
-      "notFound": "Endpoint not found",
-      "conflict": "The resource state prevents this action",
-      "payloadTooLarge": "Request payload is too large",
+      "network": "Connection failed",
       "unsupportedFormat": "Unsupported request format",
-      "invalidContent": "Invalid request content",
-      "rateLimited": "Too many requests",
-      "internal": "Internal server error",
-      "upstreamFailure": "Upstream service request failed",
-      "unavailable": "Service temporarily unavailable",
       "upstreamTimeout": "Upstream response timed out",
       "http": "Request failed (HTTP {status})",
       "request": "Request failed",
-      "responseTooLarge": "Response content exceeds size limit",
-      "unsupportedResponse": "The service returned an unsupported response",
-      "sessionExpired": "Your session has expired, sign in again",
+      "responseTooLarge": "Response too large",
+      "unsupportedResponse": "Unsupported response format",
       "operation": "Operation failed",
       "copy": "Could not write to clipboard",
       "nothingToCopy": "Nothing to copy",
-      "malformedJson": "The request body is not valid JSON",
-      "invalidTimeRange": "Invalid time range",
-      "invalidCredentials": "Invalid sign-in credentials",
-      "invalidAdminApiKey": "Invalid admin API key",
-      "tooManyLoginAttempts": "Too many sign-in attempts",
-      "upstreamResultUnknown": "Upstream result unknown, refresh the status before deciding whether to retry"
+      "retryAfter": "Retry in {seconds}s",
+      "checkPlugin": "Check plugin settings",
+      "checkMigration": "Check database migration"
     },
     "status": {
       "disabled": "Disabled",
@@ -67,11 +52,13 @@
       "disable": "Disable"
     },
     "batch": {
-      "limitExceeded": "You selected {count} items. Submit up to {limit} at a time.",
+      "limitExceeded": "{count} selected, max {limit}",
       "actions": "Bulk actions",
       "selected": "{count} selected",
       "edit": "Edit",
-      "delete": "Delete"
+      "delete": "Delete",
+      "skipped": "Skipped",
+      "deletionSummary": "Deleted {deleted} of {total}"
     },
     "providers": {
       "all": "All platforms",

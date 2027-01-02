@@ -15,6 +15,7 @@ use gateway_admin::{
                 PluginStateOwnerRequest, PutPluginState,
             },
         },
+        problem::RuntimeError,
     },
     ports::plugins::{PluginStateStore, PluginStateStoreError, PluginStateStoreErrorKind},
 };
@@ -81,9 +82,9 @@ impl PluginPrivateState {
         let validator = self
             .validators
             .get(namespace)
-            .ok_or_else(|| AdminError::invalid("插件状态迁移使用了未声明的命名空间"))?;
+            .ok_or(RuntimeError::UnknownNamespace)?;
         if !validator.is_valid(value) {
-            return Err(AdminError::invalid("插件状态迁移结果不符合目标 schema"));
+            return Err(RuntimeError::MigrationSchemaMismatch.into());
         }
         Ok(())
     }

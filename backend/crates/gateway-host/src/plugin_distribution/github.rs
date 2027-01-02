@@ -15,14 +15,13 @@ use gateway_admin::model::{
             ReleaseAsset, SourceCredential,
         },
     },
+    problem::PluginError,
 };
 use reqwest::Url;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
-use super::{
-    HttpPluginDistribution, MAX_METADATA_BYTES, credential_ids, http, source_error, validate_digest,
-};
+use super::{HttpPluginDistribution, MAX_METADATA_BYTES, credential_ids, http, validate_digest};
 
 #[derive(Clone)]
 pub(super) struct CachedRelease {
@@ -86,7 +85,7 @@ impl HttpPluginDistribution {
                 });
             }
             if entries.len() >= 64 && !entries.contains_key(&key) {
-                return Err(AdminError::unavailable("插件来源查询缓存已满，请稍后重试"));
+                return Err(PluginError::SourceBusy.into());
             }
             entries
                 .entry(key)
@@ -107,7 +106,7 @@ impl HttpPluginDistribution {
                 .concurrency
                 .acquire()
                 .await
-                .map_err(|_| source_error())?;
+                .map_err(|_| PluginError::SourceRequestFailed)?;
             let result = self.fetch_release(url, query, credentials, egress).await;
             let ttl = if result.is_ok() {
                 Duration::from_secs(3600)
@@ -123,13 +122,15 @@ impl HttpPluginDistribution {
             result
         })
         .await
-        .map_err(|_| AdminError::bad_gateway("GitHub Release 查询超时"))?
+        .map_err(|_| PluginError::ReleaseTimeout)?
     }
 
     fn release_url(&self, query: &GithubReleaseQuery) -> Result<Url, AdminError> {
         let mut url = self.api_base.clone();
         {
-            let mut path = url.path_segments_mut().map_err(|_| source_error())?;
+            let mut path = url
+                .path_segments_mut()
+                .map_err(|_| PluginError::SourceRequestFailed)?;
             path.pop_if_empty().push("repos");
             for segment in query.repository.split('/') {
                 path.push(segment);
@@ -137,7 +138,7 @@ impl HttpPluginDistribution {
             path.push("releases");
             if let Some(tag) = &query.tag {
                 if tag.is_empty() || tag.len() > 256 || tag.chars().any(char::is_control) {
-                    return Err(AdminError::invalid("GitHub tag 不合法"));
+                    return Err(PluginError::InvalidTag.into());
                 }
                 path.push("tags").push(tag);
             } else {
@@ -165,9 +166,12 @@ impl HttpPluginDistribution {
                 egress,
             )
             .await?;
-        let release: GitHubRelease = serde_json::from_slice(&bytes).map_err(|_| source_error())?;
+        let release: GitHubRelease =
+            serde_json::from_slice(&bytes).map_err(|_| PluginError::SourceRequestFailed)?;
+        if release.prerelease && !query.allow_prerelease {
+            return Err(PluginError::PrereleaseNotAllowed.into());
+        }
         if release.draft
-            || (release.prerelease && !query.allow_prerelease)
             || release.tag_name.is_empty()
             || release.tag_name.len() > 256
             || release.tag_name.chars().any(char::is_control)
@@ -177,9 +181,7 @@ impl HttpPluginDistribution {
                 .as_ref()
                 .is_some_and(|tag| *tag != release.tag_name)
         {
-            return Err(AdminError::invalid(
-                "Release 的版本或发布状态与选择不符；预发行版需要显式选择",
-            ));
+            return Err(PluginError::ReleaseMismatch.into());
         }
         let mut names = std::collections::BTreeSet::new();
         for asset in &release.assets {
@@ -190,7 +192,7 @@ impl HttpPluginDistribution {
                 || asset.name.chars().any(char::is_control)
                 || !names.insert(&asset.name)
             {
-                return Err(AdminError::invalid("GitHub Release 产物描述不合法"));
+                return Err(PluginError::InvalidReleaseAsset.into());
             }
         }
         let queried_at = Utc::now();
@@ -229,9 +231,12 @@ impl HttpPluginDistribution {
             .assets
             .iter()
             .find(|candidate| candidate.name == asset)
-            .ok_or_else(|| AdminError::not_found("Release 不包含指定产物"))?;
+            .ok_or(PluginError::ReleaseAssetNotFound)?;
         if selected.size == 0 || selected.size > super::MAX_ARCHIVE_BYTES as u64 {
-            return Err(AdminError::invalid("插件包大小不合法"));
+            return Err(PluginError::InvalidPackageSize {
+                limit: super::MAX_ARCHIVE_BYTES / super::MIB,
+            }
+            .into());
         }
         let source_digest = asset_digest(selected);
         let digest = if let Some(expected) = expected {
@@ -240,7 +245,7 @@ impl HttpPluginDistribution {
                 .as_ref()
                 .is_some_and(|source| *source != expected)
             {
-                return Err(AdminError::invalid("输入摘要与 GitHub 产物摘要不一致"));
+                return Err(PluginError::ReleaseDigestMismatch.into());
             }
             Some(expected)
         } else if let Some(digest) = source_digest {
@@ -254,7 +259,7 @@ impl HttpPluginDistribution {
                 .concurrency
                 .acquire()
                 .await
-                .map_err(|_| source_error())?;
+                .map_err(|_| PluginError::SourceRequestFailed)?;
             let bytes = self
                 .downloads
                 .get(
@@ -284,7 +289,7 @@ impl HttpPluginDistribution {
     fn asset_url(&self, repository: &str, id: u64) -> Result<Url, AdminError> {
         self.api_base
             .join(&format!("repos/{repository}/releases/assets/{id}"))
-            .map_err(|_| source_error())
+            .map_err(|_| PluginError::SourceRequestFailed.into())
     }
 }
 
@@ -310,13 +315,13 @@ pub(super) fn validate_repository(repository: &str) -> Result<(), AdminError> {
                     .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
         })
     {
-        return Err(AdminError::invalid("GitHub 仓库需要 owner/repository 格式"));
+        return Err(PluginError::InvalidRepository.into());
     }
     Ok(())
 }
 
 fn checksum_for(bytes: &[u8], asset: &str) -> Result<String, AdminError> {
-    let text = std::str::from_utf8(bytes).map_err(|_| source_error())?;
+    let text = std::str::from_utf8(bytes).map_err(|_| PluginError::SourceRequestFailed)?;
     let mut found = None;
     for line in text.lines() {
         let mut fields = line.split_whitespace();
@@ -327,11 +332,9 @@ fn checksum_for(bytes: &[u8], asset: &str) -> Result<String, AdminError> {
         if name.trim_start_matches('*') == asset {
             validate_digest(digest)?;
             if fields.next().is_some() || found.replace(digest.to_owned()).is_some() {
-                return Err(AdminError::invalid(
-                    "checksums.txt 包含重复或不合法的目标摘要",
-                ));
+                return Err(PluginError::InvalidChecksum.into());
             }
         }
     }
-    found.ok_or_else(|| AdminError::invalid("checksums.txt 缺少目标产物摘要"))
+    found.ok_or_else(|| PluginError::MissingChecksum.into())
 }

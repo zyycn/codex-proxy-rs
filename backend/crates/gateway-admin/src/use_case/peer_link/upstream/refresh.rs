@@ -2,7 +2,7 @@
 
 use super::{PeerInfoService, accounts::store_error, quota, snapshot};
 use crate::{
-    model::provider_credentials::ProviderQuota,
+    model::{problem::AccountError, provider_credentials::ProviderQuota},
     ports::{
         peer::PeerFetchFailure,
         provider::{ProviderAdminError, ProviderAdminErrorKind},
@@ -262,12 +262,12 @@ fn sharing_disabled(body: &[u8]) -> bool {
 }
 
 fn refresh_error(error: UpstreamInfoFailure) -> Option<ProviderAdminError> {
-    let message = match error {
-        UpstreamInfoFailure::Unauthorized => "上游未授权读取互联信息",
+    let problem = match error {
+        UpstreamInfoFailure::Unauthorized => AccountError::PeerReadDenied,
         UpstreamInfoFailure::Unsupported | UpstreamInfoFailure::SharingDisabled => return None,
-        UpstreamInfoFailure::RateLimited => "上游互联查询已限流",
-        UpstreamInfoFailure::InvalidResponse => "上游互联响应无效",
-        UpstreamInfoFailure::Unavailable => "上游互联服务暂不可用",
+        UpstreamInfoFailure::RateLimited => AccountError::PeerRateLimited,
+        UpstreamInfoFailure::InvalidResponse => AccountError::PeerResponseInvalid,
+        UpstreamInfoFailure::Unavailable => AccountError::PeerUnavailable,
     };
-    Some(ProviderAdminError::new(ProviderAdminErrorKind::BadGateway).with_public_message(message))
+    Some(ProviderAdminError::new(ProviderAdminErrorKind::BadGateway).with_problem(problem))
 }

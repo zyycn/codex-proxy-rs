@@ -1,5 +1,6 @@
 //! 管理员和 Key 的登录、退出、密码策略与会话访问
 
+use crate::model::problem::AuthError;
 use std::{net::IpAddr, time::Duration as StdDuration};
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
@@ -16,7 +17,7 @@ use super::{
 };
 use crate::{
     model::{
-        AdminError, AdminErrorKind,
+        AdminError,
         auth::{
             AdminAuditEvent, AuditActorKind, AuthSession, ChangePassword, LoginCommand, LoginError,
             SessionGrant, SessionSubject,
@@ -101,18 +102,15 @@ impl AuthService for DefaultAuthService {
         let session = self
             .session(session_id)
             .await?
-            .ok_or_else(|| AdminError::new(AdminErrorKind::Unauthorized, "请先登录"))?;
+            .ok_or(AuthError::SessionRequired)?;
         let SessionSubject::Admin {
             admin_user_id,
             credential_fingerprint,
         } = session.subject
         else {
-            return Err(AdminError::new(
-                AdminErrorKind::Forbidden,
-                "仅管理员可以修改密码",
-            ));
+            return Err(AuthError::Forbidden.into());
         };
-        if self
+        if let Some(retry_after) = self
             .store
             .consume_login_attempt(
                 source_ip,
@@ -122,12 +120,11 @@ impl AuthService for DefaultAuthService {
             )
             .await
             .map_err(|error| map_store_error(error, "password change limit"))?
-            .is_some()
         {
-            return Err(AdminError::new(
-                AdminErrorKind::RateLimited,
-                "尝试过于频繁，请稍后再试",
-            ));
+            return Err(AuthError::LoginRateLimited {
+                seconds: retry_after.as_secs().max(1),
+            }
+            .into());
         }
         validate_new_password(&command.new_password)?;
         let password_hash = self
@@ -136,14 +133,14 @@ impl AuthService for DefaultAuthService {
             .await
             .map_err(|error| map_store_error(error, "administrator"))?
             .filter(|hash| password_fingerprint(hash) == credential_fingerprint)
-            .ok_or_else(|| AdminError::conflict("密码已变更，请重新登录"))?;
+            .ok_or(AuthError::PasswordChanged)?;
         if command.current_password.len() > 4096
             || !verify_admin_password(&command.current_password, &password_hash)?
         {
-            return Err(AdminError::invalid("当前密码不正确"));
+            return Err(AuthError::CurrentPasswordInvalid.into());
         }
         if command.new_password == command.current_password {
-            return Err(AdminError::invalid("新密码不能与当前密码相同"));
+            return Err(AuthError::PasswordUnchanged.into());
         }
         let hash = hash_admin_password(&command.new_password)?;
         let mut audit = self.auth_audit("admin.password_changed", &admin_user_id);
@@ -155,7 +152,7 @@ impl AuthService for DefaultAuthService {
             .await
             .map_err(|error| map_store_error(error, "administrator password"))?
         {
-            return Err(AdminError::conflict("密码已变更，请重新登录"));
+            return Err(AuthError::PasswordChanged.into());
         }
         // 密码事务提交后旧指纹不再匹配，会话撤销不依赖 Redis 删除成功
         Ok(())
@@ -225,10 +222,7 @@ impl AuthService for DefaultAuthService {
             .map(|session| session.subject)
         {
             Some(SessionSubject::Admin { admin_user_id, .. }) => Ok(Some(admin_user_id)),
-            Some(SessionSubject::Key { .. }) => Err(AdminError::new(
-                AdminErrorKind::Forbidden,
-                "当前身份无权访问管理接口",
-            )),
+            Some(SessionSubject::Key { .. }) => Err(AuthError::Forbidden.into()),
             None => Ok(None),
         }
     }
@@ -366,9 +360,7 @@ fn validate_new_password(password: &str) -> Result<(), AdminError> {
         || password.chars().any(char::is_control)
         || crate::WEAK_ADMIN_PASSWORDS.contains(&password.trim().to_ascii_lowercase().as_str())
     {
-        return Err(AdminError::invalid(
-            "新密码至少需要 12 个字符，最多 1024 字节，不能使用常见弱口令或控制字符",
-        ));
+        return Err(AuthError::PasswordPolicy.into());
     }
     Ok(())
 }

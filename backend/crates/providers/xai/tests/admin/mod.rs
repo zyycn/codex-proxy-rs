@@ -656,12 +656,12 @@ mod errors {
                 }
             );
             assert_eq!(
-                error.public_message(),
-                Some(if expired {
-                    "刷新令牌已失效，请重新授权"
+                error.public_problem().unwrap().type_uri,
+                if expired {
+                    "/problems/provider/refresh-token-invalid"
                 } else {
-                    "凭据已更新，请刷新账号列表"
-                })
+                    "/problems/provider/credentials-changed"
+                }
             );
             assert_eq!(store.account(&input.account_id).unwrap(), before);
         }
@@ -703,7 +703,10 @@ mod errors {
             .await
             .unwrap_err();
         assert_eq!(error.kind(), Kind::Conflict);
-        assert_eq!(error.public_message(), Some("令牌刷新繁忙，请稍后重试"));
+        assert_eq!(
+            error.public_problem().unwrap().type_uri,
+            "/problems/provider/refresh-busy"
+        );
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
@@ -735,8 +738,8 @@ mod errors {
             .unwrap_err();
         assert_eq!(error.kind(), Kind::Unavailable);
         assert_eq!(
-            error.public_message(),
-            Some("无法连接令牌刷新服务，请检查出站连接")
+            error.public_problem().unwrap().type_uri,
+            "/problems/provider/refresh-connect-failed"
         );
         assert!(!format!("{error:?} {error}").contains("proxy-secret-marker"));
         assert_eq!(store.account(&input.account_id).unwrap(), before);

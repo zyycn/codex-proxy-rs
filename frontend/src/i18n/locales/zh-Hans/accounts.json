@@ -441,7 +441,6 @@
       "exportUnsupported": "所选账号中有账号不支持导出凭据",
       "deleted": "账号已删除",
       "deletedAccountDeletedAccounts": "已删除 {count} 个账号",
-      "partialDeletion": "已删除 {count} 个账号，其余未删除：{value}",
       "exportSelectionRequired": "请选择要导出的账号",
       "exported": "已导出 {count} 个账号",
       "exportFailed": "导出失败",
@@ -723,7 +722,7 @@
       "confirmReset": "确认重置",
       "lastResetCompleted": "上次重置已完成",
       "resetSuccess": "额度已重置",
-      "resultUnknown": "消费结果暂不确定，重试会复用同一个请求标识",
+      "resultUnknown": "重置结果未知，请先核对",
       "quotaResetFailed": "额度重置失败",
       "alreadyProcessed": "该重置操作已被处理，请先刷新重置卡列表",
       "noCredits": "当前没有可用的主动重置卡",
@@ -846,7 +845,7 @@
       "confirmAll": "当前设备和其他设备都需重新登录",
       "allRequested": "设备全部登出成功",
       "completed": "设备登出成功",
-      "requestUnconfirmed": "{message}\n无法确认登出结果，请刷新列表核对后再操作",
+      "requestUnconfirmed": "登出结果未知，请刷新核对",
       "confirmAllTitle": "登出全部设备？"
     }
   }

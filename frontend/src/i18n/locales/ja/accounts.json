@@ -441,7 +441,6 @@
       "exportUnsupported": "選択したアカウントの中に認証情報をエクスポートできないものがあります",
       "deleted": "アカウントを削除しました",
       "deletedAccountDeletedAccounts": "アカウントを {count} 件削除しました",
-      "partialDeletion": "アカウントを {count} 件削除しました。残りは削除されていません（{value}）",
       "exportSelectionRequired": "エクスポートするアカウントを選択してください",
       "exported": "アカウントを {count} 件エクスポートしました",
       "exportFailed": "エクスポートに失敗しました",
@@ -723,7 +722,7 @@
       "confirmReset": "リセットする",
       "lastResetCompleted": "前回のリセットが完了しました",
       "resetSuccess": "利用枠をリセットしました",
-      "resultUnknown": "使用結果が不明です。再試行時には同じリクエスト ID を使用します",
+      "resultUnknown": "リセット結果不明、先に確認を",
       "quotaResetFailed": "利用枠のリセットに失敗しました",
       "alreadyProcessed": "このリセットは処理済みです。先にカード一覧を更新してください",
       "noCredits": "現在利用可能な手動リセットカードはありません",
@@ -846,7 +845,7 @@
       "confirmAll": "このデバイスを含むすべてのデバイスで再ログインが必要になります",
       "allRequested": "すべてのデバイスからログアウトしました",
       "completed": "デバイスからログアウトしました",
-      "requestUnconfirmed": "{message}\nログアウトを確認できないため、一覧を更新してご確認ください",
+      "requestUnconfirmed": "ログアウト結果不明、再確認を",
       "confirmAllTitle": "すべてのデバイスからログアウトしますか？"
     }
   }

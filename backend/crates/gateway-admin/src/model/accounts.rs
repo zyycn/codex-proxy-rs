@@ -14,7 +14,10 @@ use gateway_core::{
     provider_ports::ProviderScopedCooldown, routing::ProviderKind, upstream::UpstreamSendState,
 };
 
-use super::{PageSize, Revision, account_groups::AccountGroupRef, observability::TimeRange};
+use super::{
+    PageSize, Revision, account_groups::AccountGroupRef, observability::TimeRange,
+    problem::AccountError,
+};
 
 pub use gateway_core::account::{
     AccountConcurrencyLimit, AccountErrorReason, AccountStatus, AccountStatusFacts,
@@ -249,9 +252,7 @@ impl AccountRecord {
 
     pub(crate) fn ensure_outbound_allowed(&self) -> Result<(), super::AdminError> {
         if self.outbound_proxy_blocked {
-            return Err(super::AdminError::conflict(
-                "绑定的代理已暂停账号请求，请启用代理或解除绑定",
-            ));
+            return Err(AccountError::ProxyPaused.into());
         }
         Ok(())
     }

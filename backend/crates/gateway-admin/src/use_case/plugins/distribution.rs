@@ -15,6 +15,7 @@ use crate::{
                 SourceCredentialInfo, VerifiedPluginArtifact,
             },
         },
+        problem::PluginError,
     },
     ports::store::AdminStoreErrorKind,
     use_case::{map_store_error, publish_committed},
@@ -36,7 +37,7 @@ impl PluginsService {
         context: &MutationContext,
     ) -> Result<Revision, AdminError> {
         if matches!(binding.source, PluginUpdateSource::Builtin) {
-            return Err(AdminError::invalid("官方来源只由发行清单确认"));
+            return Err(PluginError::OfficialSourceRestricted.into());
         }
         if let PluginUpdateSource::Github { repository } = &mut binding.source {
             repository.make_ascii_lowercase();
@@ -67,16 +68,14 @@ impl PluginsService {
             .await?
             .into_iter()
             .find(|binding| binding.plugin_id == plugin_id)
-            .ok_or_else(|| AdminError::not_found("插件更新来源不存在"))?;
+            .ok_or(PluginError::UpdateSourceNotFound)?;
         validate_update_policy(&binding)?;
         let PluginUpdateSource::Github { repository } = &binding.source else {
-            return Err(AdminError::invalid(
-                "该来源不支持更新查询，请手动安装插件包",
-            ));
+            return Err(PluginError::ManualInstallRequired.into());
         };
         let (tag, allow_prerelease) = match &binding.policy {
             PluginUpdatePolicy::Manual {} => {
-                return Err(AdminError::invalid("请先为该来源设置更新检查策略"));
+                return Err(PluginError::UpdatePolicyRequired.into());
             }
             PluginUpdatePolicy::Stable {} => (None, false),
             PluginUpdatePolicy::Pinned {
@@ -97,7 +96,7 @@ impl PluginsService {
             .await?;
         // 查询期间来源或策略被修改时返回冲突，不把旧来源的候选交给下一步安装
         if !self.update_sources().await?.contains(&binding) {
-            return Err(AdminError::conflict("插件更新来源已变更，请重新检查"));
+            return Err(PluginError::UpdateSourceChanged.into());
         }
         Ok(PluginUpdateCheck { binding, release })
     }
@@ -174,14 +173,14 @@ impl PluginsService {
             || input.version.is_empty()
             || input.version.len() > 128
         {
-            return Err(AdminError::invalid("安装需要已解析的插件 ID 与版本"));
+            return Err(PluginError::IdentityRequired.into());
         }
         let digest = match &input.location {
             RemotePluginLocation::Url { sha256, .. }
             | RemotePluginLocation::Github { sha256, .. } => sha256,
         };
         if digest.is_none() {
-            return Err(AdminError::invalid("安装需要已校验的插件包摘要"));
+            return Err(PluginError::VerifiedDigestRequired.into());
         }
         let (artifact, source) = self
             .inspect_remote(RemotePluginVerify {
@@ -192,7 +191,7 @@ impl PluginsService {
             })
             .await?;
         if artifact.metadata.version != input.version {
-            return Err(AdminError::invalid("插件清单版本与安装选择不符"));
+            return Err(PluginError::VersionMismatch.into());
         }
         let mutation = self.persist(artifact, source, context).await?;
         self.complete_install(mutation, context).await
@@ -218,7 +217,7 @@ impl PluginsService {
             .as_deref()
             .is_some_and(|id| !crate::model::plugins::valid_plugin_id(id))
         {
-            return Err(AdminError::invalid("预期插件 ID 不合法"));
+            return Err(PluginError::InvalidId.into());
         }
         let source = match &input.location {
             RemotePluginLocation::Url { url, .. } => PluginUpdateSource::Url { url: url.clone() },
@@ -235,9 +234,7 @@ impl PluginsService {
         if expected_binding.is_some_and(|binding| {
             binding.source != source || binding.outbound_proxy_id != outbound_proxy_id
         }) {
-            return Err(AdminError::conflict(
-                "插件来源与已保存配置不符，请先显式修改来源",
-            ));
+            return Err(PluginError::SourceBindingMismatch.into());
         }
         let egress = self.resolve_egress(outbound_proxy_id.as_deref()).await?;
         let download = self
@@ -259,7 +256,7 @@ impl PluginsService {
             .as_ref()
             .is_some_and(|id| *id != artifact.metadata.plugin_id)
         {
-            return Err(AdminError::invalid("插件清单身份与安装选择不符"));
+            return Err(PluginError::IdentityMismatch.into());
         }
         // 首次解析前身份未知，按包内身份复核下载前的来源绑定
         let binding = bindings
@@ -268,15 +265,13 @@ impl PluginsService {
         if binding.is_some_and(|binding| {
             binding.source != source || binding.outbound_proxy_id != outbound_proxy_id
         }) {
-            return Err(AdminError::conflict(
-                "插件来源与已保存配置不符，请先显式修改来源",
-            ));
+            return Err(PluginError::SourceBindingMismatch.into());
         }
         if PluginUpdateSource::from(&download.source) != source {
-            return Err(AdminError::invalid("下载来源与校验选择不符"));
+            return Err(PluginError::DownloadSourceMismatch.into());
         }
         if download.source.outbound_proxy() != egress.as_ref().map(|egress| &egress.source) {
-            return Err(AdminError::invalid("下载出站身份与安装选择不符"));
+            return Err(PluginError::DownloadEgressMismatch.into());
         }
         let current_binding = self
             .update_sources()
@@ -284,7 +279,7 @@ impl PluginsService {
             .into_iter()
             .find(|binding| binding.plugin_id == artifact.metadata.plugin_id);
         if current_binding.as_ref() != binding {
-            return Err(AdminError::conflict("插件更新来源已变更，请重新校验"));
+            return Err(PluginError::SourceChanged.into());
         }
         Ok((artifact, download.source))
     }
@@ -297,7 +292,7 @@ impl PluginsService {
             return Ok(None);
         };
         if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
-            return Err(AdminError::invalid("插件来源出站代理不合法"));
+            return Err(PluginError::InvalidSourceProxy.into());
         }
         let record = self
             .distribution
@@ -306,9 +301,7 @@ impl PluginsService {
             .await
             .map_err(|error| map_store_error(error, "proxy"))?;
         if !record.enabled {
-            return Err(AdminError::invalid(
-                "下载代理已禁用，请启用或改用部署默认出口",
-            ));
+            return Err(PluginError::SourceProxyDisabled.into());
         }
         Ok(Some(PluginDistributionEgress::new(
             record.id,
@@ -327,19 +320,23 @@ impl PluginsService {
         let current = match self.distribution.proxies.get(&egress.source.id).await {
             Ok(current) => current,
             Err(error) if error.kind() == AdminStoreErrorKind::NotFound => {
-                return Err(AdminError::conflict("插件来源出站代理已变更，请重新校验"));
+                return Err(PluginError::SourceProxyChanged.into());
             }
             Err(error) => return Err(map_store_error(error, "proxy")),
         };
         if current.revision.get() != egress.source.revision || current.proxy != egress.proxy {
-            return Err(AdminError::conflict("插件来源出站代理已变更，请重新校验"));
+            return Err(PluginError::SourceProxyChanged.into());
         }
         Ok(())
     }
 
     async fn credentials(&self, ids: &[String]) -> Result<Vec<SourceCredential>, AdminError> {
-        if ids.len() > 8 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
-            return Err(AdminError::invalid("下载凭据不能重复，且最多选择 8 个"));
+        const MAX_CREDENTIALS: usize = 8;
+        if ids.len() > MAX_CREDENTIALS || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+            return Err(PluginError::InvalidCredentials {
+                limit: MAX_CREDENTIALS,
+            }
+            .into());
         }
         let mut credentials = Vec::with_capacity(ids.len());
         for id in ids {
@@ -358,7 +355,7 @@ fn validate_update_policy(binding: &PluginSourceBinding) -> Result<(), AdminErro
     if !matches!(binding.source, PluginUpdateSource::Github { .. })
         && !matches!(binding.policy, PluginUpdatePolicy::Manual {})
     {
-        return Err(AdminError::invalid("仅 GitHub 来源支持发行版本更新检查"));
+        return Err(PluginError::UpdateCheckUnsupported.into());
     }
     if let PluginUpdatePolicy::Pinned { tag, .. } = &binding.policy
         && (tag.is_empty()
@@ -366,7 +363,7 @@ fn validate_update_policy(binding: &PluginSourceBinding) -> Result<(), AdminErro
             || tag.chars().any(char::is_control)
             || tag.trim() != tag)
     {
-        return Err(AdminError::invalid("固定版本标签不合法"));
+        return Err(PluginError::InvalidTag.into());
     }
     Ok(())
 }
@@ -378,7 +375,7 @@ fn validate_source_egress(binding: &PluginSourceBinding) -> Result<(), AdminErro
             PluginUpdateSource::Builtin | PluginUpdateSource::Upload
         )
     {
-        return Err(AdminError::invalid("本地或官方来源不能配置出站代理"));
+        return Err(PluginError::SourceProxyUnsupported.into());
     }
     Ok(())
 }

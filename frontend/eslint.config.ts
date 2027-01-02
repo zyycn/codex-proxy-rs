@@ -67,4 +67,11 @@ export default antfu(
       ],
     },
   },
+  {
+    // 由公开契约检查动态路径、缺漏和占位参数
+    files: ['src/i18n/locales/*/errors.json'],
+    rules: {
+      '@intlify/vue-i18n/no-unused-keys': 'off',
+    },
+  },
 )

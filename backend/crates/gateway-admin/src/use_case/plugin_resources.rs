@@ -16,6 +16,7 @@ use crate::{
             GroupMembersChange, GroupMembersChanged, ManagedKeyConfig, ManagedResource,
             PluginResourceOwner, ResourceMutation, valid_resource_key,
         },
+        problem::{AccountError, PluginError},
     },
     ports::plugin_resources::{PluginResourceAccess, PluginResourceStore},
 };
@@ -124,9 +125,8 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
             .cloned()
             .map(AccountGroupId::new)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| AdminError::invalid("账号分组 ID 不合法"))?;
-        validate_group_ids(&groups)
-            .map_err(|_| AdminError::invalid("账号分组重复或超过 1000 个"))?;
+            .map_err(|_| PluginError::InvalidGroupId)?;
+        validate_group_ids(&groups).map_err(|_| PluginError::InvalidGroupSelection)?;
         self.publish(
             self.store
                 .change_provider_groups(owner, command, context)
@@ -147,7 +147,7 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
                 .as_deref()
                 .is_some_and(|model| UpstreamModelId::new(model).is_err())
         {
-            return Err(AdminError::invalid("没有可用的插件平台授权"));
+            return Err(PluginError::ProviderAccessRequired.into());
         }
         self.store
             .authorize_provider_execution(owner, check)
@@ -177,11 +177,11 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
         ttl_seconds: u64,
     ) -> Result<(), AdminError> {
         validate_binding(key_id, task)?;
-        ProviderAccountId::new(account_id).map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
+        ProviderAccountId::new(account_id).map_err(|_| AccountError::IdInvalid)?;
         let ttl_seconds = u32::try_from(ttl_seconds)
             .ok()
             .and_then(NonZeroU32::new)
-            .ok_or_else(|| AdminError::invalid("任务绑定有效期不合法"))?;
+            .ok_or(PluginError::InvalidTaskExpiry)?;
         self.store
             .bind_endpoint_account(owner, key_id, task, account_id, ttl_seconds)
             .await
@@ -196,8 +196,7 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
         binding: &EndpointAccountBinding,
     ) -> Result<(), AdminError> {
         validate_binding(key_id, task)?;
-        ProviderAccountId::new(&binding.account_id)
-            .map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
+        ProviderAccountId::new(&binding.account_id).map_err(|_| AccountError::IdInvalid)?;
         self.store
             .release_endpoint_account(owner, key_id, task, binding)
             .await
@@ -306,36 +305,36 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
 }
 
 fn validate_binding(key_id: &str, task: &str) -> Result<(), AdminError> {
-    ClientApiKeyId::new(key_id).map_err(|_| AdminError::invalid("客户端 Key ID 不合法"))?;
+    ClientApiKeyId::new(key_id).map_err(|_| PluginError::InvalidClientKeyId)?;
     if task.trim().is_empty() || task.chars().any(char::is_control) {
-        return Err(AdminError::invalid("任务 ID 不合法"));
+        return Err(PluginError::InvalidTaskId.into());
     }
     Ok(())
 }
 
 fn validate_account_revision(account_id: &str, revision: u64) -> Result<(), AdminError> {
-    ProviderAccountId::new(account_id).map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
+    ProviderAccountId::new(account_id).map_err(|_| AccountError::IdInvalid)?;
     if revision == 0 {
-        return Err(AdminError::invalid("账号版本不合法"));
+        return Err(PluginError::InvalidAccountRevision.into());
     }
     Ok(())
 }
 
 fn validate_account(command: &SaveProviderAccount) -> Result<(), AdminError> {
     if !valid_resource_key(&command.resource_key) {
-        return Err(AdminError::invalid("账号资源键不合法"));
+        return Err(PluginError::InvalidAccountResourceKey.into());
     }
     if command.name.trim().is_empty() || !valid_account_name(&command.name) {
-        return Err(AdminError::invalid("请输入有效的账号名称"));
+        return Err(PluginError::InvalidAccountName.into());
     }
     if !valid_authentication_kind(&command.authentication_kind) {
-        return Err(AdminError::invalid("账号认证方式不合法"));
+        return Err(PluginError::InvalidAccountAuth.into());
     }
     if command.expected_revision == Some(0) {
-        return Err(AdminError::invalid("账号版本不合法"));
+        return Err(PluginError::InvalidAccountRevision.into());
     }
     if command.expected_revision.is_none() && command.credential.is_none() {
-        return Err(AdminError::invalid("新建账号需要提供凭据"));
+        return Err(PluginError::AccountCredentialsRequired.into());
     }
     if let Some(id) = &command.proxy_id {
         super::proxies::validate_proxy_id(id)?;
@@ -345,7 +344,7 @@ fn validate_account(command: &SaveProviderAccount) -> Result<(), AdminError> {
         .flatten()
     {
         if chrono::DateTime::from_timestamp_millis(time).is_none() {
-            return Err(AdminError::invalid("账号时间超出范围"));
+            return Err(PluginError::AccountTimeOutOfRange.into());
         }
     }
     Ok(())
@@ -355,12 +354,12 @@ fn validate_models(command: &PublishProviderModels) -> Result<(), AdminError> {
     let mut ids = BTreeSet::new();
     for model in &command.models {
         if !ids.insert(&model.id) {
-            return Err(AdminError::invalid("模型目录中存在重复的模型 ID"));
+            return Err(PluginError::DuplicateModelId.into());
         }
         let mut accounts = BTreeSet::new();
         for account in &model.account_ids {
             if ProviderAccountId::new(account).is_err() || !accounts.insert(account) {
-                return Err(AdminError::invalid("模型目录中的账号 ID 不合法或重复"));
+                return Err(PluginError::InvalidModelAccounts.into());
             }
         }
     }

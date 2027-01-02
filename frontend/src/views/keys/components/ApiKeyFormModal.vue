@@ -6,7 +6,7 @@ import type { BuiltinProvider } from '@/providers/catalog'
 import { ZButton, ZDialog, ZForm, ZFormItem, ZInput } from '@codex-proxy/ui'
 import { KeyRound } from '@lucide/vue'
 
-import { computed, nextTick, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountGroupCheckboxGrid from '@/components/AccountGroupCheckboxGrid.vue'
 import ProviderSettingsSection from '@/components/ProviderSettingsSection.vue'
@@ -25,6 +25,7 @@ const props = defineProps<{
   groupLoading: boolean
   editing: boolean
   saving: boolean
+  errors: Partial<Record<keyof ApiKeyFormValue, string>>
 }>()
 
 const emit = defineEmits<{
@@ -52,6 +53,16 @@ function initializeForm() {
   provider.value = 'openai'
   formRef.value?.clearValidate()
 }
+
+watch(() => props.saving, (saving) => {
+  if (saving || !open.value)
+    return
+  const first = Object.keys(props.errors)[0]
+  if (first) {
+    formRef.value?.scrollToField(first)
+    formRef.value?.focusField(first)
+  }
+}, { flush: 'post' })
 
 async function requestSave() {
   if (props.saving)
@@ -97,7 +108,7 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
 
     <ZForm ref="formElement" :model="form" :rules="rules" scroll-to-error focus-on-error novalidate class="grid gap-6" @submit="requestSave">
       <div class="@container grid grid-cols-2 gap-6">
-        <ZFormItem prop="name" :label="t('common.fields.name')" :show-message="false">
+        <ZFormItem prop="name" :label="t('common.fields.name')" :error="errors.name">
           <ZInput
             :model-value="form.name" :aria-label="t('common.fields.name')"
             :placeholder="t('keys.editor.namePlaceholder')"
@@ -105,7 +116,7 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
             @update:model-value="updateForm('name', $event)"
           />
         </ZFormItem>
-        <ZFormItem :label="t('keys.editor.label')">
+        <ZFormItem prop="label" :error="errors.label" :label="t('keys.editor.label')">
           <ZInput
             :model-value="form.label" :aria-label="t('keys.editor.label')"
             :placeholder="t('keys.editor.forExampleBackendService')"
@@ -118,7 +129,7 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
           :model-value="form.validity" :disabled="saving"
           @update:model-value="updateForm('validity', $event)"
         />
-        <ZFormItem v-if="!editing" class="@max-[50rem]:col-span-full" prop="customKey" :label="t('keys.editor.customKey')">
+        <ZFormItem v-if="!editing" class="@max-[50rem]:col-span-full" prop="customKey" :error="errors.customKey" :label="t('keys.editor.customKey')">
           <ZInput
             :model-value="form.customKey" type="password"
             autocomplete="new-password"
@@ -131,7 +142,7 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
         </ZFormItem>
       </div>
 
-      <ZFormItem prop="groupIds" :label="t('groups.group')" :required="form.peerSharing.enabled">
+      <ZFormItem prop="groupIds" :error="errors.groupIds" :label="t('groups.group')" :required="form.peerSharing.enabled">
         <AccountGroupCheckboxGrid
           :model-value="form.groupIds" :groups="groups"
           :loading="groupLoading"
@@ -143,13 +154,14 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
       <ApiKeyPeerSharingField :sharing="form.peerSharing" :disabled="saving" @change="updatePeerSharing" />
 
       <ApiKeyLimitFields
-        v-model:daily-limit-usd="form.dailyLimitUsd" v-model:weekly-limit-usd="form.weeklyLimitUsd"
-        v-model:max-concurrency="form.maxConcurrency" v-model:requests-per-minute="form.requestsPerMinute"
+        v-model:daily-limit-usd="form.dailyLimitUsd"
+        v-model:weekly-limit-usd="form.weeklyLimitUsd" v-model:max-concurrency="form.maxConcurrency"
+        v-model:requests-per-minute="form.requestsPerMinute" :errors="errors"
         :disabled="saving"
       />
 
       <ProviderSettingsSection v-model="provider" :disabled="saving">
-        <ZFormItem :label="t('keys.editor.upstreamIdentity')">
+        <ZFormItem prop="providerRequestProfileOverrides" :error="errors.providerRequestProfileOverrides" :label="t('keys.editor.upstreamIdentity')">
           <ProviderRequestProfilesEditor
             :model-value="form.providerRequestProfileOverrides" allow-inherit
             :active="open"

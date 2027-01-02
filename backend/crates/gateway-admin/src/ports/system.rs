@@ -6,11 +6,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::Stream;
 
-use crate::model::Revision;
 use crate::model::system::{
     FileLogMetrics, RelayProbeFailure, SystemOperationAccepted, SystemUpdateChannel,
     SystemUpdateCheck, SystemUpdateDetail, SystemUpdateEvent, SystemUpdateStatus, SystemVersion,
 };
+use crate::model::{AdminError, AdminErrorKind, Revision, problem::SystemError};
 
 /// 当前 Gateway 的中继诊断端口，目标仅按部署内的实例 ID 解析
 #[async_trait]
@@ -51,9 +51,36 @@ pub enum SystemOperationErrorKind {
 pub struct SystemOperationError {
     kind: SystemOperationErrorKind,
     message: String,
+    pub(crate) preflight_problem: Option<Box<AdminError>>,
     retry_at: Option<DateTime<Utc>>,
     source: Option<gateway_core::error::ErrorSource>,
     sensitive_context_redacted: bool,
+}
+
+// 预检经宿主回传，事件保留阻塞原因，HTTP 响应只读取结构化参数
+impl From<SystemError> for SystemOperationError {
+    fn from(problem: SystemError) -> Self {
+        let message = match &problem {
+            SystemError::HistoryConflict { version } => {
+                format!("数据库迁移 {version} 的记录与目标版本不一致，请核对迁移记录和发行版本")
+            }
+            SystemError::SchemaConflict { version, object } => {
+                format!("数据库对象 {object} 不符合迁移 {version} 的结构要求，请核对数据库结构")
+            }
+            _ => problem.to_string(),
+        };
+        let problem = AdminError::from(problem);
+        let kind = match problem.kind() {
+            AdminErrorKind::Invalid => SystemOperationErrorKind::Invalid,
+            AdminErrorKind::Conflict => SystemOperationErrorKind::Conflict,
+            AdminErrorKind::BadGateway => SystemOperationErrorKind::Upstream,
+            _ => SystemOperationErrorKind::Internal,
+        };
+        Self {
+            preflight_problem: Some(Box::new(problem)),
+            ..Self::new(kind, message)
+        }
+    }
 }
 
 impl SystemOperationError {
@@ -62,6 +89,7 @@ impl SystemOperationError {
         Self {
             kind,
             message: message.into(),
+            preflight_problem: None,
             retry_at: None,
             source: None,
             sensitive_context_redacted: false,

@@ -8,7 +8,7 @@ use crate::{
         queues::{QueueQuery, QueueSnapshot},
     },
 };
-use serde::Deserialize;
+use serde_json::Value;
 
 // 最多 200 个 128 字节 ID，给 JSON 转义和各池计数留出空间，限制中间件改写后的正文
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -26,7 +26,7 @@ impl Queues<'_> {
             ));
         }
         let request = HttpRequest {
-            settings: serde_json::Value::Null,
+            settings: Value::Null,
             method: "POST".into(),
             uri: "/api/admin/queues".into(),
             version: Version::Http11,
@@ -71,11 +71,44 @@ async fn read_body(body: &mut HttpBody) -> Result<Vec<u8>, PluginFault> {
     Ok(bytes)
 }
 
-#[derive(Deserialize)]
-struct Envelope {
-    code: u32,
-    message: String,
-    data: serde_json::Value,
+fn problem_kind(problem: &Value) -> Option<&str> {
+    let kind = problem.get("type")?.as_str()?.strip_prefix("/problems/")?;
+    if kind.split('/').any(str::is_empty)
+        || kind.contains(char::is_whitespace)
+        || kind.contains(char::is_control)
+        || problem
+            .get("params")
+            .is_some_and(|params| !params.is_object())
+    {
+        return None;
+    }
+    Some(kind)
+}
+
+// 内部 HTTP 也经过中间件。仅把与 HTTP 状态一致的管理端 Problem 交给调用方。
+fn rejection(status: u16, bytes: &[u8]) -> Option<PluginFault> {
+    let problem: Value = serde_json::from_slice(bytes).ok()?;
+    let title = problem.get("title")?.as_str()?;
+    if problem.get("status")?.as_u64()? != u64::from(status)
+        || title.trim().is_empty()
+        || title.contains(char::is_control)
+    {
+        return None;
+    }
+    if problem_kind(&problem)? == "validation" {
+        let errors = problem.get("errors")?.as_array()?;
+        if status != 422 || errors.is_empty() {
+            return None;
+        }
+        for item in errors {
+            item.get("pointer")?.as_str()?.strip_prefix('/')?;
+            problem_kind(item)?.strip_prefix("validation/")?;
+        }
+    }
+    let mut error = PluginFault::new(ErrorCode::Rejected, title);
+    error.http_status = Some(status);
+    error.details = Some(problem);
+    Some(error)
 }
 
 fn decode(status: u16, bytes: &[u8], query: &QueueQuery) -> Result<QueueSnapshot, PluginFault> {
@@ -88,14 +121,13 @@ fn decode(status: u16, bytes: &[u8], query: &QueueQuery) -> Result<QueueSnapshot
         error.http_status = Some(status);
         error
     };
-    let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-    if status != 200 || envelope.code != 200 {
-        let mut error = PluginFault::new(ErrorCode::Rejected, envelope.message);
-        error.http_status = Some(status);
-        error.details = Some(serde_json::json!({"code": envelope.code, "data": envelope.data}));
-        return Err(error);
+    if (400..=599).contains(&status) {
+        return Err(rejection(status, bytes).unwrap_or_else(invalid));
     }
-    let snapshot: QueueSnapshot = serde_json::from_value(envelope.data).map_err(|_| invalid())?;
+    if status != 200 {
+        return Err(invalid());
+    }
+    let snapshot: QueueSnapshot = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     if !snapshot
         .accounts
         .iter()

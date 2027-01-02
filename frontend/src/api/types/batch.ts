@@ -1,4 +1,6 @@
+import type { ApiProblem } from './problem'
+
 export type BatchResult<T>
   = | { status: 'succeeded', data: T }
-    | { status: 'failed', httpStatus: number, code: number, message: string }
+    | { status: 'failed', problem: ApiProblem }
     | { status: 'skipped' }

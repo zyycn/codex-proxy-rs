@@ -8,10 +8,11 @@ use axum::{
     response::IntoResponse,
     routing::{any, get},
 };
+use gateway_admin::model::problem::{AuthError, CommonError};
 
 use crate::{
     SessionState,
-    admin::{AdminEnvelope, AdminError, AdminQuery, AdminResponse, wire::map_admin_service_error},
+    admin::{AdminError, AdminQuery, AdminResponse},
     session,
 };
 
@@ -45,12 +46,11 @@ where
         .admin_services()
         .key_usage()
         .version(session::value(&headers).as_deref())
-        .await
-        .map_err(map_admin_service_error)?
-        .ok_or_else(AdminError::session_required)?;
+        .await?
+        .ok_or(AuthError::SessionRequired)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(presenter::version(version)),
+        presenter::version(version),
     ))
 }
 
@@ -66,12 +66,11 @@ where
         .admin_services()
         .key_usage()
         .config(session::value(&headers).as_deref())
-        .await
-        .map_err(map_admin_service_error)?
-        .ok_or_else(AdminError::session_required)?;
+        .await?
+        .ok_or(AuthError::SessionRequired)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(presenter::config(secret)),
+        presenter::config(secret),
     ))
 }
 
@@ -91,12 +90,11 @@ where
             session::value(&headers).as_deref(),
             query.into_domain(state.admin_services().timezone())?,
         )
-        .await
-        .map_err(map_admin_service_error)?
-        .ok_or_else(AdminError::session_required)?;
+        .await?
+        .ok_or(AuthError::SessionRequired)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(presenter::overview(overview, time)),
+        presenter::overview(overview, time),
     ))
 }
 
@@ -116,18 +114,17 @@ where
             session::value(&headers).as_deref(),
             query.into_domain(state.admin_services().timezone())?,
         )
-        .await
-        .map_err(map_admin_service_error)?
-        .ok_or_else(AdminError::session_required)?;
+        .await?
+        .ok_or(AuthError::SessionRequired)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(presenter::records(records, time)),
+        presenter::records(records, time),
     ))
 }
 
 async fn not_found() -> AdminError {
-    AdminError::not_found("密钥用量接口不存在")
+    CommonError::RouteNotFound.into()
 }
 async fn method_not_allowed() -> AdminError {
-    AdminError::method_not_allowed()
+    CommonError::MethodNotAllowed.into()
 }

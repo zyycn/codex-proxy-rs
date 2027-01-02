@@ -5,7 +5,7 @@ import { shallowRef } from 'vue'
 import { createPluginInstance, deletePluginInstance, disablePluginInstance, getPluginDetail, getPluginVersionPlan, updatePluginInstance } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { t } from '@/i18n'
-import { notification as ZNotification } from '@/plugins/notification'
+import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { generateRequestId } from '@/utils/operation'
 import { checkInstanceRemoval, instanceRemovalBlocked, notifyPluginError } from '../utils/actions'
 import { configurationStatus } from '../utils/catalog'
@@ -128,7 +128,9 @@ export function usePluginInstances({ artifacts, refresh, onSaved }: InstanceCont
 
   async function requestInstanceEnable(instance: PluginInstance) {
     if (instance.loadError) {
-      ZNotification.error({ message: instance.loadError })
+      ZNotification.error({
+        message: notificationMessage(t('plugins.instances.loadFailed'), instance.loadError),
+      })
       return
     }
     if ((instance.enabled && !['failed', 'incompatible'].includes(configurationStatus(instance))) || savingInstance.value || showEnableConfirmation.value)

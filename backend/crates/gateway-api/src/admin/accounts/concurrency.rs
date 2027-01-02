@@ -53,16 +53,15 @@ pub(super) async fn list<S>(
 where
     S: SessionState + Send + Sync,
 {
-    require_account_id(&query.account_id, "accountId").map_err(map_wire_error)?;
+    require_account_id(&query.account_id, "accountId")?;
     let account_id = ProviderAccountId::new(query.account_id)
-        .map_err(|_| map_wire_error(WireValidationError::new("accountId")))?;
+        .map_err(|_| AdminError::invalid_field("accountId"))?;
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
     let result = state
         .admin_services()
         .accounts()
         .concurrency(account_id.clone(), query.page, query.page_size)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let observed_at = result.observed_at;
     let entries = result
         .entries
@@ -83,14 +82,14 @@ where
         .collect();
     let mut response = AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(Data {
+        Data {
             account_id: account_id.as_str().to_owned(),
             entries,
             total: result.total,
             page: query.page,
             page_size: query.page_size,
             observed_at,
-        }),
+        },
     )
     .into_response();
     response
