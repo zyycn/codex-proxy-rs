@@ -15,7 +15,6 @@ export type AccountGroupUsage = AccountGroup['usage']
 export type AccountGroupListResponse = Contract.ListAccountGroupsResponse
 export type AccountGroupPageMeta = AccountGroupListResponse['page']
 export type AccountGroupOptionsResponse = Contract.ListAccountGroupOptionsResponse
-export type AccountGroupMutationResponse = Contract.AccountGroupMutationData
 
 export function getAccountGroups(params: Contract.ListAccountGroupsQuery, options: RequestOptions = {}) {
   return request<AccountGroupListResponse>({

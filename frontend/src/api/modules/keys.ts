@@ -15,8 +15,6 @@ export type ApiKeyListResponse = Contract.ListClientKeysResponse
 export type ApiKeyOption = Contract.ClientKeyOptionView
 export type ApiKeyCreateResponse = Contract.CreateClientKeyResponse
 export type ApiKeyRevealResponse = Contract.RevealClientKeyResponse
-export type ApiKeyMutationResponse = Contract.MutatedClientKeyData
-export type ApiKeyWriteParam = Omit<Contract.CreateClientKeyBody, 'providerRequestProfileOverrides' | 'customKey'>
 
 export function getApiKeys(params: Contract.ListClientKeysQuery, options: RequestOptions = {}) {
   return request<ApiKeyListResponse>({

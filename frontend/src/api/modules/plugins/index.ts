@@ -207,13 +207,6 @@ export function checkPluginUpdate(data: Contract.CheckPluginUpdateBody, options:
   })
 }
 
-export function getPluginInstances(options: RequestOptions = {}) {
-  return request<Contract.GetPluginInstancesResponse>({
-    ...adminRoutes.get_plugin_instances,
-    ...options,
-  })
-}
-
 export function createPluginInstance(data: Contract.CreatePluginInstanceBody, options: RequestOptions = {}) {
   return requestOnce<Contract.CreatePluginInstanceResponse>({
     ...adminRoutes.create_plugin_instance,
