@@ -46,6 +46,7 @@ jobs:
           filters: |
             backend:
               - '.github/scripts/toolchains.rb'
+              - 'frontend/src/api/types/problemCatalog.ts'
               - 'deploy/Dockerfile'
               - 'backend/**'
               - 'release/version.yaml'

@@ -122,6 +122,10 @@ jobs:
         working-directory: backend
         run: cargo fmt --check
 
+      - name: Verify generated admin problem types
+        working-directory: backend
+        run: cargo run --locked -p gateway-admin --example admin_problems -- --check
+
       - name: Rust clippy
         working-directory: backend
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
