@@ -111,7 +111,6 @@ fn run(bench: &mut impl Measure, data: Dataset) {
     let execute = || block_on(execution::execute(&service, operation.clone()));
     execute();
     memory.verify();
-    trace::measure(bench);
     bench.measure("key_authentication", 1, || {
         block_on(execution::authenticate(&service))
     });
