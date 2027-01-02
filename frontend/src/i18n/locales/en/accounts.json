@@ -844,8 +844,8 @@
       "signOutAll": "Log out all devices",
       "currentProtected": "Can’t log out individually",
       "confirmAll": "You’ll need to sign in again on all devices, including this one",
-      "allRequested": "Logging out of all devices may take up to 30 minutes",
-      "completed": "Logged out of {count} device | Logged out of {count} devices",
+      "allRequested": "Logged out of all devices successfully",
+      "completed": "Device logged out successfully",
       "requestUnconfirmed": "{message}\nCould not confirm logout, please refresh the list before trying again",
       "confirmAllTitle": "Log out of all devices?"
     }

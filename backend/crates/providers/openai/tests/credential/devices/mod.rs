@@ -12,7 +12,14 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use wiremock::MockServer;
 
-async fn service(server: &MockServer, token: &str) -> (Arc<dyn ProviderAdmin>, ProviderAccountId) {
+async fn service(
+    server: &MockServer,
+    token: &str,
+) -> (
+    Arc<dyn ProviderAdmin>,
+    ProviderAccountId,
+    Arc<MemoryAccountStore>,
+) {
     let store = Arc::new(MemoryAccountStore::default());
     store
         .seed_oauth_credential(ImportCodexOAuthCredential {
@@ -24,10 +31,11 @@ async fn service(server: &MockServer, token: &str) -> (Arc<dyn ProviderAdmin>, P
             enabled: true,
         })
         .await;
-    let bundle = crate::admin::initialized_test_bundle(store, server.uri()).await;
+    let bundle = crate::admin::initialized_test_bundle(store.clone(), server.uri()).await;
     (
         bundle.admin,
         ProviderAccountId::new("acct_devices").unwrap(),
+        store,
     )
 }
 

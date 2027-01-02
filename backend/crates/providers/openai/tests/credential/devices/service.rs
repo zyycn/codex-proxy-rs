@@ -1,13 +1,17 @@
 //! 单台登出前后核对、会话保护和官方全局接口验证
 
-use super::{row, service};
-use gateway_admin::model::account_devices::DeviceSignOut;
-use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use gateway_admin::model::account_devices::DeviceSignOut;
+use gateway_core::account::{AccountErrorReason, AccountStatus, CredentialState};
+use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
 };
+
+use super::{row, service};
 
 #[tokio::test]
 async fn individual_rechecks_before_and_after_and_sends_desktop_headers() {
@@ -42,7 +46,8 @@ async fn individual_rechecks_before_and_after_and_sends_desktop_headers() {
         .expect(1)
         .mount(&server)
         .await;
-    let (service, id) = service(&server, "fixture-token").await;
+    let (service, id, store) = service(&server, "fixture-token").await;
+    let before = store.account(id.as_str()).unwrap();
     let list = service.devices(&id).await.unwrap();
     let result = service
         .sign_out_devices(
@@ -54,6 +59,7 @@ async fn individual_rechecks_before_and_after_and_sends_desktop_headers() {
         .unwrap();
     assert_eq!(result.completed, 1);
     assert!(result.problem.is_none());
+    assert_eq!(store.account(id.as_str()).unwrap(), before);
     let requests = server.received_requests().await.unwrap();
     let headers = &requests[0].headers;
     assert_eq!(headers["authorization"], "Bearer fixture-token");
@@ -96,7 +102,7 @@ async fn current_missing_and_changed_credential_never_post() {
         )
         .mount(&server)
         .await;
-    let (service, id) = service(&server, "fixture-token").await;
+    let (service, id, _) = service(&server, "fixture-token").await;
     let list = service.devices(&id).await.unwrap();
     for (version, operation, code) in [
         (
@@ -144,7 +150,7 @@ async fn individual_does_not_retry_when_upstream_rejects_credential() {
         .expect(1)
         .mount(&server)
         .await;
-    let (service, id) = service(&server, "fixture-token").await;
+    let (service, id, _) = service(&server, "fixture-token").await;
     let list = service.devices(&id).await.unwrap();
     let result = service
         .sign_out_devices(
@@ -159,7 +165,7 @@ async fn individual_does_not_retry_when_upstream_rejects_credential() {
 }
 
 #[tokio::test]
-async fn all_uses_single_bodyless_official_request_and_does_not_relist() {
+async fn all_expires_access_token_after_one_bodyless_request_without_relisting() {
     let server = MockServer::start().await;
     Mock::given(path("/backend-api/accounts/sessions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"devices":[]})))
@@ -172,7 +178,8 @@ async fn all_uses_single_bodyless_official_request_and_does_not_relist() {
         .expect(1)
         .mount(&server)
         .await;
-    let (service, id) = service(&server, "fixture-token").await;
+    let (service, id, store) = service(&server, "fixture-token").await;
+    let before = store.account(id.as_str()).unwrap();
     let list = service.devices(&id).await.unwrap();
     let result = service
         .sign_out_devices(&id, &list.version, DeviceSignOut::All)
@@ -181,6 +188,23 @@ async fn all_uses_single_bodyless_official_request_and_does_not_relist() {
     assert!(result.all_requested);
     assert!(result.problem.is_none());
     assert_eq!(result.completed, 0);
+    let account = store.account(id.as_str()).unwrap();
+    let now = SystemTime::now();
+    let projection = account.status_projection(now, None);
+    assert_eq!(projection.status, AccountStatus::Error);
+    assert_eq!(
+        projection.error_reason,
+        Some(AccountErrorReason::AccessTokenExpired)
+    );
+    assert_eq!(account.credential_state(), CredentialState::Expired);
+    assert!(
+        account
+            .access_token_expires_at()
+            .is_some_and(|at| at <= now)
+    );
+    assert!(account.next_refresh_at().is_none());
+    assert_ne!(account.revision(), before.revision());
+    assert_eq!(account.quota(), before.quota());
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests[1].body.is_empty());
@@ -211,7 +235,8 @@ async fn html_success_and_unconfirmed_removal_are_not_reported_as_signed_out() {
         .expect(1)
         .mount(&server)
         .await;
-        let (service, id) = service(&server, "fixture-token").await;
+        let (service, id, store) = service(&server, "fixture-token").await;
+        let before = store.account(id.as_str()).unwrap();
         let list = service.devices(&id).await.unwrap();
         let result = service
             .sign_out_devices(
@@ -227,6 +252,7 @@ async fn html_success_and_unconfirmed_removal_are_not_reported_as_signed_out() {
             .unwrap();
         assert_eq!(result.completed, 0);
         assert!(!result.all_requested);
+        assert_eq!(store.account(id.as_str()).unwrap(), before);
         assert_eq!(
             result.problem.unwrap().code,
             if html {

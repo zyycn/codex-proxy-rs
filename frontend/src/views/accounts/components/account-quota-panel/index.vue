@@ -29,6 +29,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   accountUpdated: [account: Account]
+  signedOutAll: []
   refreshQuota: [accountId: string]
   quotaReset: [accountId: string]
 }>()
@@ -190,7 +191,12 @@ watch(() => props.account.capabilities.quotaForecast, (available) => {
     </div>
   </section>
 
-  <AccountDevicesModal v-if="account.capabilities.devices" v-model="devicesOpen" :account="account" />
+  <AccountDevicesModal
+    v-if="account.capabilities.devices"
+    v-model="devicesOpen"
+    :account="account"
+    @signed-out-all="emit('signedOutAll')"
+  />
   <AccountProfileModal
     v-if="hasPersonalInfo"
     v-model="profileOpen"

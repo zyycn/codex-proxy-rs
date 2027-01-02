@@ -26,7 +26,7 @@ async fn rejects_partial_duplicate_and_unrecognizable_sessions() {
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
             .mount(&server)
             .await;
-        let (service, id) = service(&server, "fixture-token").await;
+        let (service, id, _) = service(&server, "fixture-token").await;
         assert!(service.devices(&id).await.is_err());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
@@ -40,7 +40,7 @@ async fn token_claim_protects_an_additional_session_without_exposing_ids() {
         URL_SAFE_NO_PAD.encode(br#"{"session_id":"credential-session"}"#)
     );
     Mock::given(path("/backend-api/accounts/sessions")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"devices":[row("current-session",true),row("credential-session",false),row("other-session",false)]}))).mount(&server).await;
-    let (service, id) = service(&server, &token).await;
+    let (service, id, _) = service(&server, &token).await;
     let devices = service.devices(&id).await.unwrap();
     assert!(devices.devices[0].current);
     assert!(!devices.devices[0].can_sign_out);

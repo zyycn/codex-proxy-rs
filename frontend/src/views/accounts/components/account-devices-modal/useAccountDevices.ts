@@ -6,7 +6,7 @@ import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification } from '@/plugins/notification'
 
-export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>) {
+export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>, onSignedOutAll: () => void) {
   const devices = shallowRef<AccountDevices | null>(null)
   const request = useRequestState()
   const action = useRequestState()
@@ -42,22 +42,22 @@ export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>) {
         return
       if (result.problem) {
         notification.warning({ message: result.problem.message })
-        if (result.problem.code === 'cpr_voided_early' || result.problem.code === 'account_changed') {
-          devices.value = null
-          return
-        }
       }
-      else if (result.allRequested) {
+      else if (result.allRequested || result.completed === 1) {
         notification.success({
-          message: t('accounts.devices.allRequested'),
+          message: result.allRequested
+            ? t('accounts.devices.allRequested')
+            : t('accounts.devices.completed'),
         })
+      }
+      if (result.allRequested) {
         open.value = false
+        onSignedOutAll()
         return
       }
-      else {
-        notification.success({
-          message: t('accounts.devices.completed', { count: result.completed }),
-        })
+      if (result.problem?.code === 'cpr_voided_early' || result.problem?.code === 'account_changed') {
+        devices.value = null
+        return
       }
       await load()
     }

@@ -96,6 +96,39 @@ impl CodexCredentialRepository {
         cas_revision(self.store.compare_and_swap_credential(update).await?)
     }
 
+    /// 全部登出后推进凭据版本，避免在途请求的成功反馈恢复已登出的账号
+    pub(super) async fn expire_signed_out_session(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<(), CredentialRepositoryError> {
+        let current = self
+            .store
+            .load_credential(account.id(), account.revision())
+            .await?;
+        let now = SystemTime::now();
+        let update = CredentialCasUpdate::new(
+            account.id().clone(),
+            account.revision(),
+            unchanged_profile(account),
+            current.credential,
+            account.has_refresh_token(),
+            Some(now),
+            None,
+        )
+        .map_err(|source| {
+            CredentialRepositoryError::InvalidCredentialData(Some(ErrorSource::new(source)))
+        })?
+        .preserving_profile()
+        .with_account_state(
+            CredentialState::Expired,
+            now,
+            Some(AccountErrorReason::AccessTokenExpired),
+            None,
+        );
+        cas_revision(self.store.compare_and_swap_credential(update).await?)?;
+        Ok(())
+    }
+
     /// 以相同 credential 原子推进刷新退避及本次上游错误事实
     pub async fn defer_refresh(
         &self,

@@ -17,7 +17,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::response::{ListedDevice, parse_devices, token_session};
 use super::{DeviceProblem, problem};
-use crate::credential::{CodexCredentialRepository, account_request::AccountRequestIdentity};
+use crate::credential::{
+    CodexCredentialRepository, CredentialRepositoryError, account_request::AccountRequestIdentity,
+};
 use crate::{
     profile::CodexWireProfileState,
     transport::{CodexBackendClient, devices::DeviceRequest},
@@ -258,20 +260,40 @@ impl CodexCredentialDevicesService {
                             ..Default::default()
                         })
                 }
-                DeviceSignOut::All => {
-                    self.request(&identity, DeviceRequest::All)
-                        .await
-                        .map(|_| DeviceSignOutResult {
-                            all_requested: true,
-                            ..Default::default()
-                        })
-                }
+                DeviceSignOut::All => self.sign_out_all(&identity).await,
             }
         };
         Ok(outcome.unwrap_or_else(|problem| DeviceSignOutResult {
             problem: Some(problem),
             ..Default::default()
         }))
+    }
+
+    async fn sign_out_all(
+        &self,
+        identity: &Identity,
+    ) -> Result<DeviceSignOutResult, DeviceProblem> {
+        self.request(identity, DeviceRequest::All).await?;
+        let problem = match self
+            .repository
+            .expire_signed_out_session(&identity.request.account)
+            .await
+        {
+            Ok(()) => None,
+            Err(CredentialRepositoryError::RevisionConflict(_)) => Some(problem(
+                "account_changed",
+                "已提交全部设备登出请求，账号凭据已变化，请核对账号状态",
+            )),
+            Err(_) => Some(problem(
+                "account_unavailable",
+                "已提交全部设备登出请求，无法更新账号状态，请核对账号",
+            )),
+        };
+        Ok(DeviceSignOutResult {
+            all_requested: true,
+            problem,
+            ..Default::default()
+        })
     }
 
     async fn revoke(&self, identity: &Identity, target: &str) -> Result<(), DeviceProblem> {

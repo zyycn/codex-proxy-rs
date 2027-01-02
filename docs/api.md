@@ -2551,8 +2551,9 @@ OAuth 账号的额度、个人资料、订阅、登录设备与重置卡请求�
 
 返回 `completed`（仅单台登出经查询确认后为 1，其余为 0）、`allRequested`（上游已接受全局登出）以及可空的
 `problem: { code, message }`。`cpr_voided_early` 表示上游返回 401。
-全局登出可能需要最多 30 分钟生效。若 CPR 凭据失效需重新授权，
-不直接改写账号状态或自动刷新令牌重放登出。[官方设备管理说明](https://help.openai.com/en/articles/20001257-managing-active-sessions-in-chatgpt)指出列表不包含 Codex CLI 会话。
+单台登出不改变账号状态。上游接受全局登出后，CPR 立即将本次操作使用的访问令牌标为过期，已启用账号显示 `error`，原因为 `access_token_expired`，需重新授权。
+若凭据已变更或状态写入失败，`allRequested` 仍为 `true`，同时返回 `problem`，不重放登出。
+全局登出在上游最多需要 30 分钟生效。[官方设备管理说明](https://help.openai.com/en/articles/20001257-managing-active-sessions-in-chatgpt)指出列表不包含 Codex CLI 会话。
 
 端点和客户端头参考本机 Desktop `26.1218.51550` 的 Security → CodexRequest → 主进程 HTTP fetch 调用链：
 设备列表使用 `GET /backend-api/accounts/sessions`，单台使用 `POST /backend-api/accounts/sessions/revoke`，请求体为 `{ session_id }`。

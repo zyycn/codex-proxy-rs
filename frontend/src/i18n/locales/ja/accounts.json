@@ -844,8 +844,8 @@
       "signOutAll": "すべてのデバイスをログアウト",
       "currentProtected": "個別にログアウトできません",
       "confirmAll": "このデバイスを含むすべてのデバイスで再ログインが必要になります",
-      "allRequested": "すべてのデバイスからのログアウトが反映されるまで最大 30 分かかります",
-      "completed": "{count} 台のログアウトを確認しました",
+      "allRequested": "すべてのデバイスからログアウトしました",
+      "completed": "デバイスからログアウトしました",
       "requestUnconfirmed": "{message}\nログアウトを確認できないため、一覧を更新してご確認ください",
       "confirmAllTitle": "すべてのデバイスからログアウトしますか？"
     }

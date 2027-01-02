@@ -844,8 +844,8 @@
       "signOutAll": "登出全部设备",
       "currentProtected": "不可单独登出",
       "confirmAll": "当前设备和其他设备都需重新登录",
-      "allRequested": "已提交全部设备登出请求，最多需要 30 分钟生效",
-      "completed": "已确认登出 {count} 台设备",
+      "allRequested": "设备全部登出成功",
+      "completed": "设备登出成功",
       "requestUnconfirmed": "{message}\n无法确认登出结果，请刷新列表核对后再操作",
       "confirmAllTitle": "登出全部设备？"
     }

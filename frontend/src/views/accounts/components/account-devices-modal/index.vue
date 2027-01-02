@@ -8,9 +8,14 @@ import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import { useAccountDevices } from './useAccountDevices'
 
 const props = defineProps<{ account: Account }>()
+const emit = defineEmits<{ signedOutAll: [] }>()
 const open = defineModel<boolean>({ required: true })
 const { t } = useI18n({ useScope: 'global' })
-const { devices, loading, error, busy, confirmAll, load, signOut } = useAccountDevices(toRef(() => props.account.id), open)
+const { devices, loading, error, busy, confirmAll, load, signOut } = useAccountDevices(
+  toRef(() => props.account.id),
+  open,
+  () => emit('signedOutAll'),
+)
 const disabled = computed(() => busy.value || loading.value)
 </script>
 
