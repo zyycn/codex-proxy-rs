@@ -8,7 +8,6 @@ import {
   CircleHelp,
   Download,
   ExternalLink,
-  History,
   Hourglass,
   Power,
   RefreshCw,
@@ -88,8 +87,10 @@ const presentation = computed(() => resolveSystemUpdatePresentation({
   updateStreamError: updateStreamError.value,
 }))
 
+const compactStatus = computed(() => lastFailedOperation.value && presentation.value.status.upToDate)
 const statusBadgeClasses = computed(() => [
   'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-z-sm font-heavy',
+  compactStatus.value && '@max-md:w-7 @max-md:justify-center @max-md:px-0',
   presentation.value.status.badge,
 ])
 
@@ -266,42 +267,61 @@ watch(
 
     <div class="grid gap-3.5">
       <section class="grid gap-4 rounded-z-card bg-z-fill-quaternary px-4 py-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="@container flex flex-wrap items-center justify-between gap-2">
           <div class="min-w-0">
             <p class="m-0 text-z-xs leading-none font-heavy text-z-text-quaternary">
               Codex Proxy RS
             </p>
-            <p class="mt-2 mb-0 text-lg leading-none font-heavy text-z-text">
+            <p class="mt-2 mb-0 text-lg leading-none font-heavy text-z-text @max-[18rem]:text-sm">
               {{ t('systemUpdate.application') }}
             </p>
           </div>
-          <ZPopover v-if="presentation.status.error" :trigger="['hover', 'click']" placement="bottom-end" role="tooltip">
-            <template #reference="{ open: expanded }">
-              <button
-                type="button"
-                :aria-expanded="expanded"
-                class="cursor-pointer border-0 hover:bg-z-error-container-hover focus-visible:ring-2 focus-visible:ring-z-control-outline"
-                :class="statusBadgeClasses"
-              >
-                <component :is="presentation.status.icon" class="size-3.5" :class="presentation.status.iconClass" />
-                {{ presentation.status.label }}
-              </button>
-              <span role="alert" class="sr-only">{{ presentation.status.error }}</span>
-            </template>
-            <ZScrollbar class="w-max max-w-[min(26rem,calc(100vw-2rem))]" max-height="min(18rem, 60dvh)">
-              <p class="m-0 px-3 py-2 text-z-sm leading-relaxed whitespace-pre-wrap select-text wrap-anywhere text-z-text">
-                {{ presentation.status.error }}
-              </p>
-            </ZScrollbar>
-          </ZPopover>
-          <span v-else :class="statusBadgeClasses">
-            <component
-              :is="presentation.status.icon"
-              class="size-3.5"
-              :class="presentation.status.iconClass"
-            />
-            {{ presentation.status.label }}
-          </span>
+          <div class="flex flex-wrap items-center gap-2 @max-[18rem]:gap-0">
+            <ZPopover v-if="lastFailedOperation" placement="bottom-end">
+              <template #reference>
+                <ZButton text size="small">
+                  <TriangleAlert class="size-3.5 text-z-text-quaternary" aria-hidden="true" />
+                  <span class="sr-only @xl:not-sr-only">{{ t('systemUpdate.status.lastFailed') }}</span>
+                </ZButton>
+              </template>
+              <div class="grid w-80 max-w-[calc(100vw-2rem)] gap-2 p-3 text-z-sm">
+                <div v-if="lastFailedOperation.targetVersion || lastFailedOperation.finishedAt" class="flex flex-wrap gap-x-3 gap-y-1 text-z-xs text-z-text-quaternary">
+                  <span v-if="lastFailedOperation.targetVersion">{{ t('systemUpdate.targetVersion', { version: lastFailedOperation.targetVersion }) }}</span>
+                  <span v-if="lastFailedOperation.finishedAt">{{ lastFailedOperation.finishedAtDisplay }}</span>
+                </div>
+                <p class="wrap-anywhere text-z-text-secondary">
+                  {{ lastFailedOperation.error || lastFailedOperation.message || t('common.errors.operation') }}
+                </p>
+              </div>
+            </ZPopover>
+            <ZPopover v-if="presentation.status.error" :trigger="['hover', 'click']" placement="bottom-end" role="tooltip">
+              <template #reference="{ open: expanded }">
+                <button
+                  type="button"
+                  :aria-expanded="expanded"
+                  class="cursor-pointer border-0 hover:bg-z-error-container-hover focus-visible:ring-2 focus-visible:ring-z-control-outline"
+                  :class="statusBadgeClasses"
+                >
+                  <component :is="presentation.status.icon" class="size-3.5" :class="presentation.status.iconClass" />
+                  {{ presentation.status.label }}
+                </button>
+                <span role="alert" class="sr-only">{{ presentation.status.error }}</span>
+              </template>
+              <ZScrollbar class="w-max max-w-[min(26rem,calc(100vw-2rem))]" max-height="min(18rem, 60dvh)">
+                <p class="m-0 px-3 py-2 text-z-sm leading-relaxed whitespace-pre-wrap select-text wrap-anywhere text-z-text">
+                  {{ presentation.status.error }}
+                </p>
+              </ZScrollbar>
+            </ZPopover>
+            <span v-else :class="statusBadgeClasses">
+              <component
+                :is="presentation.status.icon"
+                class="size-3.5"
+                :class="presentation.status.iconClass"
+              />
+              <span :class="{ '@max-md:sr-only': compactStatus }">{{ presentation.status.label }}</span>
+            </span>
+          </div>
         </div>
 
         <div class="grid gap-2.5 sm:grid-cols-4">
@@ -362,25 +382,6 @@ watch(
             <time :datetime="updateInfo.retryAt" class="font-mono text-z-sm font-emphasis tabular-nums text-z-text">{{ updateInfo.retryAtDisplay }}</time>
           </div>
         </div>
-        <ZPopover v-if="lastFailedOperation" placement="bottom-start" class="justify-self-start">
-          <template #reference>
-            <ZButton text size="small">
-              <template #icon>
-                <History class="size-3.5" />
-              </template>
-              {{ t('systemUpdate.status.lastFailed') }}
-            </ZButton>
-          </template>
-          <div class="grid w-80 max-w-[calc(100vw-2rem)] gap-2 p-3 text-z-sm">
-            <div v-if="lastFailedOperation.targetVersion || lastFailedOperation.finishedAt" class="flex flex-wrap gap-x-3 gap-y-1 text-z-xs text-z-text-quaternary">
-              <span v-if="lastFailedOperation.targetVersion">{{ t('systemUpdate.targetVersion', { version: lastFailedOperation.targetVersion }) }}</span>
-              <span v-if="lastFailedOperation.finishedAt">{{ lastFailedOperation.finishedAtDisplay }}</span>
-            </div>
-            <p class="wrap-anywhere text-z-text-secondary">
-              {{ lastFailedOperation.error || lastFailedOperation.message || t('common.errors.operation') }}
-            </p>
-          </div>
-        </ZPopover>
       </section>
 
       <section

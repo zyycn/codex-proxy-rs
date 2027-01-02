@@ -75,6 +75,7 @@ function resolveStatus(input: SystemUpdatePresentationInput) {
   }
   if (input.needRestart || input.hasUpdate || input.updateInfo) {
     return {
+      upToDate: !input.needRestart && !input.hasUpdate,
       label: input.needRestart
         ? input.pendingVersion
           ? t('systemUpdate.status.pendingVersion', { version: input.pendingVersion })
