@@ -4,6 +4,45 @@ use super::super::*;
 use gateway_core::account::{QuotaWarmupState, QuotaWarmupStateUpdate};
 
 impl PgProviderAccountRepository {
+    pub(in crate::postgres::provider_accounts) async fn bucket_warmup_accounts(
+        &self,
+        provider: &ProviderKind,
+    ) -> StoreResult<Vec<CoreProviderAccountId>> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "select id from builtin_provider_accounts where provider_kind = $1 and enabled
+               and quota_settings <> '{}'::jsonb
+               and jsonb_path_exists(quota_settings, '$.*.warmup ? (@ != null)')",
+        )
+        .bind(provider.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| postgres_unavailable("load bucket warmup accounts", e))?;
+        ids.into_iter()
+            .map(|id| {
+                CoreProviderAccountId::new(id).map_err(|_| invalid("invalid warmup account id"))
+            })
+            .collect()
+    }
+
+    pub(in crate::postgres::provider_accounts) async fn has_model_generation(
+        &self,
+        account: &CoreProviderAccountId,
+        models: &[String],
+        since: std::time::SystemTime,
+    ) -> StoreResult<bool> {
+        sqlx::query_scalar(
+            "select exists (select 1 from request_analytics_facts
+            where provider_account_ref = $1 and completed_at >= $2
+            and upstream_model_id = any($3) and outcome = 'succeeded' and operation = 'generate')",
+        )
+        .bind(account.as_str())
+        .bind(DateTime::<Utc>::from(since))
+        .bind(models)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| postgres_unavailable("check model group use", e))
+    }
+
     pub(in crate::postgres::provider_accounts) async fn load_warmup_state(
         &self,
         account: &CoreProviderAccount,

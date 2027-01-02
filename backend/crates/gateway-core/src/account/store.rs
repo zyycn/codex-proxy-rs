@@ -101,6 +101,29 @@ pub trait ProviderAccountStore: Send + Sync {
         super::AccountOutboundPolicy::default()
     }
 
+    /// 只读已开启任意额度桶预热的账号
+    async fn list_for_bucket_warmup(
+        &self,
+        provider: &ProviderKind,
+    ) -> Result<Vec<ProviderAccount>, StoreError> {
+        Ok(self
+            .list_for_provider(provider, false)
+            .await?
+            .into_iter()
+            .filter(|account| account.quota_settings().has_warmup())
+            .collect())
+    }
+
+    /// 判断指定上游模型集合在本轮起点后是否已有成功生成
+    async fn models_used_since(
+        &self,
+        _account: &ProviderAccountId,
+        _models: &[String],
+        _since: SystemTime,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::new(crate::error::StoreErrorKind::InvalidData))
+    }
+
     async fn load_quota_warmup_state(
         &self,
         _account: &ProviderAccount,

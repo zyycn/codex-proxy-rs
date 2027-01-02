@@ -287,6 +287,9 @@ async fn warmup_uses_global_profile_account_identity_and_lowest_reasoning_effort
             zstd::stream::decode_all(request.body.as_slice()).expect("zstd body should decode");
         let body: serde_json::Value =
             serde_json::from_slice(&decoded).expect("warmup body should be valid JSON");
+        let text = body["input"][0]["content"][0]["text"].as_str().unwrap();
+        let defaults = gateway_core::provider_ports::WarmupPrompts::default();
+        assert!((0..16).any(|seed| defaults.choose(seed) == text));
         let account_id = request.headers["chatgpt-account-id"].to_str().unwrap();
         let installation_id = &identities[account_id];
         assert_eq!(

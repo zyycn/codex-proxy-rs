@@ -274,7 +274,7 @@ async fn windows_attribute_native_providers_and_experience_aliases_without_parsi
     }
 }
 
-async fn two_groups(server: &MockServer, delay: Duration) {
+pub(super) async fn two_groups(server: &MockServer, delay: Duration) {
     Mock::given(path("/v1alpha:fetchLicenses"))
         .respond_with(ResponseTemplate::new(200).set_body_json(
             json!({"licenses":[{"userTier":"fixture-tier","tierDisplayName":"Fixture"}]}),
@@ -293,6 +293,17 @@ async fn two_groups(server: &MockServer, delay: Duration) {
         )
         .mount(server)
         .await;
+    Mock::given(path("/v1alpha:fetchQuotaStatus"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(delay)
+                .set_body_json(two_group_quota()),
+        )
+        .mount(server)
+        .await;
+}
+
+pub(super) fn two_group_quota() -> serde_json::Value {
     let groups = [
         ("gemini", "Gemini Flash, Gemini Pro"),
         ("3p", "Claude Opus, Claude Sonnet, GPT-OSS"),
@@ -304,14 +315,7 @@ async fn two_groups(server: &MockServer, delay: Duration) {
                 "displayName":period,"refreshWindowLabel":period,"remainingFraction":0.8})))
         })
     });
-    Mock::given(path("/v1alpha:fetchQuotaStatus"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_delay(delay)
-                .set_body_json(json!({"quotaSummary": json!({"groups":groups})})),
-        )
-        .mount(server)
-        .await;
+    json!({"quotaSummary":{"groups":groups}})
 }
 
 #[tokio::test]
@@ -355,7 +359,7 @@ async fn real_quota_rejection_blocks_siblings_and_all_groups_exhaust_the_account
     ] {
         assert_eq!(
             f.quota
-                .scheduling(std::slice::from_ref(&account), model)
+                .scheduling(std::slice::from_ref(&account), model, None)
                 .await
                 .unwrap()[account.id()]
             .exhausted,
@@ -730,7 +734,7 @@ async fn a_model_listed_in_two_groups_cannot_exhaust_either_group() {
     for (model, blocked) in [("fixture-model", true), ("other-model", false)] {
         assert_eq!(
             f.quota
-                .scheduling(std::slice::from_ref(&account), model)
+                .scheduling(std::slice::from_ref(&account), model, None)
                 .await
                 .unwrap()[account.id()]
             .exhausted,
@@ -788,7 +792,7 @@ async fn in_flight_quota_query_keeps_newer_rejections_until_a_later_query() {
     );
     assert!(
         !f.quota
-            .scheduling(std::slice::from_ref(&account), "neon-low")
+            .scheduling(std::slice::from_ref(&account), "neon-low", None)
             .await
             .unwrap()[account.id()]
         .exhausted
@@ -800,13 +804,25 @@ async fn platform_query_settings_select_new_accounts_in_a_mixed_commit() {
     use gateway_admin::ports::provider::AccountFactsChange;
     use gateway_core::account::{OpaqueProviderData, ProviderAccountId};
     let f = Fixture::new("http://127.0.0.1");
-    let bundle = provider_antigravity::initialize(f.store.ports(), std::env::temp_dir())
-        .await
-        .unwrap();
+    let bundle =
+        provider_antigravity::initialize(f.store.ports(), std::env::temp_dir(), Default::default())
+            .await
+            .unwrap();
     for (settings, valid) in [
         (json!({}), true),
         (json!({"backgroundRefresh":false}), true),
         (json!({"backgroundRefresh":null}), false),
+        (
+            json!({"backgroundRefresh": false, "warmupEnabled": true, "warmupCron":"50 6 * * MON-FRI","warmupModels":["gemini","claude"],"warmupPrompts":["Hi?"]}),
+            true,
+        ),
+        (
+            json!({"warmupEnabled":true,"warmupModels":["gemini"]}),
+            false,
+        ),
+        (json!({"warmupModels":["a","a"]}), false),
+        (json!({"warmupModels":["a"," "]}), false),
+        (json!({"warmupPrompts":[""]}), false),
         (json!({"unknown":false}), false),
     ] {
         assert_eq!(
@@ -1255,9 +1271,10 @@ async fn informational_workspace_group_keeps_the_plan_without_inventing_windows(
     assert!(view.windows.is_empty());
     assert!(!view.limit_reached);
 
-    let bundle = provider_antigravity::initialize(f.store.ports(), std::env::temp_dir())
-        .await
-        .unwrap();
+    let bundle =
+        provider_antigravity::initialize(f.store.ports(), std::env::temp_dir(), Default::default())
+            .await
+            .unwrap();
     assert_eq!(bundle.admin.plan_type_display(id), None);
     assert_eq!(
         bundle
@@ -1299,12 +1316,12 @@ async fn quota_refresh_projects_paid_plan_without_exhausting_other_models() {
     );
     let gemini = f
         .quota
-        .scheduling(std::slice::from_ref(&account), "fixture-model")
+        .scheduling(std::slice::from_ref(&account), "fixture-model", None)
         .await
         .unwrap();
     let claude = f
         .quota
-        .scheduling(std::slice::from_ref(&account), "other-model")
+        .scheduling(std::slice::from_ref(&account), "other-model", None)
         .await
         .unwrap();
     assert!(gemini[account.id()].exhausted);
@@ -1323,7 +1340,7 @@ async fn quota_refresh_projects_paid_plan_without_exhausting_other_models() {
     }
     let expired = f
         .quota
-        .scheduling(std::slice::from_ref(&account), "fixture-model")
+        .scheduling(std::slice::from_ref(&account), "fixture-model", None)
         .await
         .unwrap();
     assert!(!expired[account.id()].exhausted);
@@ -1344,7 +1361,7 @@ async fn protobuf_null_fraction_is_zero_in_returned_buckets() {
     assert_eq!(view.windows[1].used_percent, Some(100.0));
     assert!(
         f.quota
-            .scheduling(std::slice::from_ref(&account), "fixture-model")
+            .scheduling(std::slice::from_ref(&account), "fixture-model", None)
             .await
             .unwrap()[account.id()]
         .exhausted
@@ -1618,7 +1635,7 @@ async fn exhausted_model_without_reset_releases_scheduling_and_peer_facts_at_fiv
                 .observed_at = SystemTime::now() - Duration::from_secs(age);
             let schedule = f
                 .quota
-                .scheduling(std::slice::from_ref(&account), "fixture-model")
+                .scheduling(std::slice::from_ref(&account), "fixture-model", None)
                 .await
                 .unwrap();
             assert_eq!(schedule[account.id()].exhausted, blocked);
@@ -1693,7 +1710,7 @@ async fn google_one_credits_require_opt_in_and_sufficient_balance() {
             assert_eq!(credits.has_credits, usable);
             let quota = fixture
                 .quota
-                .scheduling(std::slice::from_ref(&account), "fixture-model")
+                .scheduling(std::slice::from_ref(&account), "fixture-model", None)
                 .await
                 .unwrap()
                 .remove(account.id())

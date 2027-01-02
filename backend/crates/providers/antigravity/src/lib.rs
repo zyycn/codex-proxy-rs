@@ -18,6 +18,7 @@ pub struct ConfigError;
 pub async fn initialize(
     ports: ProviderStorePorts,
     artifact_dir: PathBuf,
+    timezone: gateway_core::time::DeploymentTimeZone,
 ) -> Result<ProviderBundle, ConfigError> {
     let kind = ProviderKind::new("antigravity").map_err(|_| ConfigError)?;
     let oauth = Arc::new(credential::GoogleOAuth::for_provider()?);
@@ -69,8 +70,9 @@ pub async fn initialize(
         release: release.clone(),
         quota: quota.clone(),
     });
-    let workers = provider::workers::contributions(credentials, catalog, release, quota)
+    let mut workers = provider::workers::contributions(credentials, catalog, release, quota)
         .map_err(|_| ConfigError)?;
+    workers.push(provider::workers::warmup(core.clone(), timezone).map_err(|_| ConfigError)?);
     Ok(ProviderBundle {
         core,
         admin,

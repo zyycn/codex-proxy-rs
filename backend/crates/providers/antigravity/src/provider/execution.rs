@@ -1,6 +1,6 @@
 //! 冻结账号事实后返回惰性出站流，等待 Core 完成范围检查再发送
 
-use super::AntigravityProvider;
+use super::{AntigravityProvider, candidates::Target};
 use crate::transport::{UpstreamResponse, unsent};
 use futures::StreamExt;
 use gateway_core::{
@@ -15,6 +15,7 @@ use gateway_core::{
     error::{ProviderError, ProviderErrorKind as Kind},
     event::{FinishReason, GatewayEvent},
     operation::Operation,
+    routing::UpstreamModelId,
     upstream::{UpstreamSendState, UpstreamTransport},
 };
 use gateway_protocol::{chat_completions::CHAT_PROTOCOL, genai::GENAI_PROTOCOL};
@@ -46,11 +47,26 @@ impl AntigravityProvider {
             .upstream_model()
             .cloned()
             .ok_or_else(|| unsent(Kind::InvalidRequest))?;
+        let target = if request.candidate().uses_dedicated_web_search() {
+            Target::Search
+        } else {
+            Target::Model
+        };
+        self.execute_model(request.operation(), model, ctx, target)
+            .await
+    }
+
+    pub(super) async fn execute_model(
+        self: Arc<Self>,
+        operation: &Operation,
+        model: UpstreamModelId,
+        ctx: AttemptContext,
+        target: Target<'_>,
+    ) -> Result<ProviderStream, ProviderError> {
         let started = Instant::now();
-        let affinity =
-            super::affinity::session_key(request.operation(), ctx.client_api_key_ref(), &model);
-        let search = request.candidate().uses_dedicated_web_search();
-        let method = if matches!(request.operation(), Operation::CountTokens(_)) {
+        let affinity = super::affinity::session_key(operation, ctx.client_api_key_ref(), &model);
+        let search = matches!(target, Target::Search);
+        let method = if matches!(operation, Operation::CountTokens(_)) {
             "countTokens"
         } else {
             "generateContent"
@@ -60,7 +76,7 @@ impl AntigravityProvider {
             guard,
             ..
         } = self
-            .select_account(&model, &ctx, affinity.as_ref(), search, method)
+            .select_account(&model, &ctx, affinity.as_ref(), target, method)
             .await?;
         let selection = ProviderSelectionObservation::new(
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -86,7 +102,7 @@ impl AntigravityProvider {
         .with_credential_revision(selected.account.revision())
         .with_selection_observation(selection)
         .with_default_reasoning_effort(selected.reasoning_effort.filter(|_| {
-            let Operation::Generate(generate) = request.operation() else {
+            let Operation::Generate(generate) = operation else {
                 return false;
             };
             let body = generate.protocol_payload().body();
@@ -126,7 +142,7 @@ impl AntigravityProvider {
         let ctx = ctx.with_account_relation(relation);
         let terminal_context = ctx.clone();
         ctx.execute_middleware(
-            request.operation().clone(),
+            operation.clone(),
             self.kind.clone(),
             Some(model.as_str().to_owned()),
             selected.account.id().clone(),

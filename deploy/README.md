@@ -863,6 +863,8 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 
 ### 升级前检查
 
+升级到 [0072](../backend/migrations/0072_provider_task_cursors.sql) 时请[停流升级所有节点和 Worker](cluster.md#升级与回滚)。原 OpenAI 预热游标迁入按平台和任务区分的游标表，旧版本依赖的单一游标列将移除。回退须恢复兼容的数据库备份。Antigravity 的定时和重置预热默认关闭，已有 OpenAI 预热在未配置自定义内容时改用内置短问题。
+
 升级到 [0071](../backend/migrations/0071_proxy_disabled_policy.sql) 时请[停流升级所有节点和 Worker](cluster.md#升级与回滚)。旧代理沿用部署默认出口策略。旧进程无法识别「暂停账号活动」，回退前请先停流，并确认关联账号允许使用部署默认出口。多节点通过配置通知和定期对账同步，暂停生效时间可能不同。
 
 **升级前请检查绑定多个分组的 Key。** 以前，任一绑定分组关闭生图或协作子代理，整把 Key 都会禁用该功能。

@@ -92,6 +92,7 @@ admin_problems! {
         SeedRequiresApiKey => Invalid, "seed-requires-api-key", "Installation seed requires an API key";
         InvalidAntigravityProfile => Invalid, "invalid-antigravity-profile", "Invalid Antigravity profile or three-part version";
         InvalidSystemPrompt => Invalid, "invalid-system-prompt", "System prompt exceeds 16 KiB or contains NUL";
+        InvalidWarmupSettings => Invalid, "invalid-warmup-settings", "Invalid warmup schedule, models or prompts";
         InvalidAccountQuery => Invalid, "invalid-account-query", "Invalid Antigravity account query settings";
         GoogleAccountMismatch => Conflict, "google-account-mismatch", "Google account mismatch";
         GoogleScopesMissing => Invalid, "google-scopes-missing", "Required Google permissions missing";

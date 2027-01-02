@@ -38,11 +38,11 @@ impl Document {
     }
 
     // 同组的窗口使用同一份成员名单，用固定窗口 ID 标识组，不依赖显示名和返回顺序
-    fn key(group: &QuotaGroup) -> Option<&str> {
+    pub(super) fn key(group: &QuotaGroup) -> Option<&str> {
         group.buckets.iter().map(|b| b.bucket_id.as_str()).min()
     }
 
-    fn group_for(&self, model: &str) -> Option<&QuotaGroup> {
+    pub(super) fn group_for(&self, model: &str) -> Option<&QuotaGroup> {
         let mut matches = self.summary.groups.iter().filter(|g| {
             Self::key(g)
                 .and_then(|k| self.bucket_models.get(k))
@@ -50,6 +50,37 @@ impl Document {
         });
         let group = matches.next()?;
         matches.next().is_none().then_some(group)
+    }
+
+    /// 管理员上限只限制当前模型所在的组，不因有可用点数而解除
+    pub(super) fn limit_until(
+        &self,
+        model: &str,
+        settings: &gateway_core::account::AccountQuotaSettings,
+        now: SystemTime,
+    ) -> Option<SystemTime> {
+        if settings.is_empty() {
+            return None;
+        }
+        self.group_for(model)?
+            .buckets
+            .iter()
+            .filter_map(|bucket| {
+                let remaining = bucket.quota.remaining()?;
+                let limit = settings.get(&bucket.bucket_id)?.limit_percent?;
+                // 直接比较剩余比例，避免 1 - 0.8 落在 20% 以下
+                if remaining > f64::from(100 - limit) / 100.0 {
+                    return None;
+                }
+                // 未知重置时间时保持本地上限，给对端的短期投影到期后重读
+                bucket
+                    .quota
+                    .reset_time
+                    .map(SystemTime::from)
+                    .or_else(|| now.checked_add(super::QUOTA_RETRY_FALLBACK))
+                    .filter(|until| *until > now)
+            })
+            .max()
     }
 
     pub(super) fn record_rejection(

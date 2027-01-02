@@ -3266,6 +3266,90 @@ async fn api_key_list_and_detail_accumulate_usage_since_creation() {
     assert!(store.usage_queries.lock().unwrap().is_empty());
 }
 
+fn gemini_weekly_window() -> ProviderQuotaWindow {
+    ProviderQuotaWindow {
+        upstream: None,
+        key: "gemini-weekly".to_owned(),
+        group: "shortTerm".to_owned(),
+        label: "周额度".to_owned(),
+        limit_id: Some("gemini".to_owned()),
+        limit_name: Some("Gemini Models".to_owned()),
+        role: None,
+        local_usage_attribution: QuotaLocalUsageAttribution::Unavailable,
+        window_seconds: Some(604_800),
+        used_percent: Some(25.0),
+        reset_at: Some(Utc::now() + TimeDelta::days(6)),
+        limit_reached: false,
+        local_usage: None,
+        provider_data: None,
+    }
+}
+
+#[tokio::test]
+async fn group_warmup_rejects_cross_group_models_before_committing() {
+    use gateway_admin::model::provider_credentials::QuotaModelGroup;
+    let provider = FakeProviderAdmin::new("antigravity", events());
+    provider
+        .capabilities
+        .lock()
+        .unwrap()
+        .quota_settings_supported = true;
+    let store = FakeAccountStore::new("antigravity", events());
+    let services = accounts_service(provider.clone(), store.clone()).await;
+    let command = |model: &str| BatchUpdateAccounts {
+        account_ids: vec!["acct_test".into()],
+        quota_settings: Some(
+            serde_json::from_value(serde_json::json!({
+                "gemini-weekly": {"limitPercent": 90, "warmup":{"model": model}}
+            }))
+            .unwrap(),
+        ),
+        auto_use_quota_credits: None,
+        enabled: None,
+        concurrency_limit: None,
+        rpm_limit: None,
+        weight: None,
+        group_ids: None,
+        model_access: None,
+        outbound_proxy: None,
+    };
+    let mut window = gemini_weekly_window();
+    provider.set_quota(ProviderQuota {
+        windows: vec![window.clone()],
+        ..empty_quota()
+    });
+    assert!(
+        services
+            .accounts()
+            .batch_update(&context("missing-group"), command("gemini"))
+            .await
+            .is_err()
+    );
+    window.local_usage_attribution = QuotaLocalUsageAttribution::Models(QuotaModelGroup {
+        ids: ["gemini".to_owned()].into_iter().collect(),
+        usage_since: None,
+        denied_until: None,
+    });
+    provider.set_quota(ProviderQuota {
+        windows: vec![window],
+        ..empty_quota()
+    });
+    assert!(
+        services
+            .accounts()
+            .batch_update(&context("wrong-model"), command("claude"))
+            .await
+            .is_err()
+    );
+    assert!(store.audit_requests().is_empty());
+    services
+        .accounts()
+        .batch_update(&context("same-group"), command("gemini"))
+        .await
+        .unwrap();
+    assert_eq!(store.audit_requests().len(), 1);
+}
+
 #[tokio::test]
 async fn accounts_list_and_detail_keep_recent_week_usage_separate_from_group_quotas() {
     use gateway_admin::model::provider_credentials::AccountUsageLookback;
@@ -3286,22 +3370,7 @@ async fn accounts_list_and_detail_keep_recent_week_usage_separate_from_group_quo
         .provider(FakeProviderAdmin::new("xai", events()))
         .build()
         .await;
-    let grouped_window = ProviderQuotaWindow {
-        upstream: None,
-        key: "gemini-weekly".to_owned(),
-        group: "shortTerm".to_owned(),
-        label: "周额度".to_owned(),
-        limit_id: Some("gemini".to_owned()),
-        limit_name: Some("Gemini Models".to_owned()),
-        role: None,
-        local_usage_attribution: QuotaLocalUsageAttribution::Unavailable,
-        window_seconds: Some(604_800),
-        used_percent: Some(25.0),
-        reset_at: Some(Utc::now() + TimeDelta::days(6)),
-        limit_reached: false,
-        local_usage: None,
-        provider_data: None,
-    };
+    let grouped_window = gemini_weekly_window();
     for windows in [Vec::new(), vec![grouped_window]] {
         provider.set_quota(ProviderQuota {
             windows: windows.clone(),

@@ -24,7 +24,7 @@ const modes = computed(() => [
 <template>
   <ZCard :header="t('settings.antigravityQueries.title')" :description="t('settings.antigravityQueries.description')">
     <ZFormItem
-      prop="antigravityBackgroundRefresh"
+      prop="providerSettings.antigravity.backgroundRefresh"
       :label="t('settings.antigravityQueries.mode')"
       :description="t('settings.antigravityQueries.modeDescription')"
     >

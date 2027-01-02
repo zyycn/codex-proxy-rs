@@ -317,6 +317,42 @@ async fn custom_identity_preview_and_dashboard_share_the_exact_request_profile()
 }
 
 #[tokio::test]
+async fn warmup_settings_accept_only_the_platform_prompt_list() {
+    let bundle = provider_openai::initialize(
+        valid_config().config,
+        provider_ports(),
+        Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+    )
+    .await
+    .unwrap();
+    let validate = |value: serde_json::Value| {
+        bundle
+            .admin
+            .validate_settings(&OpaqueProviderData::new(value.as_object().unwrap().clone()))
+    };
+    for valid in [
+        json!({}),
+        json!({"warmupPrompts": []}),
+        json!({"warmupPrompts": ["2+3=?", "8-2=?"]}),
+    ] {
+        validate(valid).unwrap();
+    }
+    for invalid in [
+        json!({"warmupPrompts": null}),
+        json!({"warmupPrompts": "2+3=?"}),
+        json!({"warmupPrompts": [" "]}),
+        json!({"warmupPrompts": ["2+3=?"], "unknown": true}),
+    ] {
+        let error = validate(invalid).unwrap_err();
+        assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid);
+        assert_eq!(
+            error.public_problem().unwrap().type_uri,
+            "/problems/provider/invalid-warmup-settings"
+        );
+    }
+}
+
+#[tokio::test]
 async fn installation_seed_is_optional_and_validated_only_for_key_profiles() {
     let bundle = provider_openai::initialize(
         valid_config().config,

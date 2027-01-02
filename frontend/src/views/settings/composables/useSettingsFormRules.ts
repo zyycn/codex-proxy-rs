@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { protectionPolicyError, trimProtectionText } from '../components/error-protection/policy'
 import { settingsLimits } from '../constants'
+import { validWarmupPrompts } from '../utils/providerSettings'
 import { isSemver } from '../utils/version'
 
 type SettingsForm = ReturnType<typeof useSettingsForm>['form']
@@ -22,6 +23,27 @@ export function useSettingsFormRules(form: () => SettingsForm) {
     transform: value => value.trim(),
     validator: (_rule, value) => !value || isSemver(value),
     message: t('settings.form.enterStandardSemverForExample'),
+    trigger: ['blur', 'change'],
+  })
+
+  const encoder = new TextEncoder()
+  const validModel = (model: string) => model === model.trim() && encoder.encode(model).length <= 128 && /^\P{Cc}+$/u.test(model)
+  const cronRules = (enabled: boolean): FormRule[] => [
+    {
+      validator: (_rule, expressions: string[]) => (!enabled || expressions.length > 0)
+        && expressions.every(expression => /^[^\s;]+(?: +[^\s;]+){4}$/u.test(expression)),
+      message: t('settings.form.invalidWarmupCron'),
+      trigger: ['blur', 'change'],
+    },
+    {
+      validator: (_rule, expressions: string[]) => encoder.encode(expressions.join(';')).length <= 255,
+      message: t('settings.form.warmupCronTooLong'),
+      trigger: ['blur', 'change'],
+    },
+  ]
+  const promptsRule = (): FormRule => ({
+    validator: (_rule, prompts: string[]) => validWarmupPrompts(prompts),
+    message: t('settings.form.invalidWarmupPrompts'),
     trigger: ['blur', 'change'],
   })
 
@@ -83,19 +105,7 @@ export function useSettingsFormRules(form: () => SettingsForm) {
     'usageRetentionDays': integer(settingsLimits.usageRetentionDays, t('settings.form.invalidRetention')),
     'minCodexDesktopVersion': version(),
     'minCodexCliVersion': version(),
-    'accountWarmupCron': [
-      {
-        validator: (_rule, expressions: string[]) => (!form().accountWarmupEnabled || expressions.length > 0)
-          && expressions.every(expression => /^[^\s;]+(?: +[^\s;]+){4}$/u.test(expression)),
-        message: t('settings.form.invalidWarmupCron'),
-        trigger: ['blur', 'change'],
-      },
-      {
-        validator: (_rule, expressions: string[]) => new TextEncoder().encode(expressions.join(';')).length <= 255,
-        message: t('settings.form.warmupCronTooLong'),
-        trigger: ['blur', 'change'],
-      },
-    ],
+    'accountWarmupCron': cronRules(form().accountWarmupEnabled),
     'accountWarmupModel': [
       {
         required: form().accountWarmupEnabled,
@@ -104,12 +114,31 @@ export function useSettingsFormRules(form: () => SettingsForm) {
         message: t('settings.form.warmupModelRequired'),
       },
       {
-        max: 128,
-        transform: value => value.trim(),
+        validator: (_rule, model: string) => !model.trim() || validModel(model.trim()),
         trigger: ['blur', 'change'],
         message: t('settings.form.invalidWarmupModel'),
       },
     ],
+    'providerSettings.antigravity.warmupCron': cronRules(form().providerSettings.antigravity.warmupEnabled),
+    'providerSettings.antigravity.warmupModels': [
+      {
+        validator: (_rule, models: string[]) => !form().providerSettings.antigravity.warmupEnabled || models.length > 0,
+        trigger: ['blur', 'change'],
+        message: t('settings.form.warmupModelRequired'),
+      },
+      {
+        validator: (_rule, models: string[]) => models.length <= 16 && new Set(models).size === models.length,
+        trigger: ['blur', 'change'],
+        message: t('settings.form.invalidWarmupModels'),
+      },
+      {
+        validator: (_rule, models: string[]) => models.every(validModel),
+        trigger: ['blur', 'change'],
+        message: t('settings.form.invalidWarmupModel'),
+      },
+    ],
+    'providerSettings.openai.warmupPrompts': promptsRule(),
+    'providerSettings.antigravity.warmupPrompts': promptsRule(),
     ...protectionRules('accountErrorProtection'),
     ...protectionRules('sessionErrorProtection'),
     'sessionErrorProtection.message': {

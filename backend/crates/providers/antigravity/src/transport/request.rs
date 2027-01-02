@@ -10,6 +10,23 @@ use super::{
 };
 use gateway_core::error::{ProviderError, ProviderErrorKind};
 
+/// 连接测试与预热共用的单轮文本请求
+pub(crate) fn text_generation(
+    input: &str,
+) -> Result<gateway_core::operation::Operation, ProviderError> {
+    use gateway_core::operation::{GenerateRequest, Operation, ProtocolPayload};
+    let body = serde_json::to_vec(
+        &serde_json::json!({"contents":[{"role":"user","parts":[{"text":input}]}]}),
+    )
+    .map_err(|_| unsent(ProviderErrorKind::InvalidRequest))?;
+    let payload =
+        ProtocolPayload::from_json_bytes(gateway_protocol::genai::GENAI_PROTOCOL, body.into())
+            .map_err(|_| unsent(ProviderErrorKind::InvalidRequest))?;
+    Ok(Operation::Generate(GenerateRequest::from_protocol_payload(
+        payload,
+    )))
+}
+
 // AGY 使用 FNV-1a 64 位有符号十进制串，Chat 从隔离后的会话键派生
 pub(crate) fn upstream_session_id(session: &str) -> String {
     let hash = session.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {

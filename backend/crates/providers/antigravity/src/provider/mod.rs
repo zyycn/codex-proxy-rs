@@ -5,9 +5,11 @@ mod candidates;
 mod chat;
 mod chat_replay;
 mod count;
+mod dispatch;
 mod execution;
 mod feedback;
 mod selection;
+mod warmup;
 pub(crate) mod workers;
 
 use crate::{

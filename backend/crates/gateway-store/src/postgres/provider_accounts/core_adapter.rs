@@ -84,6 +84,29 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         self.load_planned_weekly_resets(accounts).await
     }
 
+    async fn list_for_bucket_warmup(
+        &self,
+        provider: &ProviderKind,
+    ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
+        let ids = self
+            .bucket_warmup_accounts(provider)
+            .await
+            .map_err(core_store_error)?;
+        self.list_core_accounts(Some(provider), false, Some(&ids), None)
+            .await
+    }
+
+    async fn models_used_since(
+        &self,
+        account: &CoreProviderAccountId,
+        models: &[String],
+        since: SystemTime,
+    ) -> Result<bool, CoreStoreError> {
+        self.has_model_generation(account, models, since)
+            .await
+            .map_err(core_store_error)
+    }
+
     async fn load_quota_warmup_state(
         &self,
         account: &CoreProviderAccount,

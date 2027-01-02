@@ -95,7 +95,7 @@ function display(item: SettingsChange, value: unknown) {
               <dt class="text-z-xs text-z-text-secondary">
                 {{ label }}
               </dt>
-              <dd class="m-0 mt-1 break-all tabular-nums">
+              <dd class="m-0 mt-1 whitespace-pre-line break-all tabular-nums">
                 {{ display(item, item[key]) }}
               </dd>
             </div>

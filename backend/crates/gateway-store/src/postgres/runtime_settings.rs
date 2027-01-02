@@ -213,24 +213,32 @@ impl ProviderRuntimePolicyPort for PgRuntimeSettingsRepository {
         })
     }
 
-    fn claim_warmup_slot<'a>(
+    fn claim_task_slot<'a>(
         &'a self,
+        provider: &'a gateway_core::routing::ProviderKind,
+        task: &'static str,
         timezone: gateway_core::time::DeploymentTimeZone,
         slot: chrono::NaiveDateTime,
     ) -> futures::future::BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async move {
             let slot = timezone.resolve_local(slot).ok_or_else(|| {
-                ProviderStoreError::new(ProviderStoreErrorKind::InvalidData, "resolve warmup slot")
+                ProviderStoreError::new(
+                    ProviderStoreErrorKind::InvalidData,
+                    "resolve provider task slot",
+                )
             })?;
             // 执行游标只向前推进；设置保存不覆盖它，领取也不发布新的配置版本
             let claimed = sqlx::query(
-                "update runtime_settings set account_warmup_cursor = $1
-                 where id = 1 and (account_warmup_cursor is null or account_warmup_cursor < $1)",
+                "insert into provider_task_cursors (provider, task, last_slot) values ($1, $2, $3)
+                 on conflict (provider, task) do update set last_slot = excluded.last_slot
+                 where provider_task_cursors.last_slot < excluded.last_slot",
             )
+            .bind(provider.as_str())
+            .bind(task)
             .bind(slot)
             .execute(&self.pool)
             .await
-            .map_err(|source| crate::provider_unavailable("claim warmup slot", source))?
+            .map_err(|source| crate::provider_unavailable("claim provider task slot", source))?
             .rows_affected()
                 == 1;
             Ok(claimed)

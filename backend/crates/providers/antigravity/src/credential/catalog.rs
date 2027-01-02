@@ -456,7 +456,7 @@ impl CatalogService {
             }))
     }
 
-    fn catalog_etag(&self, account: &gateway_core::account::ProviderAccount) -> &str {
+    pub(crate) fn catalog_etag(&self, account: &gateway_core::account::ProviderAccount) -> &str {
         if account.authentication_kind() == super::api_key::API_KEY {
             "genai_api_key_v1"
         } else {

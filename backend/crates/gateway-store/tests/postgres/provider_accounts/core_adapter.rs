@@ -49,6 +49,36 @@ async fn quota_activity_uses_successful_generation_completion_after_each_snapsho
         repo.accounts_used_since_quota(&snapshots).await.unwrap(),
         vec![ProviderAccountId::new("acct_active").unwrap()]
     );
+    let active = &snapshots[0];
+    assert!(
+        repo.models_used_since(
+            &active.account_id,
+            &["fixture-model".into()],
+            active.observed_at
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !repo
+            .models_used_since(
+                &active.account_id,
+                &["other-model".into()],
+                active.observed_at
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .models_used_since(
+                &snapshots[3].account_id,
+                &["fixture-model".into()],
+                active.observed_at
+            )
+            .await
+            .unwrap()
+    );
     database.close().await;
 }
 

@@ -24,6 +24,19 @@ pub struct QuotaBucketWarmup {
     pub model: String,
 }
 
+impl QuotaBucketWarmup {
+    /// 留出正常请求先启动窗口的时间，复查失败后也按此间隔重试
+    pub const RESET_DELAY: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
+    /// 长周期桶提前重置的复查间隔，独立于常规额度恢复
+    pub const PROBE_INTERVAL: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+
+    /// 批量启用或停机恢复时将额外复查摊到 30 轮，正常到期预热不占名额
+    #[must_use]
+    pub const fn probe_budget(accounts: usize) -> usize {
+        accounts.div_ceil(30)
+    }
+}
+
 impl AccountQuotaSettings {
     #[must_use]
     pub const fn disabled() -> Self {
@@ -33,6 +46,11 @@ impl AccountQuotaSettings {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&QuotaBucketSettings> {
+        self.0.get(key)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &QuotaBucketSettings)> {

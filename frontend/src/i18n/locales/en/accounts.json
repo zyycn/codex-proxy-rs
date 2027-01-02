@@ -146,14 +146,17 @@
       "windowReset": "{window} reset",
       "recovery": "Wait for usage to reset or adjust the window limit",
       "unlimited": "No limit",
-      "empty": "No observed quota buckets",
+      "empty": "No configurable quota buckets",
       "invalid": "Enter a whole number from 1 to 100 or leave blank for no limit",
       "limit": "Scheduling limit",
       "warmup": "Warmup on reset",
       "model": "Warmup model",
       "modelPlaceholder": "Select model",
-      "invalidModel": "Enter a valid warmup model ID",
-      "subtitle": "Configure quota limits and warmup on reset"
+      "invalidModel": "Select a valid warmup model",
+      "groupModel": "Select a model from this group",
+      "clear": "Clear settings",
+      "unavailable": "This bucket is unavailable. You can keep or clear its settings",
+      "subtitle": "Warmup on reset uses the prompts from provider settings"
     },
     "quota": {
       "general": "General quota",

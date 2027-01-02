@@ -4,10 +4,9 @@ use super::recovery::exhaustion_time;
 use super::snapshot::BucketTimestamp;
 use super::*;
 use chrono::{DateTime, Utc};
-use gateway_core::account::QuotaWarmupStateUpdate;
+use gateway_core::account::{QuotaBucketWarmup, QuotaWarmupStateUpdate};
 use serde::{Deserialize, Serialize};
 
-const RESET_WARMUP_DELAY_SECONDS: i64 = 5 * 60;
 const SHORT_WINDOW_SECONDS: u64 = 5 * 60 * 60;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,7 +175,7 @@ impl WarmupProgress {
             .quota()
             .observed_at()
             .unwrap_or(snapshot.observed_at());
-        if now < DateTime::<Utc>::from(observed) + PERIODIC_QUOTA_REFRESH_RETRY_INTERVAL {
+        if now < DateTime::<Utc>::from(observed) + QuotaBucketWarmup::PROBE_INTERVAL {
             return false;
         }
         enabled_windows(account, snapshot).any(|(window, model)| {
@@ -204,8 +203,7 @@ impl WarmupProgress {
                 let warmup = settings.warmup.as_ref()?;
                 let progress = self.buckets.get(key)?;
                 let reset = progress.reset_at?;
-                (now.signed_duration_since(reset.0)
-                    >= chrono::Duration::seconds(RESET_WARMUP_DELAY_SECONDS)
+                (now.signed_duration_since(reset.0) >= QuotaBucketWarmup::RESET_DELAY
                     && progress
                         .retry_at
                         .is_none_or(|retry| now.timestamp() >= retry)
@@ -390,8 +388,7 @@ impl CodexCredentialQuotaService {
         accounts.retain(|account| {
             warmup::warmup_account_is_available(account) && account.quota_settings().has_warmup()
         });
-        // 批量启用或停机恢复时将积压的额外复查摊到 30 轮，正常到期预热不占名额
-        let mut probes_left = accounts.len().div_ceil(30);
+        let mut probes_left = QuotaBucketWarmup::probe_budget(accounts.len());
         for account in accounts {
             match self
                 .warmup_buckets_for_account(&account, now, &mut probes_left)
@@ -437,7 +434,7 @@ impl CodexCredentialQuotaService {
                 .is_none_or(|cooldown| !cooldown.scheduling_state().is_active(now.into()));
         if probe {
             // 与预热进度一起原子领取，失败、取消或重启后也要等到下一轮
-            progress.next_probe_at = Some(now + PERIODIC_QUOTA_REFRESH_RETRY_INTERVAL);
+            progress.next_probe_at = Some(now + QuotaBucketWarmup::PROBE_INTERVAL);
         }
         // 刷新失败或账号仍不可用时最多每五分钟复查，普通轮询不反复访问上游
         for (key, _, _) in &due {
@@ -445,7 +442,7 @@ impl CodexCredentialQuotaService {
                 .buckets
                 .get_mut(key)
                 .expect("已登记额度桶")
-                .retry_at = Some(now.timestamp() + RESET_WARMUP_DELAY_SECONDS);
+                .retry_at = Some((now + QuotaBucketWarmup::RESET_DELAY).timestamp());
         }
         if progress != previous
             && !self
@@ -496,6 +493,7 @@ impl CodexCredentialQuotaService {
             return Ok(None);
         };
         let client = self.global_profile_client().await?;
+        let prompts = self.warmup_prompts(&current).await?;
         // 先持久化领取再发请求；超时、取消或重启后不重放结果不明的推理
         // 通用窗口共享请求用量，同批到期窗口只发一次轻量请求
         for (key, _, reset) in &due {
@@ -511,7 +509,7 @@ impl CodexCredentialQuotaService {
         {
             return Ok(None);
         }
-        let succeeded = self.warmup_one(&current, model, &client).await;
+        let succeeded = self.warmup_one(&current, model, &client, &prompts).await;
         if succeeded {
             self.record_scheduled_warmup_use(&current, Utc::now())
                 .await?;
@@ -520,32 +518,76 @@ impl CodexCredentialQuotaService {
         Ok(Some(succeeded))
     }
 
-    pub(super) async fn record_scheduled_warmup_use(
+    pub(super) async fn already_warmed(
         &self,
         account: &ProviderAccount,
+        snapshot: &CodexAccountQuotaSnapshot,
+        now: DateTime<Utc>,
+    ) -> Result<bool, CodexCredentialQuotaError> {
+        if !account.quota_settings().has_warmup() {
+            return Ok(false);
+        }
+        let Some((_, progress)) = self.read_warmup_progress(account).await? else {
+            return Ok(false);
+        };
+        let Some(last) = enabled_windows(account, snapshot)
+            .filter_map(|(window, _)| progress.buckets.get(window.key())?.last_warmup_at)
+            .max()
+        else {
+            return Ok(false);
+        };
+        // 成功的桶预热可能仍显示 0%，用实际发送时间判定是否在当前短窗口内
+        // 缺少短窗口时只抑制紧邻的重复发送，周桶不能挡住整周定时预热
+        Ok(
+            now.signed_duration_since(last.0) < QuotaBucketWarmup::RESET_DELAY
+                || snapshot.windows().iter().any(|window| {
+                    window.is_account_wide()
+                        && window.kind() == CodexQuotaWindowKind::ShortTerm
+                        && window.reset_at().zip(window.window_seconds()).is_some_and(
+                            |(end, seconds)| {
+                                end > now
+                                    && end - last.0 <= chrono::Duration::seconds(seconds as i64)
+                            },
+                        )
+                }),
+        )
+    }
+
+    pub(super) async fn record_scheduled_warmup_use(
+        &self,
+        original: &ProviderAccount,
         now: DateTime<Utc>,
     ) -> Result<(), CodexCredentialQuotaError> {
-        if !account.quota_settings().has_warmup() {
+        if !original.quota_settings().has_warmup() {
             return Ok(());
         }
         for _ in 0..QUOTA_MERGE_ATTEMPTS {
-            let Some(snapshot) = self.read_snapshot_for(account).await? else {
+            // 预热响应中的额度事件可能已推进账号版本，沿用发送前的账号会使进度写入始终冲突
+            let Some(account) = self.store.get_account(original.id()).await? else {
                 return Ok(());
             };
-            let Some((version, mut progress)) = self.read_warmup_progress(account).await? else {
+            if account.revision() != original.revision()
+                || account.quota_settings() != original.quota_settings()
+            {
+                return Ok(());
+            }
+            let Some(snapshot) = self.read_snapshot_for(&account).await? else {
                 return Ok(());
             };
-            progress.reconcile(account, &snapshot);
-            for (window, _) in enabled_windows(account, &snapshot) {
+            let Some((version, mut progress)) = self.read_warmup_progress(&account).await? else {
+                return Ok(());
+            };
+            progress.reconcile(&account, &snapshot);
+            for (window, _) in enabled_windows(&account, &snapshot) {
                 progress
                     .buckets
                     .entry(window.key().to_owned())
                     .or_default()
                     .last_warmup_at = Some(BucketTimestamp(now));
             }
-            progress.reconcile(account, &snapshot);
+            progress.reconcile(&account, &snapshot);
             if self
-                .write_warmup_progress(account, snapshot.observed_at(), version, &progress)
+                .write_warmup_progress(&account, snapshot.observed_at(), version, &progress)
                 .await?
             {
                 break;

@@ -139,12 +139,29 @@ impl ProviderCredentialStatePort for MemoryPorts {
 }
 
 impl ProviderRuntimePolicyPort for MemoryPorts {
+    fn claim_task_slot<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        task: &'static str,
+        _: gateway_core::time::DeploymentTimeZone,
+        _: chrono::NaiveDateTime,
+    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
+        Box::pin(async move {
+            assert_eq!(provider.as_str(), "antigravity");
+            assert_eq!(task, "warmup");
+            Ok(!self.warmup_claimed.swap(true, Ordering::SeqCst))
+        })
+    }
+
     fn load_provider_settings<'a>(
         &'a self,
         _: &'a gateway_core::routing::ProviderKind,
     ) -> BoxFuture<'a, Result<Option<gateway_core::account::OpaqueProviderData>, ProviderStoreError>>
     {
         Box::pin(async {
+            if let Some(settings) = self.platform_settings.lock().unwrap().clone() {
+                return Ok(Some(settings));
+            }
             Ok(Some(
                 serde_json::from_value(serde_json::json!({
                     "backgroundRefresh": self.background_refresh.load(Ordering::SeqCst)
@@ -432,6 +449,42 @@ impl ProviderCooldownPort for MemoryPorts {
 
 #[async_trait]
 impl ProviderAccountStore for MemoryPorts {
+    async fn load_quota_warmup_state(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<QuotaWarmupState>, StoreError> {
+        Ok(Some(
+            self.accounts[account.id()].warmup.lock().unwrap().clone(),
+        ))
+    }
+
+    async fn compare_and_swap_quota_warmup_state(
+        &self,
+        update: QuotaWarmupStateUpdate<'_>,
+    ) -> Result<bool, StoreError> {
+        let mut saved = self.accounts[update.account.id()].warmup.lock().unwrap();
+        if update.expected_version != saved.version {
+            return Ok(false);
+        }
+        saved.version += 1;
+        saved.data = update.data;
+        Ok(true)
+    }
+
+    async fn models_used_since(
+        &self,
+        account: &ProviderAccountId,
+        models: &[String],
+        since: SystemTime,
+    ) -> Result<bool, StoreError> {
+        Ok(self.accounts[account]
+            .model_generation
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(model, at)| *at >= since && models.contains(model)))
+    }
+
     fn outbound_policy(&self) -> AccountOutboundPolicy {
         let blocked = self.blocked_account.clone();
         AccountOutboundPolicy::new(move |id| blocked.lock().unwrap().as_ref() != Some(id))

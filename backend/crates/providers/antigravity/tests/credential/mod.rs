@@ -23,6 +23,8 @@ mod refresh;
 mod refresh_tests;
 #[path = "../../src/credential/service.rs"]
 mod service;
+#[path = "../../src/credential/settings.rs"]
+mod settings;
 pub(crate) use authorization::AuthorizationService;
 pub(crate) use oauth::{GoogleOAuth, Material};
 pub(crate) use service::{Authentication, CredentialService};

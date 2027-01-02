@@ -63,7 +63,7 @@ async fn omitted_fractions_exhaust_returned_buckets_without_exhausting_missing_m
         for model in ["neon-alias", "another-alias", "hydrogen", "missing"] {
             let schedule = f
                 .quota
-                .scheduling(std::slice::from_ref(&account), model)
+                .scheduling(std::slice::from_ref(&account), model, None)
                 .await
                 .unwrap();
             assert_eq!(
