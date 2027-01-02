@@ -3057,7 +3057,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 
 `modelMappings` 按客户端模型名精确映射，例如 `{"team-model":"gpt-5.4"}`。名称须非空、最多 256 字节且不能包含 ASCII 控制字符。全局映射可串联，遇到循环或到达 20 次映射上限时使用原始模型名。未命中的模型原样参与选路
 
-独立平台的限定名和直接或间接指向它的别名归插件管理。例如 `team-chat → p-team-b/chat` 和 `help → team-chat` 都不出现在原生设置中。原生接口保存时整体替换可见映射，自动保留这两项，提交以限定名或保留别名为源或目标的映射返回 `400`。保留项和原生配置合计最多 512 项
+独立平台的限定名和直接或间接指向它的别名归插件管理。例如 `team-chat → p-team-b/chat` 和 `help → team-chat` 都不出现在原生设置中。原生接口保存时整体替换可见映射，自动保留这两项，提交以限定名或保留别名为源或目标的映射返回 `422`。保留项和原生配置合计最多 512 项
 
 受信插件通过 [SDK 运行设置](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#公开服务)维护完整映射。停用或删除平台后，其限定名和仍指向它的别名不会转给内置平台。请求级设置也可调整映射，目标仍须符合账号、模型和功能权限
 
@@ -3856,9 +3856,10 @@ errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 
 | HTTP | 场景 |
 | --- | --- |
-| `400` | 配置、Cron 或状态参数无效 |
+| `400` | 备份配置组合、Cron 表达式或保留期限无效 |
 | `404` | 备份记录不存在 |
 | `409` | 已有活跃任务、状态冲突或存储身份锁定 |
+| `422` | 分页参数越界、`status` 或 `trigger` 值无效，或对象存储字段校验失败 |
 | `502` | S3 兼容服务返回无效或失败响应 |
 | `503` | PostgreSQL、`pg_dump` 或对象存储暂不可用 |
 
