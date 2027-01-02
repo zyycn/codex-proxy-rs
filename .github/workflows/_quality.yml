@@ -122,10 +122,6 @@ jobs:
         working-directory: backend
         run: cargo fmt --check
 
-      - name: Verify generated admin problem types
-        working-directory: backend
-        run: cargo run --locked -p gateway-admin --example admin_problems -- --check
-
       - name: Rust clippy
         working-directory: backend
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
@@ -139,8 +135,8 @@ jobs:
       - name: Build Rust tests once
         working-directory: backend
         run: |
-          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/nextest-cargo-metadata.json"
-          cargo nextest list --test main --locked --timings --list-type binaries-only --message-format json \
+          cargo metadata --format-version 1 --locked --features gateway-api/openapi > "$RUNNER_TEMP/nextest-cargo-metadata.json"
+          cargo nextest list --test main --locked --features gateway-api/openapi --timings --list-type binaries-only --message-format json \
             > "$RUNNER_TEMP/nextest-binaries.json"
 
       - name: Configure PostgreSQL and Redis test authentication

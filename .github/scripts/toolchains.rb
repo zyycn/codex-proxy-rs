@@ -10,7 +10,7 @@ module BuildToolchains
       raise "Missing pinned #{stage} image" unless match
       [match[1], match[2].split('-', 2).first]
     end
-    rust_image, image_rust = image.call('backend-builder', 'rust')
+    rust_image, image_rust = image.call('backend-(?:builder|source)', 'rust')
     _, node = image.call('frontend-builder', 'node')
     raise "Rust toolchain #{rust} differs from Docker builder #{image_rust}" unless rust == image_rust
     { 'rust' => rust, 'rust_image' => rust_image, 'node' => node }

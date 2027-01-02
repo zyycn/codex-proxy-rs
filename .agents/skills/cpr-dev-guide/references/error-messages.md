@@ -4,5 +4,5 @@
 
 - 管理端在四套 `errors.json` 使用本地化短句，通知按实际宽度检查单行。中文末尾无句号，如「请输入 API Key 名称」。模型 API 用英文，首字母大写，句末加句号，保留专名与缩写，如 `Request too large. Reduce the input size.`
 - 点明字段、对象或限制。只给可行的处置建议，不臆测原因，结果未知时不轻言重试
-- 管理端从错误来源选择领域变体和公开参数，API 返回 Problem。用 `pnpm --dir frontend problems:generate` 同步契约，前端统一翻译。模型和独立插件原生协议各自保留
+- 管理端从错误来源选择领域变体和公开参数，API 返回 Problem。用 `pnpm --dir frontend contract:generate` 同步契约，前端统一翻译。模型和独立插件原生协议各自保留
 - 先查调用方的文本依赖。保留机器码、分类、重试及账号处置语义。复用行为测试验证错误码与脱敏，不逐条建快照或字符串清单

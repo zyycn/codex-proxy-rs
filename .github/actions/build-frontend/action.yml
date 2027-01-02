@@ -17,6 +17,26 @@ runs:
       shell: bash
       run: ruby .github/scripts/toolchains.rb >> "$GITHUB_OUTPUT"
 
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: ${{ steps.toolchains.outputs.rust }}
+
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: backend -> target
+        shared-key: admin-openapi
+        cache-bin: false
+        save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+    - name: Generate and compare admin API contracts
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CARGO_PROFILE_DEV_DEBUG: '0'
+      run: bash "$GITHUB_ACTION_PATH/admin-openapi.sh"
+
     - name: Setup Node
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
