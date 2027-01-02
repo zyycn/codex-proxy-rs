@@ -96,14 +96,14 @@ pub enum ProviderAdminErrorKind {
 ///
 /// `message` 是 Provider 局部诊断，可能包含原始上游正文；通用管理用例不得自动把它作为公开文案
 /// 只有明确拥有原始诊断合同的调用方才能读取，`Debug` 始终只记录是否存在
-/// `public_message` 则是明确标记为可公开的静态提示，不允许携带动态上游材料
+/// 公开错误只能由管理端声明的类型构造
 #[derive(Clone, thiserror::Error)]
 #[error("provider admin operation failed: {kind:?}")]
 pub struct ProviderAdminError {
     kind: ProviderAdminErrorKind,
     #[source]
     diagnostic: Option<Arc<ProviderAdminDiagnostic>>,
-    public_message: Option<&'static str>,
+    pub(crate) problem: Option<Box<crate::model::AdminError>>,
 }
 
 impl std::fmt::Debug for ProviderAdminError {
@@ -112,7 +112,10 @@ impl std::fmt::Debug for ProviderAdminError {
             .debug_struct("ProviderAdminError")
             .field("kind", &self.kind)
             .field("message", &self.message().map(|_| "<redacted>"))
-            .field("public_message", &self.public_message)
+            .field(
+                "problem",
+                &self.public_problem().map(|problem| &problem.type_uri),
+            )
             .finish()
     }
 }
@@ -123,7 +126,7 @@ impl ProviderAdminError {
         Self {
             kind,
             diagnostic: None,
-            public_message: None,
+            problem: None,
         }
     }
 
@@ -141,16 +144,17 @@ impl ProviderAdminError {
         self
     }
 
-    /// Provider 明确允许公开的静态提示；不得承载上游响应或凭据材料
     #[must_use]
-    pub const fn with_public_message(mut self, message: &'static str) -> Self {
-        self.public_message = Some(message);
+    pub fn with_problem(mut self, problem: impl Into<crate::model::AdminError>) -> Self {
+        self.problem = Some(Box::new(problem.into()));
         self
     }
 
     #[must_use]
-    pub const fn public_message(&self) -> Option<&'static str> {
-        self.public_message
+    pub fn public_problem(&self) -> Option<&crate::model::problem::Problem> {
+        self.problem
+            .as_deref()
+            .map(crate::model::AdminError::problem)
     }
 
     #[must_use]
@@ -163,6 +167,38 @@ impl ProviderAdminError {
         self.diagnostic
             .as_ref()
             .and_then(|diagnostic| diagnostic.message.as_deref())
+    }
+}
+
+impl From<crate::model::problem::ProviderError> for ProviderAdminError {
+    fn from(error: crate::model::problem::ProviderError) -> Self {
+        Self::from_problem(error.into())
+    }
+}
+
+impl From<crate::model::problem::AccountError> for ProviderAdminError {
+    fn from(error: crate::model::problem::AccountError) -> Self {
+        Self::from_problem(error.into())
+    }
+}
+
+impl ProviderAdminError {
+    fn from_problem(problem: crate::model::AdminError) -> Self {
+        use crate::model::AdminErrorKind;
+        let kind = match problem.kind() {
+            AdminErrorKind::Invalid => ProviderAdminErrorKind::Invalid,
+            AdminErrorKind::NotFound => ProviderAdminErrorKind::NotFound,
+            AdminErrorKind::Conflict => ProviderAdminErrorKind::Conflict,
+            AdminErrorKind::BadGateway => ProviderAdminErrorKind::BadGateway,
+            AdminErrorKind::UpstreamResultUnknown => ProviderAdminErrorKind::Ambiguous,
+            AdminErrorKind::Unavailable | AdminErrorKind::RateLimited => {
+                ProviderAdminErrorKind::Unavailable
+            }
+            AdminErrorKind::Internal | AdminErrorKind::Forbidden | AdminErrorKind::Unauthorized => {
+                ProviderAdminErrorKind::Internal
+            }
+        };
+        Self::new(kind).with_problem(problem)
     }
 }
 

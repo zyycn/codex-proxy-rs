@@ -43,7 +43,7 @@ export function useProxyTargetTest(onStale: () => void) {
           row.error = proxyBatchFailure(item).message
         }
       }
-      if (results.some(item => item.status === 'failed' && item.httpStatus === 409))
+      if (results.some(item => item.status === 'failed' && item.problem?.status === 409))
         onStale()
     }
     catch (cause) {

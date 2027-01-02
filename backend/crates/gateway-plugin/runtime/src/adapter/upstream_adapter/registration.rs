@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gateway_admin::model::{AdminError, plugins::instances::PluginInstance};
+use gateway_admin::model::{AdminError, plugins::instances::PluginInstance, problem::RuntimeError};
 use gateway_plugin_sdk::{
     Capability, Manifest,
     call::upstream_adapter::{REGISTER_METHOD, UpstreamAdapterRegistration},
@@ -13,6 +13,8 @@ use crate::{
     RpcSession, adapter::scope::BindingScope, callback::PluginCallbacks,
     upstream_target::UpstreamTarget,
 };
+
+const MAXIMUM_ADAPTERS: usize = 16;
 
 pub(crate) async fn prepare(
     manifest: &Manifest,
@@ -25,9 +27,13 @@ pub(crate) async fn prepare(
         return Ok(Vec::new());
     };
     let registration: UpstreamAdapterRegistration =
-        crate::adapter::read_registration(&session, REGISTER_METHOD, "上游适配器").await?;
-    if registration.adapters.len() > 16 {
-        return Err(AdminError::invalid("单个插件最多声明 16 个上游适配器"));
+        crate::adapter::read_registration(&session, REGISTER_METHOD, Capability::UpstreamAdapter)
+            .await?;
+    if registration.adapters.len() > MAXIMUM_ADAPTERS {
+        return Err(RuntimeError::AdapterLimit {
+            limit: MAXIMUM_ADAPTERS,
+        }
+        .into());
     }
     let mut entries = Vec::new();
     for declaration in registration.adapters {

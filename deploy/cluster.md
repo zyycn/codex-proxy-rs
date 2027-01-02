@@ -55,9 +55,9 @@ Gateway 仅从环境变量 `CPR_GATEWAY_RELAY_MODE` 读取模式，默认 CPR �
 
 在接入流量前或排查续接故障时，管理员可让指定 Gateway 向另一实例发起一次无业务探测。两种模式都使用当前登记的中继地址和端口。进程运行期间可重复检查，无需重启
 
-1. 通过可信管理通道分别访问 A、B，确保请求固定到对应实例。在两端以管理员身份调用 `GET /api/admin/system/version`，记下各自的 `data.instanceId`。进程重启后重新取值
+1. 通过可信管理通道分别访问 A、B，确保请求固定到对应实例。在两端以管理员身份调用 `GET /api/admin/system/version`，记下各自的 `instanceId`。进程重启后重新取值
 2. 在 A 调用 `POST /api/admin/system/relay/probe`，以 `application/json` 提交 `{"targetInstanceId":"<B 的实例 ID>"}`。再从 B 向 A 做一次
-3. 分别核对 `data.sourceInstanceId`、`data.targetInstanceId` 与预期方向一致，两个方向的 `data.success` 都须为 `true`。失败时查看[失败阶段](../docs/api.md#中继探测)。滚动升级期间还要确认对端版本支持该探测
+3. 分别核对 `sourceInstanceId`、`targetInstanceId` 与预期方向一致，两个方向的 `success` 都须为 `true`。失败时查看[失败阶段](../docs/api.md#中继探测)。滚动升级期间还要确认对端版本支持该探测
 
 原生模式会新建完整的双向 TLS 连接。网格模式核对实例和随机应答，仍须在网格侧确认两个方向的身份、加密和隔离。探测不影响本机就绪，也不能证明上游连接可续接
 

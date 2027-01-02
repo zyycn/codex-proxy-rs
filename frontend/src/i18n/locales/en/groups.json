@@ -16,8 +16,7 @@
       "disabled": "Group disabled",
       "enabled": "Group enabled",
       "groupDeleted": "Group deleted",
-      "deletedGroupDeletedGroups": "Deleted {count} group | Deleted {count} groups",
-      "partialDeletion": "Deleted {count} groups, the remaining groups were not deleted: {value}"
+      "deletedGroupDeletedGroups": "Deleted {count} group | Deleted {count} groups"
     },
     "filters": {
       "searchAccountGroup": "Search account group",

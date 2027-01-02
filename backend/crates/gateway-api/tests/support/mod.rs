@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
     extract::ConnectInfo,
-    http::{Method, Request, header},
+    http::{Method, Request, StatusCode, header},
 };
 use gateway_admin::{
     model::system::{
@@ -75,6 +75,11 @@ pub(crate) fn cookie_request(method: Method, uri: &str, cookie: &str) -> Request
         .header(header::COOKIE, cookie)
         .body(Body::empty())
         .expect("client cookie request")
+}
+
+pub(crate) async fn assert_no_content(response: axum::response::Response) {
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(to_bytes(response.into_body(), 1).await.unwrap().is_empty());
 }
 
 pub(crate) async fn response_json(response: axum::response::Response) -> Value {

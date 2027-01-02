@@ -16,6 +16,7 @@ use gateway_admin::{
             PluginCompatibilityConfirmation, PluginInstance, PluginInstanceRuntimeFailure,
             PluginInstanceSnapshot,
         },
+        problem::RuntimeError,
     },
     ports::plugins::{PluginConfigurationChange, PluginPreparation},
 };
@@ -37,6 +38,8 @@ pub(super) struct Candidate<'a> {
     pub(super) checked: Option<&'a Arc<ValidatedPackage>>,
 }
 
+const MAXIMUM_INSTANCES: usize = 64;
+
 impl PluginRuntime {
     async fn freeze_provider(
         &self,
@@ -55,18 +58,18 @@ impl PluginRuntime {
         let capacity = self
             .provider_capacity
             .as_ref()
-            .ok_or_else(|| AdminError::unavailable("Provider 调度服务不可用"))?;
+            .ok_or(RuntimeError::SchedulerUnavailable)?;
         let snapshot = self
             .store
             .provider_snapshot(&instance.instance_id)
             .await
-            .map_err(|_| AdminError::unavailable("Provider 账号和模型目录读取失败"))?;
+            .map_err(|_| RuntimeError::CatalogUnavailable)?;
         if check_authentication && !snapshot.account_ids.is_empty() {
             let kinds = self
                 .store
                 .provider_authentication_kinds(&instance.instance_id)
                 .await
-                .map_err(|_| AdminError::unavailable("读取已有账号的认证方式失败"))?;
+                .map_err(|_| RuntimeError::AccountAuthUnavailable)?;
             entry.check_authentication(&kinds)?;
         }
         entry
@@ -91,7 +94,7 @@ impl PluginRuntime {
         self.record_preparation(target_revision, PreparationDiagnostic::Preparing);
         let result = tokio::select! {
             biased;
-            () = self.generations.shutting_down.cancelled() => Err(AdminError::unavailable("插件运行时正在关闭")),
+            () = self.generations.shutting_down.cancelled() => Err(RuntimeError::ShuttingDown.into()),
             result = self.prepare_inner(snapshot, request_body_limit, candidate) => result,
         };
         match &result {
@@ -116,10 +119,13 @@ impl PluginRuntime {
         candidate: Option<Candidate<'_>>,
     ) -> Result<ExtensionSetReference, AdminError> {
         if self.generations.shutting_down.is_cancelled() {
-            return Err(AdminError::unavailable("插件运行时正在关闭"));
+            return Err(RuntimeError::ShuttingDown.into());
         }
-        if snapshot.instances.len() > 64 {
-            return Err(AdminError::invalid("最多配置 64 个插件实例"));
+        if snapshot.instances.len() > MAXIMUM_INSTANCES {
+            return Err(RuntimeError::InstanceLimit {
+                limit: MAXIMUM_INSTANCES,
+            }
+            .into());
         }
         let required_revision = candidate.as_ref().map(|_| snapshot.config_revision);
         let Candidate {
@@ -135,9 +141,7 @@ impl PluginRuntime {
                         && instance.artifact_sha256 == confirmation.artifact_sha256
                 }))
         {
-            return Err(AdminError::conflict(
-                "宿主或插件包已变化，请重新确认启动风险",
-            ));
+            return Err(RuntimeError::ConfirmationExpired.into());
         }
         let fingerprint = fingerprint(&snapshot)?;
         let mut index = self.generations.begin_preparation().await?;
@@ -149,7 +153,7 @@ impl PluginRuntime {
                 required_revision == Some(instance.revision)
                     && set.failures.contains_key(&instance.id)
             }) {
-                return Err(AdminError::unavailable("插件启动失败，请重新启用后重试"));
+                return Err(RuntimeError::StartupFailed.into());
             }
             return Ok(ExtensionSetReference::new(set.id.clone(), set));
         }
@@ -168,7 +172,7 @@ impl PluginRuntime {
             .filter(|instance| instance.enabled)
         {
             if !identities.insert(instance.id.clone()) {
-                return Err(AdminError::invalid("插件实例 ID 重复"));
+                return Err(RuntimeError::DuplicateInstanceId.into());
             }
             let identity = instance_fingerprint(&instance)?;
             instances.push((instance, identity));
@@ -240,17 +244,19 @@ impl PluginRuntime {
                     error @ (InstancePreparationError::UnloadablePackage(_)
                     | InstancePreparationError::IncompatiblePackage(_)),
                 ) => {
-                    let code = if matches!(&error, InstancePreparationError::IncompatiblePackage(_))
-                    {
-                        "version_incompatible"
-                    } else {
-                        "package_unloadable"
+                    let (code, message) = match error {
+                        InstancePreparationError::IncompatiblePackage(reason) => {
+                            ("version_incompatible", format!("插件版本不兼容：{reason}"))
+                        }
+                        other => (
+                            "package_unloadable",
+                            other.into_admin_error().message().to_owned(),
+                        ),
                     };
-                    let error = error.into_admin_error();
                     tracing::error!(
                         event = "plugin.instance.quarantined",
                         instance_id = instance.id,
-                        reason = error.message(),
+                        reason = message,
                         "插件未通过启动兼容检查，未挂载任何能力"
                     );
                     // 包无法装载时没有可执行能力，不能发布全局拒绝占位阻断宿主
@@ -258,7 +264,7 @@ impl PluginRuntime {
                         instance.id.clone(),
                         PluginInstanceRuntimeFailure {
                             code: code.to_owned(),
-                            message: error.message().to_owned(),
+                            message,
                         },
                     );
                 }
@@ -300,7 +306,7 @@ impl PluginRuntime {
         let endpoints = (!endpoints.is_empty())
             .then(|| gateway_core::routing::EndpointRegistry::new(endpoints))
             .transpose()
-            .map_err(|_| AdminError::invalid("Provider 端点注册冲突，请检查已启用的实例"))?;
+            .map_err(|_| RuntimeError::EndpointConflict)?;
         let id = ExtensionSetId::new(uuid::Uuid::new_v4().to_string())
             .map_err(|_| AdminError::internal("插件集合 ID 无效"))?;
         let observers = crate::adapter::observer::PluginObserverPlan::compile(
@@ -315,7 +321,7 @@ impl PluginRuntime {
             self.extensions
                 .observers
                 .register(id.clone(), plan)
-                .map_err(|_| AdminError::invalid("插件观察计划注册冲突"))
+                .map_err(|_| RuntimeError::ObserverConflict)
         })
         .transpose()?;
         let policies = crate::adapter::policy::PluginRequestPolicyPlan::compile(policy_entries)?
@@ -323,7 +329,7 @@ impl PluginRuntime {
                 self.extensions
                     .policies
                     .register(id.clone(), plan)
-                    .map_err(|_| AdminError::invalid("插件请求策略计划注册冲突"))
+                    .map_err(|_| RuntimeError::PolicyConflict)
             })
             .transpose()?;
         let middleware =
@@ -334,7 +340,7 @@ impl PluginRuntime {
         let execution =
             if middleware.is_some() || upstream_adapters.is_some() || !executors.is_empty() {
                 let registry = gateway_core::engine::provider::ProviderRegistry::new(executors)
-                    .map_err(|_| AdminError::invalid("Provider 平台标识重复"))?;
+                    .map_err(|_| RuntimeError::DuplicateProvider)?;
                 Some(
                     self.extensions
                         .execution
@@ -346,7 +352,7 @@ impl PluginRuntime {
                                 providers: registry,
                             }),
                         )
-                        .map_err(|_| AdminError::invalid("插件执行计划注册冲突"))?,
+                        .map_err(|_| RuntimeError::PlanConflict)?,
                 )
             } else {
                 None
@@ -359,7 +365,7 @@ impl PluginRuntime {
                 self.extensions
                     .authentications
                     .register(id.clone(), plan)
-                    .map_err(|_| AdminError::invalid("插件入口认证计划注册冲突"))
+                    .map_err(|_| RuntimeError::AuthPlanConflict)
             })
             .transpose()?;
         let set = Arc::new(PreparedSet {
@@ -389,7 +395,7 @@ impl PluginPreparation for PluginRuntime {
         metadata: &gateway_admin::model::plugins::PluginArtifactMetadata,
     ) -> Result<bool, AdminError> {
         if instance.artifact_sha256 != metadata.sha256 {
-            return Err(AdminError::invalid("插件配置与制品不匹配"));
+            return Err(RuntimeError::ArtifactMismatch.into());
         }
         // 安装时已验证声明；只读列表不重新解包，CPU 工作仍受统一校验容量约束
         let slot = self.validation.acquire().await?;

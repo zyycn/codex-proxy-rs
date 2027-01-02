@@ -1,4 +1,4 @@
-//! 插件私有状态迁移的开始、撤销与存储错误映射
+//! 插件私有状态迁移的准入、开始与撤销
 
 use std::sync::Arc;
 
@@ -7,7 +7,7 @@ use crate::{
         AdminError, Revision,
         plugins::state::{PluginStateConfiguration, PluginStateTransition},
     },
-    ports::plugins::{PluginStateStore, PluginStateStoreError, PluginStateStoreErrorKind},
+    ports::plugins::PluginStateStore,
 };
 
 pub(super) struct PluginStateService {
@@ -28,7 +28,7 @@ impl PluginStateService {
         self.store
             .transition_required(instance_id, target)
             .await
-            .map_err(map_state_error)
+            .map_err(Into::into)
     }
 
     pub(super) async fn begin_transition(
@@ -46,7 +46,7 @@ impl PluginStateService {
                 target,
             )
             .await
-            .map_err(map_state_error)
+            .map_err(Into::into)
     }
 
     pub(super) async fn abort_transition(&self, transition_id: &str) {
@@ -56,20 +56,5 @@ impl PluginStateService {
                 "failed to discard plugin state staging generation"
             );
         }
-    }
-}
-
-fn map_state_error(error: PluginStateStoreError) -> AdminError {
-    match error.kind() {
-        PluginStateStoreErrorKind::Invalid => AdminError::invalid("插件状态声明不合法"),
-        PluginStateStoreErrorKind::NotFound => AdminError::not_found("插件状态实例不存在"),
-        PluginStateStoreErrorKind::Conflict => {
-            AdminError::conflict("插件状态版本不兼容或已发生并发变更")
-        }
-        PluginStateStoreErrorKind::Quota => AdminError::conflict("插件状态迁移超过声明配额"),
-        PluginStateStoreErrorKind::PermissionDenied => {
-            AdminError::conflict("插件状态 fence 已失效")
-        }
-        PluginStateStoreErrorKind::Unavailable => AdminError::unavailable("插件状态存储暂不可用"),
     }
 }

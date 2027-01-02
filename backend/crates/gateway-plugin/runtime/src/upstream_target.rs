@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use gateway_admin::model::AdminError;
+use gateway_admin::model::{AdminError, problem::RuntimeError};
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::upstream_adapter::{UpstreamAdapterDeclaration, UpstreamPath, UpstreamPathPurpose},
@@ -23,7 +23,7 @@ impl UpstreamTarget {
         let base = Url::parse(base_url)
             .ok()
             .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
-            .ok_or_else(|| AdminError::invalid("上游 Base URL 无效"))?;
+            .ok_or(RuntimeError::InvalidUpstreamUrl)?;
         let paths = paths
             .iter()
             .map(|path| (path.path.clone(), path.purpose))

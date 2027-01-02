@@ -303,9 +303,12 @@ async fn key_delete_conflict_reports_occupancy_without_disclosing_dependencies()
         panic!("expected one rejected deletion");
     };
     assert_eq!(error.kind(), AdminErrorKind::Conflict);
-    assert!(error.message().contains("插件托管"));
-    assert!(error.message().contains("所属插件实例"));
-    assert!(!error.message().contains("private binding"));
+    assert_eq!(error.problem().type_uri, "/problems/key/plugin-managed");
+    assert!(
+        !serde_json::to_string(error.problem())
+            .unwrap()
+            .contains("private binding")
+    );
 }
 
 #[tokio::test]
@@ -602,7 +605,7 @@ async fn duplicate_keys_return_actionable_conflicts_without_disclosing_the_key()
         .await
         .unwrap_err();
     assert_eq!(error.kind(), AdminErrorKind::Conflict);
-    assert_eq!(error.message(), "API Key 已存在，请使用其他密钥");
+    assert_eq!(error.problem().type_uri, "/problems/key/already-exists");
     assert!(!format!("{error:?}").contains(key));
 }
 
@@ -642,7 +645,7 @@ async fn duplicate_names_report_the_same_actionable_conflict_on_create_and_updat
         .unwrap_err();
     for error in [created, updated] {
         assert_eq!(error.kind(), AdminErrorKind::Conflict);
-        assert_eq!(error.message(), "名称已存在");
+        assert_eq!(error.problem().type_uri, "/problems/common/duplicate-name");
     }
 }
 

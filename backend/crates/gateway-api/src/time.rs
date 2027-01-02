@@ -5,6 +5,13 @@ use gateway_core::time::DeploymentTimeZone;
 
 use crate::WireValidationError;
 
+fn invalid_time_range() -> WireValidationError {
+    WireValidationError::problem(
+        "timeRange",
+        gateway_admin::model::problem::CommonError::InvalidTimeRange,
+    )
+}
+
 /// 解析 RFC3339 时间；错误不回显原始值
 pub fn parse_datetime(value: Option<&str>) -> Result<Option<DateTime<Utc>>, WireValidationError> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
@@ -12,7 +19,7 @@ pub fn parse_datetime(value: Option<&str>) -> Result<Option<DateTime<Utc>>, Wire
     };
     DateTime::parse_from_rfc3339(value)
         .map(|value| Some(value.with_timezone(&Utc)))
-        .map_err(|_| WireValidationError::new("timeRange"))
+        .map_err(|_| invalid_time_range())
 }
 
 pub(crate) fn query_range(
@@ -26,7 +33,7 @@ pub(crate) fn query_range(
     use gateway_admin::model::observability::{CalendarPeriod, TimeRange};
     if start.is_some() || end.is_some() {
         if period.is_some() || as_of.is_some() {
-            return Err(WireValidationError::new("timeRange"));
+            return Err(invalid_time_range());
         }
         let end = parse_datetime(end)?.unwrap_or_else(Utc::now);
         let start = match parse_datetime(start)? {
@@ -35,10 +42,10 @@ pub(crate) fn query_range(
                 let period = CalendarPeriod::parse(default_period)
                     .map_err(|_| WireValidationError::new("period"))?;
                 return TimeRange::calendar_at(period, end, timezone)
-                    .map_err(|_| WireValidationError::new("timeRange"));
+                    .map_err(|_| invalid_time_range());
             }
         };
-        return TimeRange::new(start, end).map_err(|_| WireValidationError::new("timeRange"));
+        return TimeRange::new(start, end).map_err(|_| invalid_time_range());
     }
     let end = match as_of {
         Some(value) => DateTime::from_timestamp_millis(value)
@@ -47,7 +54,7 @@ pub(crate) fn query_range(
     };
     let period = CalendarPeriod::parse(period.unwrap_or(default_period))
         .map_err(|_| WireValidationError::new("period"))?;
-    TimeRange::calendar_at(period, end, timezone).map_err(|_| WireValidationError::new("timeRange"))
+    TimeRange::calendar_at(period, end, timezone).map_err(|_| invalid_time_range())
 }
 
 #[derive(Clone, Copy)]

@@ -1,37 +1,22 @@
 {
   "common": {
     "errors": {
-      "deletionUnconfirmed": "一部の削除結果を確認できません。リストを更新し、残っている項目を確認してから選択し直してください。",
+      "deletionUnconfirmed": "削除結果不明、再読み込みで確認",
       "canceled": "リクエストをキャンセルしました",
       "timeout": "リクエストがタイムアウトしました",
-      "network": "サービスに接続できません",
-      "invalidParameters": "リクエストのパラメーターが無効です",
-      "signInRequired": "ログインが必要です",
-      "forbidden": "この操作を行う権限がありません",
-      "notFound": "指定されたエンドポイントが見つかりません",
-      "conflict": "現在のリソースの状態では操作できません",
-      "payloadTooLarge": "リクエストのサイズが大きすぎます",
+      "network": "接続できません",
       "unsupportedFormat": "サポートされていないリクエスト形式です",
-      "invalidContent": "リクエストの内容が無効です",
-      "rateLimited": "リクエストが多すぎます",
-      "internal": "サーバー内部エラー",
-      "upstreamFailure": "上流サービスへのリクエストに失敗しました",
-      "unavailable": "サービスを一時的に利用できません",
       "upstreamTimeout": "上流サービスの応答がタイムアウトしました",
       "http": "リクエストに失敗しました（HTTP {status}）",
       "request": "リクエストに失敗しました",
-      "responseTooLarge": "レスポンスがサイズの上限を超えています",
-      "unsupportedResponse": "サポートされていない形式のレスポンスです",
-      "sessionExpired": "セッションの有効期限が切れました。再度ログインしてください",
+      "responseTooLarge": "応答が大きすぎます",
+      "unsupportedResponse": "未対応の応答形式です",
       "operation": "操作に失敗しました",
       "copy": "クリップボードに書き込めません",
       "nothingToCopy": "コピーする内容がありません",
-      "malformedJson": "リクエスト本文が有効な JSON ではありません",
-      "invalidTimeRange": "時間範囲が無効です",
-      "invalidCredentials": "ログイン情報が正しくありません",
-      "invalidAdminApiKey": "管理者 API キーが無効です",
-      "tooManyLoginAttempts": "ログインの試行回数が多すぎます",
-      "upstreamResultUnknown": "上流の処理結果が不明です。状態を更新してから再試行が必要か確認してください"
+      "retryAfter": "{seconds} 秒後に再試行してください",
+      "checkPlugin": "プラグイン設定を確認してください",
+      "checkMigration": "データベース移行を確認してください"
     },
     "status": {
       "disabled": "無効",
@@ -67,11 +52,13 @@
       "disable": "無効にする"
     },
     "batch": {
-      "limitExceeded": "{count} 件あります。一度に送信できるのは {limit} 件までです。",
+      "limitExceeded": "{count} 件選択中、上限 {limit} 件",
       "actions": "一括操作",
       "selected": "{count} 件選択中",
       "edit": "編集",
-      "delete": "削除"
+      "delete": "削除",
+      "skipped": "未実行",
+      "deletionSummary": "{total} 件中 {deleted} 件を削除"
     },
     "providers": {
       "all": "すべてのプラットフォーム",

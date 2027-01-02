@@ -28,7 +28,10 @@ async fn scheduler_bindings_require_reject_on_failure() {
     let Err(error) = runtime.validate(instance).await else {
         panic!("账号调度绑定不得允许故障委托");
     };
-    assert!(error.message().contains("reject"));
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/runtime/reject-required"
+    );
 }
 
 #[tokio::test]

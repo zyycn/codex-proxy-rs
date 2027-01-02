@@ -3,6 +3,8 @@
 use crate::data_plane::generation::{
     GenerationEndpoint, GenerationHttpRequest, ResponseAuthorization, execute_prepared_generation,
 };
+use gateway_admin::model::problem::CommonError;
+use gateway_admin::model::problem::InputError;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -10,7 +12,7 @@ use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
     extract::{
-        ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State, rejection::BytesRejection,
+        ConnectInfo, DefaultBodyLimit, Extension, Request, State, rejection::BytesRejection,
     },
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -33,10 +35,7 @@ use sha2::{Digest as _, Sha256};
 use crate::middleware::headers::{decode_headers, encode_headers};
 use crate::{
     SessionState,
-    admin::{
-        AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse,
-        wire::map_admin_service_error,
-    },
+    admin::{AdminAuth, AdminError, AdminJson, AdminPath, AdminQuery, AdminResponse},
     data_plane::{
         error::{gateway_error_response, protocol_error_response},
         responses::decode_request_with_body,
@@ -105,23 +104,20 @@ impl TargetPath {
 async fn model_responses(
     _: AdminAuth,
     State(state): State<crate::ApiState>,
-    Path(path): Path<TargetPath>,
+    AdminPath(path): AdminPath<TargetPath>,
     AdminQuery(query): AdminQuery<ModelResponsesQuery>,
     parts: axum::http::request::Parts,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, AdminError> {
-    let body = body.map_err(|error| {
-        AdminError::invalid_request(error.status(), "插件模型请求正文过大或无法读取")
-    })?;
+    let body = body.map_err(super::body_error)?;
     let target = path.target();
     state
         .admin_services()
         .plugin_management()
         .validate_target(&target)
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     let client_key_id = ClientApiKeyId::new(query.client_key_id)
-        .map_err(|_| AdminError::bad_request("Client Key 标识不合法"))?;
+        .map_err(|_| AdminError::invalid_field("clientKeyId"))?;
     // 推理身份由显式 Key 决定；原始 HTTP 头仍完整交给插件，原生上游自行构造认证
     let headers = parts.headers;
     let (decoded, middleware_body) =
@@ -201,7 +197,7 @@ fn plugin_model_authorization_error(error: gateway_admin::model::AdminError) -> 
 async fn start_callback<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
-    Path((instance_id, artifact_sha256, revision)): Path<(String, String, u64)>,
+    AdminPath((instance_id, artifact_sha256, revision)): AdminPath<(String, String, u64)>,
     AdminJson(command): AdminJson<StartPluginManagementCallback>,
 ) -> Result<impl IntoResponse, AdminError> {
     let target = PluginManagementTarget {
@@ -213,29 +209,22 @@ async fn start_callback<S: SessionState + Send + Sync>(
         .admin_services()
         .plugin_management()
         .start_callback(&target, command, auth.context())
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(ticket),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, ticket))
 }
 
 async fn callback<S: SessionState + Send + Sync>(
     State(state): State<S>,
-    Path(path): Path<ResourcePath>,
+    AdminPath(path): AdminPath<ResourcePath>,
     request: Request,
 ) -> Result<Response, AdminError> {
     // Axum 为 GET 路由自动提供 HEAD；预取或探测不能消耗一次性登录票据
     if request.method() != axum::http::Method::GET {
-        return Err(AdminError::invalid_request(
-            StatusCode::METHOD_NOT_ALLOWED,
-            "插件登录回调仅允许 GET",
-        ));
+        return Err(CommonError::MethodNotAllowed.into());
     }
     let query = request.uri().query().unwrap_or_default().to_owned();
     if query.len() > 8192 {
-        return Err(AdminError::bad_request("插件登录回调查询过大"));
+        return Err(InputError::CallbackQueryTooLarge.into());
     }
     let mut values =
         url::form_urlencoded::parse(query.as_bytes()).filter(|(name, _)| name == "state");
@@ -243,10 +232,10 @@ async fn callback<S: SessionState + Send + Sync>(
         .next()
         .map(|(_, value)| value.into_owned())
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AdminError::bad_request("插件登录回调缺少 state"))?;
+        .ok_or(InputError::CallbackStateRequired)?;
     let headers = encode_headers(request.headers());
     if values.next().is_some() || to_bytes(request.into_body(), 0).await.is_err() {
-        return Err(AdminError::bad_request("插件登录回调 state 重复或包含正文"));
+        return Err(InputError::InvalidCallback.into());
     }
     let result = state
         .admin_services()
@@ -266,8 +255,7 @@ async fn callback<S: SessionState + Send + Sync>(
                 request_id: uuid::Uuid::now_v7().to_string(),
             },
         )
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     raw_response(result)
 }
 
@@ -293,19 +281,14 @@ async fn views<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let views = state
-        .admin_services()
-        .plugin_management()
-        .views()
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(views)))
+    let views = state.admin_services().plugin_management().views().await?;
+    Ok(AdminResponse::new(StatusCode::OK, views))
 }
 
 async fn handle<S: SessionState + Send + Sync>(
     auth: AdminAuth,
     State(state): State<S>,
-    Path(path): Path<ResourcePath>,
+    AdminPath(path): AdminPath<ResourcePath>,
     request: Request,
 ) -> Result<Response, AdminError> {
     let content_type = request
@@ -313,15 +296,21 @@ async fn handle<S: SessionState + Send + Sync>(
         .get(header::CONTENT_TYPE)
         .map(|value| value.to_str().map(str::to_owned))
         .transpose()
-        .map_err(|_| AdminError::bad_request("Content-Type 无效"))?;
+        .map_err(|_| InputError::InvalidContentType)?;
     let target = path.target();
     let method = request.method().as_str().to_owned();
     let query = request.uri().query().unwrap_or_default().to_owned();
     let headers = encode_headers(request.headers());
     let body = to_bytes(request.into_body(), MAXIMUM_BODY_BYTES)
         .await
-        .map_err(|_| {
-            AdminError::invalid_request(StatusCode::PAYLOAD_TOO_LARGE, "插件管理正文过大或无法读取")
+        .map_err(|error| {
+            if std::error::Error::source(&error)
+                .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
+            {
+                CommonError::PayloadTooLarge
+            } else {
+                CommonError::InvalidBody
+            }
         })?;
     let result = state
         .admin_services()
@@ -340,8 +329,7 @@ async fn handle<S: SessionState + Send + Sync>(
                 request_id: auth.context().request_id.clone(),
             },
         )
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     raw_response(result)
 }
 
@@ -355,7 +343,7 @@ struct ResourceData {
 async fn resources<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
-    Path((instance_id, artifact_sha256, revision)): Path<(String, String, u64)>,
+    AdminPath((instance_id, artifact_sha256, revision)): AdminPath<(String, String, u64)>,
     AdminJson(paths): AdminJson<Vec<String>>,
 ) -> Result<impl IntoResponse, AdminError> {
     let target = PluginManagementTarget {
@@ -367,8 +355,7 @@ async fn resources<S: SessionState + Send + Sync>(
         .admin_services()
         .plugin_management()
         .resources(&target, &paths)
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     let data = items
         .into_iter()
         .map(|item| ResourceData {
@@ -376,13 +363,13 @@ async fn resources<S: SessionState + Send + Sync>(
             body: base64::engine::general_purpose::STANDARD.encode(item.body),
         })
         .collect::<Vec<_>>();
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn resource<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
-    Path(path): Path<ResourcePath>,
+    AdminPath(path): AdminPath<ResourcePath>,
     headers: HeaderMap,
 ) -> Result<Response, AdminError> {
     load_resource(&state, path, false, &headers).await
@@ -390,7 +377,7 @@ async fn resource<S: SessionState + Send + Sync>(
 
 async fn public_resource<S: SessionState + Send + Sync>(
     State(state): State<S>,
-    Path(path): Path<ResourcePath>,
+    AdminPath(path): AdminPath<ResourcePath>,
     headers: HeaderMap,
 ) -> Result<Response, AdminError> {
     // 只分派已授予 public_resource 的不可变静态字节，不启动 handler 或继承 Cookie 权限
@@ -407,8 +394,7 @@ async fn load_resource<S: SessionState + Send + Sync>(
         .admin_services()
         .plugin_management()
         .resource(&path.target(), &path.path, public)
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     // 先复核会话、实例版本和资源授权；条件请求不能绕过撤销检查
     if result.status != 200 || result.body.len() > MAXIMUM_BODY_BYTES {
         return raw_response(result);
@@ -422,7 +408,7 @@ async fn load_resource<S: SessionState + Send + Sync>(
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.finalize())
     )
     .parse()
-    .map_err(|_| AdminError::bad_gateway())?;
+    .map_err(|_| CommonError::UpstreamFailure)?;
     let not_modified = headers
         .typed_get::<IfNoneMatch>()
         .is_some_and(|condition| !condition.precondition_passes(&etag));
@@ -441,13 +427,13 @@ async fn load_resource<S: SessionState + Send + Sync>(
 
 fn raw_response(result: PluginManagementResponse) -> Result<Response, AdminError> {
     if result.body.len() > MAXIMUM_BODY_BYTES || !(200..=599).contains(&result.status) {
-        return Err(AdminError::bad_gateway());
+        return Err(CommonError::UpstreamFailure.into());
     }
     let content_type =
-        HeaderValue::from_str(&result.content_type).map_err(|_| AdminError::bad_gateway())?;
+        HeaderValue::from_str(&result.content_type).map_err(|_| CommonError::UpstreamFailure)?;
     let mut response = Response::new(Body::from(Bytes::from_owner(result.body)));
     *response.status_mut() =
-        StatusCode::from_u16(result.status).map_err(|_| AdminError::bad_gateway())?;
+        StatusCode::from_u16(result.status).map_err(|_| CommonError::UpstreamFailure)?;
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, content_type);
     headers.insert(
@@ -468,7 +454,7 @@ fn raw_response(result: PluginManagementResponse) -> Result<Response, AdminError
         HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"),
     );
     // 宿主提供默认值，插件显式字段随后覆盖；保留同名多值，只验证 HTTP 语法
-    headers.extend(decode_headers(result.headers).map_err(|_| AdminError::bad_gateway())?);
+    headers.extend(decode_headers(result.headers).map_err(|_| CommonError::UpstreamFailure)?);
     Ok(plugin_response(response))
 }
 

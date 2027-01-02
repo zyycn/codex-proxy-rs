@@ -6,7 +6,11 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import HelpPopover from '@/components/HelpPopover.vue'
 
-defineProps<{ disabled: boolean, mixed?: ApiKeyLimitField[] }>()
+defineProps<{
+  disabled: boolean
+  mixed?: ApiKeyLimitField[]
+  errors: Partial<Record<ApiKeyLimitField, string>>
+}>()
 const emit = defineEmits<{ edit: [field: ApiKeyLimitField] }>()
 const dailyLimitUsd = defineModel<string>('dailyLimitUsd', { required: true })
 const weeklyLimitUsd = defineModel<string>('weeklyLimitUsd', { required: true })
@@ -51,7 +55,7 @@ function update(field: typeof fields.value[number], value: string) {
 
 <template>
   <div class="grid gap-4" :class="mixed ? 'min-[24rem]:grid-cols-2 md:grid-cols-4' : 'grid-cols-2 sm:grid-cols-4'">
-    <ZFormItem v-for="field in fields" :key="field.key" :prop="field.key" :label="field.label">
+    <ZFormItem v-for="field in fields" :key="field.key" :prop="field.key" :label="field.label" :error="errors[field.key]">
       <template v-if="field.key === 'requestsPerMinute'" #label-extra>
         <HelpPopover :label="field.label" :content="t('keys.editor.rpmHelp')" />
       </template>

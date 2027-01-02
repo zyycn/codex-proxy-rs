@@ -14,6 +14,7 @@ use crate::{
             },
             state::{PluginStateCommit, PluginStateConfiguration},
         },
+        problem::PluginError,
     },
     ports::plugins::PluginConfigurationChange,
     use_case::{map_store_error, publish_committed},
@@ -44,7 +45,7 @@ impl PluginsService {
             .iter()
             .find(|instance| instance.id == target.id)
             .cloned()
-            .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
+            .ok_or(PluginError::InstanceNotFound)?;
         let previous_state = if previous.artifact_sha256 == target.artifact_sha256 {
             change.validate(previous.clone()).await?
         } else {
@@ -125,7 +126,7 @@ impl PluginsService {
                 .await
                 .map_err(|error| map_store_error(error, "plugin"))?;
             if current.config_revision != expected_revision {
-                return Err(AdminError::conflict("迁移期间插件配置已发生变化"));
+                return Err(PluginError::MigrationConflict.into());
             }
             let candidate_revision = next_revision(expected_revision)?;
             target.revision = candidate_revision;
@@ -195,9 +196,7 @@ impl PluginsService {
                 .await
                 .map_err(|error| map_store_error(error, "plugin"))?;
             if snapshot.config_revision != disabled_revision {
-                return Err(AdminError::conflict(
-                    "状态迁移失败；实例已保持停用，且配置已被其他操作修改",
-                ));
+                return Err(PluginError::MigrationConflict.into());
             }
             let candidate_revision = next_revision(disabled_revision)?;
             let mut restore = previous.clone();
@@ -232,7 +231,7 @@ impl PluginsService {
                     error_kind = ?error.kind(),
                     "plugin state migration failed and the previous instance could not be restored"
                 );
-                AdminError::conflict("状态迁移失败；为避免覆盖并发配置，插件实例已保持停用")
+                PluginError::MigrationFailed.into()
             }
         }
     }

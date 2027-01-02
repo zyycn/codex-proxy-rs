@@ -4,7 +4,7 @@ import type { OutboundProxyRecord } from '@/api'
 import { MAX_PROXY_BATCH_SIZE } from '@/api'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
-import { notification as ZNotification } from '@/plugins/notification'
+import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { checkBatchSelection } from '@/utils/batchSelection'
 import { summarizeProxyTests } from '../utils/batch'
 import { useProxyBatchTest } from './useProxyBatchTest'
@@ -37,26 +37,30 @@ export function useProxyBatchTesting(options: {
       await options.reload()
       if (!request.isCurrent(requestId))
         return
-      const { succeeded, locationPending } = summarizeProxyTests(tests.items.value)
-      const incomplete = tests.items.value.length - succeeded
-      const missing = tests.items.value.filter(item => item.missing).length
-      const summary = [
-        t('proxies.batchTest.batchTestCompletedConnected', { succeeded }),
-      ]
-      if (incomplete)
-        summary.push(t('proxies.batchTest.unsuccessful', { count: incomplete }))
-      if (locationPending)
-        summary.push(t('proxies.batchTest.locationsPending', { locationPending }))
-      if (missing)
-        summary.push(t('proxies.batchTest.proxiesNoLongerAvailable', { missing }))
-      const firstFailure = tests.items.value.find(item => item.status !== 'succeeded' && item.status !== 'skipped')
-      if (firstFailure)
-        summary.push(`${firstFailure.name}：${firstFailure.message}`)
-      const notify = incomplete || locationPending || missing
+      const items = tests.items.value
+      const { succeeded, locationPending } = summarizeProxyTests(items)
+      const details: string[] = []
+      for (const item of items) {
+        if (item.status !== 'succeeded') {
+          details.push(`${item.name} · ${item.message}`)
+          continue
+        }
+        const location = item.record?.lastTest?.location
+        if (location?.status === 'failed')
+          details.push(`${item.name} · ${location.message}`)
+        else if (location?.status === 'conflict')
+          details.push(`${item.name} · ${t('proxies.editor.timeZoneMismatch')}`)
+      }
+      const summary = items.some(item => item.status === 'unknown')
+        ? t('proxies.batchTest.resultUnknown')
+        : succeeded === items.length && locationPending
+          ? t('proxies.batchTest.locationPending', { locationPending })
+          : t('proxies.batchTest.connectionSummary', { succeeded, total: items.length })
+      const notify = succeeded < items.length || locationPending
         ? ZNotification.warning
         : ZNotification.success
       notify({
-        message: summary.join('，'),
+        message: notificationMessage(summary, details),
       })
     }
     catch (cause) {

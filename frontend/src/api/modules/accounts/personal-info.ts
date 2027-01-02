@@ -1,4 +1,5 @@
 import type { RequestOptions } from '../../request'
+import type { ApiProblem } from '../../types/problem'
 import type { AccountIdParam } from './types'
 import { API_BASE_URL } from '../../constants'
 import request from '../../request'
@@ -65,7 +66,7 @@ export interface AccountProfileStatisticsResponse {
 
 export interface AccountPersonalInfoResponse {
   profile: AccountProfileStatisticsResponse | null
-  profileError: string | null
+  profileError: ApiProblem | null
   subscription: AccountSubscription | null
 }
 

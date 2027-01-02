@@ -7,7 +7,7 @@ mod trace;
 use std::{fmt, sync::Arc};
 
 use bytes::Bytes;
-use gateway_admin::model::{AdminError, plugins::instances::PluginInstance};
+use gateway_admin::model::{AdminError, plugins::instances::PluginInstance, problem::RuntimeError};
 use gateway_core::{
     engine::{extensions::ExtensionCallScope, nested::ExecutionEffects},
     lifecycle::CancellationToken,
@@ -180,7 +180,7 @@ impl PluginRequestPolicyPlan {
                 Stage::Routing => routers.push(entry),
                 Stage::Scheduling => schedulers.push(entry),
                 Stage::Retry => retries.push(entry),
-                _ => return Err(AdminError::invalid("插件请求策略阶段无效")),
+                _ => return Err(RuntimeError::InvalidPolicyStage.into()),
             }
         }
         for (index, left) in schedulers.iter().enumerate() {
@@ -188,7 +188,7 @@ impl PluginRequestPolicyPlan {
                 .iter()
                 .any(|right| left.scope.overlaps(&right.scope))
             {
-                return Err(AdminError::invalid("账号调度绑定作用范围重叠"));
+                return Err(RuntimeError::SchedulingOverlap.into());
             }
         }
         Ok(Some(Arc::new(Self {

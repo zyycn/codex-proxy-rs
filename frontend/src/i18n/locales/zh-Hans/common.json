@@ -1,37 +1,22 @@
 {
   "common": {
     "errors": {
-      "deletionUnconfirmed": "部分删除结果无法确认，请刷新列表核对后重新选择",
+      "deletionUnconfirmed": "删除结果未知，请刷新核对",
       "canceled": "请求已取消",
       "timeout": "请求超时",
-      "network": "无法连接到服务",
-      "invalidParameters": "请求参数不合法",
-      "signInRequired": "需要登录",
-      "forbidden": "没有权限执行此操作",
-      "notFound": "请求的接口不存在",
-      "conflict": "当前资源状态不允许此操作",
-      "payloadTooLarge": "请求内容过大",
+      "network": "连接服务失败",
       "unsupportedFormat": "请求格式不受支持",
-      "invalidContent": "请求内容不合法",
-      "rateLimited": "请求过于频繁",
-      "internal": "服务内部错误",
-      "upstreamFailure": "上游服务请求失败",
-      "unavailable": "服务暂不可用",
       "upstreamTimeout": "上游服务响应超时",
       "http": "请求失败（HTTP {status}）",
       "request": "请求失败",
-      "responseTooLarge": "响应内容超过大小限制",
-      "unsupportedResponse": "服务返回了不受支持的响应",
-      "sessionExpired": "登录已失效，请重新登录",
+      "responseTooLarge": "响应内容过大",
+      "unsupportedResponse": "不支持此响应格式",
       "operation": "操作失败",
       "copy": "无法写入剪贴板",
       "nothingToCopy": "没有可复制的内容",
-      "malformedJson": "请求体不是合法 JSON",
-      "invalidTimeRange": "时间范围不合法",
-      "invalidCredentials": "登录凭据错误",
-      "invalidAdminApiKey": "管理 API Key 无效",
-      "tooManyLoginAttempts": "登录尝试过多",
-      "upstreamResultUnknown": "上游结果未知，请刷新状态再决定是否重试"
+      "retryAfter": "请在 {seconds} 秒后重试",
+      "checkPlugin": "请检查插件配置",
+      "checkMigration": "请核对数据库迁移"
     },
     "status": {
       "disabled": "已禁用",
@@ -67,11 +52,13 @@
       "disable": "禁用"
     },
     "batch": {
-      "limitExceeded": "本次共 {count} 项，一次最多提交 {limit} 项",
+      "limitExceeded": "已选 {count} 项，最多 {limit} 项",
       "actions": "批量操作",
       "selected": "已选 {count} 项",
       "edit": "编辑",
-      "delete": "删除"
+      "delete": "删除",
+      "skipped": "未执行",
+      "deletionSummary": "已删除 {deleted} / {total} 项"
     },
     "providers": {
       "all": "全部平台",

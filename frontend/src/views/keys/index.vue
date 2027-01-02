@@ -83,6 +83,7 @@ const {
   showAllAccountsConfirm,
   editingKey,
   savingKey,
+  fieldErrors,
   form,
   openCreate,
   openEdit,
@@ -270,6 +271,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
       :group-loading="loadingGroups"
       :editing="Boolean(editingKey)"
       :saving="savingKey"
+      :errors="fieldErrors"
       @save="requestSave"
       @closed="clearCustomKey"
     />

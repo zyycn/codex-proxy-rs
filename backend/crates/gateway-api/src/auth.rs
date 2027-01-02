@@ -1,6 +1,7 @@
 //! 控制面统一登录、会话恢复与退出；身份由认证用例返回
 
 use crate::SessionState;
+use gateway_admin::model::problem::{AuthError, CommonError};
 use std::{fmt, net::SocketAddr};
 
 use axum::{
@@ -17,7 +18,7 @@ use gateway_admin::model::auth::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admin::{AdminEnvelope, AdminError, AdminJson, AdminResponse, wire::map_admin_service_error},
+    admin::{AdminError, AdminJson, AdminResponse},
     session,
 };
 
@@ -97,11 +98,6 @@ struct SessionStatusData {
     session: Option<SessionData>,
 }
 
-#[derive(Debug, Serialize)]
-struct LogoutData {
-    message: &'static str,
-}
-
 pub(crate) fn router<S>() -> Router<S>
 where
     S: SessionState + Clone + Send + Sync + 'static,
@@ -140,11 +136,7 @@ where
         .await
         .map_err(map_login_error)?;
     set_session_cookie(
-        AdminResponse::new(
-            StatusCode::OK,
-            AdminEnvelope::ok(SessionData::from(&result.session)),
-        )
-        .into_response(),
+        AdminResponse::new(StatusCode::OK, SessionData::from(&result.session)).into_response(),
         &headers,
         &result,
     )
@@ -161,8 +153,7 @@ where
         .admin_services()
         .auth()
         .session(session::value(&headers).as_deref())
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(session_response(session.as_ref()))
 }
 
@@ -180,8 +171,7 @@ where
             session::refresh_value(&headers).as_deref(),
             session::value(&headers).as_deref(),
         )
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     let response = session_response(grant.as_ref().map(|grant| &grant.session));
     if let Some(grant) = grant {
         return set_session_cookie(response, &headers, &grant);
@@ -193,10 +183,10 @@ where
 fn session_response(session: Option<&AuthSession>) -> Response {
     AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(SessionStatusData {
+        SessionStatusData {
             authenticated: session.is_some(),
             session: session.map(SessionData::from),
-        }),
+        },
     )
     .into_response()
 }
@@ -258,7 +248,7 @@ fn append_cookie(
         HeaderValue::from_str(&format!(
             "{name}={value}; Path={path}; {attributes}; {lifetime}"
         ))
-        .map_err(|_| AdminError::internal())?,
+        .map_err(|_| CommonError::Internal)?,
     );
     Ok(())
 }
@@ -269,20 +259,9 @@ where
 {
     if let Some(session_id) = session::refresh_value(&headers).or_else(|| session::value(&headers))
     {
-        state
-            .admin_services()
-            .auth()
-            .logout(&session_id)
-            .await
-            .map_err(map_admin_service_error)?;
+        state.admin_services().auth().logout(&session_id).await?;
     }
-    let response = AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(LogoutData {
-            message: "Logged out successfully",
-        }),
-    )
-    .into_response();
+    let response = StatusCode::NO_CONTENT.into_response();
     clear_session_cookie(response, &headers)
 }
 
@@ -306,15 +285,8 @@ where
             },
             peer.ip(),
         )
-        .await
-        .map_err(map_admin_service_error)?;
-    let response = AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(LogoutData {
-            message: "密码已修改，请重新登录",
-        }),
-    )
-    .into_response();
+        .await?;
+    let response = StatusCode::NO_CONTENT.into_response();
     clear_session_cookie(response, &headers)
 }
 
@@ -330,17 +302,20 @@ fn clear_session_cookie(
 
 fn map_login_error(error: LoginError) -> AdminError {
     match error {
-        LoginError::InvalidCredentials => AdminError::invalid_credentials(),
+        LoginError::InvalidCredentials => AuthError::InvalidCredentials.into(),
         LoginError::TooManyAttempts {
             retry_after_seconds,
-        } => AdminError::too_many_login_attempts().with_retry_after(retry_after_seconds),
-        LoginError::Unavailable => AdminError::service_unavailable(),
+        } => AuthError::LoginRateLimited {
+            seconds: retry_after_seconds,
+        }
+        .into(),
+        LoginError::Unavailable => CommonError::ServiceUnavailable.into(),
     }
 }
 
 async fn method_not_allowed() -> AdminError {
-    AdminError::method_not_allowed()
+    CommonError::MethodNotAllowed.into()
 }
 async fn not_found() -> AdminError {
-    AdminError::not_found("认证接口不存在")
+    CommonError::RouteNotFound.into()
 }

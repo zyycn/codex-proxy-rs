@@ -7,7 +7,7 @@ use super::{
 };
 use async_trait::async_trait;
 use gateway_admin::model::{
-    AdminError, AdminErrorKind, Revision,
+    AdminError, Revision,
     plugins::instances::{
         PluginInstance, PluginInstanceRuntime, PluginInstanceRuntimeFailure,
         PluginInstanceRuntimeLoad, PluginInstanceRuntimeStatus, PluginInstanceSnapshot,
@@ -244,17 +244,5 @@ fn runtime_failure(code: &str, message: &str) -> PluginInstanceRuntimeFailure {
 }
 
 pub(super) fn runtime_failure_from_admin(error: &AdminError) -> PluginInstanceRuntimeFailure {
-    let code = match error.kind() {
-        AdminErrorKind::Invalid => "invalid",
-        AdminErrorKind::Unauthorized => "unauthorized",
-        AdminErrorKind::Forbidden => "forbidden",
-        AdminErrorKind::NotFound => "not_found",
-        AdminErrorKind::Conflict => "conflict",
-        AdminErrorKind::RateLimited => "rate_limited",
-        AdminErrorKind::BadGateway => "bad_gateway",
-        AdminErrorKind::UpstreamResultUnknown => "upstream_result_unknown",
-        AdminErrorKind::Unavailable => "unavailable",
-        AdminErrorKind::Internal => "internal",
-    };
-    runtime_failure(code, error.message())
+    runtime_failure(error.kind().as_str(), error.message())
 }

@@ -16,8 +16,7 @@
       "disabled": "分組已禁用",
       "enabled": "分組已啓用",
       "groupDeleted": "分組已刪除",
-      "deletedGroupDeletedGroups": "已刪除 {count} 個分組",
-      "partialDeletion": "已刪除 {count} 個分組，其餘未刪除：{value}"
+      "deletedGroupDeletedGroups": "已刪除 {count} 個分組"
     },
     "filters": {
       "searchAccountGroup": "搜索賬號分組",

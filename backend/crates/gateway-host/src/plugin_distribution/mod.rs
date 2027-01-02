@@ -18,6 +18,7 @@ use gateway_admin::{
             },
             valid_artifact_sha256,
         },
+        problem::PluginError,
     },
     ports::plugins::PluginDistribution,
 };
@@ -27,8 +28,9 @@ use tokio::sync::{Mutex, Semaphore};
 
 use self::{github::CachedRelease, http::Downloads};
 
-const MAX_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
-const MAX_METADATA_BYTES: usize = 1024 * 1024;
+const MIB: usize = 1024 * 1024;
+const MAX_ARCHIVE_BYTES: usize = 32 * MIB;
+const MAX_METADATA_BYTES: usize = MIB;
 
 /// 插件分发服务复用宿主受控 HTTP；缓存与限流不会跨出站身份共享
 pub struct HttpPluginDistribution {
@@ -110,7 +112,7 @@ impl HttpPluginDistribution {
             .concurrency
             .acquire()
             .await
-            .map_err(|_| source_error())?;
+            .map_err(|_| PluginError::SourceRequestFailed)?;
         let archive = self
             .downloads
             .get(
@@ -124,7 +126,7 @@ impl HttpPluginDistribution {
             .await?;
         let sha256 = hex::encode(Sha256::digest(&archive));
         if expected.is_some_and(|expected| sha256 != expected) {
-            return Err(AdminError::invalid("插件下载包的 SHA-256 与来源预期不一致"));
+            return Err(PluginError::DigestMismatch.into());
         }
         Ok(DownloadedPlugin {
             archive: archive.into(),
@@ -174,7 +176,7 @@ impl PluginDistribution for HttpPluginDistribution {
             self.download_inner(location, credentials, egress.as_ref()),
         )
         .await
-        .map_err(|_| AdminError::bad_gateway("插件下载超时"))?
+        .map_err(|_| PluginError::DownloadTimeout)?
     }
 }
 
@@ -185,14 +187,10 @@ fn credential_ids(credentials: &[SourceCredential]) -> Vec<String> {
         .collect()
 }
 
-fn source_error() -> AdminError {
-    AdminError::bad_gateway("插件来源请求失败")
-}
-
 fn validate_digest(value: &str) -> Result<(), AdminError> {
     if valid_artifact_sha256(value) {
         Ok(())
     } else {
-        Err(AdminError::invalid("需要小写十六进制 SHA-256 摘要"))
+        Err(PluginError::InvalidDigest.into())
     }
 }

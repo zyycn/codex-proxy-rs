@@ -14,5 +14,5 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["vite.config.ts", "build/**/*.ts"]
+  "include": ["vite.config.ts", "build/**/*.ts", "src/api/types/problemCatalog.ts", "src/i18n/locale.ts"]
 }

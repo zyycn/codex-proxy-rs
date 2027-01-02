@@ -79,7 +79,7 @@ async fn browser_origin_controls_http_admin_sessions_without_configuration() {
             .unwrap();
         let body: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
-        assert_eq!(body["data"]["authenticated"], true);
+        assert_eq!(body["authenticated"], true);
 
         let response = app
             .clone()
@@ -91,7 +91,6 @@ async fn browser_origin_controls_http_admin_sessions_without_configuration() {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
         let cookie = response.headers()["set-cookie"].to_str().unwrap();
         assert!(cookie.starts_with("cpr_session=;"));
         let attrs: Vec<_> = cookie.split(';').map(str::trim).collect();
@@ -99,6 +98,8 @@ async fn browser_origin_controls_http_admin_sessions_without_configuration() {
         for attribute in ["Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"] {
             assert!(attrs.contains(&attribute));
         }
+
+        crate::support::assert_no_content(response).await;
 
         let response = app
             .clone()
@@ -112,7 +113,7 @@ async fn browser_origin_controls_http_admin_sessions_without_configuration() {
             .unwrap();
         let body: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
-        assert_eq!(body["data"]["authenticated"], false);
+        assert_eq!(body["authenticated"], false);
     }
 }
 

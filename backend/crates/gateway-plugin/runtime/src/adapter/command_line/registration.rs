@@ -2,9 +2,12 @@
 
 use super::PluginCommand;
 use crate::{RpcSession, callback::PluginCallbacks};
-use gateway_admin::model::{AdminError, plugins::instances::PluginInstance};
+use gateway_admin::model::{AdminError, plugins::instances::PluginInstance, problem::RuntimeError};
 use gateway_plugin_sdk::{Capability, Manifest, Stage, call::management::CommandRegistration};
 use std::sync::Arc;
+
+const MAXIMUM_COMMANDS: usize = 32;
+const MAXIMUM_PARAMETERS: usize = 64;
 
 pub(crate) async fn prepare(
     instance: &PluginInstance,
@@ -16,23 +19,29 @@ pub(crate) async fn prepare(
         return Ok(Vec::new());
     };
     if declaration.stages != [Stage::CommandLine] {
-        return Err(AdminError::invalid("命令行能力必须声明 command_line 阶段"));
+        return Err(RuntimeError::CommandStageRequired.into());
     }
     let registration: CommandRegistration = crate::adapter::read_registration(
         &session,
         gateway_plugin_sdk::client::methods::COMMAND_LINE_REGISTER.name(),
-        "插件命令",
+        Capability::CommandLine,
     )
     .await?;
-    if registration.commands.len() > 32 {
-        return Err(AdminError::invalid("每个插件最多注册 32 个命令"));
+    if registration.commands.len() > MAXIMUM_COMMANDS {
+        return Err(RuntimeError::CommandLimit {
+            limit: MAXIMUM_COMMANDS,
+        }
+        .into());
     }
     registration
         .commands
         .into_iter()
         .map(|descriptor| {
-            if descriptor.parameters.len() > 64 {
-                return Err(AdminError::invalid("插件命令参数超过容量限制"));
+            if descriptor.parameters.len() > MAXIMUM_PARAMETERS {
+                return Err(RuntimeError::CommandParameterLimit {
+                    limit: MAXIMUM_PARAMETERS,
+                }
+                .into());
             }
             Ok(Arc::new(PluginCommand {
                 instance_id: instance.id.clone(),

@@ -29,17 +29,11 @@ pub enum DeviceSignOut {
     All,
 }
 
-#[derive(Debug, Clone)]
-pub struct DeviceSignOutProblem {
-    pub code: &'static str,
-    pub message: &'static str,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct DeviceSignOutResult {
     /// 仅统计重新查询后已确认消失的会话
     pub completed: usize,
     /// 官方全局登出已接受，传播完成时间与实际影响数量由上游决定
     pub all_requested: bool,
-    pub problem: Option<DeviceSignOutProblem>,
+    pub problem: Option<super::problem::ProviderError>,
 }

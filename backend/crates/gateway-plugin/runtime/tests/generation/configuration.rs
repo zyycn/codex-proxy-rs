@@ -72,26 +72,42 @@ async fn schema_rejection_identifies_the_field_without_exposing_configuration_va
         "type": "object",
         "properties": {
             "timeout": {"type": "integer"},
+            "mode": {"enum": ["safe", "normal"]},
             "token": {"type": "string", "pattern": "^accepted$"}
         },
         "additionalProperties": false
     });
     metadata.secret_fields = vec!["token".into()];
-    for (configuration, secret, expected) in [
+    for (configuration, secret, expected, field) in [
         (
             serde_json::json!({"timeout": "private-value"}),
             None,
-            "插件配置 /timeout：类型不匹配",
+            "/problems/runtime/config-wrong-type",
+            "/timeout",
         ),
         (
             serde_json::json!({"retired": "private-value"}),
             None,
-            "插件配置 /retired：目标版本不支持此字段",
+            "/problems/runtime/config-unknown-field",
+            "/retired",
         ),
         (
             serde_json::json!({}),
             Some("private-value"),
-            "插件配置 /token：不符合字段要求",
+            "/problems/runtime/config-invalid-field",
+            "/token",
+        ),
+        (
+            serde_json::json!({"mode": "private-value"}),
+            None,
+            "/problems/runtime/config-invalid-option",
+            "/mode",
+        ),
+        (
+            serde_json::json!({"a/b~c": "private-value"}),
+            None,
+            "/problems/runtime/config-unknown-field",
+            "/a~1b~0c",
         ),
     ] {
         instance.configuration = configuration;
@@ -103,7 +119,11 @@ async fn schema_rejection_identifies_the_field_without_exposing_configuration_va
             .configuration_ready(instance.clone(), &metadata)
             .await
             .unwrap_err();
-        assert_eq!(error.message(), expected);
+        let problem = serde_json::to_value(error.problem()).unwrap();
+        assert_eq!(problem["type"], expected);
+        assert_eq!(problem["status"], 422);
+        assert_eq!(problem["params"], serde_json::json!({"field": field}));
+        assert!(!problem.to_string().contains("private-value"));
     }
 }
 

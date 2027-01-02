@@ -1,7 +1,7 @@
 import type { PluginInstance } from '@/api'
 import { ApiError } from '@/api/request'
 import { t } from '@/i18n'
-import { notification as ZNotification } from '@/plugins/notification'
+import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { errorMessage } from '@/utils/operation'
 
 export interface PluginRefreshContext {
@@ -25,6 +25,6 @@ export function notifyPluginError(title: string, error: unknown): void {
   if (error instanceof ApiError && error.kind === 'cancelled')
     return
   ZNotification.error({
-    message: errorMessage(error, title),
+    message: notificationMessage(title, errorMessage(error, title)),
   })
 }

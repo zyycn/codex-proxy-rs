@@ -3,6 +3,7 @@ import type { AccountCapabilities, AccountPersonalInfoResponse } from '@/api'
 import { computed, shallowRef, watch } from 'vue'
 
 import { getAccountPersonalInfo } from '@/api'
+import { problemMessage } from '@/api/request'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
@@ -21,7 +22,10 @@ export function useAccountPersonalInfo({ accountId, open, capabilities }: {
   const subscription = computed(() => capabilities.value.subscription
     ? info.value?.subscription ?? null
     : null)
-  const error = computed(() => request.error.value || (capabilities.value.profile ? info.value?.profileError : '') || '')
+  const profileError = computed(() => capabilities.value.profile && info.value?.profileError
+    ? problemMessage(info.value.profileError)
+    : '')
+  const error = computed(() => request.error.value || profileError.value)
 
   async function load() {
     const targetAccountId = accountId.value
@@ -37,7 +41,7 @@ export function useAccountPersonalInfo({ accountId, open, capabilities }: {
       info.value = { ...result, profile: result.profile ?? info.value?.profile ?? null }
       if (capabilities.value.profile && (result.profileError || result.profile?.hasStatsError)) {
         ZNotification.error({
-          message: result.profileError || t('accounts.profile.statisticsUnavailable'),
+          message: profileError.value || t('accounts.profile.statisticsUnavailable'),
         })
       }
     }

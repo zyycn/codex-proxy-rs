@@ -6,6 +6,7 @@ use crate::{
     model::{
         AdminError, MutationContext, Revision,
         accounts::DeleteAccounts,
+        problem::AccountError,
         provider_credentials::{
             AuthorizationMutationTarget, CredentialDetails, CredentialMutationResult,
             CredentialRotationCommit, PendingAuthorizationMutation, PreparedAuthorizationCommit,
@@ -123,7 +124,7 @@ pub(super) async fn required_credential(
         .credential_details(provider_kind, account_id)
         .await
         .map_err(|error| map_store_error(error, resource))?
-        .ok_or_else(|| AdminError::not_found("服务商凭据不存在"))
+        .ok_or_else(|| AccountError::CredentialNotFound.into())
 }
 
 pub(super) async fn required_plugin_credential(
@@ -136,7 +137,7 @@ pub(super) async fn required_plugin_credential(
         .await
         .map_err(|error| map_store_error(error, resource))?
         .filter(|item| !item.credential.provider_kind.is_plugin())
-        .ok_or_else(|| AdminError::not_found("服务商凭据不存在"))
+        .ok_or_else(|| AccountError::CredentialNotFound.into())
 }
 
 pub(super) async fn import_proxy_binding(
@@ -181,7 +182,7 @@ pub(super) async fn pending_authorization(
                         .map_err(|error| map_store_error(error, "proxy"))?;
                     proxy_id = Some(record.id);
                     if !record.enabled {
-                        return Err(AdminError::invalid("代理已禁用，请启用后再选择"));
+                        return Err(AccountError::ProxyDisabled.into());
                     }
                     Some(record.proxy)
                 }
@@ -214,7 +215,7 @@ pub(super) fn validate_prepared_import(
             .iter()
             .any(|credential| credential.provider_kind != *provider_kind)
     {
-        return Err(AdminError::conflict("服务商返回的凭据与请求范围不符"));
+        return Err(AccountError::CredentialScopeMismatch.into());
     }
     Ok(())
 }
@@ -234,7 +235,7 @@ pub(super) fn validate_prepared_rotation_facts(
     if facts.account_id.as_str() != account.id.as_str()
         || facts.provider_kind != account.provider_kind
     {
-        return Err(AdminError::conflict("凭据处理结果与当前凭据不符"));
+        return Err(AccountError::CredentialRotationMismatch.into());
     }
     Ok(())
 }
@@ -245,47 +246,39 @@ pub(super) async fn validate_authorization_commit(
     prepared: PreparedAuthorizationCommit,
     resource: &'static str,
 ) -> Result<PreparedAuthorizationCommit, AdminError> {
-    if prepared.pending.provider_kind() != provider_kind
+    let problem = if prepared.pending.provider_kind() != provider_kind
         || !prepared.pending.owner_binding().matches_context(context)
     {
-        let validation_error = AdminError::conflict("OAuth 授权绑定已失效，请重新发起授权");
-        if let Err(error) = prepared.abort().await {
-            tracing::warn!(
-                resource,
-                settlement_error = %error,
-                "OAuth authorization claim release failed after preparation validation"
-            );
-            return Err(error);
+        AccountError::OAuthBindingInvalid
+    } else {
+        let matches_target = match (prepared.pending.target(), &prepared.credential) {
+            (
+                AuthorizationMutationTarget::Create { .. },
+                PreparedAuthorizationCredential::Create(credential),
+            ) => credential.provider_kind == *provider_kind,
+            (
+                AuthorizationMutationTarget::Reauthorize { account_id },
+                PreparedAuthorizationCredential::Reauthorize(credential),
+            ) => {
+                let facts = credential.facts();
+                facts.provider_kind == *provider_kind && facts.account_id == *account_id
+            }
+            _ => false,
+        };
+        if matches_target {
+            return Ok(prepared);
         }
-        return Err(validation_error);
-    }
-    let matches_target = match (prepared.pending.target(), &prepared.credential) {
-        (
-            AuthorizationMutationTarget::Create { .. },
-            PreparedAuthorizationCredential::Create(credential),
-        ) => credential.provider_kind == *provider_kind,
-        (
-            AuthorizationMutationTarget::Reauthorize { account_id },
-            PreparedAuthorizationCredential::Reauthorize(credential),
-        ) => {
-            let facts = credential.facts();
-            facts.provider_kind == *provider_kind && facts.account_id == *account_id
-        }
-        _ => false,
+        AccountError::OAuthTargetMismatch
     };
-    if !matches_target {
-        let validation_error = AdminError::conflict("OAuth 凭据与待提交目标不一致");
-        if let Err(error) = prepared.abort().await {
-            tracing::warn!(
-                resource,
-                settlement_error = %error,
-                "OAuth authorization claim release failed after preparation validation"
-            );
-            return Err(error);
-        }
-        return Err(validation_error);
+    if let Err(error) = prepared.abort().await {
+        tracing::warn!(
+            resource,
+            settlement_error = %error,
+            "OAuth authorization claim release failed after preparation validation"
+        );
+        return Err(error);
     }
-    Ok(prepared)
+    Err(problem.into())
 }
 
 pub(super) async fn commit_authorization(
@@ -303,7 +296,7 @@ pub(super) async fn commit_authorization(
         )
     {
         prepared.abort().await?;
-        return Err(AdminError::invalid("重新授权不能修改账号设置"));
+        return Err(AccountError::ReauthSettingsForbidden.into());
     }
     let crate::model::provider_credentials::AuthorizationCommitSettlement {
         command,
@@ -417,7 +410,7 @@ pub(super) async fn delete_credentials(
             .get(id.as_str())
             .is_none_or(|identity| &identity.provider_kind != provider.provider_kind())
     }) {
-        return Err(AdminError::not_found("服务商凭据不存在"));
+        return Err(AccountError::CredentialNotFound.into());
     }
     let revision = accounts
         .delete_accounts(

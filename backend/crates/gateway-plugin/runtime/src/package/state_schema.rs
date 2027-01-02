@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use gateway_admin::model::{
     AdminError,
     plugins::state::{PluginStateConfiguration, PluginStateSchema},
+    problem::RuntimeError,
 };
 use gateway_plugin_sdk::Manifest;
 use sha2::{Digest as _, Sha256};
@@ -15,8 +16,8 @@ pub(crate) fn configuration(manifest: &Manifest) -> Result<PluginStateConfigurat
     for state in &manifest.state {
         let mut schema = state.schema.clone();
         schema.sort_all_objects();
-        let encoded = serde_json::to_vec(&schema)
-            .map_err(|_| AdminError::invalid("插件状态 schema 无法编码"))?;
+        let encoded =
+            serde_json::to_vec(&schema).map_err(|_| RuntimeError::StateSchemaEncodingFailed)?;
         namespaces.push(PluginStateSchema {
             namespace: state.namespace.clone(),
             schema_version: state.schema_version,
@@ -45,7 +46,7 @@ pub(crate) fn validators(
                     jsonschema::PatternOptions::fancy_regex().backtrack_limit(20_000),
                 )
                 .build(&state.schema)
-                .map_err(|_| AdminError::invalid("插件状态 schema 无效或引用了外部资源"))?;
+                .map_err(|_| RuntimeError::InvalidStateSchema)?;
             Ok((state.namespace.clone(), validator))
         })
         .collect()

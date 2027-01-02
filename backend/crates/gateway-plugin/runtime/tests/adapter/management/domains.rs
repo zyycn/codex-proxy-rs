@@ -25,16 +25,16 @@ impl http::Dispatcher for QueueDispatcher {
             let query: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(query["accountIds"].as_array().unwrap().len(), 1);
             assert_eq!(query["clientKeyIds"], json!([]));
-            let envelope = json!({"code":200,"message":"OK","data":{
+            let snapshot = json!({
                 "accounts":[{
                     "accountId":query["accountIds"][0],
                     "ordinary":{"waiting":null,"inFlight":0},
                     "reserved":{"waiting":0,"inFlight":null}
                 }],
                 "clientKeys":[]
-            }});
+            });
             Ok(http::Response::new(
-                Full::new(bytes::Bytes::from(serde_json::to_vec(&envelope).unwrap()))
+                Full::new(bytes::Bytes::from(serde_json::to_vec(&snapshot).unwrap()))
                     .map_err(|never| match never {})
                     .boxed_unsync(),
             ))

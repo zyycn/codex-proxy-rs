@@ -56,7 +56,7 @@ Vue I18n Composition API 按领域加载 `frontend/src/i18n/locales/`。语义�
 | `ja` | 按钮用「保存」「キャンセル」等短语，提示用敬体。查窄屏按钮、开关及列宽 |
 
 - 标签、帮助、ARIA、通知及图表显式取词。列、选项和投影响应式计算，译文不入业务数据。整句用具名参数，组件用 `I18nT`，数量用复数规则
-- 保留 `TTFT`、`RPM`、`TPM`、`API`、`HTTP`、`WS`、`RC`，解释放帮助。协议、用户值、后端具体错误、上游诊断、日志及独立插件内容保持原文。请求层映射固定错误码，业务分类优先采用后端公开原因，无原因才用本地提示
+- 保留 `TTFT`、`RPM`、`TPM`、`API`、`HTTP`、`WS`、`RC`，解释放帮助。协议、用户值、上游诊断、日志及独立插件内容保持原文。管理端错误按已验证的 Problem 类型和参数本地化。通知摘要尽量单行，长参数可展开查看，表单错误在对应字段下方显示
 - `ZConfigProvider` 和 `plugins/notification.ts` 共用[语言来源](https://github.com/zyycn/codex-proxy-ui/blob/main/playground/guide/i18n.md)
 - 正文用 Inter Variable，代码用 JetBrains Mono Variable，中文及缺字回退系统字体，切换语言不改字重。UI 库定默认值，应用加载字体，图表共用字体 Token
 

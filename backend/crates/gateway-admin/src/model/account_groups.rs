@@ -8,30 +8,33 @@ use gateway_core::{
     routing::AccountGroupId,
 };
 
-use super::{PageSize, Revision, observability::DecimalAmount};
+use super::{PageSize, Revision, observability::DecimalAmount, problem::GroupError};
 
 /// 名称与描述的共同约束，HTTP、用例和存储边界只映射错误
 pub fn validate_group_fields(
     name: &str,
     description: Option<&str>,
 ) -> Result<(), super::AdminError> {
+    const MAX_NAME: usize = 100;
+    const MAX_DESCRIPTION_BYTES: usize = 4096;
     if name.trim().is_empty() {
-        return Err(super::AdminError::invalid("请输入账号组名称"));
+        return Err(GroupError::NameRequired.into());
     }
-    if name.chars().count() > 100 {
-        return Err(super::AdminError::invalid("账号组名称最多 100 个字符"));
+    if name.chars().count() > MAX_NAME {
+        return Err(GroupError::NameTooLong { limit: MAX_NAME }.into());
     }
     if name.trim() != name || name.chars().any(char::is_control) {
-        return Err(super::AdminError::invalid(
-            "账号组名称不能包含首尾空白或控制字符",
-        ));
+        return Err(GroupError::NameInvalid.into());
     }
     if let Some(description) = description {
-        if description.len() > 4096 {
-            return Err(super::AdminError::invalid("账号组描述最多 4096 字节"));
+        if description.len() > MAX_DESCRIPTION_BYTES {
+            return Err(GroupError::DescriptionTooLong {
+                limit: MAX_DESCRIPTION_BYTES,
+            }
+            .into());
         }
         if description.chars().any(char::is_control) {
-            return Err(super::AdminError::invalid("账号组描述不能包含控制字符"));
+            return Err(GroupError::DescriptionInvalid.into());
         }
     }
     Ok(())

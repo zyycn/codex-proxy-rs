@@ -173,10 +173,6 @@ export interface RegeneratedAdminApiKey {
   key: string
 }
 
-export interface DeletedAdminApiKey {
-  message: string
-}
-
 export function getSettings(options: RequestOptions = {}) {
   return request<RuntimeSettings>({
     url: '/api/admin/settings',
@@ -212,7 +208,7 @@ export function regenerateAdminApiKey() {
 }
 
 export function deleteAdminApiKey() {
-  return request<DeletedAdminApiKey>({
+  return request<void>({
     url: '/api/admin/settings/admin-api-key/delete',
     method: 'POST',
   })

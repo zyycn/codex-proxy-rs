@@ -106,7 +106,6 @@ export function useAccountMutations(options: {
     success: (count, single) => single
       ? t('accounts.actions.deleted')
       : t('accounts.actions.deletedAccountDeletedAccounts', { count }),
-    partial: (count, value) => t('accounts.actions.partialDeletion', { count, value }),
   })
 
   async function handleExportAccounts() {

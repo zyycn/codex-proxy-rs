@@ -13,6 +13,7 @@ use gateway_admin::{
     model::{
         AdminError, Revision,
         plugins::{PluginContribution, instances::PluginInstance},
+        problem::{PluginError, RuntimeError},
     },
     ports::plugins::PluginStateStoreErrorKind,
 };
@@ -32,9 +33,7 @@ impl InstancePreparationError {
     pub(super) fn into_admin_error(self) -> AdminError {
         match self {
             Self::UnloadablePackage(error) => crate::package::inspection_error(error),
-            Self::IncompatiblePackage(reason) => {
-                AdminError::invalid(format!("插件版本不兼容：{reason}"))
-            }
+            Self::IncompatiblePackage(_) => RuntimeError::IncompatibleVersion.into(),
             Self::Failed(error) => error,
         }
     }
@@ -43,6 +42,12 @@ impl InstancePreparationError {
 impl From<AdminError> for InstancePreparationError {
     fn from(error: AdminError) -> Self {
         Self::Failed(error)
+    }
+}
+
+impl From<RuntimeError> for InstancePreparationError {
+    fn from(error: RuntimeError) -> Self {
+        Self::Failed(error.into())
     }
 }
 
@@ -76,6 +81,7 @@ pub(super) struct Preparation<'a> {
 }
 
 struct StartedInstance {
+    plugin_id: String,
     bindings: super::bindings::BindingPlan,
     instance: PluginInstance,
     package: Arc<crate::PreparedPackage>,
@@ -105,7 +111,7 @@ impl PluginRuntime {
                 .store
                 .load_artifact(&instance.artifact_sha256)
                 .await
-                .map_err(|_| AdminError::unavailable("插件制品不可用"))?;
+                .map_err(|_| RuntimeError::ArtifactUnavailable)?;
             // 非目标实例恢复失败时仍按已安装制品的订阅范围应用绑定故障策略
             *middleware = artifact.metadata.contributes.remove("middleware");
             PackageSource::Archive(artifact.archive)
@@ -138,7 +144,7 @@ impl PluginRuntime {
                 crate::PackageError::Manifest(_) => {
                     InstancePreparationError::UnloadablePackage(error)
                 }
-                _ => AdminError::unavailable("插件制品准备失败").into(),
+                _ => RuntimeError::ArtifactPreparationFailed.into(),
             })?);
             Ok::<_, InstancePreparationError>((package, validated, instance))
         })
@@ -151,15 +157,12 @@ impl PluginRuntime {
         } = validated;
         let restart_identity = RestartIdentity::new(instance.id.clone(), authorization_binding);
         if self.restart_circuits.is_open(&restart_identity) {
-            return Err(AdminError::unavailable(
-                "插件实例连续异常退出，已暂停自动重启；请检查配置后重新启用",
-            )
-            .into());
+            return Err(RuntimeError::RestartPaused.into());
         }
         let manifest = package.package().manifest().clone();
         let plugin_id = manifest
             .plugin_id()
-            .map_err(|_| AdminError::invalid("插件身份无效"))?;
+            .map_err(|_| AdminError::from(PluginError::InvalidId))?;
         let instance_id = instance.id.clone();
         crate::deprecation::report(&manifest, &instance_id)?;
         let owner = self
@@ -174,10 +177,8 @@ impl PluginRuntime {
             )
             .await
             .map_err(|error| match error.kind() {
-                PluginStateStoreErrorKind::Unavailable => {
-                    AdminError::unavailable("插件状态存储暂不可用")
-                }
-                _ => AdminError::invalid("插件状态 owner 无法恢复"),
+                PluginStateStoreErrorKind::Unavailable => AdminError::from(error),
+                _ => AdminError::from(RuntimeError::StateOwnerRecoveryFailed),
             })?;
         let stateful = !state_configuration.namespaces.is_empty();
         let private_state = Arc::new(PluginPrivateState::new(
@@ -190,11 +191,7 @@ impl PluginRuntime {
         let lifecycle = self
             .restart_circuits
             .begin(restart_identity)
-            .ok_or_else(|| {
-                AdminError::unavailable(
-                    "插件实例连续异常退出，已暂停自动重启；请检查配置后重新启用",
-                )
-            })?;
+            .ok_or(RuntimeError::RestartPaused)?;
         let handshake = Handshake {
             protocol_version: gateway_plugin_sdk::PROTOCOL_VERSION,
             artifact_sha256: package.package().digest().into(),
@@ -213,7 +210,7 @@ impl PluginRuntime {
             private_state.clone(),
             self.callbacks.clone(),
         )?);
-        let session = RpcSession::start_supervised(
+        let session = match RpcSession::start_supervised(
             package.clone(),
             handshake,
             self.config.rpc_limits,
@@ -222,15 +219,20 @@ impl PluginRuntime {
             lifecycle,
         )
         .await
-        .map_err(|error| match error {
-            crate::RpcError::Budget(gateway_plugin_sdk::CallBudgetError::Invalid {
+        {
+            Ok(session) => session,
+            Err(crate::RpcError::Budget(gateway_plugin_sdk::CallBudgetError::Invalid {
                 stage,
                 milliseconds,
-            }) => AdminError::invalid(format!(
-                "插件阶段 {stage:?} 的调用预算无效：{milliseconds} 毫秒"
-            )),
-            _ => AdminError::unavailable("插件进程握手失败"),
-        })?;
+            })) => {
+                return Err(RuntimeError::InvalidCallBudget {
+                    field: crate::package::stage_identifier(&stage)?,
+                    milliseconds,
+                }
+                .into());
+            }
+            Err(_) => return Err(RuntimeError::HandshakeFailed.into()),
+        };
         let maintenance = manifest
             .contributes
             .contains_key(&gateway_plugin_sdk::Capability::Maintenance);
@@ -250,6 +252,7 @@ impl PluginRuntime {
             contributions: PreparedContributions::default(),
         };
         Ok(StartedInstance {
+            plugin_id,
             bindings,
             instance,
             package,
@@ -266,6 +269,7 @@ impl PluginRuntime {
     ) -> Result<Arc<PreparedInstance>, InstancePreparationError> {
         // 启动控制期限只包住制品准备与握手，Ready 后每次注册使用协商预算
         let StartedInstance {
+            plugin_id,
             bindings,
             instance,
             package,
@@ -276,12 +280,9 @@ impl PluginRuntime {
             self.start_instance(instance, preparation, middleware),
         )
         .await
-        .map_err(|_| AdminError::unavailable("插件启动超时"))??;
+        .map_err(|_| RuntimeError::StartupTimeout)??;
         let session = &prepared.session;
         let manifest = package.package().manifest();
-        let plugin_id = manifest
-            .plugin_id()
-            .map_err(|_| AdminError::invalid("插件身份无效"))?;
         let instance_id = &instance.id;
         let mut commands = Vec::new();
         let mut management = Vec::new();
@@ -293,11 +294,11 @@ impl PluginRuntime {
                 vec![],
             )
             .await
-            .map_err(|_| AdminError::invalid("插件注册失败"))?;
+            .map_err(|_| RuntimeError::RegistrationFailed)?;
         let descriptor: Registration = serde_json::from_value(registration.result)
-            .map_err(|_| AdminError::invalid("插件注册结果无效"))?;
+            .map_err(|_| RuntimeError::InvalidRegistration)?;
         if descriptor.contributes != manifest.contributes || !registration.payload.is_empty() {
-            return Err(AdminError::invalid("插件注册结果与清单不符").into());
+            return Err(RuntimeError::RegistrationMismatch.into());
         }
         commands.extend(
             crate::adapter::command_line::prepare(

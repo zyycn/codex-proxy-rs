@@ -9,14 +9,15 @@ use gateway_core::{lifecycle::CancellationToken, runtime::SnapshotControl};
 use secrecy::ExposeSecret as _;
 
 use crate::model::{
-    AdminError, AdminErrorKind, MutationContext,
+    AdminError, MutationContext,
     audit::{MutationAuditIntent, MutationAuditOperation},
     backup::{
-        BackupError, BackupRecord, BackupRecordListQuery, BackupRecordPage, BackupSettings,
-        BackupStatus, BackupStorageConfig, ConnectionTestResult, DownloadUrlResult,
+        BackupError as BackupFailure, BackupRecord, BackupRecordListQuery, BackupRecordPage,
+        BackupSettings, BackupStatus, BackupStorageConfig, ConnectionTestResult, DownloadUrlResult,
         UpdateBackupScheduleCommand, UpdateBackupStorageCommand, backup_expires_at,
         build_backup_seed, code,
     },
+    problem::BackupError,
 };
 use crate::ports::{
     backup::{BackupArchive, BackupObjectStorePort, BackupRepository, DatabaseDumpPort},
@@ -135,13 +136,10 @@ impl BackupService for DefaultBackupService {
             crate::backup::policy::BackupSchedule::parse(&command.cron_expression, self.timezone)
                 .map_err(map_backup_error)?;
         let now = Utc::now();
-        backup_expires_at(now, command.retention_days).map_err(map_backup_error)?;
+        backup_expires_at(now, command.retention_days)
+            .map_err(|error| AdminError::from(BackupError::RetentionInvalid).with_source(error))?;
         let next_run_at = if command.schedule_enabled {
-            Some(
-                schedule
-                    .next_after(now)
-                    .ok_or_else(|| AdminError::bad_request("无法从计划推导下次执行时间"))?,
-            )
+            Some(schedule.next_after(now).ok_or(BackupError::NoNextRun)?)
         } else {
             None
         };
@@ -161,9 +159,8 @@ impl BackupService for DefaultBackupService {
             .load_settings()
             .await
             .map_err(|error| map_store_error(error, "backup settings"))?;
-        let stale = || AdminError::conflict("备份存储配置已更改，请刷新后重新测试");
         if settings.storage_revision != storage_revision {
-            return Err(stale());
+            return Err(BackupError::StorageChanged.into());
         }
         let Some(config) = BackupStorageConfig::from_settings(&settings) else {
             return Ok(ConnectionTestResult {
@@ -185,7 +182,7 @@ impl BackupService for DefaultBackupService {
                 .await
                 .map_err(|error| map_store_error(error, "backup settings"))?
         {
-            return Err(stale());
+            return Err(BackupError::StorageChanged.into());
         }
         append_audit(
             self.auth.as_ref(),
@@ -208,10 +205,10 @@ impl BackupService for DefaultBackupService {
             .await
             .map_err(|error| map_store_error(error, "backup settings"))?;
         if !settings.storage_configured() {
-            return Err(AdminError::bad_request("请先补全并保存备份存储配置"));
+            return Err(BackupError::SaveStorageFirst.into());
         }
         if !settings.storage_verified() {
-            return Err(AdminError::bad_request("请先通过备份存储连接测试"));
+            return Err(BackupError::TestRequired.into());
         }
         let seed = build_backup_seed(
             &settings,
@@ -245,7 +242,7 @@ impl BackupService for DefaultBackupService {
     ) -> Result<DownloadUrlResult, AdminError> {
         let record = self.require_record(backup_id).await?;
         if record.status != BackupStatus::Completed {
-            return Err(AdminError::conflict("只能下载已完成的备份"));
+            return Err(BackupError::NotReady.into());
         }
         let settings = self
             .repository
@@ -253,7 +250,7 @@ impl BackupService for DefaultBackupService {
             .await
             .map_err(|error| map_store_error(error, "backup settings"))?;
         let Some(config) = BackupStorageConfig::from_settings(&settings) else {
-            return Err(AdminError::bad_request("备份存储配置不完整"));
+            return Err(BackupError::StorageIncomplete.into());
         };
         let file_name = crate::model::backup::build_download_file_name(backup_id);
         let url = self
@@ -282,7 +279,7 @@ impl BackupService for DefaultBackupService {
     ) -> Result<BackupRecord, AdminError> {
         let record = self.require_record(backup_id).await?;
         if !record.status.can_be_deleted() {
-            return Err(AdminError::conflict("只能删除已完成或失败的备份"));
+            return Err(BackupError::DeleteBlocked.into());
         }
         let now = Utc::now();
         let deleting = self
@@ -290,7 +287,7 @@ impl BackupService for DefaultBackupService {
             .transition_to_deleting(backup_id, now, Some(context))
             .await
             .map_err(|error| map_store_error(error, "backup record"))?
-            .ok_or_else(|| AdminError::conflict("备份状态已变更，请刷新列表"))?;
+            .ok_or(BackupError::Changed)?;
         Ok(deleting)
     }
 }
@@ -301,7 +298,7 @@ impl DefaultBackupService {
             .load_backup_record(backup_id)
             .await
             .map_err(|error| map_store_error(error, "backup record"))?
-            .ok_or_else(|| AdminError::not_found("备份记录不存在"))
+            .ok_or_else(|| BackupError::NotFound.into())
     }
 }
 
@@ -360,61 +357,52 @@ async fn append_audit(
 
 /// 校验存储配置；空串视为非法，Secret 缺省表示保留旧值
 fn validate_storage(command: &UpdateBackupStorageCommand) -> Result<(), AdminError> {
-    validate_endpoint(&command.endpoint)?;
-    validate_nonempty("存储区域", &command.region)?;
-    validate_nonempty("存储桶名称", &command.bucket)?;
-    validate_nonempty("访问密钥 ID", &command.access_key_id)?;
-    if let Some(secret) = command.secret_access_key.as_ref() {
-        let value = secret.expose_secret();
-        if value.is_empty() {
-            return Err(AdminError::bad_request("访问密钥不能为空"));
-        }
-        validate_length("访问密钥", value, 512)?;
+    let endpoint = &command.endpoint;
+    if endpoint.is_empty() {
+        return Err(BackupError::EndpointRequired.into());
     }
-    crate::model::backup::normalize_prefix(&command.prefix).map_err(map_backup_error)?;
+    if !endpoint.starts_with("https://") {
+        return Err(BackupError::HttpsRequired.into());
+    }
+    if endpoint.contains('@') || !valid_field(endpoint, 2048) {
+        return Err(BackupError::EndpointInvalid.into());
+    }
+    if !valid_field(&command.region, 255) {
+        return Err(BackupError::RegionInvalid.into());
+    }
+    if !valid_field(&command.bucket, 255) {
+        return Err(BackupError::BucketInvalid.into());
+    }
+    if !valid_field(&command.access_key_id, 255) {
+        return Err(BackupError::KeyIdInvalid.into());
+    }
+    if command
+        .secret_access_key
+        .as_ref()
+        .is_some_and(|secret| !valid_field(secret.expose_secret(), 512))
+    {
+        return Err(BackupError::SecretInvalid.into());
+    }
+    crate::model::backup::normalize_prefix(&command.prefix)
+        .map_err(|error| AdminError::from(BackupError::PrefixInvalid).with_source(error))?;
     Ok(())
 }
 
-fn validate_endpoint(value: &str) -> Result<(), AdminError> {
-    if value.is_empty() {
-        return Err(AdminError::bad_request("备份存储地址不能为空"));
-    }
-    if !value.starts_with("https://") {
-        return Err(AdminError::bad_request("备份存储地址必须使用 HTTPS"));
-    }
-    if value.contains('@') || value.bytes().any(|byte| byte.is_ascii_control()) {
-        return Err(AdminError::bad_request("备份存储地址格式不合法"));
-    }
-    validate_length("备份存储地址", value, 2048)
+fn valid_field(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.bytes().any(|byte| byte.is_ascii_control())
 }
 
-fn validate_nonempty(field: &str, value: &str) -> Result<(), AdminError> {
-    if value.is_empty() {
-        return Err(AdminError::bad_request(format!("{field} 不能为空")));
-    }
-    validate_length(field, value, 255)
-}
-
-fn validate_length(field: &str, value: &str, max: usize) -> Result<(), AdminError> {
-    if value.len() > max || value.bytes().any(|byte| byte.is_ascii_control()) {
-        return Err(AdminError::bad_request(format!(
-            "{field} 超出长度或包含非法字符"
-        )));
-    }
-    Ok(())
-}
-
-/// 备份基础设施错误到既有 `AdminErrorKind` 的唯一边界映射
-fn map_backup_error(error: BackupError) -> AdminError {
-    match error.code() {
-        code::INVALID_CONFIG | code::INVALID_CRON => {
-            AdminError::bad_request(error.message().to_owned())
-        }
-        code::RECORD_NOT_FOUND => AdminError::not_found(error.message().to_owned()),
-        code::ACTIVE_TASK_CONFLICT | code::STATE_CONFLICT | code::STORAGE_IDENTITY_LOCKED => {
-            AdminError::conflict(error.message().to_owned())
-        }
-        code::STORE_UNAVAILABLE => AdminError::new(AdminErrorKind::Unavailable, "备份服务暂不可用"),
-        _ => AdminError::bad_gateway("备份服务请求失败"),
-    }
+/// 备份任务和基础设施保留原始错误码，管理请求按可公开的失败原因分类
+fn map_backup_error(error: BackupFailure) -> AdminError {
+    let problem = match error.code() {
+        code::INVALID_CONFIG => BackupError::ConfigInvalid,
+        code::INVALID_CRON => BackupError::CronInvalid,
+        code::RECORD_NOT_FOUND => BackupError::NotFound,
+        code::ACTIVE_TASK_CONFLICT => BackupError::AlreadyRunning,
+        code::STATE_CONFLICT => BackupError::Changed,
+        code::STORAGE_IDENTITY_LOCKED => BackupError::StorageLocked,
+        code::STORE_UNAVAILABLE => BackupError::Unavailable,
+        _ => BackupError::RequestFailed,
+    };
+    AdminError::from(problem).with_source(error)
 }

@@ -194,7 +194,7 @@ impl MiddlewarePlan for ModelMiddleware {
             }
             let (bytes, framing, terminal) = if matches!(reply, ModelReply::SessionError) {
                 (
-                    "{\"code\":40101,\"message\":\"plugin error\",\"data\":null}",
+                    r#"{"type":"/problems/auth/session-required","title":"Plugin session expired","status":401}"#,
                     MiddlewareFraming::JsonDocument,
                     true,
                 )
@@ -400,8 +400,8 @@ async fn model_bridge_distinguishes_host_authentication_from_plugin_session_erro
         .await
         .unwrap();
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["code"],
-        40101
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["type"],
+        "/problems/auth/session-required"
     );
 
     let response = router.oneshot(model_request(false)).await.unwrap();
@@ -411,8 +411,8 @@ async fn model_bridge_distinguishes_host_authentication_from_plugin_session_erro
         .await
         .unwrap();
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["code"],
-        40101
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["type"],
+        "/problems/auth/session-required"
     );
 }
 
@@ -1010,7 +1010,7 @@ async fn management_resources_require_one_authenticated_version_and_preserve_ord
             let data = response_json(response).await;
             for (idx, path) in ["ui/index.html", "ui/other.css"].iter().enumerate() {
                 assert_eq!(
-                    data["data"][idx]["body"],
+                    data[idx]["body"],
                     base64::engine::general_purpose::STANDARD.encode(path)
                 );
             }

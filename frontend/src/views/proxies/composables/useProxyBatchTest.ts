@@ -13,7 +13,6 @@ export function proxyTestItem(proxy: OutboundProxyRecord, result?: ProxyBatchRes
     return {
       ...base,
       ...proxyBatchFailure(result),
-      missing: result?.status === 'failed' && result.httpStatus === 404,
     }
   }
   const test = result.data.lastTest

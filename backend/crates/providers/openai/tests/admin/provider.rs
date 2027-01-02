@@ -1361,12 +1361,12 @@ async fn oauth_connection_failures_preserve_safe_diagnostics_and_release_the_cla
         }
         assert_eq!(error.kind(), ProviderAdminErrorKind::Unavailable);
         assert_eq!(
-            error.public_message(),
-            Some(if timed_out {
-                "连接授权服务超时，请检查出站连接"
+            error.public_problem().unwrap().type_uri,
+            if timed_out {
+                "/problems/provider/auth-timeout"
             } else {
-                "无法连接授权服务，请检查出站连接"
-            }),
+                "/problems/provider/auth-connect-failed"
+            },
         );
         let mut source = error.source();
         let transport = loop {
@@ -2575,8 +2575,8 @@ async fn initialized_provider_reports_a_safe_pat_format_error_before_network_acc
         .expect_err("PAT format must be checked by the initialized provider");
     assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid);
     assert_eq!(
-        error.public_message(),
-        Some("请输入完整 PAT，以 at- 开头且不含空白或控制字符")
+        error.public_problem().unwrap().type_uri,
+        "/problems/provider/invalid-pat"
     );
     assert!(error.message().is_none());
     assert!(!format!("{error:?}").contains("sensitive-token"));

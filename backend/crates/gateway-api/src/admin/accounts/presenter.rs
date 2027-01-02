@@ -550,11 +550,3 @@ fn empty_account_usage(window_kind: AccountUsageWindowKind) -> AccountUsageView 
         models: Vec::new(),
     }
 }
-
-pub(super) fn map_wire_error(error: WireValidationError) -> AdminError {
-    AdminError::bad_request(format!("{} 字段不合法", error.field()))
-}
-
-pub(super) fn map_service_error(error: AdminServiceError) -> AdminError {
-    super::super::wire::map_admin_service_error(error)
-}

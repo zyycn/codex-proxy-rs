@@ -11,6 +11,7 @@ use gateway_admin::model::{
             PluginManagementTarget, PluginManagementView,
         },
     },
+    problem::RuntimeError,
 };
 use gateway_plugin_sdk::{Capability, Stage, call::management::ManagementRegistration};
 
@@ -32,12 +33,12 @@ pub(crate) async fn prepare(
         return Ok(None);
     };
     if declaration.stages != [Stage::Management] {
-        return Err(AdminError::invalid("管理扩展必须声明 management 阶段"));
+        return Err(RuntimeError::ManagementStageRequired.into());
     }
     let registration: ManagementRegistration = crate::adapter::read_registration(
         &session,
         gateway_plugin_sdk::client::methods::MANAGEMENT_REGISTER.name(),
-        "插件管理扩展",
+        Capability::Management,
     )
     .await?;
     validation::registration(&registration)?;
@@ -49,13 +50,13 @@ pub(crate) async fn prepare(
             .resources
             .get(&resource.path)
             .filter(|value| validation::content_type(value))
-            .ok_or_else(|| AdminError::invalid("管理资源未在包清单声明有效内容类型"))?;
+            .ok_or(RuntimeError::InvalidResourceType)?;
         let bytes = package
             .resource(&resource.path)
-            .ok_or_else(|| AdminError::invalid("管理资源不在已校验制品中"))?;
+            .ok_or(RuntimeError::AssetMissing)?;
         total = total.saturating_add(bytes.len());
         if bytes.len() > MAXIMUM_RESOURCE_BYTES || total > MAXIMUM_TOTAL_RESOURCE_BYTES {
-            return Err(AdminError::invalid("插件管理资源超过单项或总大小限制"));
+            return Err(RuntimeError::AssetLimit.into());
         }
         resources.insert(resource.path.clone(), Arc::from(bytes));
         resource_views.push(PluginManagementResource {
@@ -72,7 +73,7 @@ pub(crate) async fn prepare(
                     "text/html" | "text/html; charset=utf-8"
                 )
         }) {
-            return Err(AdminError::invalid("插件页面入口必须为 HTML 资源"));
+            return Err(RuntimeError::HtmlRequired.into());
         }
     }
     let routes = registration.routes;

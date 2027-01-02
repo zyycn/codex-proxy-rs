@@ -461,15 +461,15 @@ async fn update_check_rejects_manual_missing_and_duplicate_credential_selections
         AdminErrorKind::NotFound
     );
     fixture.binding.lock().unwrap().policy = PluginUpdatePolicy::Stable {};
-    assert_eq!(
-        fixture
-            .service()
-            .check_update("test.example", &["same".into(), "same".into()])
-            .await
-            .unwrap_err()
-            .kind(),
-        AdminErrorKind::Invalid
-    );
+    let error = fixture
+        .service()
+        .check_update("test.example", &["same".into(), "same".into()])
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::Invalid);
+    let problem = serde_json::to_value(error.problem()).unwrap();
+    assert_eq!(problem["type"], "/problems/plugin/invalid-credentials");
+    assert_eq!(problem["params"], serde_json::json!({ "limit": 8 }));
     assert!(fixture.queries.lock().unwrap().is_empty());
 }
 

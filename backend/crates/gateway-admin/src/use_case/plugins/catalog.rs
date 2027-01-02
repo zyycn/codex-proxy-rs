@@ -20,6 +20,7 @@ use crate::{
             },
             valid_plugin_id,
         },
+        problem::PluginError,
     },
     use_case::map_store_error,
 };
@@ -28,7 +29,7 @@ fn check_id(id: &str) -> Result<(), AdminError> {
     if valid_plugin_id(id) {
         Ok(())
     } else {
-        Err(AdminError::invalid("插件 ID 不合法"))
+        Err(PluginError::InvalidId.into())
     }
 }
 
@@ -112,7 +113,7 @@ impl PluginsService {
         filter: Option<Status>,
     ) -> Result<PluginCatalogPage, AdminError> {
         if page == 0 {
-            return Err(AdminError::invalid("页码须大于零"));
+            return Err(PluginError::InvalidPage.into());
         }
         let mut inventory = self.inventory(PluginViewScope::Catalog).await?;
         let mut diagnostics = self.diagnostics(&inventory.snapshot).await;
@@ -121,7 +122,7 @@ impl PluginsService {
             let artifact = inventory
                 .artifacts
                 .get(&instance.artifact_sha256)
-                .ok_or_else(|| AdminError::not_found("插件制品不存在"))?;
+                .ok_or(PluginError::ArtifactNotFound)?;
             instances
                 .entry(artifact.metadata.plugin_id.clone())
                 .or_default()
@@ -152,7 +153,7 @@ impl PluginsService {
             let metadata = inventory
                 .artifacts
                 .remove(digest)
-                .ok_or_else(|| AdminError::not_found("插件制品不存在"))?
+                .ok_or(PluginError::ArtifactNotFound)?
                 .metadata;
             if !search.is_empty()
                 && ![

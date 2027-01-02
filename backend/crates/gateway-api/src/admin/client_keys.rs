@@ -1,6 +1,7 @@
 //! Client API Key 管理 wire contract
 
 use crate::SessionState;
+use gateway_admin::model::problem::CommonError;
 
 use std::{collections::BTreeMap, fmt};
 
@@ -13,6 +14,7 @@ use gateway_admin::model::client_keys::{
     CreatedClientKey, DeleteClientKey, ResetClientKeyBudget, SetClientKeyEnabled, SortDirection,
     UpdateClientKey,
 };
+use gateway_admin::model::problem::KeyError;
 use gateway_core::{
     engine::budget::{ClientBudgetLimits, ClientBudgetStatus},
     metering::Decimal,
@@ -30,10 +32,7 @@ use axum::{
 };
 
 use super::account_groups::AccountGroupRefView;
-use super::{
-    AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse,
-    WireValidationError, wire::map_admin_service_error,
-};
+use super::{AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse, WireValidationError};
 
 const MAX_CURSOR_BYTES: usize = 512;
 const MAX_SEARCH_BYTES: usize = 256;
@@ -115,12 +114,11 @@ fn client_key_pagination(
     limit: Option<u16>,
 ) -> Result<(Option<ClientKeyCursor>, ClientKeyPageSize), WireValidationError> {
     let cursor = cursor
-        .map(decode_client_key_cursor)
-        .transpose()?
-        .map(domain_cursor)
-        .transpose()?;
+        .map(|encoded| decode_client_key_cursor(encoded).and_then(domain_cursor))
+        .transpose()
+        .map_err(|_| WireValidationError::problem("cursor", KeyError::CursorInvalid))?;
     let page_size = ClientKeyPageSize::new(limit.unwrap_or(DEFAULT_PAGE_SIZE))
-        .map_err(|_| WireValidationError::new("limit"))?;
+        .map_err(|_| WireValidationError::range("limit", 1, usize::from(u16::MAX)))?;
     Ok((cursor, page_size))
 }
 
@@ -168,38 +166,88 @@ impl fmt::Debug for CreateClientKeyRequest {
     }
 }
 
+// 创建与编辑使用相同的公开字段名，先收集所有校验错误，再构造命令
+struct KeyForm {
+    group_ids: Vec<AccountGroupId>,
+    limits: RateLimits,
+    daily: Option<Decimal>,
+    weekly: Option<Decimal>,
+}
+
+impl KeyForm {
+    fn parse(
+        name: &str,
+        label: Option<&str>,
+        groups: Vec<String>,
+        limits: RateLimits,
+        daily: Option<String>,
+        weekly: Option<String>,
+    ) -> Result<Self, WireValidationError> {
+        let group_ids = validate_group_ids(groups);
+        let daily = parse_budget(daily, "dailyLimitUsd");
+        let weekly = parse_budget(weekly, "weeklyLimitUsd");
+        WireValidationError::check([
+            validate_required_text(name, "name").as_ref().err(),
+            validate_optional_text(label, "label").as_ref().err(),
+            group_ids.as_ref().err(),
+            validate_limit(limits.max_concurrency, "maxConcurrency")
+                .as_ref()
+                .err(),
+            validate_limit(limits.requests_per_minute, "requestsPerMinute")
+                .as_ref()
+                .err(),
+            daily.as_ref().err(),
+            weekly.as_ref().err(),
+        ])?;
+        Ok(Self {
+            group_ids: group_ids?,
+            limits,
+            daily: daily?,
+            weekly: weekly?,
+        })
+    }
+}
+
 impl CreateClientKeyRequest {
     /// 校验 wire 边界并直接构造管理用例命令
     pub fn into_command(self) -> Result<CreateClientKey, WireValidationError> {
-        validate_required_text(&self.name, "name")?;
-        validate_optional_text(self.label.as_deref(), "label")?;
-        let group_ids = validate_group_ids(self.group_ids)?;
-        validate_limit(self.max_concurrency, "maxConcurrency")?;
-        validate_limit(self.requests_per_minute, "requestsPerMinute")?;
-        let request_profile_overrides =
-            normalize_request_profile_overrides(self.provider_request_profile_overrides)?;
-        Ok(CreateClientKey {
-            validity: self.validity,
-            peer_sharing: self.peer_sharing,
-            request_profile_overrides,
-            custom_key: self
-                .custom_key
-                .filter(|key| !key.is_empty())
-                .map(PlaintextClientApiKey::new)
-                .transpose()
-                .map_err(|_| WireValidationError::new("customKey"))?,
-            name: self.name,
-            label: self.label,
-            group_ids,
-            budget: ClientBudgetLimits {
-                daily_usd: parse_budget(self.daily_limit_usd, "dailyLimitUsd")?.unwrap_or_default(),
-                weekly_usd: parse_budget(self.weekly_limit_usd, "weeklyLimitUsd")?
-                    .unwrap_or_default(),
-            },
-            limits: RateLimits {
+        let form = KeyForm::parse(
+            &self.name,
+            self.label.as_deref(),
+            self.group_ids,
+            RateLimits {
                 max_concurrency: self.max_concurrency,
                 requests_per_minute: self.requests_per_minute,
             },
+            self.daily_limit_usd,
+            self.weekly_limit_usd,
+        );
+        let custom_key = self
+            .custom_key
+            .filter(|key| !key.is_empty())
+            .map(PlaintextClientApiKey::new)
+            .transpose()
+            .map_err(|_| WireValidationError::new("customKey"));
+        let profiles = normalize_request_profile_overrides(self.provider_request_profile_overrides);
+        WireValidationError::check([
+            form.as_ref().err(),
+            custom_key.as_ref().err(),
+            profiles.as_ref().err(),
+        ])?;
+        let form = form?;
+        Ok(CreateClientKey {
+            validity: self.validity,
+            peer_sharing: self.peer_sharing,
+            request_profile_overrides: profiles?,
+            custom_key: custom_key?,
+            name: self.name,
+            label: self.label,
+            group_ids: form.group_ids,
+            budget: ClientBudgetLimits {
+                daily_usd: form.daily.unwrap_or_default(),
+                weekly_usd: form.weekly.unwrap_or_default(),
+            },
+            limits: form.limits,
         })
     }
 }
@@ -225,28 +273,37 @@ pub struct UpdateClientKeyRequest {
 impl UpdateClientKeyRequest {
     /// 校验 wire 边界并直接构造管理用例命令
     pub fn into_command(self) -> Result<UpdateClientKey, WireValidationError> {
-        validate_required_text(&self.id, "id")?;
-        validate_required_text(&self.name, "name")?;
-        validate_optional_text(self.label.as_deref(), "label")?;
-        let group_ids = validate_group_ids(self.group_ids)?;
-        validate_limit(self.max_concurrency, "maxConcurrency")?;
-        validate_limit(self.requests_per_minute, "requestsPerMinute")?;
-        let request_profile_override_updates =
-            normalize_request_profile_override_updates(self.provider_request_profile_overrides)?;
-        Ok(UpdateClientKey {
-            validity: self.validity,
-            peer_sharing: self.peer_sharing,
-            request_profile_override_updates,
-            id: client_key_id(self.id, "clientKeyMutationNotFound")?,
-            name: self.name,
-            label: self.label,
-            group_ids,
-            daily_limit_usd: parse_budget(self.daily_limit_usd, "dailyLimitUsd")?,
-            weekly_limit_usd: parse_budget(self.weekly_limit_usd, "weeklyLimitUsd")?,
-            limits: RateLimits {
+        let id = validate_required_text(&self.id, "id").and_then(|()| stored_key_id(self.id));
+        let form = KeyForm::parse(
+            &self.name,
+            self.label.as_deref(),
+            self.group_ids,
+            RateLimits {
                 max_concurrency: self.max_concurrency,
                 requests_per_minute: self.requests_per_minute,
             },
+            self.daily_limit_usd,
+            self.weekly_limit_usd,
+        );
+        let profiles =
+            normalize_request_profile_override_updates(self.provider_request_profile_overrides);
+        WireValidationError::check([
+            id.as_ref().err(),
+            form.as_ref().err(),
+            profiles.as_ref().err(),
+        ])?;
+        let form = form?;
+        Ok(UpdateClientKey {
+            validity: self.validity,
+            peer_sharing: self.peer_sharing,
+            request_profile_override_updates: profiles?,
+            id: id?,
+            name: self.name,
+            label: self.label,
+            group_ids: form.group_ids,
+            daily_limit_usd: form.daily,
+            weekly_limit_usd: form.weekly,
+            limits: form.limits,
         })
     }
 }
@@ -271,7 +328,7 @@ impl ResetClientKeyBudgetRequest {
     pub fn into_command(self) -> Result<ResetClientKeyBudget, WireValidationError> {
         validate_required_text(&self.id, "id")?;
         Ok(ResetClientKeyBudget {
-            id: client_key_id(self.id, "clientKeyMutationNotFound")?,
+            id: stored_key_id(self.id)?,
             period: match self.period {
                 BudgetResetPeriod::Daily => ClientKeyBudgetPeriod::Daily,
                 BudgetResetPeriod::Weekly => ClientKeyBudgetPeriod::Weekly,
@@ -302,7 +359,7 @@ impl ClientKeyIdQuery {
     }
 
     fn into_domain_id(self) -> Result<ClientApiKeyId, WireValidationError> {
-        client_key_id(self.into_id()?, "clientKeyRevealNotFound")
+        stored_key_id(self.into_id()?)
     }
 }
 
@@ -314,7 +371,7 @@ impl ClientKeyMutationRequest {
     }
 
     fn into_domain_id(self) -> Result<ClientApiKeyId, WireValidationError> {
-        client_key_id(self.into_id()?, "clientKeyMutationNotFound")
+        stored_key_id(self.into_id()?)
     }
 }
 
@@ -690,6 +747,10 @@ fn wire_cursor(cursor: ClientKeyCursor) -> ClientKeyCursorData {
     }
 }
 
+fn stored_key_id(value: String) -> Result<ClientApiKeyId, WireValidationError> {
+    ClientApiKeyId::new(value).map_err(|_| WireValidationError::problem("id", KeyError::NotFound))
+}
+
 fn client_key_id(
     value: String,
     field: &'static str,
@@ -740,7 +801,7 @@ fn normalize_request_profile_override_updates(
 
 fn validate_required_text(value: &str, field: &'static str) -> Result<(), WireValidationError> {
     if value.trim().is_empty() {
-        return Err(WireValidationError::new(field));
+        return Err(WireValidationError::required(field));
     }
     Ok(())
 }
@@ -760,7 +821,7 @@ fn validate_optional_text(
     field: &'static str,
 ) -> Result<(), WireValidationError> {
     if value.is_some_and(|value| value.trim().is_empty()) {
-        return Err(WireValidationError::new(field));
+        return Err(WireValidationError::required(field));
     }
     Ok(())
 }
@@ -819,9 +880,8 @@ where
     let page = state
         .admin_services()
         .client_keys()
-        .list_options(query.into_command().map_err(map_wire_error)?)
-        .await
-        .map_err(map_service_error)?;
+        .list_options(query.into_command()?)
+        .await?;
     let data = ClientKeyOptionsData {
         items: page
             .items
@@ -833,9 +893,9 @@ where
                 enabled: item.enabled,
             })
             .collect(),
-        next_cursor: encode_next_cursor(page.next_cursor).map_err(|_| AdminError::internal())?,
+        next_cursor: encode_next_cursor(page.next_cursor).map_err(|_| CommonError::Internal)?,
     };
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn list_client_keys<S>(
@@ -850,11 +910,10 @@ where
     let result = state
         .admin_services()
         .client_keys()
-        .list(query.into_command().map_err(map_wire_error)?)
-        .await
-        .map_err(map_service_error)?;
-    let data = ClientKeyListData::try_from((result, time)).map_err(|_| AdminError::internal())?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+        .list(query.into_command()?)
+        .await?;
+    let data = ClientKeyListData::try_from((result, time)).map_err(|_| CommonError::Internal)?;
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 #[derive(Deserialize)]
@@ -896,7 +955,7 @@ impl BatchUpdateClientKeysRequest {
             ids: self
                 .ids
                 .into_iter()
-                .map(|id| client_key_id(id, "id"))
+                .map(|id| client_key_id(id, "ids"))
                 .collect::<Result<_, _>>()?,
             group_ids: self.group_ids.map(validate_group_ids).transpose()?,
             enabled: self.enabled,
@@ -928,20 +987,19 @@ async fn batch_update_client_keys<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let command = request.into_command().map_err(map_wire_error)?;
+    let command = request.into_command()?;
     let updated = command.ids.len();
     let config_revision = state
         .admin_services()
         .client_keys()
         .batch_update(&auth.context().mutation_context(), command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(BatchUpdatedClientKeysData {
+        BatchUpdatedClientKeysData {
             config_revision,
             updated,
-        }),
+        },
     ))
 }
 
@@ -953,16 +1011,15 @@ async fn create_client_key<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let command = payload.into_command().map_err(map_wire_error)?;
+    let command = payload.into_command()?;
     let result = state
         .admin_services()
         .client_keys()
         .create(&auth.context().mutation_context(), command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
-        AdminEnvelope::ok(CreatedClientKeyData::from(result)),
+        CreatedClientKeyData::from(result),
     ))
 }
 
@@ -974,18 +1031,10 @@ async fn reveal_client_key<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let id = query.into_domain_id().map_err(map_wire_error)?;
-    let result = state
-        .admin_services()
-        .client_keys()
-        .reveal(&id)
-        .await
-        .map_err(map_service_error)?;
-    let mut response = AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(RevealedClientKeyData::from(result)),
-    )
-    .into_response();
+    let id = query.into_domain_id()?;
+    let result = state.admin_services().client_keys().reveal(&id).await?;
+    let mut response =
+        AdminResponse::new(StatusCode::OK, RevealedClientKeyData::from(result)).into_response();
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1000,7 +1049,7 @@ async fn update_client_key<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let command = payload.into_command().map_err(map_wire_error)?;
+    let command = payload.into_command()?;
     mutation_response(
         state
             .admin_services()
@@ -1023,14 +1072,13 @@ where
         .client_keys()
         .reset_budget(
             &auth.context().mutation_context(),
-            payload.into_command().map_err(map_wire_error)?,
+            payload.into_command()?,
             gateway_admin::model::client_keys::ClientKeyBudgetMutationOrigin::Admin,
         )
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(MutatedClientKeyData::new(id.as_str().to_owned())),
+        MutatedClientKeyData::new(id.as_str().to_owned()),
     ))
 }
 
@@ -1042,7 +1090,7 @@ async fn disable_client_key<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let id = payload.into_domain_id().map_err(map_wire_error)?;
+    let id = payload.into_domain_id()?;
     mutation_response(
         state
             .admin_services()
@@ -1063,7 +1111,7 @@ async fn enable_client_key<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let id = payload.into_domain_id().map_err(map_wire_error)?;
+    let id = payload.into_domain_id()?;
     mutation_response(
         state
             .admin_services()
@@ -1088,14 +1136,12 @@ async fn delete_client_keys<S: SessionState + Send + Sync>(
                 .into_domain_id()
                 .map(|id| DeleteClientKey { id })
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(map_wire_error)?;
+        .collect::<Result<Vec<_>, _>>()?;
     let results = state
         .admin_services()
         .client_keys()
         .delete_batch(&auth.context().mutation_context(), commands)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(super::wire::batch_response(
         results,
         |revision| serde_json::json!({"configRevision":revision}),
@@ -1104,41 +1150,10 @@ async fn delete_client_keys<S: SessionState + Send + Sync>(
 
 fn mutation_response(
     result: Result<ClientKeyMutation, gateway_admin::model::AdminError>,
-) -> Result<AdminResponse<AdminEnvelope<MutatedClientKeyData>>, AdminError> {
-    let data = result.map_err(map_service_error)?;
+) -> Result<AdminResponse<MutatedClientKeyData>, AdminError> {
+    let data = result?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(MutatedClientKeyData::from(data)),
+        MutatedClientKeyData::from(data),
     ))
-}
-
-fn map_wire_error(error: WireValidationError) -> AdminError {
-    let message = match error.field() {
-        "cursor" => "API Key 分页游标不合法",
-        "clientKeyRevealNotFound" | "clientKeyMutationNotFound" => {
-            return AdminError::not_found("API Key 不存在");
-        }
-        "id" => "API Key ID 不能为空",
-        "name" => "API Key 名称不能为空",
-        "label" => "API Key 标签不能为空",
-        "customKey" => "自定义 API Key 仅支持英文字母、数字和英文符号",
-        "groupId" => "账号分组 ID 无效",
-        "groupIds" => "账号分组无效、重复或数量超限",
-        "maxConcurrency" => "并发请求上限超出支持范围",
-        "requestsPerMinute" => "每分钟请求上限超出支持范围",
-        "dailyLimitUsd" => "每日美元限额须非负，整数和小数各最多 10 位",
-        "weeklyLimitUsd" => "每周美元限额须非负，整数和小数各最多 10 位",
-        "providerRequestProfileOverrides" => "API Key 客户端身份配置无效",
-        "installationSeed" => "安装身份种子必须是带连字符的 UUID",
-        "limit" => "每页数量须为 1 至 65535",
-        "search" => "搜索内容过长或包含控制字符",
-        "sortBy" => "排序字段不受支持",
-        "sortDirection" => "排序方向必须为 asc（升序）或 desc（降序）",
-        field => return AdminError::bad_request(format!("{field} 字段不合法")),
-    };
-    AdminError::bad_request(message)
-}
-
-fn map_service_error(error: gateway_admin::model::AdminError) -> AdminError {
-    map_admin_service_error(error)
 }

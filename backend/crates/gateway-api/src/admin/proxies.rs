@@ -9,8 +9,9 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use gateway_admin::model::problem::{InputError, ProxyError};
 use gateway_admin::model::{
-    AdminError as ServiceError, PageSize, Revision,
+    AdminError as ServiceError, Revision,
     proxies::{
         DeleteProxy, NewProxy, ProxyAccountListQuery, ProxyDisabledPolicy, ProxyListQuery,
         ProxyMutation, ProxyRecord, ProxyTestResult, ProxyTestTargets, TestProxy, UpdateProxy,
@@ -19,7 +20,7 @@ use gateway_admin::model::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta,
+    AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta,
     accounts::AccountGroupRefView,
     wire::{BatchView, batch_response},
 };
@@ -272,15 +273,11 @@ where
         .route("/api/admin/proxies/targets/test", post(test_target::<S>))
 }
 
-fn revision(value: u64) -> Result<Revision, AdminError> {
+fn revision(value: u64) -> Result<Revision, InputError> {
     if value > i64::MAX as u64 {
-        return Err(AdminError::bad_request("代理版本不合法"));
+        return Err(InputError::ProxyRevisionInvalid);
     }
-    Revision::new(value).map_err(|_| AdminError::bad_request("代理版本不合法"))
-}
-
-fn map_error(error: gateway_admin::model::AdminError) -> AdminError {
-    super::wire::map_admin_service_error(error)
+    Revision::new(value).map_err(|_| InputError::ProxyRevisionInvalid)
 }
 
 async fn list<S>(
@@ -297,16 +294,14 @@ where
         .proxies()
         .list(ProxyListQuery {
             page: query.page.unwrap_or(1),
-            page_size: PageSize::new(query.page_size.unwrap_or(20))
-                .map_err(|_| AdminError::bad_request("分页大小不合法"))?,
+            page_size: crate::validation::page_size(query.page_size.unwrap_or(20))?,
             search: query.search.unwrap_or_default().trim().to_owned(),
         })
-        .await
-        .map_err(map_error)?;
+        .await?;
     let total_pages = result.total.div_ceil(u64::from(result.page_size));
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(ProxyPageView {
+        ProxyPageView {
             items: result
                 .items
                 .into_iter()
@@ -318,7 +313,7 @@ where
                 result.total,
                 u32::try_from(total_pages).unwrap_or(u32::MAX),
             ),
-        }),
+        },
     ))
 }
 
@@ -336,16 +331,14 @@ where
         .list_accounts(ProxyAccountListQuery {
             proxy_id: query.proxy_id,
             page: query.page.unwrap_or(1),
-            page_size: PageSize::new(query.page_size.unwrap_or(20))
-                .map_err(|_| AdminError::bad_request("分页大小不合法"))?,
+            page_size: crate::validation::page_size(query.page_size.unwrap_or(20))?,
             search: query.search.unwrap_or_default().trim().to_owned(),
         })
-        .await
-        .map_err(map_error)?;
+        .await?;
     let total_pages = result.total.div_ceil(u64::from(result.page_size));
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(ProxyAccountPageView {
+        ProxyAccountPageView {
             items: result
                 .items
                 .into_iter()
@@ -379,7 +372,7 @@ where
                 result.total,
                 u32::try_from(total_pages).unwrap_or(u32::MAX),
             ),
-        }),
+        },
     ))
 }
 
@@ -412,12 +405,9 @@ where
         .into_iter()
         .map(|value| {
             // 每项单独解码，格式错误只拒绝当前项，错误文案不能回显代理认证
-            let request: CreateRequest = serde_json::from_value(value)
-                .map_err(|_| ServiceError::invalid("代理参数格式不正确"))?;
-            let proxy = request
-                .proxy_url
-                .0
-                .ok_or_else(|| ServiceError::invalid("代理 URL 不能为空"))?;
+            let request: CreateRequest =
+                serde_json::from_value(value).map_err(|_| InputError::ProxyFormatInvalid)?;
+            let proxy = request.proxy_url.0.ok_or(InputError::ProxyUrlRequired)?;
             Ok(NewProxy {
                 auto_location: request.auto_location,
                 test: None,
@@ -435,8 +425,7 @@ where
             options.test_after_create,
             &auth.context().mutation_context(),
         )
-        .await
-        .map_err(map_error)?;
+        .await?;
     Ok(batch_response(results, |created| CreatedView {
         mutation: MutationView::from((created.mutation, time)),
         test: created
@@ -461,11 +450,10 @@ where
             &request.account_id,
             &auth.context().mutation_context(),
         )
-        .await
-        .map_err(map_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({"configRevision": revision.get()})),
+        serde_json::json!({"configRevision": revision.get()}),
     ))
 }
 
@@ -483,7 +471,7 @@ where
         .map(|value| {
             value
                 .0
-                .ok_or_else(|| AdminError::bad_request("代理 URL 不能为空"))
+                .ok_or_else(|| AdminError::required_field("proxyUrl"))
         })
         .transpose()?;
     let result = state
@@ -504,11 +492,10 @@ where
             },
             &auth.context().mutation_context(),
         )
-        .await
-        .map_err(map_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(MutationView::from((result, time))),
+        MutationView::from((result, time)),
     ))
 }
 
@@ -522,17 +509,17 @@ fn decode_targets<T: serde::de::DeserializeOwned, C>(
         if let Some(id) = request.get("id").and_then(serde_json::Value::as_str)
             && !ids.insert(id)
         {
-            return Err(AdminError::bad_request("批量操作不能包含重复代理"));
+            return Err(ProxyError::BatchDuplicate.into());
         }
     }
     Ok(requests
         .into_iter()
         .map(|value| {
             if !value.is_object() {
-                return Err(ServiceError::invalid("代理参数格式不正确"));
+                return Err(InputError::ProxyFormatInvalid.into());
             }
-            let request = serde_json::from_value(value)
-                .map_err(|_| ServiceError::invalid("代理参数格式不正确"))?;
+            let request =
+                serde_json::from_value(value).map_err(|_| InputError::ProxyFormatInvalid)?;
             command(request)
         })
         .collect())
@@ -549,16 +536,14 @@ where
     let commands = decode_targets(requests, |request: DeleteRequest| {
         Ok(DeleteProxy {
             id: request.id,
-            revision: revision(request.revision)
-                .map_err(|error| ServiceError::invalid(error.to_string()))?,
+            revision: revision(request.revision)?,
         })
     })?;
     let results = state
         .admin_services()
         .proxies()
         .delete_batch(commands, &auth.context().mutation_context())
-        .await
-        .map_err(map_error)?;
+        .await?;
     Ok(batch_response(
         results,
         |revision| serde_json::json!({"configRevision": revision.get()}),
@@ -572,16 +557,8 @@ async fn test_targets<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let targets = state
-        .admin_services()
-        .proxies()
-        .test_targets()
-        .await
-        .map_err(map_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(targets),
-    ))
+    let targets = state.admin_services().proxies().test_targets().await?;
+    Ok(AdminResponse::new(StatusCode::OK, targets))
 }
 
 async fn replace_test_targets<S>(
@@ -596,12 +573,8 @@ where
         .admin_services()
         .proxies()
         .replace_test_targets(settings, &auth.context().mutation_context())
-        .await
-        .map_err(map_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(targets),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, targets))
 }
 
 #[derive(Deserialize)]
@@ -621,8 +594,7 @@ async fn test_target<S: SessionState + Send + Sync>(
         .admin_services()
         .proxies()
         .test_target_batch(request.proxy_ids, &request.target_name, request.revision)
-        .await
-        .map_err(map_error)?;
+        .await?;
     Ok(batch_response(
         results,
         |(proxy_name, result)| serde_json::json!({"proxyName":proxy_name,"result":result}),
@@ -640,9 +612,7 @@ where
     use gateway_admin::ports::proxy::ProbeRoute;
     let route = match (request.proxy_url.0.as_ref(), request.use_deployment_proxy) {
         (Some(_), true) => {
-            return Err(AdminError::bad_request(
-                "指定代理地址时不能同时选择部署默认出口",
-            ));
+            return Err(InputError::ProxyRouteConflict.into());
         }
         (Some(proxy), false) => ProbeRoute::Proxy(proxy),
         (None, true) => ProbeRoute::Deployment,
@@ -652,11 +622,10 @@ where
         .admin_services()
         .proxies()
         .probe(route, request.detect_location)
-        .await
-        .map_err(map_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(ProxyTestView::from(result)),
+        ProxyTestView::from(result),
     ))
 }
 
@@ -672,8 +641,7 @@ where
     let commands = decode_targets(requests, |request: TestRequest| {
         Ok(TestProxy {
             id: request.id,
-            revision: revision(request.revision)
-                .map_err(|error| ServiceError::invalid(error.to_string()))?,
+            revision: revision(request.revision)?,
             detect_location: request.detect_location,
         })
     })?;
@@ -681,8 +649,7 @@ where
         .admin_services()
         .proxies()
         .test_batch(commands, &auth.context().mutation_context())
-        .await
-        .map_err(map_error)?;
+        .await?;
     Ok(batch_response(results, |value| {
         ProxyView::from((value, time))
     }))

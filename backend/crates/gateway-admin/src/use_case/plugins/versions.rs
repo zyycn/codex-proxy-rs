@@ -15,6 +15,7 @@ use crate::{
                 PluginVersionConfiguration, PluginVersionPlan, RollbackPluginInstance,
             },
         },
+        problem::PluginError,
     },
     use_case::map_store_error,
 };
@@ -36,9 +37,9 @@ impl PluginsService {
             .iter()
             .find(|instance| instance.id == id)
             .cloned()
-            .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
+            .ok_or(PluginError::InstanceNotFound)?;
         if existing.revision.get() != input.expected_revision {
-            return Err(AdminError::conflict("插件实例已变更，请重新确认回滚目标"));
+            return Err(PluginError::RollbackTargetChanged.into());
         }
         let artifacts = self
             .artifacts_by_digest(&[
@@ -49,22 +50,20 @@ impl PluginsService {
         let current = artifacts
             .iter()
             .find(|artifact| artifact.metadata.sha256 == existing.artifact_sha256)
-            .ok_or_else(|| AdminError::not_found("当前插件制品不存在"))?;
+            .ok_or(PluginError::CurrentVersionNotFound)?;
         let target = artifacts
             .iter()
             .find(|artifact| artifact.metadata.sha256 == input.artifact_sha256)
-            .ok_or_else(|| AdminError::not_found("回滚目标制品尚未安装"))?;
+            .ok_or(PluginError::RollbackTargetNotInstalled)?;
         if rollback_version(&current.metadata, &target.metadata)?.is_none() {
-            return Err(AdminError::invalid("回滚目标必须是同一插件的较早版本"));
+            return Err(PluginError::InvalidRollbackTarget.into());
         }
         let saved = self
             .store
             .load_version_configuration(id, &input.artifact_sha256)
             .await
             .map_err(|error| map_store_error(error, "plugin"))?
-            .ok_or_else(|| {
-                AdminError::invalid("该版本没有可恢复的配置，请通过版本切换检查当前设置")
-            })?;
+            .ok_or(PluginError::NoRollbackSettings)?;
         let configuration = ConfigurePluginInstance {
             compatibility_confirmation: None,
             creation_id: None,
@@ -92,7 +91,7 @@ impl PluginsService {
             .instances
             .iter()
             .find(|instance| instance.id == id)
-            .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
+            .ok_or(PluginError::InstanceNotFound)?;
         let saved_versions = self
             .store
             .configuration_versions(id)
@@ -104,7 +103,7 @@ impl PluginsService {
         let current = artifacts
             .iter()
             .find(|artifact| artifact.metadata.sha256 == instance.artifact_sha256)
-            .ok_or_else(|| AdminError::not_found("当前插件制品不存在"))?;
+            .ok_or(PluginError::CurrentVersionNotFound)?;
         let mut targets = Vec::new();
         for artifact in artifacts.iter().filter(|artifact| {
             artifact.accepted_at.is_some() && saved_versions.contains(&artifact.metadata.sha256)
@@ -148,7 +147,7 @@ impl PluginsService {
             .instances
             .iter()
             .find(|instance| instance.id == id)
-            .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
+            .ok_or(PluginError::InstanceNotFound)?;
         let (configuration, restored) = self.version_configuration(instance, digest).await?;
         let status = self.package_status(digest).await?;
         let compatibility_confirmation = if status.warning.is_some() {
@@ -190,12 +189,12 @@ impl PluginsService {
             .iter()
             .find(|instance| instance.id == id)
             .cloned()
-            .ok_or_else(|| AdminError::not_found("插件实例不存在"))?;
+            .ok_or(PluginError::InstanceNotFound)?;
         if existing.revision.get() != input.expected_revision {
-            return Err(AdminError::conflict("插件设置已变更，请刷新后重试"));
+            return Err(PluginError::ConfigurationChanged.into());
         }
         if existing.artifact_sha256 == input.artifact_sha256 {
-            return Err(AdminError::invalid("已在使用此版本"));
+            return Err(PluginError::VersionInUse.into());
         }
         let (configuration, _) = self
             .version_configuration(&existing, &input.artifact_sha256)
@@ -238,13 +237,13 @@ impl PluginsService {
         let current = artifacts
             .iter()
             .find(|artifact| artifact.metadata.sha256 == instance.artifact_sha256)
-            .ok_or_else(|| AdminError::not_found("当前插件版本不存在"))?;
+            .ok_or(PluginError::CurrentVersionNotFound)?;
         let target = artifacts
             .iter()
             .find(|artifact| artifact.metadata.sha256 == digest && artifact.accepted_at.is_some())
-            .ok_or_else(|| AdminError::not_found("目标插件版本尚未安装"))?;
+            .ok_or(PluginError::TargetVersionNotInstalled)?;
         if current.metadata.plugin_id != target.metadata.plugin_id {
-            return Err(AdminError::invalid("只能切换同一插件的版本"));
+            return Err(PluginError::VersionPluginMismatch.into());
         }
         if digest != instance.artifact_sha256
             && let Some(saved) = self
@@ -330,10 +329,10 @@ fn rollback_version(
     if current.plugin_id != target.plugin_id {
         return Ok(None);
     }
-    let current_version = semver::Version::parse(&current.version)
-        .map_err(|_| AdminError::invalid("当前插件版本无效"))?;
-    let target_version = semver::Version::parse(&target.version)
-        .map_err(|_| AdminError::invalid("回滚目标版本无效"))?;
+    let current_version =
+        semver::Version::parse(&current.version).map_err(|_| PluginError::InvalidCurrentVersion)?;
+    let target_version =
+        semver::Version::parse(&target.version).map_err(|_| PluginError::InvalidRollbackVersion)?;
     Ok(target_version
         .cmp_precedence(&current_version)
         .is_lt()

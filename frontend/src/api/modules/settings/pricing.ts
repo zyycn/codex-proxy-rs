@@ -48,10 +48,6 @@ interface UpdatePricingParam {
   change: PricingChange
 }
 
-interface PricingMutationResponse {
-  saved: boolean
-}
-
 export function getPricing(options: RequestOptions = {}) {
   return request<PricingCatalog>({
     url: '/api/admin/settings/pricing',
@@ -61,7 +57,7 @@ export function getPricing(options: RequestOptions = {}) {
 }
 
 export function updatePricing(data: UpdatePricingParam) {
-  return requestOnce<PricingMutationResponse>({
+  return requestOnce<void>({
     url: '/api/admin/settings/pricing/update',
     method: 'POST',
     data,
@@ -77,7 +73,7 @@ export function previewPricingSync() {
 }
 
 export function syncPricing(data: PricingSyncRequest) {
-  return requestOnce<PricingMutationResponse>({
+  return requestOnce<void>({
     url: '/api/admin/settings/pricing/sync',
     method: 'POST',
     data,

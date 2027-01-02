@@ -5,6 +5,7 @@ use gateway_core::account::ProviderAccountId;
 
 use crate::model::{
     AdminError, MutationContext,
+    problem::PluginError,
     provider_credentials::{
         PluginAccountCredential, PluginAccountListQuery, PluginAccountPage,
         PluginAccountSaveResult, PreparedPluginAccountSave,
@@ -31,7 +32,7 @@ pub trait PluginAccountAccess: Send + Sync {
         &self,
         _account_id: &ProviderAccountId,
     ) -> Result<crate::model::provider_credentials::ProviderQuota, AdminError> {
-        Err(AdminError::unavailable("插件额度事实查询暂不可用"))
+        Err(PluginError::QuotaUnavailable.into())
     }
 
     async fn quota_history(
@@ -45,7 +46,7 @@ pub trait PluginAccountAccess: Send + Sync {
         &self,
         _account_id: &ProviderAccountId,
     ) -> Result<crate::model::provider_credentials::ProviderQuota, AdminError> {
-        Err(AdminError::unavailable("插件额度观测刷新暂不可用"))
+        Err(PluginError::QuotaRefreshUnavailable.into())
     }
 
     async fn save(

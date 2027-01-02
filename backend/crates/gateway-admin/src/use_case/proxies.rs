@@ -18,7 +18,9 @@ use super::{map_store_error, publish_committed, publish_deletions};
 use crate::{
     model::{
         AdminError, AdminErrorKind, BatchResult, MutationContext, Revision,
-        provider_credentials::ProviderQuotaRequest, proxies::*,
+        problem::{AccountError, ProxyError},
+        provider_credentials::ProviderQuotaRequest,
+        proxies::*,
     },
     ports::{
         provider::ProviderAdminRegistry,
@@ -29,6 +31,8 @@ use crate::{
         store::{AdminStoreError, AdminStoreErrorKind, PLUGIN_ACCOUNT_REFERENCE},
     },
 };
+
+const MAX_NAME_CHARS: usize = 100;
 
 pub(crate) struct DefaultPluginProxyAccess {
     pub(crate) store: Arc<dyn ProxyStore>,
@@ -49,7 +53,7 @@ impl PluginProxyAccess for DefaultPluginProxyAccess {
             .map_err(|error| map_store_error(error, "proxy"))?;
         // 显式选择代理时必须有可用配置，不能沿用账号停用代理后使用部署默认出口的语义
         if !record.enabled {
-            return Err(AdminError::invalid("代理已禁用，请启用后再选择"));
+            return Err(AccountError::ProxyDisabled.into());
         }
         Ok(record.proxy)
     }
@@ -60,7 +64,7 @@ async fn list_proxies(
     query: ProxyListQuery,
 ) -> Result<ProxyPage, AdminError> {
     if query.page == 0 || query.search.len() > 256 || query.search.chars().any(char::is_control) {
-        return Err(AdminError::invalid("代理查询参数不合法"));
+        return Err(ProxyError::QueryInvalid.into());
     }
     store
         .list(query)
@@ -151,7 +155,7 @@ impl DefaultProxiesService {
             .location
             .map(|location| location.normalized())
             .transpose()
-            .map_err(|_| AdminError::invalid("代理位置不合法"))?;
+            .map_err(|_| ProxyError::LocationInvalid)?;
         command.test = if command.auto_location {
             Some(self.probe(ProbeRoute::Proxy(&command.proxy), true).await?)
         } else {
@@ -163,7 +167,7 @@ impl DefaultProxiesService {
     fn test_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, AdminError> {
         self.test_slots
             .try_acquire()
-            .map_err(|_| AdminError::new(AdminErrorKind::RateLimited, "代理测试已达并发上限"))
+            .map_err(|_| ProxyError::TestBusy.into())
     }
 
     pub(crate) fn new(
@@ -198,20 +202,18 @@ impl ProxiesService for DefaultProxiesService {
         mut settings: ProxyTestTargets,
         context: &MutationContext,
     ) -> Result<ProxyTestTargets, AdminError> {
-        if settings.targets.len() > 32 {
-            return Err(AdminError::invalid("最多可配置 32 个测试目标"));
+        const MAX_TARGETS: usize = 32;
+        const MAX_URL_BYTES: usize = 2048;
+        if settings.targets.len() > MAX_TARGETS {
+            return Err(ProxyError::TargetLimitExceeded { limit: MAX_TARGETS }.into());
         }
         let mut names = std::collections::HashSet::new();
         for target in &mut settings.targets {
-            target.name = target.name.trim().to_owned();
-            if target.name.is_empty()
-                || target.name.chars().count() > 100
-                || target.name.chars().any(char::is_control)
-            {
-                return Err(AdminError::invalid("目标名称需要 1 至 100 个字符"));
-            }
+            target.name = normalized_name(&target.name).ok_or(ProxyError::TargetNameInvalid {
+                limit: MAX_NAME_CHARS,
+            })?;
             if !names.insert(target.name.as_str()) {
-                return Err(AdminError::invalid("测试目标名称重复"));
+                return Err(ProxyError::TargetNameDuplicate.into());
             }
             let raw = target.url.trim();
             let url = url::Url::parse(raw)
@@ -224,9 +226,12 @@ impl ProxiesService for DefaultProxiesService {
                         && url.password().is_none()
                         && url.fragment().is_none()
                 })
-                .ok_or_else(|| AdminError::invalid("请输入不含凭据和片段的 HTTPS 目标地址"))?;
-            if raw.len() > 2048 || url.as_str().len() > 2048 {
-                return Err(AdminError::invalid("目标地址不能超过 2048 字节"));
+                .ok_or(ProxyError::TargetUrlInvalid)?;
+            if raw.len() > MAX_URL_BYTES || url.as_str().len() > MAX_URL_BYTES {
+                return Err(ProxyError::TargetUrlTooLong {
+                    limit: MAX_URL_BYTES,
+                }
+                .into());
             }
             target.url = url.into();
         }
@@ -248,13 +253,13 @@ impl ProxiesService for DefaultProxiesService {
         let _permit = self.test_slot()?;
         let settings = self.test_targets().await?;
         if settings.revision != revision {
-            return Err(AdminError::conflict("测试目标已更新，请重新选择"));
+            return Err(ProxyError::TargetChanged.into());
         }
         let target = settings
             .targets
             .iter()
             .find(|target| target.name == name)
-            .ok_or_else(|| AdminError::not_found("测试目标不存在"))?;
+            .ok_or(ProxyError::TargetNotFound)?;
         let record = self
             .store
             .get(proxy_id)
@@ -402,15 +407,15 @@ impl ProxiesService for DefaultProxiesService {
         context: &MutationContext,
     ) -> Result<Revision, AdminError> {
         validate_proxy_id(proxy_id)?;
-        let account_id = ProviderAccountId::new(account_id.to_owned())
-            .map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
+        let account_id =
+            ProviderAccountId::new(account_id.to_owned()).map_err(|_| AccountError::IdInvalid)?;
         let revision = self
             .store
             .remove_account(proxy_id, &account_id, context)
             .await
             .map_err(|error| {
                 if error.kind() == AdminStoreErrorKind::Conflict {
-                    AdminError::conflict("账号的代理绑定已变化，请刷新后重试")
+                    AdminError::from(ProxyError::AccountBindingChanged).with_source(error)
                 } else {
                     map_store_error(error, "proxy account")
                 }
@@ -430,7 +435,7 @@ impl ProxiesService for DefaultProxiesService {
             || query.search.len() > 256
             || query.search.chars().any(char::is_control)
         {
-            return Err(AdminError::invalid("关联账号查询参数不合法"));
+            return Err(ProxyError::AccountQueryInvalid.into());
         }
         let mut page = self
             .store
@@ -494,7 +499,7 @@ impl ProxiesService for DefaultProxiesService {
             .location
             .map(|location| location.map(|value| value.normalized()).transpose())
             .transpose()
-            .map_err(|_| AdminError::invalid("代理位置不合法"))?;
+            .map_err(|_| ProxyError::LocationInvalid)?;
         // 只在开启自动模式或连接地址变化时检测，普通编辑不刷新已识别位置
         command.test = None;
         if command.auto_location.is_some() || command.proxy.is_some() {
@@ -504,7 +509,7 @@ impl ProxiesService for DefaultProxiesService {
                 .await
                 .map_err(|error| map_store_error(error, "proxy"))?;
             if current.revision != command.revision {
-                return Err(AdminError::conflict("代理已被修改，请刷新后重试"));
+                return Err(ProxyError::Changed.into());
             }
             let proxy = command.proxy.as_ref().unwrap_or(&current.proxy);
             if command.auto_location.unwrap_or(current.auto_location)
@@ -586,7 +591,7 @@ impl ProxiesService for DefaultProxiesService {
             .await
             .map_err(|error| map_store_error(error, "proxy"))?;
         if record.revision != revision {
-            return Err(AdminError::conflict("代理已被修改，请刷新后重新测试"));
+            return Err(ProxyError::ChangedBeforeTest.into());
         }
         // 手动解析只为本次测试请求位置，不改变自动跟随的持久配置
         let result = self
@@ -610,22 +615,31 @@ impl ProxiesService for DefaultProxiesService {
 
 pub(super) fn validate_proxy_id(id: &str) -> Result<(), AdminError> {
     if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
-        return Err(AdminError::invalid("代理 ID 不合法"));
+        return Err(ProxyError::IdInvalid.into());
     }
     Ok(())
 }
 
-fn validate_name(value: &str) -> Result<String, AdminError> {
+fn normalized_name(value: &str) -> Option<String> {
     let value = value.trim();
-    if value.is_empty() || value.chars().count() > 100 || value.chars().any(char::is_control) {
-        return Err(AdminError::invalid("代理名称需要 1 至 100 个字符"));
-    }
-    Ok(value.to_owned())
+    (!value.is_empty()
+        && value.chars().count() <= MAX_NAME_CHARS
+        && !value.chars().any(char::is_control))
+    .then(|| value.to_owned())
+}
+
+fn validate_name(value: &str) -> Result<String, ProxyError> {
+    normalized_name(value).ok_or(ProxyError::NameInvalid {
+        limit: MAX_NAME_CHARS,
+    })
 }
 
 fn validate_batch_size(size: usize) -> Result<(), AdminError> {
     if size == 0 || size > MAX_PROXY_BATCH_SIZE {
-        return Err(AdminError::invalid("一次需要提交 1 至 100 条代理"));
+        return Err(ProxyError::BatchSizeInvalid {
+            limit: MAX_PROXY_BATCH_SIZE,
+        }
+        .into());
     }
     Ok(())
 }
@@ -638,7 +652,7 @@ fn validate_batch_targets<T>(
     let mut ids = std::collections::HashSet::with_capacity(commands.len());
     for command in commands.iter().flatten() {
         if !ids.insert(id(command)) {
-            return Err(AdminError::invalid("批量操作不能包含重复代理"));
+            return Err(ProxyError::BatchDuplicate.into());
         }
     }
     Ok(())
@@ -679,15 +693,15 @@ fn map_delete_error(error: AdminStoreError) -> AdminError {
     if error.kind() != AdminStoreErrorKind::Conflict {
         return map_store_error(error, "proxy");
     }
-    let message = match error.resource() {
-        PROXY_BUSY => "代理正被占用，请等待账号导入或代理操作结束后重试",
-        PLUGIN_ACCOUNT_REFERENCE => "请先在所属插件中解除账号与该代理的绑定",
-        PROXY_UPDATE_SOURCE => "请先在插件更新来源中更换或移除该代理",
-        PROXY_ARTIFACT => "已安装的插件版本仍引用该代理，删除相关版本后才会解除该引用",
-        PROXY_REFERENCE => "代理仍在使用，暂时无法删除",
+    let problem = match error.resource() {
+        PROXY_BUSY => ProxyError::Busy,
+        PLUGIN_ACCOUNT_REFERENCE => ProxyError::PluginAccountReference,
+        PROXY_UPDATE_SOURCE => ProxyError::UpdateSourceReference,
+        PROXY_ARTIFACT => ProxyError::ArtifactReference,
+        PROXY_REFERENCE => ProxyError::InUse,
         _ => return map_store_error(error, "proxy"),
     };
-    AdminError::conflict(message).with_source(error)
+    AdminError::from(problem).with_source(error)
 }
 
 fn batch_should_stop(error: &AdminError) -> bool {

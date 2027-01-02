@@ -16,7 +16,6 @@ use axum::{
 use chrono::{DateTime, Utc};
 use futures::{Stream, StreamExt as _};
 use gateway_admin::model::{
-    AdminError as AdminServiceError, PageSize,
     accounts::{
         AccountConcurrencyLimit, AccountConnectionTestEvent as DomainConnectionTestEvent,
         AccountCost, AccountGroupFilter, AccountListQuery, AccountModelUsage, AccountSort,
@@ -47,12 +46,9 @@ use super::presenter::{
     format_compact_number, format_decimal_currency, format_number, format_percentage,
 };
 use super::{
-    AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta,
-    WireValidationError,
+    AdminAuth, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta, WireValidationError,
 };
 
-const DEFAULT_PAGE_SIZE: u32 = 50;
-const MAX_PAGE_SIZE: u32 = 200;
 const MAX_SEARCH_BYTES: usize = 256;
 const MAX_ID_BYTES: usize = 256;
 const MAX_IMPORT_DATA_BYTES: usize = 64 * 1024 * 1024;

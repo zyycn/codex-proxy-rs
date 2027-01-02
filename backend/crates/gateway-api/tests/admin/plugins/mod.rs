@@ -28,6 +28,7 @@ use gateway_admin::{
                 PluginStateRecord, PluginStateTransition, PluginStateWrite, PutPluginState,
             },
         },
+        problem::{CommonError, PluginError},
     },
     ports::{
         plugins::{
@@ -225,9 +226,9 @@ async fn artifact_icon_is_admin_only_digest_bound_and_hardened() {
 }
 
 #[tokio::test]
-async fn distribution_rate_limit_keeps_its_safe_owner_message() {
+async fn distribution_rate_limit_exposes_consistent_retry_seconds() {
     use axum::{
-        body::{Body, to_bytes},
+        body::Body,
         http::{Request, StatusCode},
     };
     use tower::ServiceExt as _;
@@ -276,25 +277,16 @@ async fn distribution_rate_limit_keeps_its_safe_owner_message() {
         )
         .await
         .unwrap();
-    let status = response.status();
-    assert!(response.headers().get("retry-after").is_none());
-    let body = to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .expect("rate limited response body");
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
-        status,
-        StatusCode::TOO_MANY_REQUESTS,
-        "{}",
-        String::from_utf8_lossy(&body)
+        response.headers()["content-type"],
+        "application/problem+json"
     );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).expect("rate limited response JSON"),
-        serde_json::json!({
-            "code": 42902,
-            "message": "插件来源限流，请稍后重试",
-            "data": null
-        })
-    );
+    assert_eq!(response.headers()["retry-after"], "42");
+    let problem = crate::support::response_json(response).await;
+    assert_eq!(problem["type"], "/problems/plugin/source-rate-limited");
+    assert_eq!(problem["status"], 429);
+    assert_eq!(problem["params"], serde_json::json!({"seconds": 42}));
 }
 
 #[tokio::test]
@@ -332,7 +324,7 @@ async fn instance_list_serializes_safe_runtime_diagnostics() {
         .expect("response body");
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let value: serde_json::Value = serde_json::from_slice(&body).expect("response json");
-    let instance = &value["data"][0];
+    let instance = &value[0];
     assert_eq!(instance["running"], false);
     assert_eq!(instance["runtime"]["status"], "preparation_failed");
     assert_eq!(instance["runtime"]["actualRevision"], 6);
@@ -433,13 +425,47 @@ async fn artifact_acceptance_returns_installed_artifact_and_configuration_status
         "{}",
         String::from_utf8_lossy(&body)
     );
-    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let result = &value["data"];
+    let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(result["configRevision"], 7);
     assert_eq!(result["defaultInstanceId"], serde_json::Value::Null);
     assert_eq!(result["configurationRequired"], false);
     assert_eq!(result["artifact"]["metadata"]["sha256"], "a".repeat(64));
     assert!(result["artifact"]["acceptedAt"].is_string());
+}
+
+#[tokio::test]
+async fn artifact_delete_and_uninstall_return_no_content() {
+    use axum::http::{Method, header};
+    use serde_json::json;
+    use tower::ServiceExt as _;
+
+    let digest = "c".repeat(64);
+    for (path, payload) in [
+        (
+            "/api/admin/plugins/artifacts/delete",
+            json!({"sha256":digest}),
+        ),
+        (
+            "/api/admin/plugins/uninstall",
+            json!({"pluginId":"test.platform", "instances":[], "artifacts":[digest]}),
+        ),
+    ] {
+        let fixture = super::AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        let mut request = crate::support::json_request(Method::POST, path, payload);
+        request
+            .headers_mut()
+            .insert(header::COOKIE, "cpr_session=valid-session".parse().unwrap());
+        request
+            .headers_mut()
+            .insert("x-request-id", "req_plugin_remove".parse().unwrap());
+        let response = gateway_api::admin::router::<super::AdminTestState>()
+            .with_state(fixture.state())
+            .oneshot(request)
+            .await
+            .unwrap();
+        crate::support::assert_no_content(response).await;
+    }
 }
 
 #[tokio::test]
@@ -551,6 +577,7 @@ async fn plugin_mutations_require_admin_and_validate_json_on_static_post_routes(
 
 #[derive(Default)]
 pub(super) struct TestPluginPorts {
+    removed_artifacts: std::sync::Mutex<std::collections::BTreeSet<String>>,
     instances:
         std::sync::Mutex<Option<Vec<gateway_admin::model::plugins::instances::PluginInstance>>>,
 }
@@ -573,7 +600,7 @@ impl gateway_admin::ports::plugin_management::PluginManagement for TestPluginPor
         _: &gateway_admin::model::auth::AdminRequestContext,
     ) -> Result<gateway_admin::model::plugins::management::PluginManagementCallbackTicket, AdminError>
     {
-        Err(AdminError::not_found("unused plugin fixture"))
+        Err(CommonError::NotFound.into())
     }
     async fn callback(
         &self,
@@ -603,7 +630,7 @@ impl gateway_admin::ports::plugin_management::PluginManagement for TestPluginPor
     ) -> Result<gateway_admin::model::plugins::management::PluginManagementResponse, AdminError>
     {
         if public && path != "public/login.css" {
-            return Err(AdminError::not_found("resource is not public"));
+            return Err(CommonError::NotFound.into());
         }
         Ok(management::resource_fixture(path))
     }
@@ -662,13 +689,13 @@ impl gateway_admin::ports::plugins::PluginPreparation for TestPluginPorts {
         &self,
         _: gateway_admin::model::plugins::instances::PluginInstance,
     ) -> Result<gateway_admin::model::plugins::state::PluginStateConfiguration, AdminError> {
-        Err(AdminError::invalid("unused plugin fixture"))
+        Err(CommonError::InvalidRequest.into())
     }
     async fn prepare(
         &self,
         _: gateway_admin::model::plugins::instances::PluginInstanceSnapshot,
     ) -> Result<gateway_core::routing::extensions::ExtensionSetReference, AdminError> {
-        Err(AdminError::invalid("unused plugin fixture"))
+        Err(CommonError::InvalidRequest.into())
     }
 }
 
@@ -984,8 +1011,10 @@ impl PluginStore for TestPluginPorts {
             "properties":{"region":{"default":"lab"}}
         });
         artifacts.push(platform);
+        let removed = self.removed_artifacts.lock().unwrap();
         artifacts.retain(|a| {
-            plugin_id.is_none_or(|id| id == a.metadata.plugin_id)
+            !removed.contains(&a.metadata.sha256)
+                && plugin_id.is_none_or(|id| id == a.metadata.plugin_id)
                 && digests.is_none_or(|d| d.contains(&a.metadata.sha256))
         });
         Ok(artifacts)
@@ -1027,8 +1056,21 @@ impl PluginStore for TestPluginPorts {
             artifact: accepted_artifact(),
         })
     }
-    async fn delete_artifact(&self, _: &str, _: &MutationContext) -> AdminStoreResult<Revision> {
-        Err(unavailable())
+    async fn delete_artifact(
+        &self,
+        digest: &str,
+        _: &MutationContext,
+    ) -> AdminStoreResult<Revision> {
+        if digest != "c".repeat(64)
+            || !self
+                .removed_artifacts
+                .lock()
+                .unwrap()
+                .insert(digest.to_owned())
+        {
+            return Err(unavailable());
+        }
+        Ok(Revision::new(8).unwrap())
     }
 }
 
@@ -1072,11 +1114,11 @@ impl PluginPackageInspector for TestPluginPorts {
 #[async_trait]
 impl gateway_admin::ports::plugins::PluginDistribution for TestPluginPorts {
     fn validate_source(&self, _: &PluginUpdateSource) -> Result<(), AdminError> {
-        Err(AdminError::invalid("unused plugin fixture"))
+        Err(CommonError::InvalidRequest.into())
     }
 
     fn validate_credential(&self, _: &SourceCredential) -> Result<(), AdminError> {
-        Err(AdminError::invalid("unused plugin fixture"))
+        Err(CommonError::InvalidRequest.into())
     }
     async fn query_release(
         &self,
@@ -1085,12 +1127,9 @@ impl gateway_admin::ports::plugins::PluginDistribution for TestPluginPorts {
         _: Option<gateway_admin::model::plugins::distribution::PluginDistributionEgress>,
     ) -> Result<PluginRelease, AdminError> {
         if query.repository == "rate-limit/fixture" {
-            return Err(AdminError::new(
-                gateway_admin::model::AdminErrorKind::RateLimited,
-                "插件来源限流，请稍后重试",
-            ));
+            return Err(PluginError::SourceRateLimited { seconds: 42 }.into());
         }
-        Err(AdminError::invalid("unused plugin fixture"))
+        Err(CommonError::InvalidRequest.into())
     }
     async fn download(
         &self,
@@ -1098,7 +1137,7 @@ impl gateway_admin::ports::plugins::PluginDistribution for TestPluginPorts {
         _: Vec<SourceCredential>,
         _: Option<gateway_admin::model::plugins::distribution::PluginDistributionEgress>,
     ) -> Result<DownloadedPlugin, AdminError> {
-        Err(AdminError::invalid("unused plugin fixture"))
+        Err(CommonError::InvalidRequest.into())
     }
 }
 

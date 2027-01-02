@@ -394,7 +394,10 @@ async fn denied_account_refresh_quota_and_reauthorization_never_reach_the_proxy(
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ProviderAdminErrorKind::Unavailable);
-    assert_eq!(error.public_message(), Some("当前账号无法发送上游请求"));
+    assert_eq!(
+        error.public_problem().unwrap().type_uri,
+        "/problems/provider/outbound-denied"
+    );
     let error = bundle
         .admin
         .quota(ProviderQuotaRequest {

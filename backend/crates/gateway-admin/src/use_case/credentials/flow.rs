@@ -10,6 +10,7 @@ use gateway_core::{account::ProviderAccountId, routing::ProviderKind, runtime::S
 use crate::{
     model::{
         AdminError, BatchResult, MutationContext, Revision,
+        problem::AccountError,
         provider_credentials::{
             AuthorizationCommitResult, AuthorizationReceiptKey, AuthorizationStarted,
             CompleteAuthorization, CredentialChange, CredentialImportCommit,
@@ -151,7 +152,7 @@ impl ProviderCredentials {
             .as_ref()
             .is_some_and(|settings| settings.account_id != account_id.as_str())
         {
-            return Err(AdminError::invalid("凭据和账号设置的目标不一致"));
+            return Err(AccountError::SettingsTargetMismatch.into());
         }
         let disable_account = command
             .settings
@@ -209,7 +210,8 @@ impl super::CredentialsService {
         context: &MutationContext,
         items: Vec<(ProviderKind, ProviderAccountId)>,
     ) -> Result<Vec<BatchResult<Revision>>, AdminError> {
-        if !(1..=200).contains(&items.len())
+        const MAX_DELETE_ACCOUNTS: usize = 200;
+        if !(1..=MAX_DELETE_ACCOUNTS).contains(&items.len())
             || items
                 .iter()
                 .map(|(_, id)| id)
@@ -217,7 +219,10 @@ impl super::CredentialsService {
                 .len()
                 != items.len()
         {
-            return Err(AdminError::invalid("请选择 1 至 200 个不同的账号"));
+            return Err(AccountError::DeleteSelectionInvalid {
+                limit: MAX_DELETE_ACCOUNTS,
+            }
+            .into());
         }
         let mut results: Vec<_> = (0..items.len()).map(|_| BatchResult::Skipped).collect();
         let mut groups = BTreeMap::new();

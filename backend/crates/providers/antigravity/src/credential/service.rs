@@ -3,6 +3,7 @@
 use super::oauth::{GoogleOAuth, Material, VerifiedGrant, error};
 use crate::transport::unsent;
 use chrono::Utc;
+use gateway_admin::model::problem::ProviderError as AdminProblem;
 use gateway_admin::{
     model::{
         Revision,
@@ -120,11 +121,7 @@ impl CredentialService {
             settings.expose_to_provider().clone(),
         ))
         .map(|value| value.background_refresh)
-        .map_err(|e| {
-            error(Kind::Invalid)
-                .with_public_message("Antigravity 账号查询设置无效")
-                .with_source(e)
-        })
+        .map_err(|e| ProviderAdminError::from(AdminProblem::InvalidAccountQuery).with_source(e))
     }
 
     pub(super) async fn request_profile(
@@ -375,9 +372,7 @@ impl CredentialService {
         guards: RefreshGuards,
     ) -> Result<PreparedCredentialRotation, ProviderAdminError> {
         if account.upstream_user_id() != Some(grant.material.subject.as_str()) {
-            return Err(
-                error(Kind::Conflict).with_public_message("授权的 Google 账号与原账号不一致")
-            );
+            return Err(AdminProblem::GoogleAccountMismatch.into());
         }
         let facts = PreparedCredentialRotationFacts {
             account_id: account.id().clone(),

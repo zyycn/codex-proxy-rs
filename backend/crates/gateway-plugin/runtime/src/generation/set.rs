@@ -4,6 +4,7 @@ use crate::{RpcSession, callback::private_state::PluginPrivateState};
 use gateway_admin::model::{
     AdminError, Revision,
     plugins::instances::{PluginInstanceRuntimeFailure, PluginInstanceSnapshot},
+    problem::RuntimeError,
 };
 use gateway_core::{
     engine::{
@@ -170,6 +171,6 @@ pub(super) fn instance_fingerprint(
     let mut value = serde_json::json!({"id":instance.id,"artifact":instance.artifact_sha256,"revision":instance.revision.get(),"trusted":instance.trusted_process,"configuration":instance.configuration,"secrets":secrets,"bindings":instance.bindings});
     // JSONB 恢复可以改变对象键顺序，不能因此替换已经准备好的同一配置
     value.sort_all_objects();
-    let bytes = serde_json::to_vec(&value).map_err(|_| AdminError::invalid("插件配置无法编码"))?;
+    let bytes = serde_json::to_vec(&value).map_err(|_| RuntimeError::ConfigEncodingFailed)?;
     Ok(hex::encode(Sha256::digest(bytes)))
 }

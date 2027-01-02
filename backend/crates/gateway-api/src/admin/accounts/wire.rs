@@ -142,14 +142,7 @@ impl BatchUpdateAccountsRequest {
 impl ListQuery {
     /// 解析并校验全部 wire 字段，生成 Admin 查询命令
     pub fn validate(self) -> Result<AccountListQuery, WireValidationError> {
-        let page = self.page.unwrap_or(1);
-        if page == 0 {
-            return Err(WireValidationError::new("page"));
-        }
-        let page_size = self.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
-        if page_size == 0 || page_size > MAX_PAGE_SIZE {
-            return Err(WireValidationError::new("pageSize"));
-        }
+        let (page, page_size) = crate::validation::pagination(self.page, self.page_size)?;
         let provider_kind = parse_provider(self.provider.as_deref().unwrap_or_default())?;
         let group_filter = match self.group_id.as_deref().map(str::trim) {
             None | Some("") => None,
@@ -178,10 +171,7 @@ impl ListQuery {
         let sort = parse_sort(self.sort_by.as_deref(), self.sort_direction.as_deref())?;
         Ok(AccountListQuery {
             page,
-            page_size: PageSize::new(
-                u16::try_from(page_size).map_err(|_| WireValidationError::new("pageSize"))?,
-            )
-            .map_err(|_| WireValidationError::new("pageSize"))?,
+            page_size,
             provider_kind,
             group_filter,
             search,
@@ -877,7 +867,7 @@ pub struct AccountDetailData {
 #[serde(rename_all = "camelCase")]
 pub struct AccountPersonalInfoData {
     pub profile: Option<AccountProfileStatisticsData>,
-    pub profile_error: Option<String>,
+    pub profile_error: Option<gateway_admin::model::problem::Problem>,
     pub subscription: Option<AccountSubscriptionData>,
 }
 
@@ -888,7 +878,7 @@ impl From<(AccountPersonalInfo, crate::time::TimePresenter)> for AccountPersonal
                 Some(AccountProfileStatisticsData::from((profile, time))),
                 None,
             ),
-            Err(error) => (None, Some(error.message().to_owned())),
+            Err(error) => (None, Some(error.into_problem())),
         };
         Self {
             profile,

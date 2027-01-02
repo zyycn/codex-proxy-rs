@@ -11,6 +11,10 @@ autotests = false
 name = "main"
 path = "tests/main.rs"
 
+[[example]]
+name = "admin_problems"
+path = "tasks/admin_problems.rs"
+
 [dependencies]
 argon2 = "0.6.0"
 async-trait = "0.1.89"

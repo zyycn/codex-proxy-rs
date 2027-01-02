@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use gateway_admin::model::AdminError;
+use gateway_admin::model::{AdminError, problem::RuntimeError};
 use gateway_plugin_sdk::call::management::ManagementRegistration;
 
 pub(super) fn registration(value: &ManagementRegistration) -> Result<(), AdminError> {
@@ -12,7 +12,7 @@ pub(super) fn registration(value: &ManagementRegistration) -> Result<(), AdminEr
         || value.callbacks.len() > 16
         || (value.routes.is_empty() && value.resources.is_empty() && value.callbacks.is_empty())
     {
-        return Err(AdminError::invalid("插件管理声明为空或超过条数限制"));
+        return Err(RuntimeError::InvalidManifestSize.into());
     }
     let mut routes = BTreeSet::new();
     for route in &value.routes {
@@ -27,7 +27,7 @@ pub(super) fn registration(value: &ManagementRegistration) -> Result<(), AdminEr
             || !content_types(&route.request_content_types)
             || !content_types(&route.response_content_types)
         {
-            return Err(AdminError::invalid("插件管理路由声明无效或重复"));
+            return Err(RuntimeError::InvalidRoute.into());
         }
     }
     let mut resources = BTreeSet::new();
@@ -39,12 +39,12 @@ pub(super) fn registration(value: &ManagementRegistration) -> Result<(), AdminEr
             || callback.response_content_types.len() > 16
             || !content_types(&callback.response_content_types)
         {
-            return Err(AdminError::invalid("插件登录回调路径或内容类型无效"));
+            return Err(RuntimeError::InvalidCallback.into());
         }
     }
     for resource in &value.resources {
         if !path(&resource.path) || !resources.insert(&resource.path) {
-            return Err(AdminError::invalid("插件资源路径无效或重复"));
+            return Err(RuntimeError::InvalidAssetPath.into());
         }
     }
     let mut pages = BTreeSet::new();
@@ -67,9 +67,7 @@ pub(super) fn registration(value: &ManagementRegistration) -> Result<(), AdminEr
                 .as_ref()
                 .is_some_and(|icon| !resources.contains(icon))
         {
-            return Err(AdminError::invalid(
-                "插件页面标识、标题、说明或资源引用无效",
-            ));
+            return Err(RuntimeError::InvalidPage.into());
         }
     }
     Ok(())

@@ -23,8 +23,8 @@
       "deleteProxy": "プロキシを削除",
       "testInProgress": "プロキシをテスト中です。完了までお待ちください",
       "testFailed": "プロキシのテストに失敗しました",
-      "connectedWithDetails": "{name} の接続に成功しました。{message}",
-      "timeZoneMismatch": "{name} の接続に成功しました。IPv4 と IPv6 の出口のタイムゾーンが一致しません",
+      "connectedWithDetails": "接続済み、出口の場所は不明",
+      "timeZoneMismatch": "接続済み、出口の時間帯が不一致",
       "connected": "{name} の接続に成功しました",
       "fillInProxyConnectionAddress": "プロキシの接続先アドレスを入力してください",
       "connectedInMs": "接続に成功しました（{latencyMs} ms）",
@@ -37,8 +37,7 @@
       "proxyEnabled": "プロキシを有効にしました",
       "disabled": "プロキシを無効にしました",
       "deleted": "プロキシを削除しました",
-      "deleteSummary": "プロキシを {total} 件中 {removed} 件削除しました",
-      "refreshFailed": "一覧を更新できませんでした。再読み込みして確認してください"
+      "refreshFailed": "更新失敗、再度確認してください"
     },
     "batchCreate": {
       "proxyList": "プロキシ一覧",
@@ -57,8 +56,7 @@
       "defaultProtocol": "既定のプロトコル",
       "defaultProtocolLabel": "プロトコル省略時の既定値",
       "namePrefix": "名前の接頭辞",
-      "proxy": "プロキシ",
-      "conflict": "プロキシが既に存在するか、設定が競合しています。既存の設定は上書きしていません"
+      "proxy": "プロキシ"
     },
     "batchTest": {
       "resultsTitle": "一括追加の結果",
@@ -75,10 +73,6 @@
       "addedStatus": "追加済み",
       "connectionIsNormal": "接続成功",
       "proxyMissing": "選択したプロキシは既に削除されています。一覧を更新してください",
-      "batchTestCompletedConnected": "一括テストが完了しました。接続成功 {succeeded} 件",
-      "unsuccessful": "失敗 {count} 件",
-      "locationsPending": "地域の確認待ち {locationPending} 件",
-      "proxiesNoLongerAvailable": "プロキシ {missing} 件は既に削除されています",
       "toBeExecuted": "実行待ち",
       "requestFailed": "リクエストに失敗しました",
       "configurationConflict": "設定の競合",
@@ -91,9 +85,9 @@
       "formatHelp": "書式が正しくありません。書式の説明を確認してください",
       "proxyListCannotExceedKib": "プロキシ一覧は 512 KiB 以内にしてください",
       "addUpToProxiesAtTime": "一度に追加できるプロキシは最大 {value} 件です",
-      "resultUnknown": "結果を確定できませんでした。一覧を更新して確認してください",
-      "interrupted": "リクエストの中断またはサービスの異常が発生しました。一覧を更新して結果を確認してください",
-      "skippedAfterFailure": "前の操作でエラーが発生したため実行していません"
+      "resultUnknown": "結果不明、再読み込みで確認",
+      "skippedAfterFailure": "前の操作でエラーが発生したため実行していません",
+      "connectionSummary": "{total} 件中 {succeeded} 件に接続"
     },
     "editor": {
       "single": "個別",

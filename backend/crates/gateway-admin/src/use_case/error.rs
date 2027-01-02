@@ -1,54 +1,51 @@
 //! 管理端口错误到用例错误的统一分类与来源保留
 
-use crate::model::{AdminError, AdminErrorKind};
+use crate::model::{
+    AdminError,
+    problem::{CommonError, ProviderError},
+};
 use crate::ports::store::{AdminStoreError, AdminStoreErrorKind};
 
 pub(super) fn map_store_error(error: AdminStoreError, resource: &'static str) -> AdminError {
-    let (kind, message) = match error.kind() {
-        AdminStoreErrorKind::Invalid => (AdminErrorKind::Invalid, "请求参数不合法"),
-        AdminStoreErrorKind::NotFound => (AdminErrorKind::NotFound, "请求的资源不存在"),
-        AdminStoreErrorKind::StaleRevision => {
-            (AdminErrorKind::Conflict, "数据已更新，请刷新后再操作")
-        }
-        AdminStoreErrorKind::DuplicateName => (AdminErrorKind::Conflict, "名称已存在"),
-        AdminStoreErrorKind::Conflict => (AdminErrorKind::Conflict, "当前资源状态不允许此操作"),
-        AdminStoreErrorKind::Unavailable => (AdminErrorKind::Unavailable, "存储服务暂不可用"),
+    let problem = match error.kind() {
+        AdminStoreErrorKind::Invalid => CommonError::InvalidRequest,
+        AdminStoreErrorKind::NotFound => CommonError::NotFound,
+        AdminStoreErrorKind::StaleRevision => CommonError::StaleRevision,
+        AdminStoreErrorKind::DuplicateName => CommonError::DuplicateName,
+        AdminStoreErrorKind::Conflict => CommonError::Conflict,
+        AdminStoreErrorKind::Unavailable => CommonError::StorageUnavailable,
     };
-    AdminError::new(kind, message).with_source(OperationFailure {
+    AdminError::from(problem).with_source(OperationFailure {
         operation: resource,
         source: error.into(),
     })
 }
 
 pub(super) fn map_provider_error(
-    error: crate::ports::provider::ProviderAdminError,
+    mut error: crate::ports::provider::ProviderAdminError,
     resource: &'static str,
 ) -> AdminError {
-    use crate::ports::provider::ProviderAdminErrorKind;
+    use crate::ports::provider::ProviderAdminErrorKind as Kind;
 
-    let kind = match error.kind() {
-        ProviderAdminErrorKind::Invalid => AdminErrorKind::Invalid,
-        ProviderAdminErrorKind::Unsupported => AdminErrorKind::Invalid,
-        ProviderAdminErrorKind::NotFound => AdminErrorKind::NotFound,
-        ProviderAdminErrorKind::Conflict => AdminErrorKind::Conflict,
-        ProviderAdminErrorKind::Ambiguous => AdminErrorKind::UpstreamResultUnknown,
-        ProviderAdminErrorKind::Unavailable => AdminErrorKind::Unavailable,
-        ProviderAdminErrorKind::CredentialRefreshRequired => AdminErrorKind::Unavailable,
-        ProviderAdminErrorKind::BadGateway => AdminErrorKind::BadGateway,
-        ProviderAdminErrorKind::Internal => AdminErrorKind::Internal,
+    // 内部失败不能放行附带的公开提示，未确认的上游操作不能退化成可重试失败
+    let problem = match (error.kind(), error.problem.take()) {
+        (Kind::Internal, _) => CommonError::Internal.into(),
+        (Kind::Ambiguous, Some(problem))
+            if problem.kind() == crate::model::AdminErrorKind::UpstreamResultUnknown =>
+        {
+            *problem
+        }
+        (Kind::Ambiguous, _) => CommonError::UpstreamResultUnknown.into(),
+        (_, Some(problem)) => *problem,
+        (Kind::Invalid, None) => ProviderError::InvalidRequest.into(),
+        (Kind::Unsupported, None) => ProviderError::Unsupported.into(),
+        (Kind::NotFound, None) => ProviderError::NotFound.into(),
+        (Kind::Conflict, None) => ProviderError::Conflict.into(),
+        (Kind::BadGateway, None) => CommonError::UpstreamFailure.into(),
+        (Kind::Unavailable, None) => ProviderError::Unavailable.into(),
+        (Kind::CredentialRefreshRequired, None) => ProviderError::CredentialRefreshRequired.into(),
     };
-    let message = match error.kind() {
-        ProviderAdminErrorKind::Invalid => "服务商请求参数不合法",
-        ProviderAdminErrorKind::Unsupported => "该服务商不支持此操作",
-        ProviderAdminErrorKind::NotFound => "服务商资源不存在",
-        ProviderAdminErrorKind::Conflict => "服务商资源状态冲突，请刷新后重试",
-        ProviderAdminErrorKind::BadGateway => "上游服务请求失败",
-        ProviderAdminErrorKind::Ambiguous => "上游执行结果未知，请刷新状态后再决定是否重试",
-        ProviderAdminErrorKind::Unavailable => "服务商暂不可用",
-        ProviderAdminErrorKind::CredentialRefreshRequired => "账号凭据需要刷新",
-        ProviderAdminErrorKind::Internal => "服务内部错误",
-    };
-    AdminError::new(kind, error.public_message().unwrap_or(message)).with_source(OperationFailure {
+    problem.with_source(OperationFailure {
         operation: resource,
         source: error.into(),
     })

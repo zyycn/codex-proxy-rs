@@ -51,22 +51,28 @@ async fn openai_delete_should_commit_then_release_provider_resources() {
 
 #[tokio::test]
 async fn openai_import_should_expose_only_explicit_public_errors_without_committing() {
-    use gateway_admin::model::AdminErrorKind;
+    use gateway_admin::model::{AdminErrorKind, problem::ProviderError};
 
-    for (provider_kind, admin_kind) in [
-        (ProviderAdminErrorKind::Invalid, AdminErrorKind::Invalid),
+    for (problem, expected_kind, expected_type) in [
         (
-            ProviderAdminErrorKind::Unavailable,
-            AdminErrorKind::Unavailable,
+            ProviderError::PatRejected,
+            AdminErrorKind::Invalid,
+            "/problems/provider/pat-rejected",
         ),
         (
-            ProviderAdminErrorKind::BadGateway,
+            ProviderError::PatUnavailable,
+            AdminErrorKind::Unavailable,
+            "/problems/provider/pat-unavailable",
+        ),
+        (
+            ProviderError::InvalidPatProfile,
             AdminErrorKind::BadGateway,
+            "/problems/provider/invalid-pat-profile",
         ),
     ] {
         let events = events();
         let provider = FakeProviderAdmin::new("openai", events.clone());
-        provider.fail_next_with_public_message(provider_kind, "PAT 验证失败，请检查令牌");
+        provider.fail_next_with_problem(problem);
         let store = FakeAccountStore::new("openai", events.clone());
         let services = service(provider, store.clone()).await;
         let error = services
@@ -81,8 +87,13 @@ async fn openai_import_should_expose_only_explicit_public_errors_without_committ
             })
             .await
             .expect_err("validation must fail before committing accounts");
-        assert_eq!(error.kind(), admin_kind);
-        assert_eq!(error.to_string(), "PAT 验证失败，请检查令牌");
+        assert_eq!(error.kind(), expected_kind);
+        assert_eq!(error.problem().type_uri, expected_type);
+        assert!(
+            !serde_json::to_string(error.problem())
+                .unwrap()
+                .contains("secret token")
+        );
         assert!(!format!("{error:?}").contains("secret token"));
         assert_eq!(recorded(&events), ["provider.prepare_import"]);
         assert!(store.audit_requests().is_empty());

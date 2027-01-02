@@ -1,8 +1,7 @@
 import type { RequestOptions } from '../request'
-import type { BatchResult } from '../types/batch'
 import type { ProviderRequestProfile, ProviderRequestProfiles, ProviderRequestProfileUpdates } from '../types/request-profile'
 import type { AccountGroupRef } from './groups'
-import request, { requestOnce } from '../request'
+import request, { requestBatch, requestOnce } from '../request'
 
 export const MAX_API_KEY_BATCH_SIZE = 1000
 
@@ -128,11 +127,12 @@ export function getApiKeyOptions(params: { groupId?: string, cursor?: string, li
   })
 }
 
-export function createApiKey(data: ApiKeyCreateParam) {
+export function createApiKey(data: ApiKeyCreateParam, options: RequestOptions = {}) {
   return request<ApiKeyCreateResponse>({
     url: '/api/admin/client-keys/create',
     method: 'POST',
     data,
+    ...options,
   })
 }
 
@@ -143,19 +143,21 @@ export interface ApiKeyBatchChanges extends Partial<Omit<ApiKeyWriteParam, 'name
   installationSeed?: string
 }
 
-export function batchUpdateApiKeys(data: ApiKeyBatchChanges & { ids: string[] }) {
+export function batchUpdateApiKeys(data: ApiKeyBatchChanges & { ids: string[] }, options: RequestOptions = {}) {
   return requestOnce<{ updated: number, configRevision: number }>({
     url: '/api/admin/client-keys/batch-update',
     method: 'POST',
     data,
+    ...options,
   })
 }
 
-export function updateApiKey(data: ApiKeyUpdateParam) {
+export function updateApiKey(data: ApiKeyUpdateParam, options: RequestOptions = {}) {
   return request<ApiKeyMutationResponse>({
     url: '/api/admin/client-keys/update',
     method: 'POST',
     data,
+    ...options,
   })
 }
 
@@ -169,7 +171,7 @@ export function revealApiKey(params: ApiKeyIdParam, options: RequestOptions = {}
 }
 
 export function deleteApiKeys(ids: string[], options: RequestOptions = {}) {
-  return requestOnce<BatchResult<{ configRevision: number }>[]>({
+  return requestBatch<{ configRevision: number }>({
     url: '/api/admin/client-keys/delete',
     method: 'POST',
     data: ids,

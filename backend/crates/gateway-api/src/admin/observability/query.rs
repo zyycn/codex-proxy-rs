@@ -1,6 +1,8 @@
 //! 查询 wire 类型、校验与领域命令映射
 
 use super::*;
+use crate::validation::observability_pagination;
+use gateway_admin::model::problem::InputError;
 
 pub use crate::time::parse_datetime;
 
@@ -124,7 +126,11 @@ impl From<UsageCostMetricKind> for domain::UsageInsightMetric {
 impl UsageQuery {
     /// 校验 Element Plus 风格的页码分页字段
     pub fn validate_pagination(&self) -> Result<(u32, u16), WireValidationError> {
-        validate_pagination(self.current_page, self.page_size)
+        observability_pagination(
+            self.current_page,
+            self.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+        )
+        .map(|(page, size)| (page, size.get()))
     }
 }
 
@@ -192,7 +198,11 @@ pub struct OpsQuery {
 impl OpsQuery {
     /// 校验 Element Plus 风格的页码分页字段
     pub fn validate_pagination(&self) -> Result<(u32, u16), WireValidationError> {
-        validate_pagination(self.current_page, self.page_size)
+        observability_pagination(
+            self.current_page,
+            self.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+        )
+        .map(|(page, size)| (page, size.get()))
     }
 }
 
@@ -273,7 +283,7 @@ fn parse_status_field(
             u16::try_from(value)
                 .ok()
                 .filter(|value| (100..=599).contains(value))
-                .ok_or_else(|| WireValidationError::new(field))
+                .ok_or_else(|| WireValidationError::range(field, 100, 599))
         })
         .transpose()
 }
@@ -285,14 +295,14 @@ pub fn parse_attempt_index(value: Option<i64>) -> Result<Option<u32>, WireValida
             u32::try_from(value)
                 .ok()
                 .filter(|value| *value > 0 && *value <= i32::MAX as u32)
-                .ok_or_else(|| WireValidationError::new("attemptIndex"))
+                .ok_or_else(|| WireValidationError::range("attemptIndex", 1, i32::MAX as usize))
         })
         .transpose()
 }
 
 pub(crate) fn require_text(value: &str, field: &'static str) -> Result<(), WireValidationError> {
     if value.trim().is_empty() {
-        Err(WireValidationError::new(field))
+        Err(WireValidationError::required(field))
     } else {
         Ok(())
     }
@@ -358,9 +368,10 @@ pub(crate) fn usage_command(
     query: &UsageQuery,
     timezone: gateway_core::time::DeploymentTimeZone,
 ) -> Result<domain::UsageQuery, WireValidationError> {
-    let (current_page, page_size) = query.validate_pagination()?;
-    let page_size_value =
-        DomainPageSize::new(page_size).map_err(|_| WireValidationError::new("pageSize"))?;
+    let (current_page, page_size) = observability_pagination(
+        query.current_page,
+        query.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+    )?;
     Ok(domain::UsageQuery {
         status: match (query.status.as_deref(), query.error_origin.as_deref()) {
             (None | Some("success"), None) => domain::UsageRecordStatus::Success,
@@ -374,7 +385,10 @@ pub(crate) fn usage_command(
                 Some(_) => return Err(WireValidationError::new("errorOrigin")),
             }),
             (None | Some("success" | "all"), Some(_)) => {
-                return Err(WireValidationError::new("errorOriginStatus"));
+                return Err(WireValidationError::problem(
+                    "errorOrigin",
+                    InputError::ErrorOriginRequiresFailure,
+                ));
             }
             (Some(_), _) => return Err(WireValidationError::new("status")),
         },
@@ -387,7 +401,7 @@ pub(crate) fn usage_command(
         )?,
         filter: usage_filter(query),
         current_page,
-        page_size: page_size_value,
+        page_size,
     })
 }
 
@@ -395,9 +409,10 @@ pub(crate) fn ops_command(
     query: &OpsQuery,
     timezone: gateway_core::time::DeploymentTimeZone,
 ) -> Result<domain::OpsErrorQuery, WireValidationError> {
-    let (current_page, page_size) = query.validate_pagination()?;
-    let page_size_value =
-        DomainPageSize::new(page_size).map_err(|_| WireValidationError::new("pageSize"))?;
+    let (current_page, page_size) = observability_pagination(
+        query.current_page,
+        query.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+    )?;
     Ok(domain::OpsErrorQuery {
         range: usage_range(
             query.start_time.as_deref(),
@@ -426,7 +441,7 @@ pub(crate) fn ops_command(
             search: non_empty(query.search.clone()),
         },
         current_page,
-        page_size: page_size_value,
+        page_size,
     })
 }
 
@@ -434,19 +449,4 @@ pub(crate) fn non_empty(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-}
-
-fn validate_pagination(
-    current_page: Option<u32>,
-    page_size: Option<u16>,
-) -> Result<(u32, u16), WireValidationError> {
-    let current_page = current_page.unwrap_or(1);
-    if current_page == 0 {
-        return Err(WireValidationError::new("currentPage"));
-    }
-    let page_size = page_size.unwrap_or(DEFAULT_PAGE_SIZE);
-    if DomainPageSize::new(page_size).is_err() {
-        return Err(WireValidationError::new("pageSize"));
-    }
-    Ok((current_page, page_size))
 }

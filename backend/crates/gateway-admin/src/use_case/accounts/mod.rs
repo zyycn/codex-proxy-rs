@@ -29,6 +29,7 @@ use crate::{
         },
         client_keys::ClientKeyBudgetReference,
         observability::TimeRange,
+        problem::AccountError,
         provider_credentials::{
             AccountDirectoryItem, AccountDirectoryPage, AccountExportBundle, AccountPersonalInfo,
             AccountRefreshResult, AccountUsageLookback, AccountUsagePeriod,
@@ -59,7 +60,7 @@ const CONNECTION_TEST_INPUT: &str = "Reply with exactly OK.";
 
 pub(super) fn validate_native_filter(provider: Option<&ProviderKind>) -> Result<(), AdminError> {
     if provider.is_some_and(ProviderKind::is_plugin) {
-        return Err(AdminError::invalid("请通过插件平台的账号接口查询"));
+        return Err(AccountError::PluginApiRequired.into());
     }
     Ok(())
 }
@@ -135,7 +136,7 @@ pub trait AccountsService: Send + Sync {
         &self,
         _account_id: &ProviderAccountId,
     ) -> Result<crate::model::account_devices::AccountDevices, AdminError> {
-        Err(AdminError::invalid("该服务商不支持登录设备管理"))
+        Err(AccountError::DevicesUnsupported.into())
     }
 
     async fn sign_out_devices(
@@ -145,7 +146,7 @@ pub trait AccountsService: Send + Sync {
         _version: &str,
         _operation: crate::model::account_devices::DeviceSignOut,
     ) -> Result<crate::model::account_devices::DeviceSignOutResult, AdminError> {
-        Err(AdminError::invalid("该服务商不支持登录设备管理"))
+        Err(AccountError::DevicesUnsupported.into())
     }
 
     async fn subscription(
@@ -153,21 +154,21 @@ pub trait AccountsService: Send + Sync {
         _account_id: &ProviderAccountId,
         _expected_proxy_id: Option<&str>,
     ) -> Result<Option<ProviderSubscription>, AdminError> {
-        Err(AdminError::invalid("该服务商不支持订阅查询"))
+        Err(AccountError::SubscriptionUnsupported.into())
     }
 
     async fn personal_info(
         &self,
         _account_id: &ProviderAccountId,
     ) -> Result<AccountPersonalInfo, AdminError> {
-        Err(AdminError::invalid("该服务商不支持个人信息查询"))
+        Err(AccountError::ProfileUnsupported.into())
     }
 
     async fn profile_avatar(
         &self,
         _account_id: &ProviderAccountId,
     ) -> Result<ProviderProfileAvatar, AdminError> {
-        Err(AdminError::invalid("该服务商不支持账号头像"))
+        Err(AccountError::AvatarUnsupported.into())
     }
 
     async fn reset_credit_automation_status(
@@ -175,7 +176,7 @@ pub trait AccountsService: Send + Sync {
         _account_id: ProviderAccountId,
     ) -> Result<crate::model::reset_credit_automation::ResetCreditAutomationStatus, AdminError>
     {
-        Err(AdminError::invalid("账号不支持自动重置卡"))
+        Err(AccountError::AutoResetUnsupported.into())
     }
     async fn set_reset_credit_automation(
         &self,
@@ -184,13 +185,13 @@ pub trait AccountsService: Send + Sync {
         _enabled: bool,
     ) -> Result<crate::model::reset_credit_automation::ResetCreditAutomationStatus, AdminError>
     {
-        Err(AdminError::invalid("账号不支持自动重置卡"))
+        Err(AccountError::AutoResetUnsupported.into())
     }
     async fn reconcile_reset_credit_automation(
         &self,
         _account_id: ProviderAccountId,
     ) -> Result<(), AdminError> {
-        Err(AdminError::invalid("账号不支持自动重置卡"))
+        Err(AccountError::AutoResetUnsupported.into())
     }
 
     async fn reset_credits(
@@ -198,7 +199,7 @@ pub trait AccountsService: Send + Sync {
         _context: &MutationContext,
         _account_id: ProviderAccountId,
     ) -> Result<ProviderResetCredits, AdminError> {
-        Err(AdminError::invalid("该服务商不支持额度重置"))
+        Err(AccountError::QuotaResetUnsupported.into())
     }
 
     async fn consume_reset_credit(
@@ -206,7 +207,7 @@ pub trait AccountsService: Send + Sync {
         _context: &MutationContext,
         _command: ConsumeProviderResetCredit,
     ) -> Result<ProviderResetCreditResult, AdminError> {
-        Err(AdminError::invalid("该服务商不支持额度重置"))
+        Err(AccountError::QuotaResetUnsupported.into())
     }
 
     async fn models(
@@ -407,7 +408,7 @@ impl DefaultAccountsService {
             .await
             .map_err(|error| map_store_error(error, "provider account"))?
             .filter(|item| !item.account.provider_kind.is_plugin())
-            .ok_or_else(|| AdminError::not_found("服务商账号不存在"))
+            .ok_or_else(|| AccountError::NotFound.into())
     }
 
     async fn provider_for_account(
@@ -558,7 +559,7 @@ impl DefaultAccountsService {
             )
             .quota_refresh
             {
-                return Err(AdminError::invalid("该账号不支持刷新额度"));
+                return Err(AccountError::QuotaRefreshUnsupported.into());
             }
         }
         let now = Utc::now();
@@ -693,14 +694,14 @@ impl AccountsService for DefaultAccountsService {
             .checked_sub(1)
             .and_then(|page| page.checked_mul(page_size))
             .filter(|_| (1..=100).contains(&page_size))
-            .ok_or_else(|| AdminError::invalid("并发明细分页参数无效"))?;
+            .ok_or(AccountError::ConcurrencyPageInvalid)?;
         if !self
             .accounts
             .account_exists(account_id.as_str())
             .await
             .map_err(|error| map_store_error(error, "account concurrency"))?
         {
-            return Err(AdminError::not_found("账号不存在"));
+            return Err(AccountError::NotFound.into());
         }
         self.account_runtime
             .account_concurrency(account_id.as_str(), u64::from(offset), page_size)
@@ -758,7 +759,7 @@ impl AccountsService for DefaultAccountsService {
         let mut items = Vec::with_capacity(page.items.len());
         for (mut item, quota) in page.items.into_iter().zip(quotas) {
             let id = ProviderAccountId::new(item.account.id.clone())
-                .map_err(|_| AdminError::invalid("服务商账号 ID 不合法"))?;
+                .map_err(|_| AccountError::IdInvalid)?;
             let provider = providers.require(&item.account.provider_kind).ok();
             let lookback = provider
                 .as_deref()
@@ -798,11 +799,15 @@ impl AccountsService for DefaultAccountsService {
         context: &MutationContext,
         account_ids: Vec<ProviderAccountId>,
     ) -> Result<AccountExportBundle, AdminError> {
-        if account_ids.is_empty() || account_ids.len() > 200 {
-            return Err(AdminError::invalid("账号导出数量必须在 1 到 200 之间"));
+        const MAX_EXPORT_ACCOUNTS: usize = 200;
+        if !(1..=MAX_EXPORT_ACCOUNTS).contains(&account_ids.len()) {
+            return Err(AccountError::ExportCountInvalid {
+                limit: MAX_EXPORT_ACCOUNTS,
+            }
+            .into());
         }
         if account_ids.iter().collect::<BTreeSet<_>>().len() != account_ids.len() {
-            return Err(AdminError::invalid("账号导出列表包含重复 ID"));
+            return Err(AccountError::ExportDuplicateIds.into());
         }
         let mut scopes = self
             .accounts
@@ -812,9 +817,7 @@ impl AccountsService for DefaultAccountsService {
         let mut grouped = BTreeMap::new();
         // 混选时先检查每个账号的导出能力，再读取任何一组明文凭据
         for id in &account_ids {
-            let scope = scopes
-                .remove(id.as_str())
-                .ok_or_else(|| AdminError::not_found("服务商账号不存在"))?;
+            let scope = scopes.remove(id.as_str()).ok_or(AccountError::NotFound)?;
             let provider = self
                 .providers
                 .require(&scope.provider_kind)
@@ -823,7 +826,7 @@ impl AccountsService for DefaultAccountsService {
                 .account_capabilities(id, &scope.authentication_kind)
                 .credential_export
             {
-                return Err(AdminError::invalid("所选账号不支持导出"));
+                return Err(AccountError::ExportUnsupported.into());
             }
             let (_, accounts) = grouped
                 .entry(scope.provider_kind)
@@ -928,7 +931,7 @@ impl AccountsService for DefaultAccountsService {
         command: UpdateAccount,
     ) -> Result<AccountUpdateResult, AdminError> {
         let account_id = ProviderAccountId::new(command.account_id.clone())
-            .map_err(|_| AdminError::invalid("服务商账号 ID 不合法"))?;
+            .map_err(|_| AccountError::IdInvalid)?;
         let (_, provider) = self.provider_for_account(&account_id).await?;
         let enabled = command.enabled;
         let result = self
@@ -963,10 +966,7 @@ impl AccountsService for DefaultAccountsService {
         let account_ids = command
             .account_ids
             .iter()
-            .map(|id| {
-                ProviderAccountId::new(id.clone())
-                    .map_err(|_| AdminError::invalid("服务商账号 ID 不合法"))
-            })
+            .map(|id| ProviderAccountId::new(id.clone()).map_err(|_| AccountError::IdInvalid))
             .collect::<Result<Vec<_>, _>>()?;
         let mut providers = BTreeMap::<
             ProviderKind,
@@ -993,7 +993,7 @@ impl AccountsService for DefaultAccountsService {
             if let Some(scopes) = &scopes {
                 let scope = scopes
                     .get(account_id.as_str())
-                    .ok_or_else(|| AdminError::not_found("服务商账号不存在"))?;
+                    .ok_or(AccountError::NotFound)?;
                 let provider = self
                     .providers
                     .require(&scope.provider_kind)
@@ -1010,7 +1010,7 @@ impl AccountsService for DefaultAccountsService {
                     .account_capabilities(account_id, &item.account.authentication_kind)
                     .quota_settings_supported
                 {
-                    return Err(AdminError::invalid("该账号不支持额度桶设置"));
+                    return Err(AccountError::QuotaSettingsUnsupported.into());
                 }
                 let previous_settings = item.account.quota_settings.clone();
                 let settings = settings.clone();
@@ -1026,18 +1026,18 @@ impl AccountsService for DefaultAccountsService {
                         .await
                         .into_iter()
                         .next()
-                        .ok_or_else(|| AdminError::invalid("缺少账号额度观测结果"))?
+                        .ok_or(AccountError::QuotaObservationMissing)?
                         .map_err(|error| map_provider_error(error, "provider quota"))?;
                     for key in settings.keys() {
                         let window = quota.windows.iter().find(|window| window.key == key);
                         if window.is_none() && !previous_settings.contains(key) {
-                            return Err(AdminError::invalid("只能设置已观测的额度桶"));
+                            return Err(AccountError::QuotaBucketUnobserved.into());
                         }
                         if window.is_some_and(|window| {
                             window.local_usage_attribution
                                 != QuotaLocalUsageAttribution::AccountWide
                         }) {
-                            return Err(AdminError::invalid("只能设置通用额度桶"));
+                            return Err(AccountError::QuotaBucketNotGeneral.into());
                         }
                     }
                     observed_at = quota.observed_at;
@@ -1060,7 +1060,7 @@ impl AccountsService for DefaultAccountsService {
                     .account_capabilities(account_id, &item.account.authentication_kind)
                     .quota_credits
             {
-                return Err(AdminError::invalid("该账号不支持使用额度点数"));
+                return Err(AccountError::CreditsUnsupported.into());
             }
             let (_, selected, exhausted) = providers
                 .entry(item.account.provider_kind)
@@ -1147,7 +1147,7 @@ impl AccountsService for DefaultAccountsService {
                 account_group.enabled && key_groups.iter().any(|group| group.id == account_group.id)
             })
         {
-            return Err(AdminError::bad_request("参考账号不在此密钥的账号范围内"));
+            return Err(AccountError::ReferenceOutOfScope.into());
         }
         // 只取已观测的额度边界，预览与确认都不触发上游刷新或账号用量聚合
         let quota = match super::peer_link::upstream::read_quota(
@@ -1187,7 +1187,7 @@ impl AccountsService for DefaultAccountsService {
             .account_capabilities(account_id, &stored.account.authentication_kind)
             .quota_forecast
         {
-            return Err(AdminError::invalid("该账号不支持额度预测"));
+            return Err(AccountError::QuotaForecastUnsupported.into());
         }
         let quota = super::peer_link::upstream::read_quota(
             self.upstream_info.as_deref(),
@@ -1336,7 +1336,7 @@ impl AccountsService for DefaultAccountsService {
             {
                 Some(proxy)
             }
-            _ => return Err(AdminError::conflict("账号代理绑定已变化或不可用")),
+            _ => return Err(AccountError::ProxyBindingUnavailable.into()),
         };
         provider
             .subscription(account, expected_proxy)
@@ -1369,7 +1369,7 @@ impl AccountsService for DefaultAccountsService {
             || current.account.upstream_user_id != initial.account.upstream_user_id
             || current.account.upstream_account_id != initial.account.upstream_account_id
         {
-            return Err(AdminError::conflict("账号身份已变化，请刷新信息后重试"));
+            return Err(AccountError::IdentityChanged.into());
         }
         Ok(AccountPersonalInfo {
             profile,
@@ -1457,10 +1457,7 @@ impl AccountsService for DefaultAccountsService {
                 .as_ref()
                 .is_some_and(|pending| pending.credit.expires_at > Utc::now())
         }) {
-            return Err(AdminError::new(
-                crate::model::AdminErrorKind::Conflict,
-                "自动重置结果待确认，请稍后刷新",
-            ));
+            return Err(AccountError::AutoResetPending.into());
         }
         let account_id = command.account_id.clone();
         let requested_credit = command.credit_id.clone();
@@ -1612,7 +1609,7 @@ fn map_reset_credits_error_after_refresh(
     error: crate::ports::provider::ProviderAdminError,
 ) -> AdminError {
     if error.kind() == crate::ports::provider::ProviderAdminErrorKind::CredentialRefreshRequired {
-        return AdminError::bad_gateway("上游服务拒绝了刷新后的凭据");
+        return AccountError::RefreshedCredentialRejected.into();
     }
     map_provider_error(error, "provider reset credits")
 }

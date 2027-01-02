@@ -10,6 +10,7 @@ use gateway_admin::{
             instances::{PluginCompatibilityConfirmation, PluginInstance, PluginInstanceSnapshot},
             state::PluginStateConfiguration,
         },
+        problem::{PluginError, RuntimeError},
     },
     ports::plugins::PluginConfigurationChange,
 };
@@ -55,7 +56,7 @@ impl<'a> ConfigurationChange<'a> {
                 .store
                 .load_artifact(&self.digest)
                 .await
-                .map_err(|_| AdminError::not_found("插件制品不存在"))?;
+                .map_err(|_| PluginError::ArtifactNotFound)?;
             PackageSource::Archive(artifact.archive)
         };
         let digest = self.digest.clone();
@@ -99,7 +100,7 @@ impl PluginConfigurationChange for ConfigurationChange<'_> {
         instance: PluginInstance,
     ) -> Result<PluginStateConfiguration, AdminError> {
         if self.digest != instance.artifact_sha256 {
-            return Err(AdminError::invalid("插件配置与制品不匹配"));
+            return Err(RuntimeError::ArtifactMismatch.into());
         }
         let schemas = Arc::clone(&self.runtime.validation.schemas);
         self.check(None, move |package| {

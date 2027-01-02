@@ -7,10 +7,11 @@ use std::{
 };
 
 use gateway_admin::model::{
-    AdminError, AdminErrorKind,
+    AdminError,
     plugins::distribution::{
         DownloadPurpose, PluginDistributionEgress, SourceAuthentication, SourceCredential,
     },
+    problem::PluginError,
 };
 use reqwest::{
     Url,
@@ -20,7 +21,6 @@ use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
 
-use super::source_error;
 use crate::outbound::{HttpClient, HttpRequest, NetworkPolicy};
 
 pub(super) struct Downloads {
@@ -64,7 +64,7 @@ impl Downloads {
                     ));
                 }
                 if rates.len() >= 256 {
-                    return Err(AdminError::unavailable("插件来源退避列表已满，请稍后重试"));
+                    return Err(PluginError::SourceBusy.into());
                 }
             }
             let mut headers = vec![(
@@ -104,7 +104,7 @@ impl Downloads {
                     Some(&egress_key),
                 )
                 .await
-                .map_err(|_| source_error())?;
+                .map_err(|_| PluginError::SourceRequestFailed)?;
             if let Some(delay) = rate_delay(response.status, &response.headers) {
                 let mut rates = self.rate_limits.lock().await;
                 // 限流项有界；超出时拒绝新查询，不淘汰仍然有效的退避
@@ -115,17 +115,19 @@ impl Downloads {
             }
             if (300..400).contains(&response.status) {
                 if redirect == 5 {
-                    return Err(source_error());
+                    return Err(PluginError::SourceRequestFailed.into());
                 }
                 let location = response
                     .headers
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case("location"))
                     .and_then(|(_, value)| std::str::from_utf8(value).ok())
-                    .ok_or_else(source_error)?;
-                let next = url.join(location).map_err(|_| source_error())?;
+                    .ok_or(PluginError::SourceRequestFailed)?;
+                let next = url
+                    .join(location)
+                    .map_err(|_| PluginError::SourceRequestFailed)?;
                 if url.scheme() == "https" && next.scheme() != "https" {
-                    return Err(source_error());
+                    return Err(PluginError::SourceRequestFailed.into());
                 }
                 // 不继承上一次请求的头；下一跳从授权列表重新匹配，包括同域的路径变化
                 url = next;
@@ -133,40 +135,41 @@ impl Downloads {
             }
             if !(200..300).contains(&response.status) {
                 tracing::warn!(status = response.status, "插件来源返回非成功状态");
-                return Err(source_error());
+                return Err(PluginError::SourceRequestFailed.into());
             }
+            let too_large = PluginError::SourceResponseTooLarge {
+                limit: limit / super::MIB,
+            };
             if header(&response.headers, "content-length")
                 .and_then(|value| std::str::from_utf8(value).ok())
                 .and_then(|value| value.parse::<u64>().ok())
                 .is_some_and(|length| length > limit as u64)
             {
-                return Err(AdminError::invalid("插件来源响应超过大小限制"));
+                return Err(too_large.into());
             }
             let mut body = Vec::new();
             while let Some(chunk) = response
                 .body
                 .read(64 * 1024)
                 .await
-                .map_err(|_| source_error())?
+                .map_err(|_| PluginError::SourceRequestFailed)?
             {
                 if chunk.len() > limit.saturating_sub(body.len()) {
-                    return Err(AdminError::invalid("插件来源响应超过大小限制"));
+                    return Err(too_large.into());
                 }
                 body.extend_from_slice(&chunk);
             }
             return Ok(body);
         }
-        Err(source_error())
+        Err(PluginError::SourceRequestFailed.into())
     }
 }
 
 pub(super) fn source_url(value: &str) -> Result<Url, AdminError> {
-    let url = Url::parse(value).map_err(|_| AdminError::invalid("插件来源 URL 不合法"))?;
+    let url = Url::parse(value).map_err(|_| PluginError::InvalidSourceUrl)?;
     validate_url(&url)?;
     if url.query().is_some() {
-        return Err(AdminError::invalid(
-            "插件来源 URL 不接受查询参数，请使用独立下载凭据",
-        ));
+        return Err(PluginError::SourceQueryForbidden.into());
     }
     Ok(url)
 }
@@ -185,9 +188,7 @@ fn validate_url(url: &Url) -> Result<(), AdminError> {
         || url.fragment().is_some()
         || !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
     {
-        return Err(AdminError::invalid(
-            "插件来源需要 HTTPS，且不能在 URL 中包含凭据或片段",
-        ));
+        return Err(PluginError::UnsafeSourceUrl.into());
     }
     Ok(())
 }
@@ -209,7 +210,7 @@ pub(super) fn validate_credential(credential: &SourceCredential) -> Result<(), A
         || info.purposes.len() > 2
         || (info.purposes.len() == 2 && info.purposes[0] == info.purposes[1])
     {
-        return Err(AdminError::invalid("下载凭据的目标、路径或用途不合法"));
+        return Err(PluginError::InvalidCredentialScope.into());
     }
     authentication_header(&credential.authentication)?;
     Ok(())
@@ -235,7 +236,7 @@ fn matching_credential<'a>(
                     .is_some_and(|suffix| suffix.starts_with('/')))
         {
             if selected.is_some() {
-                return Err(AdminError::invalid("下载凭据的授权范围重叠"));
+                return Err(PluginError::OverlappingCredentials.into());
             }
             selected = Some(credential);
         }
@@ -265,7 +266,7 @@ fn authentication_header(
     let (name, raw) = match authentication {
         SourceAuthentication::Github { token } | SourceAuthentication::Bearer { token } => {
             if token.expose_secret().trim().is_empty() {
-                return Err(AdminError::invalid("下载 token 不能为空"));
+                return Err(PluginError::DownloadTokenRequired.into());
             }
             (
                 "authorization".to_owned(),
@@ -274,7 +275,7 @@ fn authentication_header(
         }
         SourceAuthentication::Basic { username, password } => {
             if username.contains(':') || username.len() > 256 {
-                return Err(AdminError::invalid("Basic 用户名不合法"));
+                return Err(PluginError::InvalidBasicUsername.into());
             }
             (
                 "authorization".to_owned(),
@@ -296,12 +297,11 @@ fn authentication_header(
                 && !name.starts_with("x-forwarded-")
                 && name != "x-http-method-override"))
     {
-        return Err(AdminError::invalid("下载鉴权头不合法"));
+        return Err(PluginError::InvalidAuthHeader.into());
     }
-    let name = HeaderName::from_bytes(name.as_bytes())
-        .map_err(|_| AdminError::invalid("下载鉴权头不合法"))?;
-    let mut value =
-        HeaderValue::from_str(&raw).map_err(|_| AdminError::invalid("下载鉴权值不合法"))?;
+    let name =
+        HeaderName::from_bytes(name.as_bytes()).map_err(|_| PluginError::InvalidAuthHeader)?;
+    let mut value = HeaderValue::from_str(&raw).map_err(|_| PluginError::InvalidAuthValue)?;
     value.set_sensitive(true);
     Ok((name, value))
 }
@@ -342,8 +342,5 @@ fn rate_delay(status: u16, headers: &[(String, Vec<u8>)]) -> Option<Duration> {
 }
 
 fn rate_error(seconds: u64) -> AdminError {
-    AdminError::new(
-        AdminErrorKind::RateLimited,
-        format!("插件来源限流，请在 {seconds} 秒后重试"),
-    )
+    PluginError::SourceRateLimited { seconds }.into()
 }

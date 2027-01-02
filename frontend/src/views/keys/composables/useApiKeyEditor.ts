@@ -4,9 +4,12 @@ import { ref, shallowRef } from 'vue'
 import { createApiKey, updateApiKey } from '@/api'
 import { requestProfileChanges } from '@/components/request-profile/changes'
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { useFieldErrors } from '@/composables/useFieldErrors'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { decodeKeyProfiles, encodeKeyProfiles } from '@/providers/openai/request-profile/installationSeed'
+
+import { apiKeyLimitFields } from './useApiKeyFormRules'
 
 export interface ApiKeyFormValue {
   validity: ApiKeyValidity
@@ -33,6 +36,14 @@ export function useApiKeyEditor(options: {
   const savingKeyAction = useAsyncAction()
   const savingKey = savingKeyAction.loading
   const form = ref<ApiKeyFormValue>(emptyForm())
+  const { fieldErrors, onValidationError } = useFieldErrors(form, showFormModal, [
+    'name',
+    'label',
+    'customKey',
+    'groupIds',
+    'providerRequestProfileOverrides',
+    ...apiKeyLimitFields,
+  ])
 
   function openCreate() {
     editingKey.value = null
@@ -92,14 +103,14 @@ export function useApiKeyEditor(options: {
               encodeKeyProfiles(original.profiles, original.installationSeed),
               profiles,
             ),
-          })
+          }, { onValidationError })
         }
         else {
           const result = await createApiKey({
             ...payload,
             providerRequestProfileOverrides: profiles,
             customKey: form.value.customKey || undefined,
-          })
+          }, { onValidationError })
           created = { key: result.plaintextKey, name: payload.name }
         }
 
@@ -115,7 +126,10 @@ export function useApiKeyEditor(options: {
         }
       },
       {
-        onError: () => void options.reload(),
+        onError: () => {
+          if (!Object.keys(fieldErrors.value).length)
+            void options.reload()
+        },
       },
     )
   }
@@ -130,6 +144,7 @@ export function useApiKeyEditor(options: {
     editingKey,
     savingKey,
     form,
+    fieldErrors,
     openCreate,
     openEdit,
     clearCustomKey,

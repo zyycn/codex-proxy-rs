@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fmt};
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::State,
     http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
@@ -22,8 +22,7 @@ use gateway_core::routing::{PublicModelId, UpstreamModelId};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse,
-    WireValidationError, wire::map_admin_service_error,
+    AdminAuth, AdminError, AdminJson, AdminPath, AdminQuery, AdminResponse, WireValidationError,
 };
 
 /// 客户端模型到上游模型的全局精确映射
@@ -180,12 +179,6 @@ impl fmt::Debug for RegeneratedAdminApiKey {
     }
 }
 
-/// 管理 API Key 删除响应
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct DeletedAdminApiKey {
-    pub message: &'static str,
-}
-
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ClientDownloadsQuery {
@@ -247,14 +240,6 @@ impl From<(CodexDesktopWindowsDownloads, crate::time::TimePresenter)>
                 .into_iter()
                 .map(|value| ClientDownloadPackageView::from((value, time)))
                 .collect(),
-        }
-    }
-}
-
-impl Default for DeletedAdminApiKey {
-    fn default() -> Self {
-        Self {
-            message: "Admin API key deleted",
         }
     }
 }
@@ -331,7 +316,7 @@ where
         .await;
     AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(CodexDesktopWindowsDownloadsView::from((downloads, time))),
+        CodexDesktopWindowsDownloadsView::from((downloads, time)),
     )
 }
 
@@ -364,19 +349,14 @@ async fn pricing<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let pricing = state
-        .admin_services()
-        .settings()
-        .builtin_pricing()
-        .await
-        .map_err(map_service_error)?;
+    let pricing = state.admin_services().settings().builtin_pricing().await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({
+        serde_json::json!({
             "supportedBands": pricing.supported_bands, "defaults": pricing.defaults, "overrides": pricing.overrides,
             "synced": pricing.synced, "syncedAt": pricing.synced_at,
             "syncedAtDisplay": pricing.synced_at.as_ref().map(|value| crate::time::TimePresenter::new(state.admin_services().timezone()).datetime(value)),
-        })),
+        }),
     ))
 }
 
@@ -391,12 +371,8 @@ where
         .admin_services()
         .settings()
         .preview_pricing_sync()
-        .await
-        .map_err(map_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(preview),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, preview))
 }
 
 async fn sync_pricing<S>(
@@ -411,12 +387,8 @@ where
         .admin_services()
         .settings()
         .sync_pricing(&auth.context().mutation_context(), command)
-        .await
-        .map_err(map_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({"saved": true})),
-    ))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn update_pricing<S>(
@@ -447,12 +419,8 @@ where
                 change,
             },
         )
-        .await
-        .map_err(map_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({"saved": true})),
-    ))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn settings<S>(
@@ -463,15 +431,10 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let result = state
-        .admin_services()
-        .settings()
-        .builtin_load()
-        .await
-        .map_err(map_service_error)?;
+    let result = state.admin_services().settings().builtin_load().await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(RuntimeSettingsView::from((result, time))),
+        RuntimeSettingsView::from((result, time)),
     ))
 }
 
@@ -484,16 +447,15 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let command = request.into_command().map_err(map_wire_error)?;
+    let command = request.into_command()?;
     let result = state
         .admin_services()
         .settings()
         .builtin_replace(&auth.context().mutation_context(), command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(RuntimeSettingsView::from((result, time))),
+        RuntimeSettingsView::from((result, time)),
     ))
 }
 
@@ -508,11 +470,10 @@ where
         .admin_services()
         .settings()
         .admin_api_key_exists()
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AdminApiKeyStatus { exists }),
+        AdminApiKeyStatus { exists },
     ))
 }
 
@@ -527,13 +488,12 @@ where
         .admin_services()
         .settings()
         .regenerate_admin_api_key(&auth.context().mutation_context())
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(RegeneratedAdminApiKey {
+        RegeneratedAdminApiKey {
             key: result.key.expose_for_response().to_owned(),
-        }),
+        },
     ))
 }
 
@@ -548,12 +508,8 @@ where
         .admin_services()
         .settings()
         .delete_admin_api_key(&auth.context().mutation_context())
-        .await
-        .map_err(map_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(DeletedAdminApiKey::default()),
-    ))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn validate_model_mappings(mappings: &ModelMappings) -> Result<(), WireValidationError> {
@@ -588,32 +544,6 @@ fn wire_model_mappings(mappings: DomainModelMappings) -> ModelMappings {
         .collect()
 }
 
-fn map_wire_error(error: WireValidationError) -> AdminError {
-    let message = match error.field() {
-        "settingsRefreshConcurrencyOverflow" => "刷新并发数不合法".to_owned(),
-        "settingsMaxConcurrencyOverflow" => "单账号并发上限不合法".to_owned(),
-        "settingsUsageRetentionOverflow" => "用量记录保留天数不合法".to_owned(),
-        "settingsOpsRetentionOverflow" => "运维事件保留天数不合法".to_owned(),
-        "settingsAuditRetentionOverflow" => "审计记录保留天数不合法".to_owned(),
-        "openaiRequestSettings.residency" | "openaiRequestSettings.accountRoutingOverride" => {
-            "数据驻留和账号路由必须是有效的单行请求头值".to_owned()
-        }
-        "openaiRequestSettings.requestCountry" => {
-            "自定义请求国家必须是两位大写 ASCII 字母".to_owned()
-        }
-        "requestLocation" => "请求位置的国家代码、地区或城市不合法".to_owned(),
-        "providerRequestProfiles" => "服务商客户端身份配置无效".to_owned(),
-        "minCodexDesktopVersion" => "Codex Desktop 最低版本格式不合法".to_owned(),
-        "minCodexCliVersion" => "Codex CLI 最低版本格式不合法".to_owned(),
-        field => format!("{field} 字段不合法"),
-    };
-    AdminError::bad_request(message)
-}
-
-fn map_service_error(error: gateway_admin::model::AdminError) -> AdminError {
-    map_admin_service_error(error)
-}
-
 fn normalize_request_profile_updates(
     profiles: ProviderRequestProfileUpdates,
 ) -> Result<gateway_admin::model::settings::ProviderRequestProfileUpdates, WireValidationError> {
@@ -641,17 +571,13 @@ where
         .admin_services()
         .proxies()
         .probe(gateway_admin::ports::proxy::ProbeRoute::Direct, true)
-        .await
-        .map_err(map_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(result.location),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, result.location))
 }
 
 async fn client_profile_options<S>(
     _auth: AdminAuth,
-    Path(provider): Path<String>,
+    AdminPath(provider): AdminPath<String>,
     State(state): State<S>,
 ) -> Result<impl IntoResponse, AdminError>
 where
@@ -661,14 +587,13 @@ where
         .admin_services()
         .settings()
         .client_profile_options(&provider)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(client_profile_preview_view(
+        client_profile_preview_view(
             result.into_inner(),
             crate::time::TimePresenter::new(state.admin_services().timezone()),
-        )),
+        ),
     ))
 }
 
@@ -680,7 +605,7 @@ struct ClientProfilePreviewRequest {
 
 async fn preview_client_profile<S>(
     _auth: AdminAuth,
-    Path(provider): Path<String>,
+    AdminPath(provider): AdminPath<String>,
     State(state): State<S>,
     AdminJson(request): AdminJson<ClientProfilePreviewRequest>,
 ) -> Result<impl IntoResponse, AdminError>
@@ -694,14 +619,13 @@ where
         .admin_services()
         .settings()
         .preview_client_profile(&provider, configuration.as_ref())
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(client_profile_preview_view(
+        client_profile_preview_view(
             result.into_inner(),
             crate::time::TimePresenter::new(state.admin_services().timezone()),
-        )),
+        ),
     ))
 }
 
@@ -735,9 +659,9 @@ impl RuntimeSettingsFields {
                 .map_err(|_| WireValidationError::new("requestLocation"))?,
             refresh_margin_seconds: self.refresh_margin_seconds,
             refresh_concurrency: u32::try_from(self.refresh_concurrency)
-                .map_err(|_| WireValidationError::new("settingsRefreshConcurrencyOverflow"))?,
+                .map_err(|_| WireValidationError::new("refreshConcurrency"))?,
             max_concurrent_per_account: u32::try_from(self.max_concurrent_per_account)
-                .map_err(|_| WireValidationError::new("settingsMaxConcurrencyOverflow"))?,
+                .map_err(|_| WireValidationError::new("maxConcurrentPerAccount"))?,
             max_rpm_per_account: self.max_rpm_per_account,
             max_waiting_per_key: self.max_waiting_per_key,
             max_waiting_per_account: self.max_waiting_per_account,
@@ -760,11 +684,11 @@ impl RuntimeSettingsFields {
             min_codex_desktop_version: self.min_codex_desktop_version,
             min_codex_cli_version: self.min_codex_cli_version,
             usage_retention_days: u32::try_from(self.usage_retention_days)
-                .map_err(|_| WireValidationError::new("settingsUsageRetentionOverflow"))?,
+                .map_err(|_| WireValidationError::new("usageRetentionDays"))?,
             ops_event_retention_days: u32::try_from(self.ops_event_retention_days)
-                .map_err(|_| WireValidationError::new("settingsOpsRetentionOverflow"))?,
+                .map_err(|_| WireValidationError::new("opsEventRetentionDays"))?,
             audit_retention_days: u32::try_from(self.audit_retention_days)
-                .map_err(|_| WireValidationError::new("settingsAuditRetentionOverflow"))?,
+                .map_err(|_| WireValidationError::new("auditRetentionDays"))?,
             prompt_rewrite_rules: self.prompt_rewrite_rules,
             account_error_protection: self.account_error_protection,
             session_error_protection: self.session_error_protection,
@@ -892,12 +816,8 @@ where
         .admin_services()
         .settings()
         .preview_privacy_policy(request)
-        .await
-        .map_err(map_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(result),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, result))
 }
 
 async fn preview_prompt_rewrite<S>(
@@ -914,10 +834,6 @@ where
         .admin_services()
         .settings()
         .preview_prompt_rewrite(request)
-        .await
-        .map_err(map_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(result),
-    ))
+        .await?;
+    Ok(AdminResponse::new(StatusCode::OK, result))
 }

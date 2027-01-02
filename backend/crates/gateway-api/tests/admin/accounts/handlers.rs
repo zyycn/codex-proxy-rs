@@ -82,24 +82,31 @@ async fn delete_should_validate_the_whole_selection_before_dispatching_to_provid
         json!([]),
         json!(items),
         json!([items[0], {"provider":"xai","accountId":"acct_0"}]),
-        json!([items[0], {"provider":"p-example","accountId":"acct_other"}]),
-        json!([items[0], {"provider":"xai","accountId":"bad-id"}]),
     ] {
         assert_eq!(send(invalid, true).await.0, StatusCode::BAD_REQUEST);
     }
+    for invalid in [
+        json!([items[0], {"provider":"p-example","accountId":"acct_other"}]),
+        json!([items[0], {"provider":"xai","accountId":"bad-id"}]),
+    ] {
+        assert_eq!(
+            send(invalid, true).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
     let (status, response) = send(single, true).await;
     assert_eq!(status, StatusCode::OK);
-    let results = response["data"].as_array().unwrap();
+    let results = response["items"].as_array().unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0]["status"], "failed");
-    assert_eq!(results[0]["httpStatus"], 404);
+    assert_eq!(results[0]["problem"]["status"], 404);
 
     let (status, response) = send(json!(items[..200]), true).await;
     assert_eq!(status, StatusCode::OK);
-    let results = response["data"].as_array().unwrap();
+    let results = response["items"].as_array().unwrap();
     assert_eq!(results.len(), 200);
     assert_eq!(results[0]["status"], "failed");
-    assert_eq!(results[0]["httpStatus"], 404);
+    assert_eq!(results[0]["problem"]["status"], 404);
     assert_eq!(results[1]["status"], "skipped");
 }
 
@@ -129,12 +136,12 @@ async fn quota_operations_match_account_list_capabilities() {
         assert_eq!(response.status(), expected, "{uri}");
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         let body = to_bytes(response.into_body(), 32768).await.unwrap();
-        let mut value: Value = serde_json::from_slice(&body).unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
         if expected == rejected {
-            assert!(value["data"].is_null());
-            assert!(value["message"].is_string());
+            assert_eq!(value["status"], rejected.as_u16());
+            assert!(value["type"].is_string());
         }
-        value["data"].take()
+        value
     };
 
     for (provider, auth, enabled, readable, refresh, forecast) in [
@@ -204,7 +211,7 @@ async fn quota_refresh_requires_admin_valid_id_and_outbound_permission() {
     *fixture.account.lock().unwrap() = Some(item);
     for (authenticated, id, expected) in [
         (false, "acct_cooldown", StatusCode::UNAUTHORIZED),
-        (true, "invalid", StatusCode::BAD_REQUEST),
+        (true, "invalid", StatusCode::UNPROCESSABLE_ENTITY),
         (true, "acct_cooldown", StatusCode::CONFLICT),
     ] {
         let mut request = Request::builder()
@@ -228,7 +235,7 @@ async fn quota_refresh_requires_admin_valid_id_and_outbound_permission() {
         if expected == StatusCode::CONFLICT {
             let body = to_bytes(response.into_body(), 4096).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(value["code"], 40901);
+            assert_eq!(value["type"], "/problems/account/proxy-paused");
         }
     }
 }
@@ -308,15 +315,15 @@ async fn account_model_reads_and_refreshes_preserve_provider_observation_time() 
             let body = to_bytes(response.into_body(), 8192).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(
-                value["data"]["models"],
+                value["models"],
                 json!([{ "id": "model-a", "label": "model-a", "daybreak":["blue","red"] },{ "id": "model-b", "label": "model-b" }])
             );
             assert_eq!(
-                value["data"]["observedAt"],
+                value["observedAt"],
                 json!(observed_at.map(|_| "2026-09-12T16:00:00+08:00"))
             );
             assert_eq!(
-                value["data"]["observedAtDisplay"],
+                value["observedAtDisplay"],
                 observed_at.map_or("—", |_| "2026-09-12 16:00:00")
             );
         }
@@ -374,7 +381,7 @@ async fn account_proxy_binding_is_distinct_from_the_redacted_endpoint() {
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 32768).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let account = &value["data"]["items"][0];
+        let account = &value["items"][0];
         assert_eq!(account["outboundProxyId"], serde_json::json!(proxy_id));
         let summary = &account["outboundProxySummary"];
         if proxy_id.is_some() {
@@ -488,7 +495,7 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
             assert_eq!(response.status(), StatusCode::OK);
             let body = to_bytes(response.into_body(), 32768).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            let quota = &value["data"]["items"][0]["quota"];
+            let quota = &value["items"][0]["quota"];
             assert_eq!(
                 quota["modelRateLimits"],
                 serde_json::json!([{
@@ -609,7 +616,7 @@ async fn account_quota_refresh_time_uses_server_clock_and_deployment_timezone() 
             assert_eq!(response.status(), StatusCode::OK);
             let body = to_bytes(response.into_body(), 32768).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            let quota = &value["data"]["items"][0]["quota"];
+            let quota = &value["items"][0]["quota"];
             assert_eq!(quota["refreshedAtRelative"], expected);
             assert_eq!(quota["refreshedAtDisplay"], display);
             let refreshed_at = quota["refreshedAt"]
@@ -818,10 +825,10 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
         let body = to_bytes(response.into_body(), 32768).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status, StatusCode::OK, "{value}");
-        let capabilities = &value["data"]["items"][0]["capabilities"];
+        let capabilities = &value["items"][0]["capabilities"];
         assert_eq!(capabilities["quotaForecast"], provider_kind == "xai");
         assert_eq!(capabilities["quotaRefresh"], true);
-        let usage = &value["data"]["items"][0]["usage"];
+        let usage = &value["items"][0]["usage"];
         assert_eq!(usage["windowKind"], window_kind);
         assert_eq!(usage["models"][0]["successRateDisplay"], "33.3%");
         assert!((usage["models"][0]["successRate"].as_f64().unwrap() - 100.0 / 3.0).abs() < 0.001);
@@ -833,7 +840,7 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
         assert_eq!(usage["requestCount"], 1);
         assert_eq!(usage["totalTokens"], 120);
         if authentication_kind == "oauth" {
-            let window = &value["data"]["items"][0]["quota"]["windows"][0];
+            let window = &value["items"][0]["quota"]["windows"][0];
             assert_eq!(window["usedPercent"], 25.0);
             let raw = window["resetAt"].as_str().unwrap();
             assert_eq!(chrono::DateTime::parse_from_rfc3339(raw).unwrap(), reset_at);
@@ -874,7 +881,7 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 32768).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let usage = &value["data"]["items"][0]["usage"];
+        let usage = &value["items"][0]["usage"];
         assert_eq!(usage["windowKind"], window_kind);
         assert!(usage["totalTokens"].is_null());
         assert_eq!(usage["models"], serde_json::json!([]));
@@ -895,7 +902,12 @@ async fn connection_update_requires_admin_and_validates_before_calling_the_servi
     });
     for (authenticated, transport, oauth, expected) in [
         (false, Some("http"), false, StatusCode::UNAUTHORIZED),
-        (true, Some("invalid"), false, StatusCode::BAD_REQUEST),
+        (
+            true,
+            Some("invalid"),
+            false,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         // 夹具没有凭据 Store，合法输入必须进入服务，不能按普通设置静默保存
         (true, Some("http"), false, StatusCode::SERVICE_UNAVAILABLE),
         (true, Some("http"), true, StatusCode::SERVICE_UNAVAILABLE),
@@ -941,8 +953,11 @@ async fn account_icon_requires_a_known_preset_before_mutation() {
     for (name, expected) in [
         ("DeepSeek", StatusCode::SERVICE_UNAVAILABLE),
         ("", StatusCode::SERVICE_UNAVAILABLE),
-        ("Unlisted", StatusCode::BAD_REQUEST),
-        ("https://example.invalid/logo.svg", StatusCode::BAD_REQUEST),
+        ("Unlisted", StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            "https://example.invalid/logo.svg",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
     ] {
         let settings = serde_json::json!({
             "platformIcon": name, "enabled": true,
@@ -981,15 +996,17 @@ async fn account_icon_requires_a_known_preset_before_mutation() {
             let status = response.status();
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            if expected == StatusCode::BAD_REQUEST {
+            if expected == StatusCode::UNPROCESSABLE_ENTITY {
                 assert_eq!(status, expected, "{route}: {name}");
-                assert_eq!(body["message"], "platformIcon 字段不合法");
+                assert_eq!(body["type"], "/problems/validation");
+                assert_eq!(body["errors"][0]["pointer"], "/platformIcon");
+                assert_eq!(body["errors"][0]["type"], "/problems/validation/invalid");
             } else if route == "update" {
                 assert_eq!(status, expected, "{route}: {name}");
             } else {
                 // 夹具 Provider 未实现导入和授权，合法图标应通过校验并到达 Provider
                 assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {name}: {body}");
-                assert_eq!(body["message"], "该服务商不支持此操作");
+                assert_eq!(body["type"], "/problems/provider/unsupported");
             }
         }
     }
@@ -1002,7 +1019,7 @@ async fn personal_info_and_subscription_require_admin_and_a_valid_account_query(
     for (query, authenticated, expected) in [
         ("?accountId=acct_test", false, StatusCode::UNAUTHORIZED),
         ("", true, StatusCode::BAD_REQUEST),
-        ("?accountId=bad", true, StatusCode::BAD_REQUEST),
+        ("?accountId=bad", true, StatusCode::UNPROCESSABLE_ENTITY),
         (
             "?accountId=acct_test&refresh=true",
             true,
@@ -1051,7 +1068,7 @@ async fn quota_forecast_requires_admin_and_valid_account_query() {
         (
             "/api/admin/accounts/quota-forecast?accountId=bad",
             true,
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
             "/api/admin/accounts/quota-forecast?accountId=acct_test&refresh=true",
@@ -1074,8 +1091,8 @@ async fn quota_forecast_requires_admin_and_valid_account_query() {
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         let body = to_bytes(response.into_body(), 8192).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(value["data"].is_null());
-        assert!(value["message"].is_string());
+        assert_eq!(value["status"], expected.as_u16());
+        assert!(value["type"].is_string());
     }
 }
 
@@ -1138,12 +1155,12 @@ async fn concurrency_details_require_admin_validate_paging_and_report_lease_time
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
             let body = to_bytes(response.into_body(), 8192).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(value["data"]["total"], 21);
-            assert_eq!(value["data"]["page"], 2);
-            assert_eq!(value["data"]["entries"][0]["occupiedMs"], 5000);
-            assert_eq!(value["data"]["entries"][0]["clientIp"], "2001:db8::376");
+            assert_eq!(value["total"], 21);
+            assert_eq!(value["page"], 2);
+            assert_eq!(value["entries"][0]["occupiedMs"], 5000);
+            assert_eq!(value["entries"][0]["clientIp"], "2001:db8::376");
             assert_eq!(
-                value["data"]["entries"][0]["startedAtDisplay"],
+                value["entries"][0]["startedAtDisplay"],
                 "2026-10-17 07:59:45"
             );
         }
@@ -1195,7 +1212,7 @@ async fn plugin_dispatch_reads_capacity_and_queues_and_updates_accounts_without_
             serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
                 .unwrap();
         assert_eq!(status, StatusCode::OK, "{body}");
-        body["data"].clone()
+        body
     };
     let groups = dispatch("/api/admin/account-groups", None).await;
     let group = groups["items"]
@@ -1269,9 +1286,14 @@ async fn native_account_directory_and_import_do_not_accept_plugin_platforms() {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path}"
+        );
         let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
         let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(error["data"].is_null());
+        assert_eq!(error["type"], "/problems/validation");
+        assert_eq!(error["errors"][0]["pointer"], "/provider");
     }
 }

@@ -97,7 +97,7 @@ pub(super) struct FakeProviderAdmin {
     reset_credit_query_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     reset_credit_consume_started: tokio::sync::Notify,
     reset_credit_consume_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-    profile_result: Mutex<Result<ProviderProfileStatistics, ProviderAdminErrorKind>>,
+    profile_result: Mutex<Result<ProviderProfileStatistics, ProviderAdminError>>,
     subscription_result: Mutex<Result<Option<ProviderSubscription>, ProviderAdminErrorKind>>,
     personal_info_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
@@ -165,15 +165,13 @@ impl FakeProviderAdmin {
             Some(ProviderAdminError::new(kind).with_message(message));
     }
 
-    pub(super) fn fail_next_with_public_message(
+    pub(super) fn fail_next_with_problem(
         &self,
-        kind: ProviderAdminErrorKind,
-        message: &'static str,
+        problem: gateway_admin::model::problem::ProviderError,
     ) {
         *self.failure.lock().expect("provider failure") = Some(
-            ProviderAdminError::new(kind)
-                .with_message("upstream body containing a secret token")
-                .with_public_message(message),
+            ProviderAdminError::from(problem)
+                .with_message("upstream body containing a secret token"),
         );
     }
 
@@ -339,11 +337,7 @@ impl ProviderAdmin for FakeProviderAdmin {
     ) -> Result<ProviderProfileStatistics, ProviderAdminError> {
         self.record("provider.profile_statistics");
         self.wait_personal_info_queries().await;
-        self.profile_result
-            .lock()
-            .unwrap()
-            .clone()
-            .map_err(ProviderAdminError::new)
+        self.profile_result.lock().unwrap().clone()
     }
 
     async fn subscription(
@@ -1663,6 +1657,27 @@ async fn paused_proxy_rejects_outbound_operations_without_losing_cached_data() {
 }
 
 #[tokio::test]
+async fn export_count_limit_is_public_without_exposing_credential_ids() {
+    let calls = events();
+    let services = accounts_service(
+        FakeProviderAdmin::new("openai", calls.clone()),
+        FakeAccountStore::new("openai", calls.clone()),
+    )
+    .await;
+    let ids = vec![ProviderAccountId::new("acct_private").unwrap(); 201];
+    let error = services
+        .accounts()
+        .export(&context("export-limit"), ids)
+        .await
+        .unwrap_err();
+    let problem = serde_json::to_value(error.problem()).unwrap();
+    assert_eq!(problem["type"], "/problems/account/export-count-invalid");
+    assert_eq!(problem["params"], json!({ "limit": 200 }));
+    assert!(!problem.to_string().contains("acct_private"));
+    assert!(recorded(&calls).is_empty());
+}
+
+#[tokio::test]
 async fn unsupported_account_export_stops_before_loading_credentials() {
     let calls = events();
     let supported = FakeProviderAdmin::new("openai", calls.clone());
@@ -2613,6 +2628,10 @@ async fn quota_forecast_and_refresh_require_their_own_account_capability() {
     provider.capabilities.lock().unwrap().quota_forecast = false;
     let error = services.accounts().quota_forecast(&id).await.unwrap_err();
     assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/account/quota-forecast-unsupported"
+    );
     assert!(provider.quota_requests.lock().unwrap().is_empty());
     assert!(store.quota_window_queries().is_empty());
 
@@ -2624,6 +2643,10 @@ async fn quota_forecast_and_refresh_require_their_own_account_capability() {
         };
     let error = services.accounts().quota(&id, true).await.unwrap_err();
     assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/account/quota-refresh-unsupported"
+    );
     assert!(provider.quota_requests.lock().unwrap().is_empty());
     services.accounts().quota_forecast(&id).await.unwrap();
     let requests = provider.quota_requests.lock().unwrap();
@@ -3727,10 +3750,10 @@ async fn reset_credit_unknown_result_should_keep_a_stable_admin_kind() {
         error.kind(),
         gateway_admin::model::AdminErrorKind::UpstreamResultUnknown
     );
-    assert_eq!(
-        error.to_string(),
-        "上游执行结果未知，请刷新状态后再决定是否重试"
-    );
+    let problem = serde_json::to_value(error.problem()).unwrap();
+    assert_eq!(problem["type"], "/problems/common/upstream-result-unknown");
+    assert_eq!(problem["outcome"], "unknown");
+    assert_eq!(problem["status"], 502);
 }
 
 #[tokio::test]
@@ -3752,7 +3775,13 @@ async fn accounts_refresh_should_not_expose_the_provider_failure_message() {
         .expect_err("Provider preparation must fail");
 
     assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Conflict);
-    assert_eq!(error.to_string(), "服务商资源状态冲突，请刷新后重试");
+    assert_eq!(error.problem().type_uri, "/problems/provider/conflict");
+    assert_eq!(error.problem().status, 409);
+    assert!(
+        !serde_json::to_string(error.problem())
+            .unwrap()
+            .contains(upstream_message)
+    );
     assert!(!error.to_string().contains(upstream_message));
     assert_eq!(
         recorded(&events),
@@ -4154,8 +4183,12 @@ async fn personal_info_should_keep_profile_when_subscription_is_missing_or_fails
 
 #[tokio::test]
 async fn personal_info_should_keep_subscription_when_profile_fails() {
+    use gateway_admin::model::problem::ProviderError;
+
     let provider = FakeProviderAdmin::new("openai", events());
-    *provider.profile_result.lock().unwrap() = Err(ProviderAdminErrorKind::BadGateway);
+    *provider.profile_result.lock().unwrap() =
+        Err(ProviderAdminError::from(ProviderError::ProfileQueryFailed)
+            .with_message("private profile response"));
     let subscription = personal_info_subscription();
     *provider.subscription_result.lock().unwrap() = Ok(Some(subscription.clone()));
     let services = accounts_service(provider, FakeAccountStore::new("openai", events())).await;
@@ -4164,9 +4197,18 @@ async fn personal_info_should_keep_subscription_when_profile_fails() {
         .personal_info(&ProviderAccountId::new("acct_test").unwrap())
         .await
         .unwrap();
+    let error = info.profile.unwrap_err();
     assert_eq!(
-        info.profile.unwrap_err().kind(),
+        error.kind(),
         gateway_admin::model::AdminErrorKind::BadGateway
+    );
+    let problem = error.into_problem();
+    assert_eq!(problem.type_uri, "/problems/provider/profile-query-failed");
+    assert_eq!(problem.status, 502);
+    assert!(
+        !serde_json::to_string(&problem)
+            .unwrap()
+            .contains("private profile response")
     );
     assert_eq!(info.subscription, Some(subscription));
 }

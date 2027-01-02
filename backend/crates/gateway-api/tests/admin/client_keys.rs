@@ -157,11 +157,13 @@ async fn key_deletion_reports_task_bindings_only_to_admins() {
         }
         assert_eq!(response.status(), StatusCode::OK);
         let error = response_json(response).await;
-        assert_eq!(error["data"].as_array().unwrap().len(), 1);
-        assert_eq!(error["data"][0]["status"], "failed");
-        assert_eq!(error["data"][0]["httpStatus"], 409);
-        let message = error["data"][0]["message"].as_str().unwrap();
-        assert!(message.contains("任务绑定") && message.contains("到期"));
+        assert_eq!(error["items"].as_array().unwrap().len(), 1);
+        assert_eq!(error["items"][0]["status"], "failed");
+        assert_eq!(error["items"][0]["problem"]["status"], 409);
+        assert_eq!(
+            error["items"][0]["problem"]["type"],
+            "/problems/key/task-bound"
+        );
         assert!(!error.to_string().contains("private task binding"));
     }
 }
@@ -218,10 +220,7 @@ async fn budget_reset_allows_admin_but_rejects_key_sessions_without_changing_usa
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), expected);
         if expected == StatusCode::OK {
-            assert_eq!(
-                response_json(response).await["data"],
-                json!({"id":"key-42"})
-            );
+            assert_eq!(response_json(response).await, json!({"id":"key-42"}));
         }
         let key = fixture.client_key.lock().unwrap().clone().unwrap();
         assert_eq!(key.budget.daily_used_usd.canonical(), used);
@@ -663,11 +662,8 @@ async fn reveal_route_should_use_query_id_and_no_store_response() {
         .await
         .expect("reveal body");
     let value: serde_json::Value = serde_json::from_slice(&body).expect("reveal JSON");
-    assert_eq!(value["data"]["id"], "key_1");
-    assert_eq!(
-        value["data"]["plaintextKey"],
-        format!("sk_{}", "a".repeat(43))
-    );
+    assert_eq!(value["id"], "key_1");
+    assert_eq!(value["plaintextKey"], format!("sk_{}", "a".repeat(43)));
 }
 
 #[tokio::test]
@@ -701,8 +697,8 @@ async fn client_key_options_require_admin_and_only_return_selection_fields() {
     let admin = "cpr_session=options-admin";
     for (query, cookie, status) in [
         ("", "", StatusCode::UNAUTHORIZED),
-        ("?groupId=bad", admin, StatusCode::BAD_REQUEST),
-        ("?limit=0", admin, StatusCode::BAD_REQUEST),
+        ("?groupId=bad", admin, StatusCode::UNPROCESSABLE_ENTITY),
+        ("?limit=0", admin, StatusCode::UNPROCESSABLE_ENTITY),
         ("?unknown=1", admin, StatusCode::BAD_REQUEST),
         (
             &format!("?cursor={wrong_sort}"),
@@ -733,7 +729,7 @@ async fn client_key_options_require_admin_and_only_return_selection_fields() {
                 json!([expected])
             };
             assert_eq!(
-                response_json(response).await["data"],
+                response_json(response).await,
                 json!({"items":items,"nextCursor":null})
             );
         }
@@ -912,8 +908,8 @@ async fn key_statistics_route_returns_calendar_days_and_shared_budget_only_to_ad
         assert_eq!(response.status(), status);
         if days > 0 {
             let body = response_json(response).await;
-            assert_eq!(body["data"]["dates"].as_array().unwrap().len(), days);
-            let budget = &body["data"]["budget"];
+            assert_eq!(body["dates"].as_array().unwrap().len(), days);
+            let budget = &body["budget"];
             assert_eq!(budget["dailyLimitUsd"], "3.75");
             assert_eq!(budget["weeklyLimitUsd"], "20");
             assert_eq!(budget["dailyUsedUsd"], "1.5");
@@ -922,8 +918,8 @@ async fn key_statistics_route_returns_calendar_days_and_shared_budget_only_to_ad
             assert_eq!(budget["weeklyResetsAt"], "2026-11-02T16:00:00Z");
             assert_eq!(budget["dailyResetsAtDisplay"], "2026-10-28 00:00:00");
             assert_eq!(budget["weeklyResetsAtDisplay"], "2026-11-03 00:00:00");
-            assert!(body["data"]["series"].as_array().unwrap().is_empty());
-            assert_eq!(body["data"]["modelCount"], 0);
+            assert!(body["series"].as_array().unwrap().is_empty());
+            assert_eq!(body["modelCount"], 0);
         }
     }
     for (cookie, status) in [
@@ -941,7 +937,7 @@ async fn key_statistics_route_returns_calendar_days_and_shared_budget_only_to_ad
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), status);
         if status == StatusCode::OK {
-            assert_eq!(response_json(response).await["data"], serde_json::json!([]));
+            assert_eq!(response_json(response).await, serde_json::json!([]));
         }
     }
 }
@@ -961,7 +957,7 @@ async fn batch_delete_stops_after_a_key_with_task_bindings() {
     for (payload, expected) in [
         (json!([]), StatusCode::BAD_REQUEST),
         (json!(["key-42", "key-42"]), StatusCode::BAD_REQUEST),
-        (json!(["key-41", ""]), StatusCode::BAD_REQUEST),
+        (json!(["key-41", ""]), StatusCode::UNPROCESSABLE_ENTITY),
         (json!(keys), StatusCode::BAD_REQUEST),
         (json!(keys[..1000]), StatusCode::OK),
     ] {
@@ -973,12 +969,12 @@ async fn batch_delete_stops_after_a_key_with_task_bindings() {
         assert_eq!(response.status(), expected);
         if expected == StatusCode::OK {
             let data = response_json(response).await;
-            assert_eq!(data["data"].as_array().unwrap().len(), 1000);
-            assert_eq!(data["data"][0]["status"], "succeeded");
-            assert_eq!(data["data"][0]["data"]["configRevision"], 2);
-            assert_eq!(data["data"][1]["httpStatus"], 409);
+            assert_eq!(data["items"].as_array().unwrap().len(), 1000);
+            assert_eq!(data["items"][0]["status"], "succeeded");
+            assert_eq!(data["items"][0]["data"]["configRevision"], 2);
+            assert_eq!(data["items"][1]["problem"]["status"], 409);
             assert!(
-                data["data"].as_array().unwrap()[2..]
+                data["items"].as_array().unwrap()[2..]
                     .iter()
                     .all(|item| item["status"] == "skipped")
             );

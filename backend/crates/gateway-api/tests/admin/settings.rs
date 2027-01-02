@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{AdminTestFixture, AdminTestState};
+use crate::support::assert_no_content;
 
 fn app(state: AdminTestState) -> Router {
     settings::router::<AdminTestState>().with_state(state)
@@ -159,7 +160,7 @@ async fn location_detection_requires_auth_and_leaves_saved_settings_unchanged() 
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        response_json(response).await["data"],
+        response_json(response).await,
         json!({
             "status": "detected",
             "location": {"country": "JP", "region": "Tokyo", "city": "Tokyo", "timezone": "Asia/Tokyo"}
@@ -201,7 +202,7 @@ async fn privacy_save_requires_provider_validation_and_preview_requires_admin_au
         .await
         .unwrap();
     assert_eq!(
-        response_json(response).await["data"]["codexPrivacyPolicy"],
+        response_json(response).await["codexPrivacyPolicy"],
         json!({"enabled":false,"onError":"skip_rule","rules":[]})
     );
     let response = app(fixture.state())
@@ -255,10 +256,10 @@ async fn error_protection_rules_round_trip_and_invalid_policy_does_not_replace_t
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let saved = response_json(response).await;
-    assert_eq!(saved["data"]["accountErrorProtection"], policy);
-    body["configRevision"] = saved["data"]["configRevision"].clone();
+    assert_eq!(saved["accountErrorProtection"], policy);
+    body["configRevision"] = saved["configRevision"].clone();
 
-    assert_eq!(saved["data"]["sessionErrorProtection"], session);
+    assert_eq!(saved["sessionErrorProtection"], session);
     for (name, value) in [
         ("message", json!("")),
         ("message", json!("one\ntwo")),
@@ -277,12 +278,11 @@ async fn error_protection_rules_round_trip_and_invalid_policy_does_not_replace_t
             ))
             .await
             .unwrap();
-        let expected = if name == "probeEnabled" {
-            StatusCode::UNPROCESSABLE_ENTITY
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        assert_eq!(response.status(), expected, "{name}");
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{name}"
+        );
     }
     let mut invalid_policies = Vec::new();
     let mut empty = policy.clone();
@@ -306,19 +306,16 @@ async fn error_protection_rules_round_trip_and_invalid_policy_does_not_replace_t
             ))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let response = app(fixture.state())
         .oneshot(request(Method::GET, "/api/admin/settings", None))
         .await
         .unwrap();
     let loaded = response_json(response).await;
-    assert_eq!(loaded["data"]["accountErrorProtection"], policy);
-    assert_eq!(loaded["data"]["sessionErrorProtection"], session);
-    assert_eq!(
-        loaded["data"]["configRevision"],
-        saved["data"]["configRevision"]
-    );
+    assert_eq!(loaded["accountErrorProtection"], policy);
+    assert_eq!(loaded["sessionErrorProtection"], session);
+    assert_eq!(loaded["configRevision"], saved["configRevision"]);
 }
 
 #[test]
@@ -369,7 +366,7 @@ async fn prompt_rewrite_preview_uses_runtime_matching_and_rejects_invalid_rules(
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        response_json(response).await["data"],
+        response_json(response).await,
         json!({"matched":true,"output":"Agent DSH\nKeep this"})
     );
     body["rule"]["pattern"] = json!("[");
@@ -381,7 +378,7 @@ async fn prompt_rewrite_preview_uses_runtime_matching_and_rejects_invalid_rules(
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let mut update = update_body();
     update["promptRewriteRules"] = json!([body["rule"].clone()]);
     let response = app(fixture.state())
@@ -392,7 +389,7 @@ async fn prompt_rewrite_preview_uses_runtime_matching_and_rejects_invalid_rules(
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]
@@ -414,15 +411,15 @@ async fn scheduling_settings_round_trip_and_invalid_updates_leave_the_saved_valu
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let response = response_json(response).await;
-    assert_eq!(response["data"]["smartScheduling"], custom);
-    assert_eq!(response["data"]["quotaResetWindowWeights"], windows);
-    body["configRevision"] = response["data"]["configRevision"].clone();
+    assert_eq!(response["smartScheduling"], custom);
+    assert_eq!(response["quotaResetWindowWeights"], windows);
+    body["configRevision"] = response["configRevision"].clone();
     assert_eq!(
-        response["data"]["quotaResetWindowWeightsDefaults"],
+        response["quotaResetWindowWeightsDefaults"],
         json!({"fiveHour":0.0,"weekly":0.0,"monthly":0.0,"toleranceMinutes":0})
     );
     assert_eq!(
-        response["data"]["smartSchedulingDefaults"],
+        response["smartSchedulingDefaults"],
         json!(gateway_core::account::SmartSchedulingConfig::default())
     );
     let mut invalid_values = vec![
@@ -507,8 +504,8 @@ async fn scheduling_settings_round_trip_and_invalid_updates_leave_the_saved_valu
         .await
         .unwrap();
     let saved = response_json(response).await;
-    assert_eq!(saved["data"]["smartScheduling"], custom);
-    assert_eq!(saved["data"]["quotaResetWindowWeights"], windows);
+    assert_eq!(saved["smartScheduling"], custom);
+    assert_eq!(saved["quotaResetWindowWeights"], windows);
 }
 
 #[test]
@@ -538,15 +535,15 @@ async fn request_retention_round_trips_and_invalid_days_do_not_replace_it() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let saved = response_json(response).await;
-        assert_eq!(saved["data"]["usageRetentionDays"], days);
-        body["configRevision"] = saved["data"]["configRevision"].clone();
+        assert_eq!(saved["usageRetentionDays"], days);
+        body["configRevision"] = saved["configRevision"].clone();
     }
-    for (days, expected_status) in [
-        (json!(0), StatusCode::BAD_REQUEST),
-        (json!(u64::from(u32::MAX) + 1), StatusCode::BAD_REQUEST),
-        (json!(-1), StatusCode::UNPROCESSABLE_ENTITY),
-        (json!(1.5), StatusCode::UNPROCESSABLE_ENTITY),
-        (json!(null), StatusCode::UNPROCESSABLE_ENTITY),
+    for days in [
+        json!(0),
+        json!(u64::from(u32::MAX) + 1),
+        json!(-1),
+        json!(1.5),
+        json!(null),
     ] {
         body["usageRetentionDays"] = days;
         let response = app(fixture.state())
@@ -557,7 +554,7 @@ async fn request_retention_round_trips_and_invalid_days_do_not_replace_it() {
             ))
             .await
             .unwrap();
-        assert_eq!(response.status(), expected_status);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let response = app(fixture.state())
         .oneshot(request(Method::GET, "/api/admin/settings", None))
@@ -565,7 +562,7 @@ async fn request_retention_round_trips_and_invalid_days_do_not_replace_it() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        response_json(response).await["data"]["usageRetentionDays"],
+        response_json(response).await["usageRetentionDays"],
         u32::MAX
     );
 }
@@ -709,7 +706,7 @@ async fn settings_get_should_preserve_global_model_mappings() {
         .oneshot(request(Method::GET, "/api/admin/settings", None))
         .await
         .expect("settings response");
-    let data = response_json(response).await["data"].clone();
+    let data = response_json(response).await;
 
     assert_eq!(
         (
@@ -733,7 +730,7 @@ async fn settings_post_should_replace_global_model_mappings() {
         ))
         .await
         .expect("settings update response");
-    let data = response_json(response).await["data"].clone();
+    let data = response_json(response).await;
 
     assert_eq!(data["configRevision"], 8);
     assert_eq!(data["modelMappings"]["gpt-5.4"], "gpt-5.5");
@@ -810,9 +807,9 @@ async fn native_settings_replace_only_visible_mappings_and_keep_plugin_alias_cha
             .unwrap(),
     )
     .await;
-    assert_eq!(loaded["data"]["modelMappings"], visible);
+    assert_eq!(loaded["modelMappings"], visible);
     let mut body = update_body();
-    body["configRevision"] = loaded["data"]["configRevision"].clone();
+    body["configRevision"] = loaded["configRevision"].clone();
     for mappings in [json!({"new-alias":"gpt-5.5"}), json!({})] {
         body["modelMappings"] = mappings.clone();
         let response = app
@@ -826,8 +823,8 @@ async fn native_settings_replace_only_visible_mappings_and_keep_plugin_alias_cha
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let data = response_json(response).await;
-        assert_eq!(data["data"]["modelMappings"], mappings);
-        body["configRevision"] = data["data"]["configRevision"].clone();
+        assert_eq!(data["modelMappings"], mappings);
+        body["configRevision"] = data["configRevision"].clone();
         let full = services.call("settings.load", Value::Null).await.unwrap();
         let mut expected = reserved.clone();
         expected
@@ -867,7 +864,7 @@ async fn native_settings_cannot_claim_hidden_names_or_modify_reserved_profiles()
         "providerSettings",
         "providerRequestProfiles",
     ] {
-        assert_eq!(loaded["data"][field], json!({}));
+        assert_eq!(loaded[field], json!({}));
     }
     let full = (0..512)
         .map(|index| (format!("alias-{index}"), json!("model")))
@@ -893,7 +890,12 @@ async fn native_settings_cannot_claim_hidden_names_or_modify_reserved_profiles()
             ))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field}");
+        let expected = if field == "modelMappings" {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        assert_eq!(response.status(), expected, "{field}");
         assert_eq!(*fixture.settings.settings.lock().unwrap(), original);
     }
     let saved = response_json(
@@ -906,8 +908,8 @@ async fn native_settings_cannot_claim_hidden_names_or_modify_reserved_profiles()
         .unwrap(),
     )
     .await;
-    assert_eq!(saved["data"]["providerSettings"], json!({}));
-    assert_eq!(saved["data"]["providerRequestProfiles"], json!({}));
+    assert_eq!(saved["providerSettings"], json!({}));
+    assert_eq!(saved["providerRequestProfiles"], json!({}));
     let complete = fixture
         .services
         .public_services()
@@ -932,7 +934,7 @@ async fn client_downloads_should_return_validated_direct_links() {
         .expect("client downloads response");
 
     assert_eq!(response.status(), StatusCode::OK);
-    let data = response_json(response).await["data"].clone();
+    let data = response_json(response).await;
     assert_eq!(data["packages"][0]["architecture"], "x64");
     assert_eq!(data["packages"][0]["source"], "microsoft_store");
     assert_eq!(data["packages"][0]["version"], "26.825.6671.0");
@@ -982,7 +984,7 @@ async fn admin_key_should_return_secret_only_on_regenerate() {
         ))
         .await
         .expect("regenerate response");
-    let data = response_json(response).await["data"].clone();
+    let data = response_json(response).await;
 
     assert!(
         data["key"]
@@ -1005,7 +1007,7 @@ async fn admin_key_delete_should_use_fixed_post_path() {
         .await
         .expect("delete response");
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_content(response).await;
 }
 
 #[tokio::test]
@@ -1093,15 +1095,12 @@ async fn request_location_should_normalize_toggle_and_round_trip() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response_json(response).await["data"]["requestLocation"],
-        expected
-    );
+    assert_eq!(response_json(response).await["requestLocation"], expected);
     let response = app(fixture.state())
         .oneshot(request(Method::GET, "/api/admin/settings", None))
         .await
         .unwrap();
-    let data = response_json(response).await["data"].clone();
+    let data = response_json(response).await;
     assert_eq!(data["requestLocation"], expected);
     let mut revision = data["configRevision"].clone();
     for enabled in [false, true] {
@@ -1122,7 +1121,7 @@ async fn request_location_should_normalize_toggle_and_round_trip() {
             .oneshot(request(Method::GET, "/api/admin/settings", None))
             .await
             .unwrap();
-        let data = response_json(response).await["data"].clone();
+        let data = response_json(response).await;
         revision = data["configRevision"].clone();
         assert_eq!(data["requestLocationEnabled"], json!(enabled));
         assert_eq!(data["requestLocation"], expected);
@@ -1134,31 +1133,19 @@ async fn request_location_should_reject_invalid_or_missing_fields_without_replac
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let original = update_body()["requestLocation"].clone();
-    // JSON 结构或时区解析失败由 Axum 返回 422，业务校验失败返回 400
-    let mut invalid = vec![
-        (Value::Null, StatusCode::UNPROCESSABLE_ENTITY),
-        (json!({}), StatusCode::UNPROCESSABLE_ENTITY),
-        (
-            json!({"timezone":"Asia/Tokyo"}),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-    ];
-    for (field, value, status) in [
-        ("country", "USA", StatusCode::BAD_REQUEST),
-        ("country", "us", StatusCode::BAD_REQUEST),
-        ("city", "", StatusCode::BAD_REQUEST),
-        ("region", "\nTokyo", StatusCode::BAD_REQUEST),
-        (
-            "timezone",
-            "Not/A_Timezone",
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
+    let mut invalid = vec![Value::Null, json!({}), json!({"timezone":"Asia/Tokyo"})];
+    for (field, value) in [
+        ("country", "USA"),
+        ("country", "us"),
+        ("city", ""),
+        ("region", "\nTokyo"),
+        ("timezone", "Not/A_Timezone"),
     ] {
         let mut location = original.clone();
         location[field] = json!(value);
-        invalid.push((location, status));
+        invalid.push(location);
     }
-    for (location, expected_status) in invalid {
+    for location in invalid {
         let mut body = update_body();
         body["requestLocation"] = location;
         let response = app(fixture.state())
@@ -1169,7 +1156,7 @@ async fn request_location_should_reject_invalid_or_missing_fields_without_replac
             ))
             .await
             .unwrap();
-        assert_eq!(response.status(), expected_status);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let mut body = update_body();
     body.as_object_mut().unwrap().remove("requestLocation");
@@ -1186,10 +1173,7 @@ async fn request_location_should_reject_invalid_or_missing_fields_without_replac
         .oneshot(request(Method::GET, "/api/admin/settings", None))
         .await
         .unwrap();
-    assert_eq!(
-        response_json(response).await["data"]["requestLocation"],
-        original
-    );
+    assert_eq!(response_json(response).await["requestLocation"], original);
 }
 
 #[test]
@@ -1286,7 +1270,7 @@ async fn global_profiles_map_only_updates_submitted_providers() {
     assert_eq!(response.status(), StatusCode::OK);
     let saved = response_json(response).await;
     assert_eq!(
-        saved["data"]["providerRequestProfiles"],
+        saved["providerRequestProfiles"],
         json!({"openai":{"preset":"desktop"}})
     );
 }
@@ -1314,10 +1298,7 @@ async fn saving_shared_settings_preserves_unchanged_platform_settings() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response_json(response).await["data"]["providerSettings"],
-        saved
-    );
+    assert_eq!(response_json(response).await["providerSettings"], saved);
 }
 
 #[tokio::test]
@@ -1390,7 +1371,7 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
     let response = app.clone().oneshot(request(Method::POST, "/api/admin/settings/pricing/update", Some(json!({
         "provider":"openai", "models":["gpt-5.4"], "change":{"action":"replace", "pricing":custom_pricing()}
     })))).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_content(response).await;
     let preview = response_json(
         app.clone()
             .oneshot(request(
@@ -1402,18 +1383,17 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
             .unwrap(),
     )
     .await;
-    let approved = preview["data"].clone();
-    assert!(approved["prices"].get("p-team").is_none());
+    assert!(preview["prices"].get("p-team").is_none());
     let response = app
         .clone()
         .oneshot(request(
             Method::POST,
             "/api/admin/settings/pricing/sync",
-            Some(json!({"preview": approved, "models": {"openai": ["gpt-5.4"]}})),
+            Some(json!({"preview": preview, "models": {"openai": ["gpt-5.4"]}})),
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_content(response).await;
     let result = response_json(
         app.clone()
             .oneshot(request(Method::GET, "/api/admin/settings/pricing", None))
@@ -1421,24 +1401,18 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
             .unwrap(),
     )
     .await;
+    assert_eq!(result["overrides"]["openai"]["gpt-5.4"], custom_pricing());
     assert_eq!(
-        result["data"]["overrides"]["openai"]["gpt-5.4"],
-        custom_pricing()
-    );
-    assert_eq!(
-        result["data"]["synced"]["openai"]["gpt-5.4"]["bands"]["standard"]["input"],
+        result["synced"]["openai"]["gpt-5.4"]["bands"]["standard"]["input"],
         "2.5"
     );
-    assert_eq!(
-        result["data"]["supportedBands"]["openai"],
-        json!(["standard"])
-    );
-    assert!(result["data"]["syncedAt"].is_string());
+    assert_eq!(result["supportedBands"]["openai"], json!(["standard"]));
+    assert!(result["syncedAt"].is_string());
     for _ in 0..2 {
         let response = app.clone().oneshot(request(Method::POST, "/api/admin/settings/pricing/update", Some(json!({
             "provider":"openai", "models":["gpt-5.4"], "change":{"action":"multiplier", "multiplierBps":20000}
         })))).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_no_content(response).await;
     }
     let result = response_json(
         app.clone()
@@ -1448,7 +1422,7 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
     )
     .await;
     assert_eq!(
-        result["data"]["overrides"]["openai"]["gpt-5.4"]["multiplierBps"],
+        result["overrides"]["openai"]["gpt-5.4"]["multiplierBps"],
         20000
     );
     let response = app
@@ -1462,17 +1436,17 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_content(response).await;
     let result = response_json(
         app.oneshot(request(Method::GET, "/api/admin/settings/pricing", None))
             .await
             .unwrap(),
     )
     .await;
-    assert!(result["data"]["overrides"]["openai"]["gpt-5.4"].is_null());
-    assert!(result["data"]["synced"]["openai"]["gpt-5.4"].is_object());
+    assert!(result["overrides"]["openai"]["gpt-5.4"].is_null());
+    assert!(result["synced"]["openai"]["gpt-5.4"].is_object());
     for layer in ["defaults", "supportedBands", "synced", "overrides"] {
-        assert!(result["data"][layer].get("p-team").is_none(), "{layer}");
+        assert!(result[layer].get("p-team").is_none(), "{layer}");
     }
     // 原生接口只管理内置平台，插件公开服务仍可读取同名实际型号的两层价目
     let complete = fixture
@@ -1486,10 +1460,7 @@ async fn pricing_routes_keep_manual_overrides_during_sync_and_reset_to_source() 
         json!(plugin.overrides["p-team"])
     );
     assert_eq!(complete["synced"]["p-team"], json!(plugin.synced["p-team"]));
-    assert_eq!(
-        complete["synced"]["openai"],
-        result["data"]["synced"]["openai"]
-    );
+    assert_eq!(complete["synced"]["openai"], result["synced"]["openai"]);
 }
 
 #[tokio::test]
@@ -1559,7 +1530,7 @@ async fn pricing_delete_removes_selected_nonbuiltin_models_from_both_layers() {
                 "provider":"openai", "models":["shared", "synced-only", "custom-only"], "change":{"action":"delete"}
             })),
         )).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_no_content(response).await;
     }
     let result = response_json(
         app.oneshot(request(Method::GET, "/api/admin/settings/pricing", None))
@@ -1569,9 +1540,9 @@ async fn pricing_delete_removes_selected_nonbuiltin_models_from_both_layers() {
     .await;
     let expected =
         json!({"openai":{"untouched":custom_pricing()},"xai":{"shared":custom_pricing()}});
-    assert_eq!(result["data"]["overrides"], expected);
-    assert_eq!(result["data"]["synced"], expected);
-    assert!(result["data"]["defaults"]["openai"]["builtin-model"].is_object());
+    assert_eq!(result["overrides"], expected);
+    assert_eq!(result["synced"], expected);
+    assert!(result["defaults"]["openai"]["builtin-model"].is_object());
 }
 
 #[tokio::test]
@@ -1634,8 +1605,8 @@ async fn pricing_rejects_invalid_edits_and_tampered_sync_without_writes() {
             .unwrap(),
     )
     .await;
-    assert_eq!(result["data"]["overrides"], json!({}));
-    assert_eq!(result["data"]["synced"], json!({}));
+    assert_eq!(result["overrides"], json!({}));
+    assert_eq!(result["synced"], json!({}));
     assert_eq!(*fixture.settings.pricing.lock().unwrap(), before);
 }
 
@@ -1669,16 +1640,16 @@ async fn pricing_sync_only_updates_selected_provider_models() {
         .oneshot(request(
             Method::POST,
             "/api/admin/settings/pricing/sync",
-            Some(json!({"preview": preview["data"], "models": {"openai": ["gpt-5.4"]}})),
+            Some(json!({"preview": preview, "models": {"openai": ["gpt-5.4"]}})),
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_content(response).await;
     let pricing = fixture.settings.pricing.lock().unwrap();
     assert_eq!(
         serde_json::to_value(&pricing.synced).unwrap(),
         json!({
-            "openai": {"gpt-5.4": preview["data"]["prices"]["openai"]["gpt-5.4"], "untouched": old},
+            "openai": {"gpt-5.4": preview["prices"]["openai"]["gpt-5.4"], "untouched": old},
             "xai": {"gpt-5.4": old}
         })
     );
@@ -1715,11 +1686,11 @@ async fn pricing_sync_removes_only_selected_retired_source_prices() {
         .oneshot(request(
             Method::POST,
             "/api/admin/settings/pricing/sync",
-            Some(json!({"preview": preview["data"], "models": {"openai": ["retired"]}})),
+            Some(json!({"preview": preview, "models": {"openai": ["retired"]}})),
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_content(response).await;
     let pricing = fixture.settings.pricing.lock().unwrap();
     assert_eq!(
         serde_json::to_value(&pricing.synced).unwrap(),
@@ -1760,7 +1731,7 @@ async fn pricing_sync_rejects_empty_unknown_or_oversized_selections_without_writ
             .oneshot(request(
                 Method::POST,
                 "/api/admin/settings/pricing/sync",
-                Some(json!({"preview": preview["data"], "models": models})),
+                Some(json!({"preview": preview, "models": models})),
             ))
             .await
             .unwrap();
@@ -1814,7 +1785,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
             Some(body),
         ))
     };
-    let initial = response_json(read().await.unwrap()).await["data"].clone();
+    let initial = response_json(read().await.unwrap()).await;
     assert_eq!(initial["resetCreditAlsoOnExpiry"], false);
     assert_eq!(
         initial["openaiRequestSettings"]["correlationScope"],
@@ -1839,7 +1810,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     body["resetCreditAlsoOnExpiry"] = json!(true);
     let response = save(body.clone()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let saved = response_json(response).await["data"].clone();
+    let saved = response_json(response).await;
     assert_eq!(saved["resetCreditOnLowWeeklyQuota"], true);
     assert_eq!(saved["resetCreditAlsoOnExpiry"], true);
     assert_eq!(
@@ -1875,12 +1846,12 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
         save(body.clone()).await.unwrap().status(),
         StatusCode::CONFLICT
     );
-    let current = response_json(read().await.unwrap()).await["data"].clone();
+    let current = response_json(read().await.unwrap()).await;
     assert_eq!(current, saved);
     body["configRevision"] = current["configRevision"].clone();
     let response = save(body).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let changed = response_json(response).await["data"].clone();
+    let changed = response_json(response).await;
     assert_eq!(changed["refreshMarginSeconds"], 9999);
     assert_eq!(
         changed["openaiRequestSettings"],
@@ -1927,7 +1898,7 @@ async fn guardian_reservation_round_trips_and_rejects_invalid_values() {
         .oneshot(request(Method::GET, "/api/admin/settings", None))
         .await
         .unwrap();
-    let mut revision = response_json(response).await["data"]["configRevision"].clone();
+    let mut revision = response_json(response).await["configRevision"].clone();
     for reserved in [1_u32, u32::MAX, 0] {
         let mut body = update_body();
         body["configRevision"] = revision;
@@ -1942,14 +1913,14 @@ async fn guardian_reservation_round_trips_and_rejects_invalid_values() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            response_json(response).await["data"]["openaiGuardianReservedConcurrency"],
+            response_json(response).await["openaiGuardianReservedConcurrency"],
             reserved
         );
         let response = app(fixture.state())
             .oneshot(request(Method::GET, "/api/admin/settings", None))
             .await
             .unwrap();
-        let data = response_json(response).await["data"].clone();
+        let data = response_json(response).await;
         revision = data["configRevision"].clone();
         assert_eq!(data["openaiGuardianReservedConcurrency"], reserved);
     }
@@ -2000,87 +1971,32 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let response = response_json(response).await;
-        assert_eq!(response["data"]["accountAffinity"], mode);
-        assert_eq!(
-            response["data"]["migrateSessionOnAccountLoss"],
-            mode != "preferred"
-        );
-        assert_eq!(response["data"]["maxSameAccountRetries"], retries);
-        assert_eq!(response["data"]["overloadWaitAction"], action);
-        assert_eq!(
-            response["data"]["overloadRetryDelaysSeconds"],
-            json!(delays)
-        );
-        assert_eq!(response["data"]["maxAccountRotations"], rotations);
-        assert_eq!(response["data"]["sessionAffinityTtlHours"], ttl);
-        body["configRevision"] = response["data"]["configRevision"].clone();
+        assert_eq!(response["accountAffinity"], mode);
+        assert_eq!(response["migrateSessionOnAccountLoss"], mode != "preferred");
+        assert_eq!(response["maxSameAccountRetries"], retries);
+        assert_eq!(response["overloadWaitAction"], action);
+        assert_eq!(response["overloadRetryDelaysSeconds"], json!(delays));
+        assert_eq!(response["maxAccountRotations"], rotations);
+        assert_eq!(response["sessionAffinityTtlHours"], ttl);
+        body["configRevision"] = response["configRevision"].clone();
     }
     let saved = fixture.settings.settings.lock().unwrap().clone();
-    // 类型错误沿用 AdminJson 的 422，合法类型越界由字段校验返回 400
-    for (field, value, expected_status) in [
-        (
-            "migrateSessionOnAccountLoss",
-            json!("false"),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            "accountAffinity",
-            json!("unknown"),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            "maxAccountRotations",
-            json!(-1),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        ("maxSameAccountRetries", json!(32), StatusCode::BAD_REQUEST),
-        (
-            "overloadWaitAction",
-            json!("unknown"),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            "overloadRetryDelaysSeconds",
-            json!([-1]),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            "overloadRetryDelaysSeconds",
-            json!(["abc"]),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            "overloadRetryDelaysSeconds",
-            json!([1.5]),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            "maxSameAccountRetries",
-            json!(-1),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            "maxSameAccountRetries",
-            json!(1.5),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        ("maxAccountRotations", json!(32), StatusCode::BAD_REQUEST),
-        (
-            "maxAccountRotations",
-            json!(1.5),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        ("sessionAffinityTtlHours", json!(0), StatusCode::BAD_REQUEST),
-        (
-            "sessionAffinityTtlHours",
-            json!(721),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            "sessionAffinityTtlHours",
-            json!(1.5),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
+    for (field, value) in [
+        ("migrateSessionOnAccountLoss", json!("false")),
+        ("accountAffinity", json!("unknown")),
+        ("maxAccountRotations", json!(-1)),
+        ("maxSameAccountRetries", json!(32)),
+        ("overloadWaitAction", json!("unknown")),
+        ("overloadRetryDelaysSeconds", json!([-1])),
+        ("overloadRetryDelaysSeconds", json!(["abc"])),
+        ("overloadRetryDelaysSeconds", json!([1.5])),
+        ("maxSameAccountRetries", json!(-1)),
+        ("maxSameAccountRetries", json!(1.5)),
+        ("maxAccountRotations", json!(32)),
+        ("maxAccountRotations", json!(1.5)),
+        ("sessionAffinityTtlHours", json!(0)),
+        ("sessionAffinityTtlHours", json!(721)),
+        ("sessionAffinityTtlHours", json!(1.5)),
     ] {
         let mut invalid = body.clone();
         invalid[field] = value;
@@ -2092,7 +2008,11 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
             ))
             .await
             .unwrap();
-        assert_eq!(response.status(), expected_status, "{field}");
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field}"
+        );
     }
     assert_eq!(*fixture.settings.settings.lock().unwrap(), saved);
 }

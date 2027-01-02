@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use gateway_admin::model::{AdminError, plugins::instances::PluginCapabilityBinding};
+use gateway_admin::model::{
+    AdminError, plugins::instances::PluginCapabilityBinding, problem::RuntimeError,
+};
 use gateway_plugin_sdk::{BindingKind, Capability, Manifest, Stage};
 use serde::{Deserialize, de::IntoDeserializer};
 
@@ -32,25 +34,25 @@ impl BindingPlan {
                 .contributes
                 .iter()
                 .find(|(_, declaration)| declaration.id == binding.contribution)
-                .ok_or_else(|| AdminError::invalid("插件绑定引用了未声明的贡献项"))?;
+                .ok_or(RuntimeError::ContributionMissing)?;
             let kind = capability.binding_kind();
             let stage = Stage::deserialize(binding.stage.as_str().into_deserializer())
-                .map_err(|_: serde::de::value::Error| AdminError::invalid("插件调用阶段不合法"))?;
+                .map_err(|_: serde::de::value::Error| RuntimeError::InvalidStage)?;
             if !capability.allowed_stages().contains(&stage)
                 || !declaration.stages.contains(&stage)
                 || (kind != BindingKind::Observer && !seen.insert((capability, stage)))
             {
-                return Err(AdminError::invalid("插件能力或阶段未声明，或者重复绑定"));
+                return Err(RuntimeError::InvalidBinding.into());
             }
             if kind != BindingKind::Observer && binding.event.is_some() {
-                return Err(AdminError::invalid("事件订阅只能用于观察绑定"));
+                return Err(RuntimeError::ObservationRequired.into());
             }
             if kind != BindingKind::Authentication && !binding.identity_bindings.is_empty() {
-                return Err(AdminError::invalid("身份映射只能用于客户端认证绑定"));
+                return Err(RuntimeError::AuthBindingRequired.into());
             }
             match kind {
                 BindingKind::Registration => {
-                    return Err(AdminError::invalid("该能力随实例注册，不支持请求级绑定"));
+                    return Err(RuntimeError::InstanceBindingRequired.into());
                 }
                 BindingKind::Authentication => {
                     plan.authentication = Some(frontend_authentication::compile_binding(binding)?);
@@ -66,7 +68,7 @@ impl BindingPlan {
                         Capability::ModelRouter
                         | Capability::RetryPolicy
                         | Capability::Scheduler => plan.policies.push(bound),
-                        _ => return Err(AdminError::invalid("插件请求绑定能力无效")),
+                        _ => return Err(RuntimeError::InvalidRequestBinding.into()),
                     }
                 }
             }

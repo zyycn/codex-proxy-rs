@@ -12,6 +12,7 @@ use gateway_admin::model::{
     AdminError,
     plugin_provider::{ProviderSnapshot, valid_authentication_kind, valid_provider_id},
     plugins::instances::PluginInstance,
+    problem::{PluginError, RuntimeError},
 };
 use gateway_core::{
     account::ProviderAccountId,
@@ -53,7 +54,7 @@ pub(crate) async fn prepare(
         return Ok(None);
     };
     let registration: ProviderRegistration =
-        read_registration(session, REGISTER_METHOD, "Provider").await?;
+        read_registration(session, REGISTER_METHOD, Capability::Provider).await?;
     if !valid_provider_id(&registration.provider_id)
         || instance
             .configuration
@@ -61,7 +62,7 @@ pub(crate) async fn prepare(
             .and_then(serde_json::Value::as_str)
             != Some(registration.provider_id.as_str())
     {
-        return Err(AdminError::invalid("Provider 平台标识无效或与实例配置不符"));
+        return Err(RuntimeError::ProviderMismatch.into());
     }
     if registration.display_name.trim().is_empty()
         || registration.display_name.chars().count() > 128
@@ -87,7 +88,7 @@ pub(crate) async fn prepare(
             .iter()
             .any(|kind| !valid_authentication_kind(kind))
     {
-        return Err(AdminError::invalid("Provider 名称、协议或认证方式无效"));
+        return Err(RuntimeError::InvalidProvider.into());
     }
     let target = registration
         .upstream
@@ -96,7 +97,7 @@ pub(crate) async fn prepare(
         .transpose()?;
     validate_models(&registration.models)?;
     let provider = ProviderKind::new(registration.provider_id.clone())
-        .map_err(|_| AdminError::invalid("Provider 平台标识无效"))?;
+        .map_err(|_| PluginError::InvalidProviderId)?;
     for endpoint in &registration.endpoints {
         validate_price(endpoint.price.as_ref())?;
     }
@@ -107,9 +108,7 @@ pub(crate) async fn prepare(
             .iter()
             .map(|route| (provider.clone(), endpoint(route))),
     )
-    .map_err(|_| {
-        AdminError::invalid("Provider 端点声明无效或冲突，请检查请求方法、路径模板和账号绑定参数")
-    })?;
+    .map_err(|_| RuntimeError::InvalidEndpoint)?;
     callbacks.set_provider_registration(&registration)?;
     Ok(Some(RegisteredProvider {
         plugin_id,
@@ -128,9 +127,7 @@ impl RegisteredProvider {
             .iter()
             .any(|kind| !self.registration.authentication_kinds.contains(kind))
         {
-            return Err(AdminError::invalid(
-                "目标版本不支持已有账号的认证方式，请先在原版本更新账号",
-            ));
+            return Err(RuntimeError::UnsupportedAccountAuth.into());
         }
         Ok(())
     }
@@ -155,14 +152,14 @@ impl RegisteredProvider {
             validate_models(&registration.models)?;
         }
         let provider = ProviderKind::new(registration.provider_id.clone())
-            .map_err(|_| AdminError::invalid("Provider 标识无效"))?;
+            .map_err(|_| PluginError::InvalidProviderId)?;
         let owned = snapshot
             .account_ids
             .into_iter()
             .map(ProviderAccountId::new)
             .collect::<Result<BTreeSet<_>, _>>()
             .map(Arc::new)
-            .map_err(|_| AdminError::invalid("Provider 账号标识无效"))?;
+            .map_err(|_| RuntimeError::InvalidAccountId)?;
         if self
             .registration
             .models
@@ -172,17 +169,15 @@ impl RegisteredProvider {
                 !ProviderAccountId::new(account.clone()).is_ok_and(|id| owned.contains(&id))
             })
         {
-            return Err(AdminError::invalid(
-                "Provider 注册目录引用了不属于当前实例的账号",
-            ));
+            return Err(RuntimeError::AccountOwnerMismatch.into());
         }
         let mut targets = BTreeMap::new();
         let mut models = Vec::with_capacity(registration.models.len());
         for model in &registration.models {
             let id = PublicModelId::new(format!("{}/{}", provider.as_str(), model.id))
-                .map_err(|_| AdminError::invalid("Provider 模型限定名无效"))?;
+                .map_err(|_| RuntimeError::InvalidQualifiedName)?;
             let upstream = UpstreamModelId::new(model.upstream_model.clone())
-                .map_err(|_| AdminError::invalid("Provider 上游模型名无效"))?;
+                .map_err(|_| RuntimeError::InvalidUpstreamModel)?;
             let accounts = if model.account_ids.is_empty() {
                 Arc::clone(&owned)
             } else {
@@ -193,9 +188,7 @@ impl RegisteredProvider {
                         ProviderAccountId::new(account.clone())
                             .ok()
                             .filter(|id| owned.contains(id))
-                            .ok_or_else(|| {
-                                AdminError::invalid("Provider 模型引用了不属于当前实例的账号")
-                            })
+                            .ok_or(RuntimeError::AccountOwnerMismatch)
                     })
                     .collect::<Result<BTreeSet<_>, _>>()
                     .map(Arc::new)?

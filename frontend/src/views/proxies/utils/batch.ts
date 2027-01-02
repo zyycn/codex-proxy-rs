@@ -1,6 +1,6 @@
 import type { OutboundProxyRecord, ProxyBatchResult } from '@/api'
 import { countBy } from 'es-toolkit'
-import { ApiError } from '@/api/request'
+import { ApiError, problemMessage } from '@/api/request'
 import { t } from '@/i18n'
 
 export type ProxyBatchStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'error' | 'conflict' | 'busy' | 'unknown' | 'skipped'
@@ -12,7 +12,6 @@ export interface ProxyBatchItem {
   status: ProxyBatchStatus
   message: string
   record?: OutboundProxyRecord
-  missing?: boolean
 }
 
 export function summarizeProxyBatch(items: ProxyBatchItem[]) {
@@ -41,11 +40,11 @@ interface ProxyFailure {
   message: string
 }
 
-function proxyHttpFailure(status: number, message: string): ProxyFailure {
-  if (status >= 500) {
+function proxyHttpFailure(status?: number, message?: string): ProxyFailure {
+  if (!status || !message || status >= 500 || status === 408) {
     return {
       status: 'unknown',
-      message: t('proxies.batchTest.interrupted'),
+      message: t('proxies.batchTest.resultUnknown'),
     }
   }
   if (status === 409)
@@ -58,31 +57,21 @@ function proxyHttpFailure(status: number, message: string): ProxyFailure {
 export function proxyRequestFailure(error: unknown): ProxyFailure {
   if (error instanceof ProxyTestBusyError)
     return { status: 'busy', message: error.message }
-  if (!(error instanceof ApiError)) {
-    return {
-      status: 'unknown',
-      message: t('proxies.batchTest.resultUnknown'),
-    }
-  }
-  if (error.kind === 'timeout' || error.kind === 'network' || error.kind === 'cancelled') {
-    return {
-      status: 'unknown',
-      message: t('proxies.batchTest.interrupted'),
-    }
-  }
-  return proxyHttpFailure(error.status, error.message)
+  return error instanceof ApiError && (error.kind === 'api' || error.kind === 'http')
+    ? proxyHttpFailure(error.status, error.message)
+    : proxyHttpFailure()
 }
 
-export function proxyBatchFailure(result: ProxyBatchResult<unknown> | undefined) {
+export function proxyBatchFailure(result: ProxyBatchResult<unknown> | undefined): ProxyFailure {
   if (result?.status === 'skipped') {
     return {
-      status: 'skipped' as const,
+      status: 'skipped',
       message: t('proxies.batchTest.skippedAfterFailure'),
     }
   }
-  return result?.status === 'failed'
-    ? proxyHttpFailure(result.httpStatus, result.message)
-    : proxyRequestFailure(undefined)
+  return result?.status === 'failed' && result.problem
+    ? proxyHttpFailure(result.problem.status, problemMessage(result.problem))
+    : proxyHttpFailure()
 }
 
 export function proxyResultData<T>(result: ProxyBatchResult<T> | undefined): T {

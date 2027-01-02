@@ -13,7 +13,8 @@ use crate::{ConflictKind, StoreError, StoreResult, postgres_unavailable};
 pub struct PgImportTaskStore(pub PgPool);
 
 fn unavailable(source: sqlx::Error) -> AdminError {
-    AdminError::unavailable("导入任务存储暂不可用").with_source(source)
+    AdminError::from(gateway_admin::model::problem::CommonError::StorageUnavailable)
+        .with_source(source)
 }
 
 impl ImportTaskStore for PgImportTaskStore {
@@ -87,7 +88,9 @@ impl ImportTaskStore for PgImportTaskStore {
                         .bind(&task.lease_owner).bind(old.generation)
                         .execute(&mut *tx).await.map_err(unavailable)?;
                     if result.rows_affected() != 1 {
-                        return Err(AdminError::unavailable("导入任务执行权已失效"));
+                        return Err(AdminError::from(
+                            gateway_admin::model::problem::ImportError::LeaseExpired,
+                        ));
                     }
                 } else {
                     sqlx::query("insert into account_import_tasks

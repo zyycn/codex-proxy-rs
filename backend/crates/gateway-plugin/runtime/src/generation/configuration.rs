@@ -8,6 +8,7 @@ use std::{
 use gateway_admin::model::{
     AdminError,
     plugins::{instances::PluginInstance, state::PluginStateConfiguration},
+    problem::{PluginError, RuntimeError},
 };
 use gateway_plugin_sdk::Manifest;
 use secrecy::ExposeSecret as _;
@@ -40,14 +41,14 @@ impl ValidationResources {
             .clone()
             .acquire_owned()
             .await
-            .map_err(|_| AdminError::unavailable("插件校验已停止"))
+            .map_err(|_| RuntimeError::ValidationStopped.into())
     }
 
     pub(super) fn try_acquire(&self) -> Result<OwnedSemaphorePermit, AdminError> {
         self.validators
             .clone()
             .try_acquire_owned()
-            .map_err(|_| AdminError::unavailable("插件包校验繁忙，请稍后重试"))
+            .map_err(|_| RuntimeError::ValidationBusy.into())
     }
 
     pub(super) fn try_stage(&self) -> Option<OwnedSemaphorePermit> {
@@ -106,7 +107,7 @@ pub(super) fn validate(
     schemas: &ConfigurationSchemas,
 ) -> Result<ValidatedConfiguration, AdminError> {
     if instance.enabled && !instance.trusted_process {
-        return Err(AdminError::invalid("插件制品尚未接受安装"));
+        return Err(PluginError::TrustRequired.into());
     }
     let (configuration, ready) = prepare_configuration(
         instance,
@@ -115,7 +116,7 @@ pub(super) fn validate(
         schemas,
     )?;
     if instance.enabled && !ready {
-        return Err(AdminError::invalid("请填写插件必填配置"));
+        return Err(RuntimeError::ConfigurationRequired.into());
     }
     Ok(ValidatedConfiguration {
         configuration,
@@ -143,10 +144,10 @@ fn prepare_configuration(
         .configuration
         .as_object()
         .cloned()
-        .ok_or_else(|| AdminError::invalid("插件配置必须是对象"))?;
+        .ok_or(RuntimeError::ObjectRequired)?;
     for (name, value) in &instance.secrets {
         if !secret_fields.contains(name) || configuration.contains_key(name) {
-            return Err(AdminError::invalid("插件敏感字段必须通过独立 secret 配置"));
+            return Err(RuntimeError::SeparateSecretsRequired.into());
         }
         configuration.insert(
             name.clone(),
@@ -157,7 +158,7 @@ fn prepare_configuration(
         .iter()
         .any(|field| instance.configuration.get(field).is_some())
     {
-        return Err(AdminError::invalid("普通配置不能包含声明的敏感字段"));
+        return Err(RuntimeError::SeparateSecretsRequired.into());
     }
     let configuration = serde_json::Value::Object(configuration);
     let schema = schemas.get(&instance.artifact_sha256, schema)?;
@@ -181,23 +182,27 @@ fn configuration_error(error: &jsonschema::ValidationError<'_>) -> AdminError {
 
     // 校验库的 Display 会包含原值，敏感配置也参与校验，只返回字段路径和静态原因
     let mut path = error.instance_path().to_string();
-    let reason = match error.kind() {
-        ValidationErrorKind::AdditionalProperties { unexpected } => {
-            if let Some(name) = unexpected.first() {
-                path.push('/');
-                path.push_str(&name.replace('~', "~0").replace('/', "~1"));
-            }
-            "目标版本不支持此字段"
-        }
-        ValidationErrorKind::Type { .. } => "类型不匹配",
-        ValidationErrorKind::Enum { .. } => "不在允许的选项中",
-        _ => "不符合字段要求",
-    };
-    let path: String = path
+    if let ValidationErrorKind::AdditionalProperties { unexpected } = error.kind()
+        && let Some(name) = unexpected.first()
+    {
+        path.push('/');
+        path.push_str(&name.replace('~', "~0").replace('/', "~1"));
+    }
+    let mut field: String = path
         .chars()
         .filter(|value| !value.is_control())
         .take(128)
         .collect();
-    let field = if path.is_empty() { "根对象" } else { &path };
-    AdminError::invalid(format!("插件配置 {field}：{reason}"))
+    if field.is_empty() {
+        field.push('$');
+    }
+    match error.kind() {
+        ValidationErrorKind::AdditionalProperties { .. } => {
+            RuntimeError::ConfigUnknownField { field }
+        }
+        ValidationErrorKind::Type { .. } => RuntimeError::ConfigWrongType { field },
+        ValidationErrorKind::Enum { .. } => RuntimeError::ConfigInvalidOption { field },
+        _ => RuntimeError::ConfigInvalidField { field },
+    }
+    .into()
 }

@@ -1,3 +1,4 @@
+import type { BatchResult } from '../types/batch'
 import type { RawResponse, RawResponseOptions, RequestConfig, RequestContext, RequestNext, RequestPlugin } from './types'
 import axios from 'axios'
 import { API_BASE_URL, API_TIMEOUT_MS } from '../constants'
@@ -7,7 +8,7 @@ import { rawPlugin } from './plugins/raw'
 import { retryPlugin } from './plugins/retry'
 import { sessionPlugin } from './plugins/session'
 
-export { ApiError } from './plugins/error'
+export { ApiError, fieldMessage, problemMessage } from './plugins/error'
 export { resetUnauthorizedHandling, setSessionRecoveryHandler, setUnauthorizedHandler } from './plugins/session'
 export type { RawResponse, RawResponseMeta, RawResponseOptions, RequestConfig, RequestOptions } from './types'
 
@@ -38,16 +39,20 @@ function execute(config: RequestConfig, raw?: RawResponseOptions, stream = false
 }
 
 export default async function request<T = unknown>(config: RequestConfig): Promise<T> {
-  const { data } = await execute(config)
-  const envelope = data !== null && typeof data === 'object' && 'data' in data
-    && 'code' in data && typeof data.code === 'number'
-    && 'message' in data && typeof data.message === 'string'
-  return (envelope ? data.data : data) as T
+  const { data, status } = await execute(config)
+  return (status === 204
+    ? undefined
+    : data) as T
 }
 
 // 整批操作可能已部分提交，只允许用户核对结果后显式重试。
 export function requestOnce<T>(config: RequestConfig): Promise<T> {
   return request<T>({ ...config, retry: false, skipSessionRecovery: true })
+}
+
+export async function requestBatch<T>(config: RequestConfig) {
+  const { items } = await requestOnce<{ items: BatchResult<T>[] }>(config)
+  return items
 }
 
 export async function requestRaw(config: RequestConfig, options: RawResponseOptions): Promise<RawResponse> {

@@ -4,6 +4,7 @@ use crate::{
     credential::{CredentialService, oauth::error},
     transport::{Catalog, Model, unsent},
 };
+use gateway_admin::model::problem::ProviderError as AdminProblem;
 use gateway_admin::{
     model::provider_credentials::{ProviderModel, ProviderModels},
     ports::provider::{ProviderAdminError, ProviderAdminErrorKind as AdminKind},
@@ -358,9 +359,7 @@ impl CatalogService {
                 if e.kind() == Kind::NoEligibleAccount {
                     return error(AdminKind::Conflict).with_source(e);
                 }
-                error(AdminKind::Unavailable)
-                    .with_public_message("GenAI 模型目录查询失败")
-                    .with_source(e)
+                ProviderAdminError::from(AdminProblem::CatalogFailed).with_source(e)
             })?;
             return self
                 .publish(&current.account, None, catalog, observed_at)
@@ -424,9 +423,9 @@ impl CatalogService {
                             Kind::Unauthorized => {
                                 error(AdminKind::CredentialRefreshRequired).with_source(e)
                             }
-                            _ => error(AdminKind::Unavailable)
-                                .with_public_message("Antigravity 模型目录查询失败")
-                                .with_source(e),
+                            _ => {
+                                ProviderAdminError::from(AdminProblem::CatalogFailed).with_source(e)
+                            }
                         })
                 },
             )
@@ -540,7 +539,7 @@ fn admin_models(
                 id: UpstreamModelId::new(id.clone()).map_err(|_| error(AdminKind::Invalid))?,
             })
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, ProviderAdminError>>()?;
     Ok(ProviderModels {
         models,
         observed_at: Some(observed.into()),

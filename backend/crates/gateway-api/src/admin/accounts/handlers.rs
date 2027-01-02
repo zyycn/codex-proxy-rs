@@ -1,5 +1,6 @@
 //! 账号管理路由与 HTTP handler 编排
 
+use gateway_admin::model::problem::CommonError;
 use gateway_core::engine::probe::AccountProbeTarget;
 
 use crate::SessionState;
@@ -92,16 +93,15 @@ async fn batch_update_accounts<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let command = request.into_command().map_err(map_wire_error)?;
+    let command = request.into_command()?;
     let result = state
         .admin_services()
         .accounts()
         .batch_update(&auth.context().mutation_context(), command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(BatchUpdatedAccountsData::from(result)),
+        BatchUpdatedAccountsData::from(result),
     ))
 }
 
@@ -114,17 +114,12 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let command = query.validate().map_err(map_wire_error)?;
+    let command = query.validate()?;
     let page = command.page;
     let page_size = command.page_size.get();
-    let result = state
-        .admin_services()
-        .accounts()
-        .list(command)
-        .await
-        .map_err(map_service_error)?;
+    let result = state.admin_services().accounts().list(command).await?;
     let data = account_page_data(result, page, page_size, Utc::now(), time);
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn account_detail<S>(
@@ -136,18 +131,17 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let account_id = query.into_id().map_err(map_wire_error)?;
+    let account_id = query.into_id()?;
     let (result, configuration) = state
         .admin_services()
         .accounts()
         .detail(&account_id)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let data = AccountDetailData {
         account: account_view(result, Utc::now(), time),
         credential_configuration: configuration.map(provider_document_value),
     };
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn export_accounts<S>(
@@ -159,15 +153,14 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let ids = query.into_ids().map_err(map_wire_error)?;
+    let ids = query.into_ids()?;
     let result = state
         .admin_services()
         .accounts()
         .export(&auth.context().mutation_context(), ids)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let data = AccountExportData::from((result, time));
-    let mut response = AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)).into_response();
+    let mut response = AdminResponse::new(StatusCode::OK, data).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -191,20 +184,16 @@ where
             .as_slice(),
     )
     .await?;
-    let (provider, command) = request
-        .into_command(auth.context().mutation_context())
-        .map_err(map_wire_error)?;
+    let (provider, command) = request.into_command(auth.context().mutation_context())?;
     let result = state
         .admin_services()
         .credentials()
-        .for_provider(&provider)
-        .map_err(map_service_error)?
+        .for_provider(&provider)?
         .import_document(command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
-        AdminEnvelope::ok(AccountImportData::from_result(result)),
+        AccountImportData::from_result(result),
     ))
 }
 
@@ -216,20 +205,16 @@ async fn start_account_authorization<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let (provider, command) = request
-        .into_command(auth.context().mutation_context())
-        .map_err(map_wire_error)?;
+    let (provider, command) = request.into_command(auth.context().mutation_context())?;
     let result = state
         .admin_services()
         .credentials()
-        .for_provider(&provider)
-        .map_err(map_service_error)?
+        .for_provider(&provider)?
         .start_authorization(command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
-        AdminEnvelope::ok(AccountAuthorizationData::from(result)),
+        AccountAuthorizationData::from(result),
     ))
 }
 
@@ -250,18 +235,15 @@ where
             .as_slice(),
     )
     .await?;
-    let (provider, command) = request
-        .into_command(auth.context().mutation_context())
-        .map_err(map_wire_error)?;
+    let (provider, command) = request.into_command(auth.context().mutation_context())?;
     let result = state
         .admin_services()
         .credentials()
         .complete_authorization(&provider, command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
-        AdminEnvelope::ok(AccountMutationData::from(result)),
+        AccountMutationData::from(result),
     ))
 }
 
@@ -278,17 +260,16 @@ where
         request.platform_icon.as_deref().as_slice(),
     )
     .await?;
-    let (command, connection) = request.into_command().map_err(map_wire_error)?;
+    let (command, connection) = request.into_command()?;
     let context = auth.context().mutation_context();
     let result = if let Some(provider_material) = connection {
         let account_id = ProviderAccountId::new(command.account_id.clone())
-            .map_err(|_| AdminError::internal())?;
+            .map_err(|_| CommonError::Internal)?;
         let result = state
             .admin_services()
             .credentials()
             .for_account(&account_id)
-            .await
-            .map_err(map_service_error)?
+            .await?
             .rotate(RotateCredential {
                 mutation: CredentialMutation {
                     context,
@@ -297,8 +278,7 @@ where
                 settings: Some(command),
                 provider_material,
             })
-            .await
-            .map_err(map_service_error)?;
+            .await?;
         AccountUpdateResult {
             account_id: result.account_id,
             config_revision: result.config_revision,
@@ -308,12 +288,11 @@ where
             .admin_services()
             .accounts()
             .update(&context, command)
-            .await
-            .map_err(map_service_error)?
+            .await?
     };
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(UpdatedAccountData::from(result)),
+        UpdatedAccountData::from(result),
     ))
 }
 
@@ -325,14 +304,12 @@ async fn delete_accounts<S: SessionState + Send + Sync>(
     let items = request
         .into_iter()
         .map(super::credentials::AccountDeletionItem::into_item)
-        .collect::<Result<_, _>>()
-        .map_err(map_wire_error)?;
+        .collect::<Result<_, _>>()?;
     let results = state
         .admin_services()
         .credentials()
         .delete(&auth.context().mutation_context(), items)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(super::super::wire::batch_response(
         results,
         |revision| serde_json::json!({"configRevision": revision}),
@@ -348,15 +325,14 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let account_id = request.into_command().map_err(map_wire_error)?;
+    let account_id = request.into_command()?;
     let result = state
         .admin_services()
         .accounts()
         .refresh(&auth.context().mutation_context(), account_id)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let data = account_refresh_data(result, Utc::now(), time);
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn recover_account<S>(
@@ -368,15 +344,14 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let account_id = request.into_id().map_err(map_wire_error)?;
+    let account_id = request.into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .recover(&auth.context().mutation_context(), account_id)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let data = account_refresh_data(result, Utc::now(), time);
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn account_quota<S>(
@@ -388,17 +363,16 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let account_id = query.into_id().map_err(map_wire_error)?;
+    let account_id = query.into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .quota(&account_id, false)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let data = AccountQuotaData {
         account: account_view(result, Utc::now(), time),
     };
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn account_quota_forecast<S>(
@@ -409,19 +383,18 @@ async fn account_quota_forecast<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let account_id = query.into_id().map_err(map_wire_error)?;
+    let account_id = query.into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .quota_forecast(&account_id)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountQuotaForecastData::from((
+        AccountQuotaForecastData::from((
             result,
             crate::time::TimePresenter::new(state.admin_services().timezone()),
-        ))),
+        )),
     ))
 }
 
@@ -437,21 +410,17 @@ where
     let account_id = AccountIdQuery {
         account_id: query.account_id,
     }
-    .into_id()
-    .map_err(map_wire_error)?;
+    .into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .subscription(&account_id, query.expected_proxy_id.as_deref())
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(
-            result
-                .filter(|value| value.expires_at.is_some() || value.plan_type.is_some())
-                .map(|value| AccountSubscriptionData::from((value, time))),
-        ),
+        result
+            .filter(|value| value.expires_at.is_some() || value.plan_type.is_some())
+            .map(|value| AccountSubscriptionData::from((value, time))),
     ))
 }
 
@@ -464,16 +433,15 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let account_id = query.into_id().map_err(map_wire_error)?;
+    let account_id = query.into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .personal_info(&account_id)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountPersonalInfoData::from((result, time))),
+        AccountPersonalInfoData::from((result, time)),
     ))
 }
 
@@ -485,13 +453,12 @@ async fn account_profile_avatar<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let account_id = query.into_id().map_err(map_wire_error)?;
+    let account_id = query.into_id()?;
     let avatar = state
         .admin_services()
         .accounts()
         .profile_avatar(&account_id)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(profile_avatar_response(avatar))
 }
 
@@ -549,17 +516,16 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let account_id = request.into_id().map_err(map_wire_error)?;
+    let account_id = request.into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .quota(&account_id, true)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let data = AccountQuotaData {
         account: account_view(result, Utc::now(), time),
     };
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn account_reset_credits<S>(
@@ -571,16 +537,15 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let account_id = query.into_id().map_err(map_wire_error)?;
+    let account_id = query.into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .reset_credits(&auth.context().mutation_context(), account_id)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountResetCreditsData::from((result, time))),
+        AccountResetCreditsData::from((result, time)),
     ))
 }
 
@@ -593,16 +558,15 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let command = request.into_command().map_err(map_wire_error)?;
+    let command = request.into_command()?;
     let result = state
         .admin_services()
         .accounts()
         .consume_reset_credit(&auth.context().mutation_context(), command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountResetCreditResultData::from((result, time))),
+        AccountResetCreditResultData::from((result, time)),
     ))
 }
 
@@ -614,16 +578,15 @@ async fn account_models<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let account_id = query.into_id().map_err(map_wire_error)?;
+    let account_id = query.into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .models(&account_id, false)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
     let data = account_models_data(result, time);
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn account_model_catalog<S>(
@@ -634,15 +597,14 @@ async fn account_model_catalog<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let account_id = query.into_id().map_err(map_wire_error)?;
+    let account_id = query.into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .model_catalog_document(&account_id)
-        .await
-        .map_err(map_service_error)?;
-    let data = AccountModelCatalogData::try_from(result).map_err(|_| AdminError::internal())?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+        .await?;
+    let data = AccountModelCatalogData::try_from(result).map_err(|_| CommonError::Internal)?;
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn refresh_account_models<S>(
@@ -653,16 +615,15 @@ async fn refresh_account_models<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let account_id = request.into_id().map_err(map_wire_error)?;
+    let account_id = request.into_id()?;
     let result = state
         .admin_services()
         .accounts()
         .models(&account_id, true)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
     let data = account_models_data(result, time);
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
+    Ok(AdminResponse::new(StatusCode::OK, data))
 }
 
 async fn test_account_connection<S>(
@@ -674,7 +635,7 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let (account_id, upstream_model) = query.into_command().map_err(map_wire_error)?;
+    let (account_id, upstream_model) = query.into_command()?;
     let stream = state
         .admin_services()
         .accounts()
@@ -682,8 +643,7 @@ where
             AccountProbeTarget::ConnectionTest(account_id),
             upstream_model,
         )
-        .await
-        .map_err(map_service_error)?
+        .await?
         .map(move |event| {
             let event = AccountConnectionTestEvent::from((event, time));
             let data = serde_json::to_string(&event.data).unwrap_or_else(|_| "{}".to_owned());
@@ -704,12 +664,11 @@ where
     let result = state
         .admin_services()
         .accounts()
-        .reset_credit_automation_status(query.into_id().map_err(map_wire_error)?)
-        .await
-        .map_err(map_service_error)?;
+        .reset_credit_automation_status(query.into_id()?)
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountResetCreditAutomationData::from((result, time))),
+        AccountResetCreditAutomationData::from((result, time)),
     ))
 }
 
@@ -725,8 +684,7 @@ where
     let account_id = AccountIdQuery {
         account_id: request.account_id,
     }
-    .into_id()
-    .map_err(map_wire_error)?;
+    .into_id()?;
     let result = state
         .admin_services()
         .accounts()
@@ -735,10 +693,9 @@ where
             account_id,
             request.enabled,
         )
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountResetCreditAutomationData::from((result, time))),
+        AccountResetCreditAutomationData::from((result, time)),
     ))
 }

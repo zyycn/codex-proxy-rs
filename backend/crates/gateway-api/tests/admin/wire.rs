@@ -1,220 +1,154 @@
-//! 验证管理响应封装、分页结构与公开错误码保持稳定
+//! 管理资源、结构化错误和内部诊断的 HTTP 边界
 
-mod error {
-    use gateway_api::admin::AdminErrorCode;
+use axum::{
+    body::to_bytes,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use gateway_admin::model::{
+    AdminError as ServiceError,
+    problem::{AccountError, AuthError, CommonError, FieldViolation},
+};
+use gateway_api::admin::{AdminError, AdminPageData, AdminResponse, PageMeta};
+use serde_json::{Value, json};
 
-    #[test]
-    fn error_codes_should_keep_all_published_numeric_values() {
-        let actual = [
-            AdminErrorCode::MALFORMED_JSON,
-            AdminErrorCode::BAD_REQUEST,
-            AdminErrorCode::INVALID_TIME_RANGE,
-            AdminErrorCode::INVALID_MODEL_SOURCE,
-            AdminErrorCode::SESSION_REQUIRED,
-            AdminErrorCode::INVALID_CREDENTIALS,
-            AdminErrorCode::INVALID_API_KEY,
-            AdminErrorCode::NOT_FOUND,
-            AdminErrorCode::CONFLICT,
-            AdminErrorCode::TOO_MANY_LOGIN_ATTEMPTS,
-            AdminErrorCode::RATE_LIMITED,
-            AdminErrorCode::SETTINGS_PERSIST,
-            AdminErrorCode::INTERNAL,
-            AdminErrorCode::USAGE_RECORD_ACCOUNTS,
-            AdminErrorCode::BAD_GATEWAY,
-            AdminErrorCode::UPSTREAM_RESULT_UNKNOWN,
-            AdminErrorCode::SERVICE_UNAVAILABLE,
-        ]
-        .map(AdminErrorCode::value);
+async fn response_json(response: Response) -> Value {
+    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
 
+#[tokio::test]
+async fn page_should_be_the_response_resource() {
+    let page = AdminPageData::new(
+        vec![json!({ "id": "resource_1" })],
+        PageMeta::new(2, 10, 21, 3),
+    );
+    let response = AdminResponse::new(StatusCode::OK, page).into_response();
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    assert_eq!(
+        response_json(response).await,
+        json!({
+            "items": [{ "id": "resource_1" }],
+            "page": { "page": 2, "pageSize": 10, "total": 21, "totalPages": 3 }
+        })
+    );
+}
+
+#[tokio::test]
+async fn errors_should_identify_the_problem_and_match_the_http_status() {
+    let cases: [(AdminError, u16, &str); 8] = [
+        (
+            AuthError::SessionRequired.into(),
+            401,
+            "auth/session-required",
+        ),
+        (
+            AuthError::InvalidCredentials.into(),
+            401,
+            "auth/invalid-credentials",
+        ),
+        (AuthError::InvalidApiKey.into(), 401, "auth/invalid-api-key"),
+        (AuthError::Forbidden.into(), 403, "auth/forbidden"),
+        (AccountError::NotFound.into(), 404, "account/not-found"),
+        (
+            AccountError::ResetCreditBusy.into(),
+            409,
+            "account/reset-credit-busy",
+        ),
+        (
+            CommonError::UpstreamFailure.into(),
+            502,
+            "common/upstream-failure",
+        ),
+        (
+            CommonError::ServiceUnavailable.into(),
+            503,
+            "common/service-unavailable",
+        ),
+    ];
+    for (error, status, path) in cases {
+        let response = error.into_response();
         assert_eq!(
-            actual,
-            [
-                40000, 40001, 40002, 40003, 40101, 40102, 40103, 40401, 40901, 42901, 42902, 50000,
-                50001, 50002, 50201, 50202, 50301,
-            ]
+            response.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        assert_eq!(response.status(), status);
+        let body = response_json(response).await;
+        assert_eq!(body["type"], format!("/problems/{path}"));
+        assert_eq!(body["status"], status);
+        assert!(
+            body["title"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty())
         );
     }
 }
 
-mod response {
-    use axum::{
-        body::to_bytes,
-        http::StatusCode,
-        response::{IntoResponse, Response},
-    };
-    use gateway_api::admin::{AdminEnvelope, AdminError, AdminPageData, AdminResponse, PageMeta};
-    use serde_json::json;
+#[tokio::test]
+async fn errors_should_keep_parameters_separate_from_field_paths() {
+    let error = AdminError::from(AccountError::ImportLimitExceeded { limit: 200 });
+    assert_eq!(
+        response_json(error.into_response()).await,
+        json!({
+            "type": "/problems/account/import-limit-exceeded",
+            "status": 422,
+            "title": "Account import limit exceeded",
+            "params": {"limit": 200}
+        })
+    );
+    let response = AdminError::validation(vec![
+        FieldViolation::required("name"),
+        FieldViolation::range("limits.a/b~c", 1, 100),
+    ])
+    .into_response();
+    assert_eq!(response.status(), 422);
+    assert_eq!(
+        response_json(response).await["errors"],
+        json!([
+            {"type":"/problems/validation/required","pointer":"/name"},
+            {"type":"/problems/validation/out-of-range","pointer":"/limits/a~1b~0c","params":{"min":1,"max":100}}
+        ])
+    );
+}
 
-    #[test]
-    fn page_envelope_should_keep_items_and_page_nested_under_data() {
-        let data = AdminPageData::new(
-            vec![json!({ "id": "resource_1" })],
-            PageMeta::new(2, 10, 21, 3),
-        );
-        let value = serde_json::to_value(AdminEnvelope::ok(data))
-            .expect("admin page envelope should serialize");
+#[tokio::test]
+async fn internal_diagnostics_should_never_be_part_of_the_problem() {
+    let service = ServiceError::internal("private diagnostic")
+        .with_source(std::io::Error::other("private source"));
+    let response = AdminError::from(service).into_response();
+    assert!(
+        response
+            .extensions()
+            .get::<ServiceError>()
+            .unwrap()
+            .error_details()
+            .is_some()
+    );
+    assert_eq!(
+        response_json(response).await,
+        json!({
+            "type": "/problems/common/internal", "title": "Internal server error", "status": 500
+        })
+    );
+}
 
-        assert_eq!(
-            value,
-            json!({
-                "code": 200,
-                "message": "OK",
-                "data": {
-                    "items": [{ "id": "resource_1" }],
-                    "page": {
-                        "page": 2,
-                        "pageSize": 10,
-                        "total": 21,
-                        "totalPages": 3
-                    }
-                }
-            })
-        );
-    }
-
-    async fn response_json(response: Response) -> serde_json::Value {
-        let body = to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .expect("read admin response body");
-        serde_json::from_slice(&body).expect("parse admin response body")
-    }
-
-    #[tokio::test]
-    async fn admin_response_should_keep_http_status_independent_from_envelope_code() {
-        let response: Response = AdminResponse::new(
-            StatusCode::CREATED,
-            AdminEnvelope::ok(json!({ "id": "resource_created" })),
-        )
-        .into_response();
-        let status = response.status();
-        let body = response_json(response).await;
-
-        assert_eq!(
-            (status, body),
-            (
-                StatusCode::CREATED,
-                json!({
-                    "code": 200,
-                    "message": "OK",
-                    "data": { "id": "resource_created" }
-                })
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn invalid_admin_api_key_should_keep_its_published_wire_contract() {
-        let response = AdminError::invalid_admin_api_key().into_response();
-        let status = response.status();
-        let body = response_json(response).await;
-
-        assert_eq!(
-            (status, body),
-            (
-                StatusCode::UNAUTHORIZED,
-                json!({
-                    "code": 40103,
-                    "message": "管理 API Key 无效",
-                    "data": null
-                })
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn admin_error_variants_should_use_stable_http_and_null_data_contract() {
-        let cases = [
-            (
-                AdminError::bad_request("bad input"),
-                StatusCode::BAD_REQUEST,
-                40001,
-            ),
-            (
-                AdminError::session_required(),
-                StatusCode::UNAUTHORIZED,
-                40101,
-            ),
-            (
-                AdminError::invalid_credentials(),
-                StatusCode::UNAUTHORIZED,
-                40102,
-            ),
-            (
-                AdminError::too_many_login_attempts(),
-                StatusCode::TOO_MANY_REQUESTS,
-                42901,
-            ),
-            (
-                AdminError::rate_limited(),
-                StatusCode::TOO_MANY_REQUESTS,
-                42902,
-            ),
-            (
-                AdminError::conflict("conflict"),
-                StatusCode::CONFLICT,
-                40901,
-            ),
-            (
-                AdminError::not_found("missing"),
-                StatusCode::NOT_FOUND,
-                40401,
-            ),
-            (
-                AdminError::internal(),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                50001,
-            ),
-            (AdminError::bad_gateway(), StatusCode::BAD_GATEWAY, 50201),
-            (
-                AdminError::upstream_result_unknown(),
-                StatusCode::BAD_GATEWAY,
-                50202,
-            ),
-            (
-                AdminError::service_unavailable(),
-                StatusCode::SERVICE_UNAVAILABLE,
-                50301,
-            ),
-        ];
-
-        for (error, expected_status, expected_code) in cases {
-            let response = error.into_response();
-            let status = response.status();
-            let body = response_json(response).await;
-
-            assert_eq!(status, expected_status);
-            assert_eq!(body["code"], expected_code);
-            assert!(body["message"].is_string());
-            assert!(body["data"].is_null());
-        }
-    }
-
-    #[tokio::test]
-    async fn generic_and_login_rate_limits_should_keep_distinct_wire_contracts() {
-        let generic = AdminError::rate_limited().into_response();
-        assert_eq!(generic.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert!(generic.headers().get("retry-after").is_none());
-        assert_eq!(
-            response_json(generic).await,
-            json!({
-                "code": 42902,
-                "message": "请求过于频繁",
-                "data": null
-            })
-        );
-
-        let login = AdminError::too_many_login_attempts()
-            .with_retry_after(17)
-            .into_response();
-        assert_eq!(login.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(login.headers()["retry-after"], "17");
-        assert_eq!(
-            response_json(login).await,
-            json!({
-                "code": 42901,
-                "message": "登录尝试过多",
-                "data": null
-            })
-        );
-    }
+#[tokio::test]
+async fn retry_and_uncertain_outcomes_should_remain_machine_readable() {
+    let generic = AdminError::from(CommonError::RateLimited).into_response();
+    assert_eq!(generic.status(), 429);
+    assert!(generic.headers().get(header::RETRY_AFTER).is_none());
+    assert_eq!(
+        response_json(generic).await["type"],
+        "/problems/common/rate-limited"
+    );
+    let login = AdminError::from(AuthError::LoginRateLimited { seconds: 17 }).into_response();
+    assert_eq!(login.status(), 429);
+    assert_eq!(login.headers()[header::RETRY_AFTER], "17");
+    assert_eq!(
+        response_json(login).await["type"],
+        "/problems/auth/login-rate-limited"
+    );
+    let unknown = AdminError::from(CommonError::UpstreamResultUnknown).into_response();
+    assert_eq!(unknown.status(), 502);
+    assert_eq!(response_json(unknown).await["outcome"], "unknown");
 }

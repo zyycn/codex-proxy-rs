@@ -5,6 +5,7 @@ use crate::credential::{
     CodexOAuthAdminError, CodexProfileAvatarError, CodexProfileStatisticsError,
     CodexResetCreditsError,
 };
+use gateway_admin::model::problem::{AccountError, ProviderError};
 use gateway_admin::ports::provider::{ProviderAdminError, ProviderAdminErrorKind};
 use gateway_core::error::StoreErrorKind;
 
@@ -26,57 +27,48 @@ pub(super) fn map_store_error(error: gateway_core::error::StoreError) -> Provide
 pub(super) fn map_credential_admin_error(error: CodexCredentialAdminError) -> ProviderAdminError {
     use crate::credential::token_client::PersonalAccessTokenError;
     use CodexCredentialAdminError as Error;
-    use ProviderAdminErrorKind as Kind;
     let upstream_message = error.upstream_message().map(ToOwned::to_owned);
-    let (kind, public_message) = match error {
+    let problem = match error {
         Error::PersonalAccessToken(error) => match error {
-            PersonalAccessTokenError::InvalidToken => (
-                Kind::Invalid,
-                "请输入完整 PAT，以 at- 开头且不含空白或控制字符",
-            ),
-            PersonalAccessTokenError::Rejected => (Kind::Invalid, "PAT 被拒绝，请检查令牌和权限"),
-            PersonalAccessTokenError::Unavailable => (Kind::Unavailable, "PAT 验证服务暂不可用"),
-            PersonalAccessTokenError::InvalidResponse => (Kind::BadGateway, "PAT 身份信息无效"),
+            PersonalAccessTokenError::InvalidToken => ProviderError::InvalidPat,
+            PersonalAccessTokenError::Rejected => ProviderError::PatRejected,
+            PersonalAccessTokenError::Unavailable => ProviderError::PatUnavailable,
+            PersonalAccessTokenError::InvalidResponse => ProviderError::InvalidPatProfile,
         },
-        Error::InvalidInput => (Kind::Invalid, "账号数据格式无效"),
-        Error::InvalidCredential => (Kind::Invalid, "凭据无效，请更正或重新授权"),
-        Error::MissingRefreshToken => (Kind::Invalid, "账号没有刷新令牌，请重新授权"),
-        Error::RefreshRejected { code, .. } => (
-            Kind::Invalid,
-            refresh_rejection_message(code.as_deref()).unwrap_or("刷新令牌已失效，请重新授权"),
-        ),
-        Error::AccountBanned { .. } => (Kind::Invalid, "上游账号已停用"),
-        Error::NotFound => (Kind::NotFound, "账号不存在，请刷新列表"),
-        Error::RefreshLeaseUnavailable => (Kind::Conflict, "令牌刷新繁忙，请稍后重试"),
-        Error::RefreshUnavailable => (Kind::Unavailable, "令牌刷新服务暂不可用"),
-        Error::RefreshUpstream { status, code, .. } => (
-            Kind::BadGateway,
-            refresh_rejection_message(code.as_deref()).unwrap_or(match status {
-                401 | 403 => "令牌刷新被拒绝，请检查账号授权",
-                429 => "令牌刷新过于频繁，请稍后重试",
-                500..=599 => "令牌刷新服务异常，请稍后重试",
-                _ => "令牌刷新失败",
-            }),
-        ),
-        Error::RefreshAmbiguous { .. } => (Kind::Ambiguous, "刷新结果未知，核对账号状态前请勿重试"),
+        Error::InvalidInput => ProviderError::InvalidAccountData,
+        Error::InvalidCredential => ProviderError::InvalidCredential,
+        Error::MissingRefreshToken => ProviderError::MissingRefreshToken,
+        Error::RefreshRejected { code, .. } => {
+            match code.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                Some("refresh_token_expired") => ProviderError::RefreshTokenExpired,
+                Some("refresh_token_reused") => ProviderError::RefreshTokenReused,
+                Some("refresh_token_invalidated") => ProviderError::RefreshTokenRevoked,
+                _ => ProviderError::RefreshTokenInvalid,
+            }
+        }
+        Error::AccountBanned { .. } => ProviderError::AccountDisabled,
+        Error::NotFound => return AccountError::NotFound.into(),
+        Error::RefreshLeaseUnavailable => ProviderError::RefreshBusy,
+        Error::RefreshUnavailable => ProviderError::RefreshUnavailable,
+        Error::RefreshUpstream { status, code, .. } => {
+            match code.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                // token_expired 也用于刷新校验失败，不据此断言具体到期原因
+                Some("token_expired") => ProviderError::RefreshTokenUnusable,
+                Some("invalid_grant") => ProviderError::RefreshGrantInvalid,
+                _ => match status {
+                    401 | 403 => ProviderError::RefreshRejected,
+                    429 => ProviderError::RefreshRateLimited,
+                    500..=599 => ProviderError::RefreshUpstreamError,
+                    _ => ProviderError::RefreshFailed,
+                },
+            }
+        }
+        Error::RefreshAmbiguous { .. } => ProviderError::RefreshUnknown,
     };
-    let error = provider_admin_error(kind).with_public_message(public_message);
+    let error = ProviderAdminError::from(problem);
     match upstream_message {
         Some(message) => error.with_message(message),
         None => error,
-    }
-}
-
-fn refresh_rejection_message(code: Option<&str>) -> Option<&'static str> {
-    // 与官方 Codex 的失败原因对齐；只解释管理提示，不改动 Worker 的终态/退避判定
-    match code.map(str::to_ascii_lowercase).as_deref() {
-        Some("refresh_token_expired") => Some("刷新令牌已过期，请重新授权"),
-        Some("refresh_token_reused") => Some("刷新令牌已被使用，请重新授权"),
-        Some("refresh_token_invalidated") => Some("刷新令牌已被撤销，请重新授权"),
-        // token_expired 也用于 RT 校验失败，不据此断言具体到期原因
-        Some("token_expired") => Some("刷新令牌不可用，请重新授权"),
-        Some("invalid_grant") => Some("刷新令牌无效，请重新授权"),
-        _ => None,
     }
 }
 
@@ -123,32 +115,27 @@ pub(super) fn log_import_failure(stage: &'static str, error: &'static str) {
 pub(super) fn map_oauth_error(error: CodexOAuthAdminError) -> ProviderAdminError {
     use crate::credential::token_client::AuthorizationCodeExchangeError as Exchange;
     use CodexOAuthAdminError as Error;
-    use ProviderAdminErrorKind as Kind;
-    let (kind, message) = match &error {
-        Error::InvalidInput => (Kind::Invalid, "授权参数无效，请重新授权"),
-        Error::CallbackRejected => (Kind::Invalid, "授权回调校验失败，请重新授权"),
+    let problem = match &error {
+        Error::InvalidInput => ProviderError::InvalidAuthInput,
+        Error::CallbackRejected => ProviderError::AuthCallbackRejected,
         Error::TokenRejected | Error::Exchange(Exchange::Rejected) => {
-            (Kind::Invalid, "授权码被拒绝，请重新授权")
+            ProviderError::AuthCodeRejected
         }
-        Error::Credential => (Kind::Invalid, "授权返回的凭据无效"),
-        Error::NotFound | Error::FlowExpired => (Kind::NotFound, "授权流程已失效，请重新授权"),
-        Error::Conflict => (Kind::Conflict, "授权状态冲突，请核对账号状态"),
-        Error::Exchange(Exchange::Ambiguous { .. }) => {
-            (Kind::Ambiguous, "授权结果未知，核对账号状态前请勿重试")
-        }
+        Error::Credential => ProviderError::AuthCredentialInvalid,
+        Error::NotFound | Error::FlowExpired => ProviderError::AuthExpired,
+        Error::Conflict => ProviderError::AuthConflict,
+        Error::Exchange(Exchange::Ambiguous { .. }) => ProviderError::AuthUnknown,
         Error::Exchange(Exchange::Connection {
             timed_out: true, ..
-        }) => (Kind::Unavailable, "连接授权服务超时，请检查出站连接"),
+        }) => ProviderError::AuthTimeout,
         Error::Exchange(Exchange::Connection {
             timed_out: false, ..
-        }) => (Kind::Unavailable, "无法连接授权服务，请检查出站连接"),
-        Error::Exchange(Exchange::Unavailable) => (Kind::Unavailable, "授权服务暂不可用"),
-        Error::StorageUnavailable => (Kind::Unavailable, "授权状态存储暂不可用"),
-        Error::Profile(_) => (Kind::Unavailable, "授权客户端身份暂不可用"),
+        }) => ProviderError::AuthConnectFailed,
+        Error::Exchange(Exchange::Unavailable) => ProviderError::AuthUnavailable,
+        Error::StorageUnavailable => ProviderError::AuthStoreUnavailable,
+        Error::Profile(_) => ProviderError::AuthProfileUnavailable,
     };
-    provider_admin_error(kind)
-        .with_public_message(message)
-        .with_source(error)
+    ProviderAdminError::from(problem).with_source(error)
 }
 
 pub(super) const fn oauth_error_code(error: &CodexOAuthAdminError) -> &'static str {
@@ -177,44 +164,35 @@ pub(super) const fn oauth_error_code(error: &CodexOAuthAdminError) -> &'static s
 
 pub(super) fn map_quota_error(error: CodexCredentialQuotaError) -> ProviderAdminError {
     use CodexCredentialQuotaError as Error;
-    use ProviderAdminErrorKind as Kind;
-    let (kind, public_message, upstream_message) = match error {
+    let problem = match error {
         Error::Profile(source) => {
-            return provider_admin_error(Kind::Unavailable)
-                .with_public_message("客户端身份不可用")
-                .with_source(source);
+            return ProviderAdminError::from(ProviderError::ProfileUnavailable).with_source(source);
         }
-        Error::InvalidCredentialData => (Kind::Invalid, "凭据或额度数据无效", None),
-        Error::NotFound => (Kind::NotFound, "账号不存在", None),
-        Error::RevisionConflict => (Kind::Conflict, "凭据已更新，请刷新账号列表", None),
-        Error::CredentialRefreshRequired => (Kind::Unavailable, "请先刷新令牌", None),
-        Error::Repository(_) | Error::Store { .. } => (Kind::Unavailable, "额度查询暂不可用", None),
+        Error::InvalidCredentialData => ProviderError::InvalidQuotaData,
+        Error::NotFound => return AccountError::NotFound.into(),
+        Error::RevisionConflict => ProviderError::CredentialsChanged,
+        Error::CredentialRefreshRequired => ProviderError::TokenRefreshRequired,
+        Error::Repository(_) | Error::Store { .. } => ProviderError::QuotaUnavailable,
         Error::Upstream {
             status,
             code,
             detail,
         } => {
             // 公开提示只使用已知状态和错误码，原始上游材料留在内部诊断
-            let (kind, public_message) = match (status, code.as_deref()) {
-                (Some(401), Some("token_revoked")) => {
-                    (Kind::BadGateway, "访问令牌已撤销，请刷新令牌或重新授权")
-                }
-                (Some(401), _) => (Kind::BadGateway, "账号认证失败，请检查授权状态"),
-                (Some(403), _) => (Kind::BadGateway, "额度查询被拒绝，请检查账号权限"),
-                (Some(429), _) => (Kind::BadGateway, "额度查询过于频繁，请稍后重试"),
-                (Some(500..=599), _) => (Kind::BadGateway, "额度服务异常，请稍后重试"),
-                _ => (Kind::Unavailable, "额度查询失败"),
+            let problem = match (status, code.as_deref()) {
+                (Some(401), Some("token_revoked")) => ProviderError::AccessTokenRevoked,
+                (Some(401), _) => ProviderError::AccountAuthFailed,
+                (Some(403), _) => ProviderError::QuotaDenied,
+                (Some(429), _) => ProviderError::QuotaRateLimited,
+                (Some(500..=599), _) => ProviderError::QuotaUpstreamError,
+                _ => ProviderError::QuotaFailed,
             };
-            let upstream_message =
-                format!("OpenAI 额度查询失败：上游 HTTP {status:?}，code = {code:?}：{detail}");
-            (kind, public_message, Some(upstream_message))
+            return ProviderAdminError::from(problem).with_message(format!(
+                "OpenAI 额度查询失败：上游 HTTP {status:?}，code = {code:?}：{detail}"
+            ));
         }
     };
-    let error = provider_admin_error(kind).with_public_message(public_message);
-    match upstream_message {
-        Some(message) => error.with_message(message),
-        None => error,
-    }
+    problem.into()
 }
 
 pub(super) fn map_profile_statistics_error(
@@ -226,10 +204,8 @@ pub(super) fn map_profile_statistics_error(
         Error::UnsupportedAuthentication => {
             provider_admin_error(ProviderAdminErrorKind::Unsupported)
         }
-        Error::ProxyBindingChanged => provider_admin_error(ProviderAdminErrorKind::Conflict)
-            .with_public_message("账号代理绑定已变化或不可用"),
-        Error::AccountChanged => provider_admin_error(ProviderAdminErrorKind::Conflict)
-            .with_public_message("账号信息已变化，请刷新后重试"),
+        Error::ProxyBindingChanged => ProviderError::ProxyChanged.into(),
+        Error::AccountChanged => ProviderError::AccountChanged.into(),
         Error::InvalidCredentialData => provider_admin_error(ProviderAdminErrorKind::Invalid),
         Error::NotFound => provider_admin_error(ProviderAdminErrorKind::NotFound),
         Error::Store { .. } | Error::TransportUnavailable => {
@@ -237,7 +213,7 @@ pub(super) fn map_profile_statistics_error(
         }
         Error::CredentialRefreshRequired { upstream_body } => {
             let mut error = provider_admin_error(ProviderAdminErrorKind::CredentialRefreshRequired)
-                .with_public_message("请先刷新令牌");
+                .with_problem(ProviderError::TokenRefreshRequired);
             if let Some(body) = upstream_body {
                 error = error.with_message(format!(
                     "OpenAI profile-statistics upstream returned HTTP 401: {}",
@@ -254,12 +230,10 @@ pub(super) fn map_profile_statistics_error(
             let retry_after = retry_after_seconds
                 .map(|seconds| format!("; retry-after={seconds}s"))
                 .unwrap_or_default();
-            provider_admin_error(ProviderAdminErrorKind::BadGateway)
-                .with_public_message("资料查询失败")
-                .with_message(format!(
-                    "OpenAI profile-statistics upstream returned HTTP {status}{retry_after}: {}",
-                    bounded_upstream_body(&body)
-                ))
+            ProviderAdminError::from(ProviderError::ProfileQueryFailed).with_message(format!(
+                "OpenAI profile-statistics upstream returned HTTP {status}{retry_after}: {}",
+                bounded_upstream_body(&body)
+            ))
         }
     }
 }
@@ -332,64 +306,48 @@ fn bounded_upstream_body(body: &str) -> String {
 pub(super) fn map_catalog_error(error: CodexCredentialCatalogError) -> ProviderAdminError {
     use crate::credential::CredentialRepositoryError;
     use CodexCredentialCatalogError as Error;
-    use ProviderAdminErrorKind as Kind;
-    let (kind, message) = match error {
+    let problem = match error {
         Error::Credential(source) => {
-            let (kind, message) = match &source {
+            let problem = match &source {
                 CredentialRepositoryError::InvalidCredentialData(_) => {
-                    (Kind::Invalid, "查询模型的凭据无效，请检查账号授权")
+                    ProviderError::InvalidCatalogCredential
                 }
                 CredentialRepositoryError::RevisionConflict(_) => {
-                    (Kind::Conflict, "账号已更新，请重新查询模型")
+                    ProviderError::CatalogAccountChanged
                 }
-                CredentialRepositoryError::Store(_) => (Kind::Unavailable, "账号存储暂不可用"),
+                CredentialRepositoryError::Store(_) => ProviderError::AccountStoreUnavailable,
             };
-            return provider_admin_error(kind)
-                .with_public_message(message)
-                .with_source(source);
+            return ProviderAdminError::from(problem).with_source(source);
         }
         Error::Store(source) => {
-            return provider_admin_error(Kind::Unavailable)
-                .with_public_message("模型目录存储暂不可用")
+            return ProviderAdminError::from(ProviderError::CatalogStoreUnavailable)
                 .with_source(source);
         }
-        Error::InvalidEtag => (Kind::Invalid, "模型目录版本无效，请重新查询"),
-        Error::NoEligibleCredential => (Kind::NotFound, "没有可查询模型的账号"),
-        Error::ConcurrentUpdate => (Kind::Conflict, "模型目录正在更新，请稍后重试"),
-        Error::NoLocalCatalog => (
-            Kind::Conflict,
-            "该账号暂无本地模型目录，请恢复出站后刷新模型",
-        ),
-        Error::Upstream { .. } => (Kind::Unavailable, "模型查询失败"),
-        Error::Cache => (Kind::Unavailable, "模型目录缓存暂不可用"),
+        Error::InvalidEtag => ProviderError::InvalidCatalogVersion,
+        Error::NoEligibleCredential => ProviderError::NoCatalogAccount,
+        Error::ConcurrentUpdate => ProviderError::CatalogUpdating,
+        Error::NoLocalCatalog => ProviderError::NoLocalCatalog,
+        Error::Upstream { .. } => ProviderError::CatalogFailed,
+        Error::Cache => ProviderError::CatalogCacheUnavailable,
         Error::Profile(source) => {
-            return provider_admin_error(Kind::Unavailable)
-                .with_public_message("模型目录客户端身份不可用")
+            return ProviderAdminError::from(ProviderError::CatalogProfileUnavailable)
                 .with_source(source);
         }
     };
-    provider_admin_error(kind).with_public_message(message)
+    problem.into()
 }
 
 pub(super) fn map_client_profile_error(
     error: crate::profile::selection::ClientProfileError,
 ) -> ProviderAdminError {
     use crate::profile::selection::ClientProfileError;
-    let message = match error {
-        ClientProfileError::Invalid => "客户端身份字段或版本组合不合法",
-        ClientProfileError::InvalidInstallationSeed => "安装身份种子必须是带连字符的 UUID",
-        ClientProfileError::InvalidUserAgent => {
-            "User-Agent 必须是 1 至 4096 字节的单行 ASCII 文本，且首尾不能含空白"
-        }
-        ClientProfileError::CompanionHeadersRequired => {
-            "无法识别 User-Agent，请补充 originator 和有效的 Core version"
-        }
-        ClientProfileError::CompanionHeadersConflict => {
-            "originator 或 Core version 与 User-Agent 不一致"
-        }
-        ClientProfileError::ReleaseUnavailable => {
-            "此客户端、平台与架构尚无已核验发布版本，请选择固定版本或稍后重试"
-        }
+    let problem = match error {
+        ClientProfileError::Invalid => ProviderError::InvalidProfile,
+        ClientProfileError::InvalidInstallationSeed => ProviderError::InvalidInstallationSeed,
+        ClientProfileError::InvalidUserAgent => ProviderError::InvalidUserAgent,
+        ClientProfileError::CompanionHeadersRequired => ProviderError::ProfileHeadersRequired,
+        ClientProfileError::CompanionHeadersConflict => ProviderError::ProfileHeadersMismatch,
+        ClientProfileError::ReleaseUnavailable => ProviderError::ClientReleaseUnavailable,
     };
-    provider_admin_error(ProviderAdminErrorKind::Invalid).with_public_message(message)
+    problem.into()
 }

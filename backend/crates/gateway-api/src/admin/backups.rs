@@ -20,10 +20,7 @@ use gateway_admin::model::backup::{
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminPageData, AdminQuery, AdminResponse,
-    PageMeta, wire::map_admin_service_error,
-};
+use super::{AdminAuth, AdminError, AdminJson, AdminPageData, AdminQuery, AdminResponse, PageMeta};
 
 /// 读写响应只公开 Secret 的配置状态
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -280,15 +277,10 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let settings = state
-        .admin_services()
-        .backups()
-        .load_settings()
-        .await
-        .map_err(map_service_error)?;
+    let settings = state.admin_services().backups().load_settings().await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(BackupSettingsView::from((settings, time))),
+        BackupSettingsView::from((settings, time)),
     ))
 }
 
@@ -315,11 +307,10 @@ where
         .admin_services()
         .backups()
         .update_storage(&auth.context().mutation_context(), command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(BackupSettingsView::from((settings, time))),
+        BackupSettingsView::from((settings, time)),
     ))
 }
 
@@ -335,11 +326,10 @@ where
         .admin_services()
         .backups()
         .test_connection(&auth.context().mutation_context(), request.storage_revision)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(ConnectionTestView::from((request.storage_revision, result))),
+        ConnectionTestView::from((request.storage_revision, result)),
     ))
 }
 
@@ -363,11 +353,10 @@ where
         .admin_services()
         .backups()
         .update_schedule(&auth.context().mutation_context(), command)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(BackupSettingsView::from((settings, time))),
+        BackupSettingsView::from((settings, time)),
     ))
 }
 
@@ -380,23 +369,22 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let page_size = gateway_admin::model::PageSize::new(query.page_size.unwrap_or(20))
-        .map_err(|_| AdminError::bad_request("pageSize 不合法"))?;
+    let page_size = crate::validation::page_size(query.page_size.unwrap_or(20))?;
     let page = query.page.unwrap_or(1);
     if page == 0 {
-        return Err(AdminError::bad_request("page 不合法"));
+        return Err(AdminError::field_range("page", 1, u32::MAX as usize));
     }
     let status = match query.status.as_deref() {
         None => None,
         Some(value) => BackupStatus::parse(value)
             .map(Some)
-            .ok_or_else(|| AdminError::bad_request("status 不合法"))?,
+            .ok_or_else(|| AdminError::invalid_field("status"))?,
     };
     let trigger = match query.trigger.as_deref() {
         None => None,
         Some(value) => BackupTriggerKind::parse(value)
             .map(Some)
-            .ok_or_else(|| AdminError::bad_request("trigger 不合法"))?,
+            .ok_or_else(|| AdminError::invalid_field("trigger"))?,
     };
     let domain_query = gateway_admin::model::backup::BackupRecordListQuery {
         page,
@@ -408,8 +396,7 @@ where
         .admin_services()
         .backups()
         .list_records(domain_query)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let meta = PageMeta::new(
         page_result.page,
         u32::from(page_result.page_size.get()),
@@ -423,7 +410,7 @@ where
         .collect();
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AdminPageData::new(items, meta)),
+        AdminPageData::new(items, meta),
     ))
 }
 
@@ -441,11 +428,10 @@ where
         .admin_services()
         .backups()
         .create_backup(&auth.context().mutation_context(), expires_in_days)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::ACCEPTED,
-        AdminEnvelope::ok(BackupRecordView::from((record, time))),
+        BackupRecordView::from((record, time)),
     ))
 }
 
@@ -468,11 +454,10 @@ where
         .admin_services()
         .backups()
         .download_url(&auth.context().mutation_context(), &request.backup_id)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(DownloadUrlView::from(result)),
+        DownloadUrlView::from(result),
     ))
 }
 
@@ -489,14 +474,9 @@ where
         .admin_services()
         .backups()
         .delete_backup(&auth.context().mutation_context(), &request.backup_id)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(BackupRecordView::from((record, time))),
+        BackupRecordView::from((record, time)),
     ))
-}
-
-fn map_service_error(error: gateway_admin::model::AdminError) -> AdminError {
-    map_admin_service_error(error)
 }

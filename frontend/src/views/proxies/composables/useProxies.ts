@@ -7,7 +7,7 @@ import { useAsyncAction } from '@/composables/useAsyncAction'
 import { useIdSet } from '@/composables/useIdSet'
 import { usePagedQuery } from '@/composables/usePagedQuery'
 import { t } from '@/i18n'
-import { notification as ZNotification } from '@/plugins/notification'
+import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { normalizeRequestLocation } from '@/utils/location'
 import { errorMessage } from '@/utils/operation'
 import { proxyResultData, ProxyTestBusyError } from '../utils/batch'
@@ -116,16 +116,18 @@ export function useProxies() {
       const result = proxyResultData((await testSavedProxies([proxy]))[0])
       const test = result.lastTest
       if (!test?.success) {
-        ZNotification.error({ message: `${result.name}：${test?.message ?? t('proxies.actions.testFailed')}` })
+        ZNotification.error({
+          message: notificationMessage(t('proxies.actions.testFailed'), [result.name, test?.message || '']),
+        })
       }
       else if (test.location.status === 'failed') {
         ZNotification.warning({
-          message: t('proxies.actions.connectedWithDetails', { name: result.name, message: test.location.message }),
+          message: notificationMessage(t('proxies.actions.connectedWithDetails'), [result.name, test.location.message]),
         })
       }
       else if (test.location.status === 'conflict') {
         ZNotification.warning({
-          message: t('proxies.actions.timeZoneMismatch', { name: result.name }),
+          message: notificationMessage(t('proxies.actions.timeZoneMismatch'), [result.name]),
         })
       }
       else {
@@ -159,7 +161,9 @@ export function useProxies() {
       const result = await probeProxy({ proxyUrl, detectLocation: false })
       formTestResult.value = result
       if (!result.success) {
-        ZNotification.error({ message: result.message })
+        ZNotification.error({
+          message: notificationMessage(t('proxies.actions.testFailed'), [result.message]),
+        })
       }
       else {
         ZNotification.success({
@@ -190,7 +194,11 @@ export function useProxies() {
         result = updated.lastTest
       }
       if (!result?.success) {
-        ZNotification.error({ message: result?.message ?? t('proxies.actions.locationFailed') })
+        ZNotification.error({
+          message: notificationMessage(t('proxies.actions.locationFailed'), result?.message
+            ? [result.message]
+            : []),
+        })
         return
       }
       if (result.location.status === 'detected') {
@@ -202,11 +210,15 @@ export function useProxies() {
       }
       else if (result.location.status === 'conflict') {
         ZNotification.warning({
-          message: t('proxies.editor.timeZoneMismatch'),
+          message: notificationMessage(t('proxies.actions.timeZoneMismatch'), [
+            t('proxies.editor.timeZoneMismatch'),
+          ]),
         })
       }
       else if (result.location.status === 'failed') {
-        ZNotification.warning({ message: result.location.message })
+        ZNotification.warning({
+          message: notificationMessage(t('proxies.actions.unableToObtainExitLocation'), [result.location.message]),
+        })
       }
       else {
         ZNotification.warning({

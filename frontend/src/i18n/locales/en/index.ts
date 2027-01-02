@@ -3,6 +3,7 @@ import appearance from './appearance.json'
 import auth from './auth.json'
 import common from './common.json'
 import dashboard from './dashboard.json'
+import errors from './errors.json'
 import groups from './groups.json'
 import keys from './keys.json'
 import navigation from './navigation.json'
@@ -20,6 +21,7 @@ export default {
   ...auth,
   ...common,
   ...dashboard,
+  ...errors,
   ...groups,
   ...keys,
   ...navigation,

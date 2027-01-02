@@ -217,7 +217,7 @@ export function useAccountResetCredits(options: {
         }
         ZNotification.warning({
           message: t('accounts.quotaReset.resultUnknown'),
-          ...({ duration: 5000 }),
+          duration: 5000,
         })
       }
       else {
@@ -273,7 +273,7 @@ export function useAccountResetCredits(options: {
 function isAmbiguousConsumeError(error: unknown) {
   if (!(error instanceof ApiError))
     return false
-  return error.code === 50202
+  return error.outcomeUnknown
     || error.status === 0
     || error.status === 408
     || error.kind === 'timeout'

@@ -5,6 +5,7 @@ use std::{fmt, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeDelta, Utc};
+use gateway_admin::model::problem::ProviderError;
 use gateway_admin::model::{
     AdminError,
     provider_credentials::{
@@ -383,7 +384,7 @@ impl AuthorizationCommitGuard for CodexOAuthAuthorizationCommitGuard {
         if consumed {
             Ok(())
         } else {
-            Err(AdminError::conflict("授权状态已变更，请核对账号状态"))
+            Err(ProviderError::AuthChanged.into())
         }
     }
 
@@ -396,9 +397,7 @@ impl AuthorizationCommitGuard for CodexOAuthAuthorizationCommitGuard {
         if released {
             Ok(())
         } else {
-            Err(AdminError::unavailable(
-                "授权流程未正常结束，请核对账号状态",
-            ))
+            Err(ProviderError::AuthIncomplete.into())
         }
     }
 }
@@ -894,10 +893,8 @@ fn map_authorization_settlement_error(error: CodexOAuthPendingStoreError) -> Adm
         CodexOAuthPendingStoreError::InvalidValue => {
             AdminError::internal("OpenAI OAuth pending claim is invalid")
         }
-        CodexOAuthPendingStoreError::Conflict => {
-            AdminError::conflict("授权状态冲突，请核对账号状态")
-        }
-        CodexOAuthPendingStoreError::Unavailable => AdminError::unavailable("授权状态存储暂不可用"),
+        CodexOAuthPendingStoreError::Conflict => ProviderError::AuthConflict.into(),
+        CodexOAuthPendingStoreError::Unavailable => ProviderError::AuthStoreUnavailable.into(),
     }
 }
 

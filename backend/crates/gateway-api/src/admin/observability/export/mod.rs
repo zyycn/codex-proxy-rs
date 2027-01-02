@@ -1,6 +1,7 @@
 //! 诊断文件的 HTTP 下载与受控数据投影，普通详情响应不携带时间线
 
 use axum::{extract::State, http::header, response::IntoResponse};
+use gateway_admin::model::problem::InputError;
 use gateway_admin::model::{
     diagnostics::{DiagnosticBundle, DiagnosticTarget},
     observability::OpsError,
@@ -8,9 +9,7 @@ use gateway_admin::model::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    AdminAuth, AdminError, AdminQuery, map_service_error, ops_error_view, usage_detail_view,
-};
+use super::{AdminAuth, AdminError, AdminQuery, ops_error_view, usage_detail_view};
 use crate::{SessionState, time::TimePresenter};
 
 mod archive;
@@ -34,18 +33,13 @@ where
     let target = match (query.request_id, query.error_id) {
         (Some(id), None) => DiagnosticTarget::Request(id),
         (None, Some(id)) => DiagnosticTarget::Operation(id),
-        _ => {
-            return Err(map_service_error(
-                gateway_admin::model::AdminError::invalid("请指定一个请求 ID 或错误记录 ID"),
-            ));
-        }
+        _ => return Err(InputError::DiagnosticTargetRequired.into()),
     };
     let bundle = state
         .admin_services()
         .observability()
         .export_diagnostics(target)
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     let time = TimePresenter::new(state.admin_services().timezone());
     let id = match &bundle.target {
         DiagnosticTarget::Request(id) | DiagnosticTarget::Operation(id) => id,
@@ -79,7 +73,7 @@ where
 }
 
 fn archive_error(source: impl Into<gateway_core::error::ErrorSource>) -> AdminError {
-    map_service_error(
+    AdminError::from(
         gateway_admin::model::AdminError::internal("诊断文件生成失败").with_source(source),
     )
 }

@@ -475,7 +475,7 @@ async fn admin_http_does_not_invoke_service_middleware_for_native_business_metho
         .await
         .unwrap();
     let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_ne!(result["data"]["refreshMarginSeconds"], 4321);
+    assert_ne!(result["refreshMarginSeconds"].as_u64().unwrap(), 4321);
     assert_eq!(plan.calls.load(Ordering::SeqCst), 0);
 }
 
@@ -678,7 +678,7 @@ async fn plugin_http_dispatch_uses_host_identity_without_client_credentials() {
     assert_eq!(response.status(), StatusCode::OK);
     let data: serde_json::Value =
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert!(data["data"].is_object());
+    assert!(data["refreshMarginSeconds"].is_u64());
     let mutation = contract::Context {
         cancellation: CancellationToken::new(),
         call_id: "mutation-child".into(),
@@ -695,8 +695,16 @@ async fn plugin_http_dispatch_uses_host_identity_without_client_credentials() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    response.into_body().collect().await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty()
+    );
     let response = bundle
         .router()
         .oneshot(

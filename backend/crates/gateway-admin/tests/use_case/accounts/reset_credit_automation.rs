@@ -187,7 +187,10 @@ async fn public_service_automation_rejects_invalid_and_cancelled_writes_without_
     .await
     .unwrap_err();
     assert_eq!(error.kind, "invalid");
-    assert_eq!(error.message, "当前账号不支持自动重置卡");
+    assert_eq!(
+        error.message,
+        gateway_admin::model::problem::AccountError::AutoResetUnsupported.to_string()
+    );
 
     enable_capability(&provider);
     store.set_accounts(Vec::new());
@@ -957,6 +960,11 @@ async fn worker_excludes_manual_reset_before_pending_is_saved_but_allows_reading
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Conflict);
+            assert_eq!(
+                error.problem().type_uri,
+                "/problems/account/reset-credit-busy"
+            );
+            assert_eq!(error.problem().status, 409);
             let error = gateway
                 .accounts()
                 .set_reset_credit_automation(&context("disable"), id.clone(), false)

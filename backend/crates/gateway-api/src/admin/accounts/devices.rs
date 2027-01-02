@@ -3,6 +3,7 @@
 use super::*;
 use crate::{SessionState, time::TimePresenter};
 use gateway_admin::model::account_devices::{AccountDevices, DeviceSignOut, DeviceSignOutResult};
+use gateway_admin::model::problem::{InputError, Problem};
 
 pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
@@ -91,13 +92,7 @@ struct SignOutRequest {
 struct SignOutView {
     completed: usize,
     all_requested: bool,
-    problem: Option<ProblemView>,
-}
-
-#[derive(Serialize)]
-struct ProblemView {
-    code: &'static str,
-    message: &'static str,
+    problem: Option<Problem>,
 }
 
 impl From<DeviceSignOutResult> for SignOutView {
@@ -105,10 +100,9 @@ impl From<DeviceSignOutResult> for SignOutView {
         Self {
             completed: value.completed,
             all_requested: value.all_requested,
-            problem: value.problem.map(|problem| ProblemView {
-                code: problem.code,
-                message: problem.message,
-            }),
+            problem: value
+                .problem
+                .map(|error| gateway_admin::model::AdminError::from(error).into_problem()),
         }
     }
 }
@@ -118,19 +112,12 @@ async fn list<S: SessionState>(
     State(state): State<S>,
     AdminQuery(query): AdminQuery<AccountIdQuery>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let id = query.into_id().map_err(map_wire_error)?;
+    let id = query.into_id()?;
     let services = state.admin_services();
-    let devices = services
-        .accounts()
-        .devices(&id)
-        .await
-        .map_err(map_service_error)?;
+    let devices = services.accounts().devices(&id).await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(DevicesView::from((
-            devices,
-            TimePresenter::new(services.timezone()),
-        ))),
+        DevicesView::from((devices, TimePresenter::new(services.timezone()))),
     ))
 }
 
@@ -142,20 +129,18 @@ async fn sign_out<S: SessionState>(
     let id = AccountIdQuery {
         account_id: input.account_id,
     }
-    .into_id()
-    .map_err(map_wire_error)?;
+    .into_id()?;
     let valid_hash =
         |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
     if !valid_hash(&input.version) {
-        return Err(AdminError::bad_request("请重新打开登录设备后再操作"));
+        return Err(InputError::DeviceVersionInvalid.into());
     }
     let operation = match input.operation {
         SignOutScope::One { device_id } if valid_hash(&device_id) => DeviceSignOut::One(device_id),
         SignOutScope::All { confirmed: true } => DeviceSignOut::All,
-        _ => {
-            return Err(AdminError::bad_request(
-                "设备操作参数无效或尚未确认登出全部设备",
-            ));
+        SignOutScope::One { .. } => return Err(AdminError::invalid_field("deviceId")),
+        SignOutScope::All { confirmed: false } => {
+            return Err(InputError::SignOutConfirmationRequired.into());
         }
     };
     let result = state
@@ -167,10 +152,9 @@ async fn sign_out<S: SessionState>(
             &input.version,
             operation,
         )
-        .await
-        .map_err(map_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(SignOutView::from(result)),
+        SignOutView::from(result),
     ))
 }

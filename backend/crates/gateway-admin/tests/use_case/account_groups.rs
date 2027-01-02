@@ -320,9 +320,15 @@ async fn group_delete_conflict_preserves_the_group_without_publishing_or_naming_
         panic!("expected one rejected deletion");
     };
     assert_eq!(error.kind(), AdminErrorKind::Conflict);
-    assert!(error.message().contains("所属插件"));
-    assert!(error.message().contains("移出该分组"));
-    assert!(!error.message().contains("private membership"));
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/group/plugin-account-reference"
+    );
+    assert!(
+        !serde_json::to_string(error.problem())
+            .unwrap()
+            .contains("private membership")
+    );
     assert_eq!(published.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 

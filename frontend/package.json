@@ -6,14 +6,16 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "typecheck": "vue-tsc -b --pretty false",
-    "build": "vue-tsc -b && vite build",
+    "build": "pnpm run problems:check && vue-tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "pnpm run lint:fix",
-    "format:check": "pnpm run lint",
+    "format:check": "pnpm run problems:check && pnpm run lint",
+    "problems:check": "node build/problems.ts",
+    "problems:generate": "cargo run --manifest-path ../backend/Cargo.toml --locked -p gateway-admin --example admin_problems -- --write",
     "dev:source": "vite --mode source --host 127.0.0.1",
-    "build:source": "vue-tsc -p tsconfig.source.json --noEmit && vite build --mode source"
+    "build:source": "pnpm run problems:check && vue-tsc -p tsconfig.source.json --noEmit && vite build --mode source"
   },
   "dependencies": {
     "@codex-proxy/ui": "github:zyycn/codex-proxy-ui#e4567895fdb2e9e06d13e39d1f7d4f22e04594a6",

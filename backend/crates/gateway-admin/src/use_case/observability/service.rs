@@ -13,7 +13,7 @@ use crate::model::observability::{
     UsagePage, UsageQuery, UsageSummary,
 };
 use crate::model::provider_credentials::ProviderQuotaRequest;
-use crate::model::{AdminError, PageSize};
+use crate::model::{AdminError, PageSize, problem::UsageError};
 use crate::ports::provider::ProviderAdminRegistry;
 use crate::ports::store::{
     AccountStore, AdminStoreResult, ObservabilityStore, QueueStore, SettingsStore,
@@ -120,9 +120,7 @@ impl ObservabilityService for DefaultObservabilityService {
     ) -> Result<QueueSnapshot, AdminError> {
         let limit = usize::from(PageSize::MAX);
         if !(1..=limit).contains(&(accounts.len() + keys.len())) {
-            return Err(AdminError::invalid(format!(
-                "账号和 Key 的 ID 数量合计须为 1 到 {limit} 个"
-            )));
+            return Err(UsageError::QueueSelectionInvalid { limit }.into());
         }
         // 内部插件可查看共享队列。原生查询先批量核对账号归属，Key 队列无法拆分平台。
         let plugin = matches!(principal, AdminPrincipal::Plugin { .. });
@@ -315,7 +313,7 @@ impl ObservabilityService for DefaultObservabilityService {
 
     async fn usage_record_detail(&self, request_id: &str) -> Result<UsageDetail, AdminError> {
         if request_id.trim().is_empty() {
-            return Err(AdminError::invalid("用量记录 ID 不能为空"));
+            return Err(UsageError::RecordIdRequired.into());
         }
         let mut detail = self
             .load_usage_detail(request_id)

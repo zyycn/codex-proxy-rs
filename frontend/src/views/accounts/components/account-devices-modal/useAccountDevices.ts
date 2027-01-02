@@ -2,9 +2,10 @@ import type { Ref } from 'vue'
 import type { AccountDevices, DeviceSignOut } from '@/api'
 import { shallowRef, watch } from 'vue'
 import { getAccountDevices, signOutAccountDevices } from '@/api'
+import { ApiError, problemMessage } from '@/api/request'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
-import { notification } from '@/plugins/notification'
+import { notification, notificationMessage } from '@/plugins/notification'
 
 export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>, onSignedOutAll: () => void) {
   const devices = shallowRef<AccountDevices | null>(null)
@@ -41,7 +42,9 @@ export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>, on
       if (!action.isCurrent(version))
         return
       if (result.problem) {
-        notification.warning({ message: result.problem.message })
+        notification.warning({
+          message: problemMessage(result.problem),
+        })
       }
       else if (result.allRequested || result.completed === 1) {
         notification.success({
@@ -55,7 +58,7 @@ export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>, on
         onSignedOutAll()
         return
       }
-      if (result.problem?.code === 'cpr_voided_early' || result.problem?.code === 'account_changed') {
+      if (result.problem?.type === '/problems/provider/device-credential-expired' || result.problem?.type === '/problems/provider/device-account-changed') {
         devices.value = null
         return
       }
@@ -65,7 +68,9 @@ export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>, on
       action.fail(version, cause)
       if (action.isCurrent(version) && action.error.value) {
         notification.warning({
-          message: t('accounts.devices.requestUnconfirmed', { message: action.error.value }),
+          message: cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408
+            ? action.error.value
+            : notificationMessage(t('accounts.devices.requestUnconfirmed'), [action.error.value]),
         })
         devices.value = null
       }

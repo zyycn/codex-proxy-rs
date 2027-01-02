@@ -34,6 +34,7 @@ use gateway_admin::model::observability::{
     DashboardWireProfile, DashboardWireTarget, DecimalAmount, DesktopReleaseStatus,
     ProviderBillingInput, ReplayAttempt, ReplayComparison,
 };
+use gateway_admin::model::problem::{AccountError, ProviderError};
 use gateway_admin::model::provider_credentials::{
     AuthorizationMutationTarget, AuthorizationOwnerBinding, AuthorizationStarted,
     CompleteAuthorization, ConsumeProviderResetCredit, PrepareCredentialImport,
@@ -278,8 +279,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .contains_key("installationSeed")
             || gateway_core::settings::request_profiles::inherited_fields(configuration).is_some()
         {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Invalid)
-                .with_public_message("安装身份种子只能在 API 密钥中设置"));
+            return Err(ProviderError::SeedRequiresApiKey.into());
         }
         self.profile
             .preview_selection(configuration)
@@ -688,8 +688,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .await
             .map_err(map_store_error)?;
         if !account_matches_record(&current.account, &command.account) {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
-                .with_public_message("凭据已更新，请刷新账号列表"));
+            return Err(ProviderError::CredentialsChanged.into());
         }
         if current.account.authentication_kind()
             == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
@@ -751,8 +750,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .await
             .map_err(map_store_error)?;
         if !account_matches_record(&current.account, &command.account) {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
-                .with_public_message("凭据已更新，请刷新账号列表"));
+            return Err(ProviderError::CredentialsChanged.into());
         }
         let guards = self
             .credentials
@@ -916,8 +914,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
         if !account_matches_record(&account, record)
             || account.revision().get() != record.credential_revision.get()
         {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
-                .with_public_message("账号身份已变化，请刷新信息后重试"));
+            return Err(AccountError::IdentityChanged.into());
         }
         self.profile_statistics
             .subscription(account, expected_proxy)
@@ -1076,7 +1073,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
         for model in &models {
             if model.document().protocol() != "codex" {
                 return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported)
-                    .with_public_message("该账号没有可导出的模型目录"));
+                    .with_problem(ProviderError::NoExportableCatalog));
             }
             let entry: serde_json::Value = serde_json::from_slice(model.document().body())
                 .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?;

@@ -33,6 +33,7 @@ use gateway_admin::model::observability::{
     CalculatedBillingBreakdown, CurrencyCost, DashboardWireAttribute, DashboardWireProfile,
     DashboardWireTarget, DecimalAmount, ProviderBillingInput,
 };
+use gateway_admin::model::problem::ProviderError;
 use gateway_admin::model::provider_credentials::{
     AuthorizationMutationTarget, AuthorizationOwnerBinding, AuthorizationStarted,
     CompleteAuthorization, PendingAuthorizationMutation, PrepareCredentialImport,
@@ -730,8 +731,7 @@ impl ProviderAdmin for XaiAdminProvider {
             .await
             .map_err(map_store_error)?;
         if !account_matches_record(&current.account, &command.account) {
-            return Err(provider_error(ProviderAdminErrorKind::Conflict)
-                .with_public_message("凭据已更新，请刷新账号列表"));
+            return Err(ProviderError::CredentialsChanged.into());
         }
         if current.account.authentication_kind()
             == crate::credential::XAI_AUTHENTICATION_KIND_API_KEY
@@ -793,8 +793,7 @@ impl ProviderAdmin for XaiAdminProvider {
             .await
             .map_err(map_store_error)?;
         if !account_matches_record(&current.account, &command.account) {
-            return Err(provider_error(ProviderAdminErrorKind::Conflict)
-                .with_public_message("凭据已更新，请刷新账号列表"));
+            return Err(ProviderError::CredentialsChanged.into());
         }
         if current.account.authentication_kind()
             == crate::credential::XAI_AUTHENTICATION_KIND_API_KEY

@@ -15,6 +15,7 @@ use crate::{
                 PluginManagementView,
             },
         },
+        problem::PluginError,
     },
     ports::{plugin_management::PluginManagement, plugins::PluginStore},
 };
@@ -79,7 +80,7 @@ impl PluginManagementService {
             .store
             .load_instances()
             .await
-            .map_err(|_| AdminError::unavailable("无法复核插件页面授权"))?;
+            .map_err(|_| PluginError::AccessCheckUnavailable)?;
         views.retain(|view| {
             snapshot
                 .instances
@@ -98,7 +99,7 @@ impl PluginManagementService {
         if !(1..=128).contains(&paths.len())
             || paths.iter().collect::<std::collections::HashSet<_>>().len() != paths.len()
         {
-            return Err(AdminError::invalid("管理页面资源列表不合法"));
+            return Err(PluginError::InvalidResourceList.into());
         }
         let reference = self.authorize(target).await?;
         let mut resources = Vec::with_capacity(paths.len());
@@ -109,11 +110,11 @@ impl PluginManagementService {
                 .resource(&reference, target, path, false)
                 .await?;
             if result.status != 200 || result.body.len() > 1024 * 1024 {
-                return Err(AdminError::bad_gateway("管理页面资源不可用"));
+                return Err(PluginError::ResourceUnavailable.into());
             }
             total += result.body.len();
             if total > 8 * 1024 * 1024 {
-                return Err(AdminError::bad_gateway("管理页面资源超过容量上限"));
+                return Err(PluginError::ResourcesTooLarge.into());
             }
             resources.push(result);
         }
@@ -145,23 +146,21 @@ impl PluginManagementService {
         self.published
             .acquire()
             .map(|snapshot| snapshot.extensions().cloned())
-            .map_err(|_| AdminError::unavailable("插件发布视图暂不可用"))
+            .map_err(|_| PluginError::PublicationUnavailable.into())
     }
 
     async fn authorize(
         &self,
         target: &PluginManagementTarget,
     ) -> Result<ExtensionSetReference, AdminError> {
-        let reference = self
-            .reference()?
-            .ok_or_else(|| AdminError::not_found("插件管理扩展不存在"))?;
+        let reference = self.reference()?.ok_or(PluginError::ExtensionNotFound)?;
         let current = self
             .store
             .management_target_is_current(target)
             .await
-            .map_err(|_| AdminError::unavailable("无法复核插件管理授权"))?;
+            .map_err(|_| PluginError::AccessCheckUnavailable)?;
         if !current {
-            return Err(AdminError::conflict("插件版本或授权已变化，请刷新页面"));
+            return Err(PluginError::ExtensionChanged.into());
         }
         Ok(reference)
     }

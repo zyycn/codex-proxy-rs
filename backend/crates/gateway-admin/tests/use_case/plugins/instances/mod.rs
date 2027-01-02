@@ -1675,6 +1675,7 @@ async fn malformed_disabled_plugin_has_load_error_and_cannot_be_enabled() {
     let view = service.instances().await.unwrap().remove(0);
     assert!(view.compatibility_warning.is_none());
     assert!(view.load_error.is_some());
+    assert_ne!(view.load_error.as_deref(), Some("插件包无法解析"));
     assert!(view.api_deprecations.is_empty());
     assert!(!view.instance.enabled);
     let mut request = input();
@@ -1685,6 +1686,10 @@ async fn malformed_disabled_plugin_has_load_error_and_cannot_be_enabled() {
         .err()
         .unwrap();
     assert_eq!(error.kind(), AdminErrorKind::Invalid);
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/plugin/package-unloadable"
+    );
     assert!(fixture.data.lock().unwrap().saves.is_empty());
     assert_eq!(
         fixture.data.lock().unwrap().archive_reads,
@@ -1751,6 +1756,10 @@ async fn incompatible_start_requires_confirmation_and_preserves_the_warning() {
         .err()
         .unwrap();
     assert_eq!(error.kind(), AdminErrorKind::Conflict);
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/plugin/confirmation-required"
+    );
     assert!(fixture.data.lock().unwrap().saves.is_empty());
     assert!(fixture.data.lock().unwrap().prepared_snapshots.is_empty());
     let plan = service

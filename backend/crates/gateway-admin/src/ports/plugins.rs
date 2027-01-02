@@ -25,6 +25,7 @@ use crate::model::{
         InspectedPluginArtifact, InstalledPluginArtifact, PluginArtifactMutation,
         PluginCompatibilityRequirements, PluginSource,
     },
+    problem::PluginError,
 };
 use gateway_core::routing::extensions::ExtensionSetReference;
 
@@ -76,7 +77,7 @@ pub trait PluginPreparation: PluginRuntimeDiagnostics + PluginStateLifecycle {
         _snapshot: PluginInstanceSnapshot,
         _confirmation: crate::model::plugins::instances::PluginCompatibilityConfirmation,
     ) -> Result<ExtensionSetReference, AdminError> {
-        Err(AdminError::invalid("插件运行时不支持确认启动"))
+        Err(PluginError::StartupConfirmationUnsupported.into())
     }
 }
 
@@ -133,6 +134,20 @@ impl PluginStateStoreError {
     #[must_use]
     pub const fn kind(&self) -> PluginStateStoreErrorKind {
         self.kind
+    }
+}
+
+impl From<PluginStateStoreError> for AdminError {
+    fn from(error: PluginStateStoreError) -> Self {
+        let problem = match error.kind() {
+            PluginStateStoreErrorKind::Invalid => PluginError::InvalidState,
+            PluginStateStoreErrorKind::NotFound => PluginError::StateNotFound,
+            PluginStateStoreErrorKind::Conflict => PluginError::StateConflict,
+            PluginStateStoreErrorKind::Quota => PluginError::StateQuotaExceeded,
+            PluginStateStoreErrorKind::PermissionDenied => PluginError::StateFenceExpired,
+            PluginStateStoreErrorKind::Unavailable => PluginError::StateStoreUnavailable,
+        };
+        Self::from(problem).with_source(error)
     }
 }
 
@@ -262,7 +277,7 @@ pub trait PluginPackageInspector: Send + Sync {
         _expected_sha256: String,
         _theme: crate::model::plugins::PluginIconTheme,
     ) -> Result<Option<crate::model::plugins::PluginArtifactIconResource>, AdminError> {
-        Err(AdminError::unavailable("插件图标读取不可用"))
+        Err(PluginError::IconUnavailable.into())
     }
 
     /// 只读取已校验包的静态宿主要求；不得准备或启动插件进程
@@ -271,7 +286,7 @@ pub trait PluginPackageInspector: Send + Sync {
         _archive: Arc<[u8]>,
         _expected_sha256: String,
     ) -> Result<PluginCompatibilityRequirements, AdminError> {
-        Err(AdminError::unavailable("插件兼容性检查不可用"))
+        Err(PluginError::CompatibilityCheckUnavailable.into())
     }
 }
 

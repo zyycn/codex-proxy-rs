@@ -1,4 +1,5 @@
 import type { RequestOptions } from '../../request'
+import type { ApiProblem } from '../../types/problem'
 import type { AccountIdParam, AccountModelAccess, AccountRefreshResponse } from './types'
 import request, { requestOnce } from '../../request'
 
@@ -29,7 +30,7 @@ export interface AccountImportTaskItem {
   provider: string
   status: ImportItemStatus
   accountIds: string[]
-  message: string | null
+  problem?: ApiProblem
 }
 
 export interface AccountImportTaskDetail extends AccountImportTask {

@@ -13,6 +13,7 @@ use bytes::Bytes;
 use gateway_admin::model::{
     AdminError,
     plugins::instances::{PluginCapabilityBinding, PluginFailurePolicy},
+    problem::RuntimeError,
 };
 use gateway_core::{
     engine::extensions::ExtensionCallScope,
@@ -116,7 +117,7 @@ pub(crate) fn bind(
     binding: &PluginCapabilityBinding,
 ) -> Result<(), AdminError> {
     if binding.failure_policy != PluginFailurePolicy::Observe {
-        return Err(AdminError::invalid("观察绑定必须使用 observation/observe"));
+        return Err(RuntimeError::InvalidObserverBinding.into());
     }
     let compiled = subscriptions.get_or_insert_with(|| CompiledBindings {
         order: binding.order,
@@ -124,7 +125,7 @@ pub(crate) fn bind(
         websocket: None,
     });
     if compiled.order != binding.order {
-        return Err(AdminError::invalid("同一实例的观察绑定必须使用相同顺序"));
+        return Err(RuntimeError::InconsistentObserverOrder.into());
     }
     let event = binding.event.as_ref().and_then(|event| {
         serde_json::from_value::<EventKind>(serde_json::Value::String(event.clone())).ok()
@@ -132,10 +133,10 @@ pub(crate) fn bind(
     let target = match event {
         Some(EventKind::RequestCompleted) => &mut compiled.completed,
         Some(EventKind::WebSocketResponse) => &mut compiled.websocket,
-        None => return Err(AdminError::invalid("观察绑定必须选择有效事件类型")),
+        None => return Err(RuntimeError::InvalidObserverEvent.into()),
     };
     if target.replace(BindingScope::compile(binding)?).is_some() {
-        return Err(AdminError::invalid("同一观察事件不能重复绑定"));
+        return Err(RuntimeError::DuplicateObserverEvent.into());
     }
     Ok(())
 }

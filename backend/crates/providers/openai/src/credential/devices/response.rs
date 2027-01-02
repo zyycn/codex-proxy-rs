@@ -1,9 +1,9 @@
 //! 官方设备响应的严格校验与去除会话标识后的展示投影
 
-use super::{DeviceProblem, problem};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use gateway_admin::model::account_devices::AccountDevice;
+use gateway_admin::model::problem::ProviderError;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -44,15 +44,9 @@ pub(super) fn parse_devices(
     body: &str,
     account: &str,
     token_session: Option<&str>,
-) -> Result<Vec<ListedDevice>, DeviceProblem> {
-    let invalid = || {
-        problem(
-            "invalid_response",
-            "ChatGPT 返回的设备列表不完整或格式无法识别，操作已停止",
-        )
-    };
-    let value: Value = serde_json::from_str(body).map_err(|_| invalid())?;
-    let object = value.as_object().ok_or_else(invalid)?;
+) -> Result<Vec<ListedDevice>, ProviderError> {
+    let value: Value = serde_json::from_str(body).map_err(|_| ProviderError::DeviceListInvalid)?;
+    let object = value.as_object().ok_or(ProviderError::DeviceListInvalid)?;
     for key in [
         "has_more",
         "next_cursor",
@@ -64,20 +58,21 @@ pub(super) fn parse_devices(
             .get(key)
             .is_some_and(|value| !value.is_null() && value != false && value != "" && value != 0)
         {
-            return Err(invalid());
+            return Err(ProviderError::DeviceListInvalid);
         }
     }
     if object.get("show_session_manager") == Some(&Value::Bool(false)) {
-        return Err(problem(
-            "sessions_unavailable",
-            "该账号暂不支持登录设备管理",
-        ));
+        return Err(ProviderError::DeviceListUnavailable);
     }
-    let rows: Vec<Device> =
-        serde_json::from_value(object.get("devices").cloned().ok_or_else(invalid)?)
-            .map_err(|_| invalid())?;
+    let rows: Vec<Device> = serde_json::from_value(
+        object
+            .get("devices")
+            .cloned()
+            .ok_or(ProviderError::DeviceListInvalid)?,
+    )
+    .map_err(|_| ProviderError::DeviceListInvalid)?;
     if rows.len() > 200 || rows.iter().filter(|row| row.is_current_device).count() > 1 {
-        return Err(invalid());
+        return Err(ProviderError::DeviceListInvalid);
     }
     let mut sessions = HashSet::new();
     rows.into_iter()
@@ -88,7 +83,7 @@ pub(super) fn parse_devices(
                 || session.bytes().any(|byte| !(0x21..=0x7e).contains(&byte))
                 || !sessions.insert(session.clone())
             {
-                return Err(invalid());
+                return Err(ProviderError::DeviceListInvalid);
             }
             let credential_session = token_session == Some(session.as_str());
             let id = hex::encode(Sha256::digest(format!(

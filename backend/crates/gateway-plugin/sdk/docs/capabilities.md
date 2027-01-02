@@ -100,16 +100,18 @@ session.run(plugin).await?;
 
 通过 `dispatch` 访问原生接口时，账号、请求记录、统计和诊断都遵循[原生查询范围](../../../../../docs/api.md#用量查询范围)。使用[独立平台服务](providers.md#管理账号和目录)管理本实例的账号与模型，使用[用量服务](usage-data.md)查询插件业务数据
 
+先检查 HTTP 状态，再读取或关闭正文。管理接口成功时直接返回资源，`204` 无正文。失败时按 `application/problem+json` 解析，使用 `type` 区分原因，`title` 仅供展示。字段校验错误见 `errors[].pointer` 和 `errors[].type`
+
 独立 CLI 无网关 HTTP 路由，内部请求和队列查询返回 `fault`（`HTTP dispatcher is unavailable`）。受管出站 `host.http().send(request, body)` 不携带宿主管理身份
 
 | 操作 | 管理接口 |
 | --- | --- |
 | 低频读取账号与 Key 的等待数和占用数 | [`host.queues().snapshot(query)`](#实时队列) |
-| 查询管理员分组及可用成员容量 | [`GET /api/admin/account-groups`](../../../../../docs/api.md#6-账号分组)，分页读取 `data.items[].capacity.totalSlots`，`null` 表示不限 |
+| 查询管理员分组及可用成员容量 | [`GET /api/admin/account-groups`](../../../../../docs/api.md#6-账号分组)，分页读取 `items[].capacity.totalSlots`，`null` 表示不限 |
 | 调整启用状态、权重、并发上限或分组 | [`POST /api/admin/accounts/batch-update`](../../../../../docs/api.md#5-账号)，单个账号也可用，只提交需要修改的字段 |
 | 修改账号名称 | [`POST /api/admin/accounts/update`](../../../../../docs/api.md#5-账号)，先读取账号详情，保留其余必填设置 |
 
-单改权重用 `POST` 向 `/api/admin/accounts/batch-update` 发送 `{"accountIds":["acct_example"],"weight":7}`，带 `Content-Type: application/json`。查状态后读完或关闭正文
+单改权重用 `POST` 向 `/api/admin/accounts/batch-update` 发送 `{"accountIds":["acct_example"],"weight":7}`，带 `Content-Type: application/json`
 
 `concurrencyLimit: null` 恢复继承，`groupIds` 整组替换。[账号写入](../../../../../docs/api.md#管理写入一致性)不比较版本，仅增删自有组成员用[自有资源回调](#自有资源与维护)
 
@@ -132,7 +134,8 @@ async fn queues(host: &HostClient) -> Result<QueueSnapshot, PluginFault> {
 ```
 
 - **计数**　读取 `accounts[].ordinary`、`accounts[].reserved` 和 `client_keys[].counts` 的 `waiting` 与 `in_flight`。计数不可读为 `None`，没有队位或租约为 `Some(0)`。查询不验证资源存在性，不预留容量。调度处理器直接使用[本轮候选](#账号调度)
-- **响应**　SDK 通过内部 HTTP 分派一次，读取正文并校验状态码、管理信封和结果 ID 顺序。正文上限 256 KiB，超限返回 `capacity`，读取失败或超限时尝试关闭。管理信封有效但 HTTP 状态或业务码非 200 时返回 `rejected`，响应格式或顺序无效时返回 `fault`
+- **响应**　SDK 通过内部 HTTP 分派一次。HTTP 200 的正文直接解析为 `QueueSnapshot`，并校验两组 ID 的顺序和数量。正文上限 256 KiB，超限返回 `capacity`，读取失败或超限时尝试关闭
+- **失败**　HTTP 4xx 或 5xx 且 Problem 有效时，返回 `code` 为 `rejected` 的 `PluginFault`。`http_status` 保留 HTTP 状态，`message` 取自 `title`，`details` 保留完整 Problem。状态与正文不符、响应格式错误或 ID 顺序不符时返回 `fault`
 
 ### 基础事实
 

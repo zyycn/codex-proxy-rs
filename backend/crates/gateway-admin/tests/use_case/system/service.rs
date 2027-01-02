@@ -148,10 +148,16 @@ async fn system_failure_should_preserve_safe_message_source_and_redaction_marker
         error.kind(),
         gateway_admin::model::AdminErrorKind::BadGateway
     );
-    assert_eq!(error.message(), "更新包下载失败");
+    assert_eq!(error.problem().type_uri, "/problems/system/upstream-failed");
+    assert!(
+        !serde_json::to_string(error.problem())
+            .unwrap()
+            .contains("native transport diagnostic")
+    );
     assert!(!format!("{error} {error:?}").contains("native transport diagnostic"));
     let details = error.error_details().expect("host error details");
     assert!(details.as_str().contains("native transport diagnostic"));
+    assert!(details.as_str().contains("更新包下载失败"));
     let details: serde_json::Value = serde_json::from_str(details.as_str()).expect("details JSON");
     assert_eq!(details["redacted"], true);
 }

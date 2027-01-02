@@ -4,7 +4,7 @@ import { computed, shallowRef } from 'vue'
 import { deleteProxies, MAX_PROXY_BATCH_SIZE } from '@/api'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
-import { notification as ZNotification } from '@/plugins/notification'
+import { notificationMessage, notification as ZNotification } from '@/plugins/notification'
 import { deletionRequestFailure, summarizeDeletion } from '@/utils/batchResult'
 import { checkBatchSelection } from '@/utils/batchSelection'
 import { errorMessage } from '@/utils/operation'
@@ -48,7 +48,7 @@ export function useProxyDeletion(options: ProxyDeletionOptions) {
     try {
       const commands = targets.map(({ id, revision }) => ({ id, revision }))
       const results = await deleteProxies(commands, { silent: true, signal: request.signal }).catch(deletionRequestFailure)
-      const { deletedCount, deselect, failure, uncertain } = summarizeDeletion(targets.map(row => row.id), results)
+      const { deletedCount, deselect, failure, details } = summarizeDeletion(targets.map(row => row.id), results)
       if (!request.isCurrent(requestId))
         return
       const retained = new Set(options.selectedIds.value)
@@ -59,20 +59,18 @@ export function useProxyDeletion(options: ProxyDeletionOptions) {
       if (!request.isCurrent(requestId))
         return
       showDelete.value = false
-      const summary = []
-      if (targets.length > 1 && !uncertain)
-        summary.push(t('proxies.actions.deleteSummary', { removed: deletedCount, total: targets.length }))
-      else if (deletedCount && !uncertain)
-        summary.push(t('proxies.actions.deleted'))
-      if (failure)
-        summary.push(failure)
+      const summary = targets.length > 1
+        ? t('common.batch.deletionSummary', { deleted: deletedCount, total: targets.length })
+        : t('proxies.actions.deleted')
       if (!refreshed)
-        summary.push(t('proxies.actions.refreshFailed'))
+        details.unshift(failure || summary)
       const notify = failure || !refreshed
         ? ZNotification.warning
         : ZNotification.success
       notify({
-        message: summary.join(' · '),
+        message: notificationMessage(!refreshed
+          ? t('proxies.actions.refreshFailed')
+          : failure || summary, details),
       })
     }
     catch (error) {

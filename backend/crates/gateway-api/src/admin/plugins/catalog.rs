@@ -2,20 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use axum::{
-    Router,
-    extract::{Path, State},
-    http::StatusCode,
-    response::IntoResponse,
-    routing::get,
-};
-use gateway_admin::model::{
-    PageSize,
-    plugins::{
-        PluginArtifactIcon, PluginContribution,
-        catalog::{PluginCatalogItem, PluginCatalogStatus, PluginDetail},
-        instances::{PluginApiDeprecation, PluginInstanceView},
-    },
+use axum::{Router, extract::State, http::StatusCode, response::IntoResponse, routing::get};
+use gateway_admin::model::plugins::{
+    PluginArtifactIcon, PluginContribution,
+    catalog::{PluginCatalogItem, PluginCatalogStatus, PluginDetail},
+    instances::{PluginApiDeprecation, PluginInstanceView},
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,10 +16,7 @@ use super::{
 };
 use crate::{
     SessionState,
-    admin::{
-        AdminAuth, AdminEnvelope, AdminError, AdminQuery, AdminResponse, PageMeta,
-        wire::map_admin_service_error,
-    },
+    admin::{AdminAuth, AdminError, AdminPath, AdminQuery, AdminResponse, PageMeta},
 };
 
 pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Router<S> {
@@ -127,8 +115,7 @@ async fn list<S: SessionState + Send + Sync>(
     AdminQuery(query): AdminQuery<CatalogQuery>,
 ) -> Result<impl IntoResponse, AdminError> {
     let page = query.page.unwrap_or(1);
-    let size = PageSize::new(query.page_size.unwrap_or(20))
-        .map_err(|_| AdminError::bad_request("分页大小不合法"))?;
+    let size = crate::validation::page_size(query.page_size.unwrap_or(20))?;
     let result = state
         .admin_services()
         .plugins()
@@ -138,12 +125,11 @@ async fn list<S: SessionState + Send + Sync>(
             query.search.as_deref().unwrap_or_default(),
             query.status,
         )
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     let pages = result.total.div_ceil(u64::from(size.get()));
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(CatalogPage {
+        CatalogPage {
             items: result.items.into_iter().map(Into::into).collect(),
             page: PageMeta::new(
                 page,
@@ -153,7 +139,7 @@ async fn list<S: SessionState + Send + Sync>(
             ),
             config_revision: result.config_revision,
             pending_count: result.pending_count,
-        }),
+        },
     ))
 }
 
@@ -184,18 +170,10 @@ impl From<PluginDetail> for Detail {
 async fn detail<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
-    Path(id): Path<String>,
+    AdminPath(id): AdminPath<String>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let result = state
-        .admin_services()
-        .plugins()
-        .plugin_detail(&id)
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(result.map(Detail::from)),
-    ))
+    let result = state.admin_services().plugins().plugin_detail(&id).await?;
+    Ok(AdminResponse::new(StatusCode::OK, result.map(Detail::from)))
 }
 
 #[derive(Serialize)]
@@ -211,15 +189,10 @@ async fn runtime<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let result = state
-        .admin_services()
-        .plugins()
-        .runtime()
-        .await
-        .map_err(map_admin_service_error)?;
+    let result = state.admin_services().plugins().runtime().await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(Runtime {
+        Runtime {
             config_revision: result.config_revision,
             published_revision: result.published_revision,
             pending_count: result.pending_count,
@@ -228,6 +201,6 @@ async fn runtime<S: SessionState + Send + Sync>(
                 .into_iter()
                 .map(|(id, value)| (id, value.into()))
                 .collect(),
-        }),
+        },
     ))
 }

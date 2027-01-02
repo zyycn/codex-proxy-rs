@@ -1,5 +1,6 @@
 //! 双凭据会话的签发、摘要校验与短窗口重试，不持久化可直接使用的凭据
 
+use crate::model::problem::AuthError;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
 use rand_core::{OsRng, RngCore as _};
@@ -9,7 +10,7 @@ use subtle::ConstantTimeEq as _;
 use super::DefaultAuthService;
 use crate::{
     model::{
-        AdminError, AdminErrorKind,
+        AdminError,
         auth::{AuthSession, SessionGrant, SessionRefreshReplay, SessionRenewal, SessionSubject},
     },
     use_case::map_store_error,
@@ -206,9 +207,6 @@ impl DefaultAuthService {
                 return Ok(None);
             }
         }
-        Err(AdminError::new(
-            AdminErrorKind::Unavailable,
-            "会话正在变更，请重试",
-        ))
+        Err(AdminError::from(AuthError::SessionChanging))
     }
 }

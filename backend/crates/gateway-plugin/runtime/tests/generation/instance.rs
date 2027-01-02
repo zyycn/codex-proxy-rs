@@ -117,6 +117,24 @@ async fn failed_required_instance_cancels_earlier_registration_and_reclaims_both
 }
 
 #[tokio::test]
+async fn invalid_call_budget_reports_the_wire_stage_and_milliseconds() {
+    let (_cache, store, runtime) = super::setup().await;
+    let mut snapshot = store.snapshot.lock().unwrap().clone();
+    snapshot.instances[0].configuration = serde_json::json!({
+        "call_budgets_ms": {"command_line": 0},
+    });
+    let error = PluginPreparation::prepare(&runtime, snapshot)
+        .await
+        .expect_err("a zero call budget must reject the candidate");
+    let problem = serde_json::to_value(error.problem()).unwrap();
+    assert_eq!(problem["type"], "/problems/runtime/invalid-call-budget");
+    assert_eq!(
+        problem["params"],
+        serde_json::json!({"field": "command_line", "milliseconds": 0})
+    );
+}
+
+#[tokio::test]
 async fn registration_with_a_changed_contribution_id_is_rejected() {
     let (cache, store, runtime) =
         super::setup_with_contributions(Contributions::from([crate::support::contribution(
@@ -137,9 +155,9 @@ async fn registration_with_a_changed_contribution_id_is_rejected() {
     let error = PluginPreparation::prepare(&runtime, snapshot)
         .await
         .expect_err("a changed registration contribution id must be rejected");
-    assert!(
-        error.to_string().contains("插件注册结果与清单不符"),
-        "unexpected preparation failure: {error}"
+    assert_eq!(
+        error.problem().type_uri,
+        "/problems/runtime/registration-mismatch"
     );
 }
 
@@ -197,20 +215,23 @@ async fn capability_registration_checks_json_bytes_before_decoding_and_redacts_c
     let marker = "敏感内容";
     let oversized = json!(format!("{marker}{}", "x".repeat(65537 - marker.len() - 2)));
     for (field, capability) in [
-        ("command_registration", "插件命令"),
-        ("management_registration", "插件管理扩展"),
-        ("model_catalog", "插件模型目录"),
-        ("upstream_registration", "上游适配器"),
+        ("command_registration", "command_line"),
+        ("management_registration", "management"),
+        ("model_catalog", "model_catalog"),
+        ("upstream_registration", "upstream_adapter"),
     ] {
         let mut invalid = snapshot.clone();
         invalid.instances[0].configuration[field] = oversized.clone();
         let error = PluginPreparation::prepare(&runtime, invalid)
             .await
             .expect_err("oversized registration must fail before decoding");
-        assert!(error.message().contains(capability), "{error}");
-        assert!(error.message().contains("65537"), "{error}");
-        assert!(error.message().contains("65536"), "{error}");
-        assert!(!error.message().contains(marker));
+        let problem = serde_json::to_value(error.problem()).unwrap();
+        assert_eq!(problem["type"], "/problems/runtime/registration-too-large");
+        assert_eq!(
+            problem["params"],
+            json!({"field": capability, "bytes": 65537, "limit": 65536})
+        );
+        assert!(!problem.to_string().contains(marker));
     }
 }
 

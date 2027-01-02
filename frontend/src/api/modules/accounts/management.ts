@@ -1,7 +1,6 @@
 import type { RequestOptions } from '../../request'
-import type { BatchResult } from '../../types/batch'
 import type { Account, AccountIdParam, AccountModelAccess, AccountQuotaBucketSettings, AccountRefreshResponse } from './types'
-import request, { requestOnce } from '../../request'
+import request, { requestBatch, requestOnce } from '../../request'
 
 export interface AccountPageMeta {
   page: number
@@ -160,7 +159,7 @@ export function batchUpdateAccounts(data: AccountBatchUpdateParam) {
 }
 
 export function deleteAccounts(data: { provider: string, accountId: string }[], options: RequestOptions = {}) {
-  return requestOnce<BatchResult<{ configRevision: number }>[]>({
+  return requestBatch<{ configRevision: number }>({
     url: '/api/admin/accounts/delete',
     method: 'POST',
     data,

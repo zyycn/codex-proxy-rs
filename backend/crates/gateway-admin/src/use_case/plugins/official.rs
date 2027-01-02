@@ -6,12 +6,13 @@ use serde::Deserialize;
 
 use crate::{
     model::{
-        AdminError, AdminErrorKind, MutationActor, MutationContext,
+        AdminError, MutationActor, MutationContext,
         plugins::{
             InspectedPluginArtifact, PluginHostCompatibility, PluginSource,
             official::{OfficialPluginImport, OfficialPluginReleaseIdentity},
             valid_artifact_sha256,
         },
+        problem::PluginError,
     },
     ports::plugin_release::{
         OfficialPluginReleaseFiles, OfficialPluginReleaseReadError,
@@ -87,10 +88,7 @@ impl PluginsService {
         context: &MutationContext,
     ) -> Result<OfficialPluginImport, AdminError> {
         if !matches!(context.actor, MutationActor::System) {
-            return Err(AdminError::new(
-                AdminErrorKind::Forbidden,
-                "官方插件只能由宿主发行导入",
-            ));
+            return Err(PluginError::OfficialImportRestricted.into());
         }
         let Some(bytes) = files.manifest().await.map_err(map_read_error)? else {
             return Ok(OfficialPluginImport {
@@ -103,8 +101,7 @@ impl PluginsService {
             plugins,
             plugins_len,
         } = validate_manifest(&bytes, identity)?;
-        let platform = current_platform()
-            .ok_or_else(|| AdminError::invalid("当前平台不支持官方插件发行物"))?;
+        let platform = current_platform().ok_or(PluginError::UnsupportedPlatform)?;
         let mut validated = Vec::with_capacity(plugins.len());
 
         // 先完成整份清单的静态检查；持久化故障后的已提交前缀由下次启动幂等补齐
@@ -157,7 +154,7 @@ fn validate_manifest(
     if manifest.gateway_version != identity.gateway_version
         || manifest.gateway_git_sha != identity.gateway_git_sha
     {
-        return Err(invalid_manifest());
+        return Err(PluginError::InvalidOfficialManifest.into());
     }
     let plugins_len = manifest.plugins.len();
     Ok(ValidatedManifest {
@@ -179,7 +176,7 @@ pub(crate) fn validate_update_release(
 ) -> Result<SealedReleaseManifest, AdminError> {
     let manifest = parse_manifest(bytes)?;
     if manifest.gateway_version != target_version {
-        return Err(invalid_manifest());
+        return Err(PluginError::InvalidOfficialManifest.into());
     }
     Ok(manifest)
 }
@@ -191,31 +188,33 @@ fn parse_host_compatibility(
     if value.get("schema_version") == Some(&serde_json::json!(1))
         && value.get("permissions") == Some(&serde_json::json!([]))
     {
-        let fields = value.as_object_mut().ok_or_else(invalid_manifest)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or(PluginError::InvalidOfficialManifest)?;
         fields.remove("permissions");
         fields.insert("schema_version".into(), serde_json::json!(2));
     }
     let compatibility: PluginHostCompatibility =
-        serde_json::from_value(value).map_err(|_| invalid_manifest())?;
+        serde_json::from_value(value).map_err(|_| PluginError::InvalidOfficialManifest)?;
     compatibility
         .is_valid()
         .then_some(compatibility)
-        .ok_or_else(invalid_manifest)
+        .ok_or_else(|| PluginError::InvalidOfficialManifest.into())
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<SealedReleaseManifest, AdminError> {
     if bytes.len() > MAXIMUM_MANIFEST_BYTES {
-        return Err(invalid_manifest());
+        return Err(PluginError::InvalidOfficialManifest.into());
     }
     let manifest: SealedReleaseManifest =
-        serde_json::from_slice(bytes).map_err(|_| invalid_manifest())?;
+        serde_json::from_slice(bytes).map_err(|_| PluginError::InvalidOfficialManifest)?;
     if manifest.schema_version != MANIFEST_SCHEMA_VERSION
         || !manifest.sealed
         || !valid_text(&manifest.gateway_version, MAXIMUM_VERSION_BYTES)
         || !valid_git_sha(&manifest.gateway_git_sha)
         || manifest.plugins.len() > MAXIMUM_PLUGINS
     {
-        return Err(invalid_manifest());
+        return Err(PluginError::InvalidOfficialManifest.into());
     }
     let mut plugin_ids = BTreeSet::new();
     let mut archives = BTreeSet::new();
@@ -230,7 +229,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<SealedReleaseManifest, AdminError> {
             || plugin.artifacts.is_empty()
             || plugin.artifacts.len() > MAXIMUM_ARTIFACTS_PER_PLUGIN
         {
-            return Err(invalid_manifest());
+            return Err(PluginError::InvalidOfficialManifest.into());
         }
         let mut platforms = BTreeSet::new();
         for artifact in &plugin.artifacts {
@@ -241,7 +240,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<SealedReleaseManifest, AdminError> {
                 ))
                 || !archives.insert(artifact.archive.as_str())
             {
-                return Err(invalid_manifest());
+                return Err(PluginError::InvalidOfficialManifest.into());
             }
         }
     }
@@ -280,9 +279,12 @@ fn select_artifact(
             && artifact.os == current.runtime_os
             && artifact.architecture == current.runtime_architecture
     });
-    let selected = matching.next().cloned().ok_or_else(invalid_manifest)?;
+    let selected = matching
+        .next()
+        .cloned()
+        .ok_or(PluginError::InvalidOfficialManifest)?;
     if matching.next().is_some() {
-        return Err(invalid_manifest());
+        return Err(PluginError::InvalidOfficialManifest.into());
     }
     Ok(selected)
 }
@@ -302,7 +304,7 @@ fn validate_inspected(
             .iter()
             .any(|value| value == &format!("{}-{}", artifact.os, artifact.architecture))
     {
-        return Err(AdminError::invalid("官方插件包身份与发行清单不一致"));
+        return Err(PluginError::OfficialPackageMismatch.into());
     }
     Ok(())
 }
@@ -332,15 +334,13 @@ fn valid_archive_name(value: &str) -> bool {
 fn map_read_error(error: OfficialPluginReleaseReadError) -> AdminError {
     match error.kind() {
         OfficialPluginReleaseReadErrorKind::Invalid
-        | OfficialPluginReleaseReadErrorKind::NotFound => invalid_manifest(),
+        | OfficialPluginReleaseReadErrorKind::NotFound => {
+            PluginError::InvalidOfficialManifest.into()
+        }
         OfficialPluginReleaseReadErrorKind::Unavailable => {
-            AdminError::unavailable("官方插件发行物暂不可读取")
+            PluginError::OfficialPackageUnavailable.into()
         }
     }
-}
-
-fn invalid_manifest() -> AdminError {
-    AdminError::invalid("官方插件发行清单不合法或不属于当前宿主发行物")
 }
 
 fn current_platform() -> Option<Platform> {

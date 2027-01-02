@@ -62,7 +62,7 @@ async fn version_exposes_only_build_identifiers_for_key_sessions() {
     let response = get(&app, "version", "", &cookie).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        response_json(response).await["data"],
+        response_json(response).await,
         json!({"version": "3.7.0", "gitSha": "internal-revision"})
     );
     assert_eq!(
@@ -88,7 +88,7 @@ async fn config_reveals_only_the_session_keys_name_and_plaintext() {
     let cookie = login(&app, "key").await;
     let response = get(&app, "config", "", &cookie).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let data = response_json(response).await["data"].clone();
+    let data = response_json(response).await;
     assert_eq!(
         data,
         json!({
@@ -118,7 +118,10 @@ async fn config_rejects_caller_selected_scope() {
     ] {
         let response = get(&app, "config", query, &cookie).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert!(response_json(response).await["data"].is_null());
+        assert_eq!(
+            response_json(response).await["type"],
+            "/problems/common/invalid-query"
+        );
     }
 }
 
@@ -169,7 +172,7 @@ async fn overview_scopes_every_query_and_projects_only_key_visible_fields() {
     let cookie = login(&app, "key").await;
     let response = get(&app, "overview", "&model=%20coding%20", &cookie).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let data = response_json(response).await["data"].clone();
+    let data = response_json(response).await;
     assert_fields(
         &data,
         &[
@@ -284,7 +287,7 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let data = response_json(response).await["data"].clone();
+        let data = response_json(response).await;
         assert_eq!(data["currentPage"], 3);
         assert_eq!(data["pageSize"], 10);
         assert_eq!(data["total"], 1);
@@ -388,7 +391,7 @@ async fn records_show_the_selected_preset_alongside_the_request_effort() {
             record.reasoning_preset = Some(preset.to_owned());
         }
         let data = response_json(get(&app, "records", "&kind=all", &cookie).await).await;
-        let record = &data["data"]["items"][0];
+        let record = &data["items"][0];
         assert_eq!(record["reasoningEffort"], effort);
         assert_eq!(record["reasoningPreset"], preset);
     }
@@ -417,7 +420,7 @@ async fn failed_records_without_usage_keep_token_and_billing_details_unknown() {
     let response = get(&app, "records", "&kind=error", &cookie).await;
     assert_eq!(response.status(), StatusCode::OK);
     let data = response_json(response).await;
-    let record = &data["data"]["items"][0];
+    let record = &data["items"][0];
     assert_eq!(record["status"], "error");
     assert_eq!(record["statusCode"], 502);
     assert!(record["tokenDetails"].is_null());
@@ -442,7 +445,10 @@ async fn missing_admin_and_revoked_sessions_cannot_read_key_usage() {
         fixture.auth.enabled.store(false, Ordering::SeqCst);
         let response = get(&app, resource, "", &key).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(response_json(response).await["code"], 40101);
+        assert_eq!(
+            response_json(response).await["type"],
+            "/problems/auth/session-required"
+        );
         fixture.auth.enabled.store(true, Ordering::SeqCst);
     }
     assert!(fixture.observations.lock().unwrap().records.is_empty());
@@ -525,7 +531,7 @@ async fn empty_and_non_billable_usage_have_zero_cost_but_unknown_pricing_stays_u
             summary.attempts.cost_coverage.unavailable_count = requests - free;
             data.trend = Some(Vec::new());
         }
-        let data = response_json(get(&app, "overview", "", &cookie).await).await["data"].clone();
+        let data = response_json(get(&app, "overview", "", &cookie).await).await;
         assert_eq!(
             data["summary"]["costUsd"],
             if requests == free {
@@ -584,6 +590,17 @@ async fn namespace_errors_remain_json_and_uncacheable() {
             .unwrap();
         assert_eq!(response.status(), status);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        assert!(response_json(response).await["code"].is_number());
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        let problem = response_json(response).await;
+        assert_eq!(problem["status"], status.as_u16());
+        let expected = if status == StatusCode::METHOD_NOT_ALLOWED {
+            "/problems/common/method-not-allowed"
+        } else {
+            "/problems/common/route-not-found"
+        };
+        assert_eq!(problem["type"], expected);
     }
 }

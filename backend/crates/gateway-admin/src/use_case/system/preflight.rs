@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    model::{AdminErrorKind, Revision},
+    model::{AdminErrorKind, Revision, problem::SystemError},
     ports::{
         plugins::{PluginPackageInspector, PluginStore},
         store::{AdminStoreErrorKind, MigrationReadiness, MigrationStore},
@@ -25,9 +25,9 @@ fn validated_release(
     candidate: &SystemUpdateCandidate,
 ) -> Result<(semver::Version, SealedReleaseManifest), SystemOperationError> {
     let target = candidate.target_version.trim_start_matches('v');
-    let version = semver::Version::parse(target).map_err(|_| invalid("目标网关版本不合法"))?;
+    let version = semver::Version::parse(target).map_err(|_| SystemError::TargetVersionInvalid)?;
     let manifest = validate_update_release(&candidate.release_manifest, target)
-        .map_err(|_| invalid("目标发行清单不合法或版本不匹配"))?;
+        .map_err(|_| SystemError::ManifestInvalid)?;
     Ok((version, manifest))
 }
 
@@ -87,7 +87,7 @@ impl SystemUpdatePreflight for AdminSystemUpdatePreflight {
             .await
             .map_err(|error| {
                 let failure = if error.kind() == AdminStoreErrorKind::Invalid {
-                    invalid("更新包的数据库迁移清单无效，请更换发行包")
+                    SystemError::MigrationManifestInvalid.into()
                 } else {
                     internal("无法完成数据库升级检查，请检查数据库连接和权限后重试")
                 };
@@ -108,12 +108,17 @@ impl SystemUpdatePreflight for AdminSystemUpdatePreflight {
                     notice,
                 })
             }
-            MigrationReadiness::HistoryConflict { version } => Err(conflict(format!(
-                "数据库迁移 {version:04} 的记录与目标版本不一致，已停止更新，请核对迁移记录和发行版本"
-            ))),
-            MigrationReadiness::SchemaConflict { version, object } => Err(conflict(format!(
-                "数据库对象 {object} 不符合迁移 {version:04} 的结构要求，已停止更新，请核对数据库结构或等待修复版本"
-            ))),
+            MigrationReadiness::HistoryConflict { version } => Err(SystemError::HistoryConflict {
+                version: format!("{version:04}"),
+            }
+            .into()),
+            MigrationReadiness::SchemaConflict { version, object } => {
+                Err(SystemError::SchemaConflict {
+                    version: format!("{version:04}"),
+                    object,
+                }
+                .into())
+            }
         }
     }
 
@@ -127,7 +132,7 @@ impl SystemUpdatePreflight for AdminSystemUpdatePreflight {
     async fn confirm_revision(&self, expected: Revision) -> Result<(), SystemOperationError> {
         let current = self.config_revision().await?;
         if current != expected {
-            return Err(conflict("插件配置已变化，请重新执行系统更新"));
+            return Err(SystemError::PluginConfigChanged.into());
         }
         Ok(())
     }
@@ -137,9 +142,9 @@ fn map_store_error(error: crate::ports::store::AdminStoreError) -> SystemOperati
     match error.kind() {
         AdminStoreErrorKind::StaleRevision
         | AdminStoreErrorKind::DuplicateName
-        | AdminStoreErrorKind::Conflict => conflict("插件配置已变化，请重新执行系统更新"),
+        | AdminStoreErrorKind::Conflict => SystemError::PluginConfigChanged.into(),
         AdminStoreErrorKind::Invalid | AdminStoreErrorKind::NotFound => {
-            conflict("启用插件的制品不完整，无法执行系统更新")
+            SystemError::PluginIncomplete.into()
         }
         AdminStoreErrorKind::Unavailable => internal("插件配置暂不可读取"),
     }
@@ -148,18 +153,10 @@ fn map_store_error(error: crate::ports::store::AdminStoreError) -> SystemOperati
 fn map_inspection_error(error: crate::model::AdminError) -> SystemOperationError {
     match error.kind() {
         AdminErrorKind::Invalid | AdminErrorKind::Conflict | AdminErrorKind::NotFound => {
-            conflict("启用插件的制品无法通过兼容性检查")
+            SystemError::PluginIncompatible.into()
         }
         _ => internal("插件兼容性检查暂不可用"),
     }
-}
-
-fn invalid(message: impl Into<String>) -> SystemOperationError {
-    SystemOperationError::new(SystemOperationErrorKind::Invalid, message)
-}
-
-fn conflict(message: impl Into<String>) -> SystemOperationError {
-    SystemOperationError::new(SystemOperationErrorKind::Conflict, message)
 }
 
 fn internal(message: impl Into<String>) -> SystemOperationError {
@@ -262,10 +259,10 @@ impl SystemRestartPreflight for ConfirmedPluginRestart {
             .as_ref()
             .is_some_and(|confirmed| confirmed != &plan)
         {
-            return Err(conflict("插件配置或目标版本已变化，请重新检查并确认重启"));
+            return Err(SystemError::RestartPlanChanged.into());
         }
         if !plan.incompatible_plugins.is_empty() && self.confirmation.is_none() {
-            return Err(conflict("请先确认插件兼容性风险，再重启服务"));
+            return Err(SystemError::RiskConfirmationRequired.into());
         }
         let revision =
             Revision::new(plan.config_revision).map_err(|_| internal("插件配置版本不合法"))?;

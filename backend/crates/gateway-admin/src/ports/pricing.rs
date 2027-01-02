@@ -1,6 +1,6 @@
 //! 手动同步的外部价目来源；网络和外部文档解析由 Host 实现
 
-use crate::model::{AdminError, pricing::PricingSyncPreview};
+use crate::model::{AdminError, pricing::PricingSyncPreview, problem::PricingError};
 use async_trait::async_trait;
 use gateway_core::metering::{ModelPriceOverride, TokenPriceOverride};
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,9 +143,7 @@ impl PricingSourceScope {
                 })
             })
         {
-            return Err(AdminError::bad_gateway(
-                "无法读取 models.dev 价目，现有价格不变",
-            ));
+            return Err(PricingError::SourceUnavailable.into());
         }
         result.skipped.sort();
         Ok(result)

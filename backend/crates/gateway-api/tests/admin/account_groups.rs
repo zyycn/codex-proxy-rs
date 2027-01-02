@@ -27,28 +27,25 @@ async fn list_route_should_keep_camel_case_group_and_page_wire() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let value = response_json(response).await;
-    assert_eq!(value["data"]["page"]["page"], 1);
-    assert_eq!(value["data"]["page"]["pageSize"], 1);
-    assert_eq!(value["data"]["page"]["total"], 1);
-    assert_eq!(value["data"]["page"]["totalPages"], 1);
-    assert_eq!(value["data"]["configRevision"], 7);
-    assert_eq!(value["data"]["items"][0]["id"], PRIMARY_GROUP_ID);
-    assert_eq!(value["data"]["items"][0]["memberCount"], 2);
+    assert_eq!(value["page"]["page"], 1);
+    assert_eq!(value["page"]["pageSize"], 1);
+    assert_eq!(value["page"]["total"], 1);
+    assert_eq!(value["page"]["totalPages"], 1);
+    assert_eq!(value["configRevision"], 7);
+    assert_eq!(value["items"][0]["id"], PRIMARY_GROUP_ID);
+    assert_eq!(value["items"][0]["memberCount"], 2);
     assert_eq!(
-        value["data"]["items"][0]["providerCounts"],
+        value["items"][0]["providerCounts"],
         json!({"openai": 1, "xai": 1})
     );
-    assert_eq!(value["data"]["items"][0]["clientKeyCount"], 2);
-    assert_eq!(value["data"]["items"][0]["accountSummary"]["available"], 1);
-    assert_eq!(value["data"]["items"][0]["accountSummary"]["limited"], 1);
-    assert_eq!(value["data"]["items"][0]["accountSummary"]["total"], 2);
-    assert_eq!(value["data"]["items"][0]["capacity"]["usedSlots"], 0);
-    assert_eq!(value["data"]["items"][0]["capacity"]["totalSlots"], 1);
-    assert_eq!(value["data"]["items"][0]["usage"]["todayUsd"], "1.25");
-    assert_eq!(
-        value["data"]["items"][0]["usage"]["retainedTotalUsd"],
-        "5.5"
-    );
+    assert_eq!(value["items"][0]["clientKeyCount"], 2);
+    assert_eq!(value["items"][0]["accountSummary"]["available"], 1);
+    assert_eq!(value["items"][0]["accountSummary"]["limited"], 1);
+    assert_eq!(value["items"][0]["accountSummary"]["total"], 2);
+    assert_eq!(value["items"][0]["capacity"]["usedSlots"], 0);
+    assert_eq!(value["items"][0]["capacity"]["totalSlots"], 1);
+    assert_eq!(value["items"][0]["usage"]["todayUsd"], "1.25");
+    assert_eq!(value["items"][0]["usage"]["retainedTotalUsd"], "5.5");
 }
 
 #[tokio::test]
@@ -66,7 +63,7 @@ async fn options_route_should_return_only_lightweight_group_fields() {
     assert_eq!(response.status(), StatusCode::OK);
     let value = response_json(response).await;
     assert_eq!(
-        value["data"]["items"][0],
+        value["items"][0],
         json!({
             "id": PRIMARY_GROUP_ID,
             "name": "Alpha routing",
@@ -74,11 +71,11 @@ async fn options_route_should_return_only_lightweight_group_fields() {
             "enabled": true
         })
     );
-    assert_eq!(value["data"]["page"]["page"], 1);
-    assert_eq!(value["data"]["page"]["pageSize"], 1);
-    assert_eq!(value["data"]["page"]["total"], 1);
-    assert_eq!(value["data"]["page"]["totalPages"], 1);
-    assert_eq!(value["data"]["configRevision"], 7);
+    assert_eq!(value["page"]["page"], 1);
+    assert_eq!(value["page"]["pageSize"], 1);
+    assert_eq!(value["page"]["total"], 1);
+    assert_eq!(value["page"]["totalPages"], 1);
+    assert_eq!(value["configRevision"], 7);
 }
 
 #[tokio::test]
@@ -126,7 +123,7 @@ async fn models_route_reads_the_published_group_catalog() {
     let response = request(router(&fixture), Method::GET, &uri, None, true).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        response_json(response).await["data"],
+        response_json(response).await,
         json!({"models":[{"id":"model-a", "label":"model-a"}]})
     );
     let unauthorized = request(router(&fixture), Method::GET, &uri, None, false).await;
@@ -152,26 +149,26 @@ async fn create_route_should_create_an_empty_group() {
     assert_eq!(response.status(), StatusCode::CREATED);
     let value = response_json(response).await;
     assert!(
-        value["data"]["id"]
+        value["id"]
             .as_str()
             .is_some_and(|id| id.starts_with("grp_") && id.len() == 36)
     );
-    assert_eq!(value["data"]["record"]["name"], "Gamma routing");
-    assert_eq!(value["data"]["record"]["memberCount"], 0);
-    assert_eq!(value["data"]["record"]["providerCounts"], json!({}));
-    assert_eq!(value["data"]["record"]["color"], "#A855F780");
-    assert_eq!(value["data"]["record"]["fastMode"], "default");
-    assert_eq!(value["data"]["record"]["allowImageGeneration"], true);
-    assert_eq!(value["data"]["record"]["allowSubagents"], true);
-    assert_eq!(value["data"]["record"]["allowVideoUnderstanding"], true);
-    assert_eq!(value["data"]["record"]["allowLive"], true);
-    assert_eq!(value["data"]["record"]["allowTranscription"], true);
-    assert_eq!(value["data"]["record"]["allowSound"], true);
+    assert_eq!(value["record"]["name"], "Gamma routing");
+    assert_eq!(value["record"]["memberCount"], 0);
+    assert_eq!(value["record"]["providerCounts"], json!({}));
+    assert_eq!(value["record"]["color"], "#A855F780");
+    assert_eq!(value["record"]["fastMode"], "default");
+    assert_eq!(value["record"]["allowImageGeneration"], true);
+    assert_eq!(value["record"]["allowSubagents"], true);
+    assert_eq!(value["record"]["allowVideoUnderstanding"], true);
+    assert_eq!(value["record"]["allowLive"], true);
+    assert_eq!(value["record"]["allowTranscription"], true);
+    assert_eq!(value["record"]["allowSound"], true);
     assert_eq!(
-        value["data"]["record"]["modelAccess"],
+        value["record"]["modelAccess"],
         json!({"mode":"all","models":[]})
     );
-    assert_eq!(value["data"]["configRevision"], 8);
+    assert_eq!(value["configRevision"], 8);
 }
 
 #[tokio::test]
@@ -193,9 +190,9 @@ async fn update_route_should_replace_group_fields() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let value = response_json(response).await;
-    assert_eq!(value["data"]["record"]["name"], "Renamed routing");
-    assert!(value["data"]["record"]["description"].is_null());
-    assert_eq!(value["data"]["record"]["color"], "#F43F5ECC");
+    assert_eq!(value["record"]["name"], "Renamed routing");
+    assert!(value["record"]["description"].is_null());
+    assert_eq!(value["record"]["color"], "#F43F5ECC");
 }
 
 #[tokio::test]
@@ -220,13 +217,13 @@ async fn enable_and_disable_routes_should_set_explicit_group_state() {
 
     assert_eq!(disabled.status(), StatusCode::OK);
     assert!(
-        !response_json(disabled).await["data"]["record"]["enabled"]
+        !response_json(disabled).await["record"]["enabled"]
             .as_bool()
             .expect("disabled flag")
     );
     assert_eq!(enabled.status(), StatusCode::OK);
     assert!(
-        response_json(enabled).await["data"]["record"]["enabled"]
+        response_json(enabled).await["record"]["enabled"]
             .as_bool()
             .expect("enabled flag")
     );
@@ -245,10 +242,12 @@ async fn deleting_one_group_returns_a_conflict_or_committed_revision() {
     .await;
     assert_eq!(blocked.status(), StatusCode::OK);
     let error = response_json(blocked).await;
-    assert_eq!(error["data"][0]["status"], "failed");
-    assert_eq!(error["data"][0]["httpStatus"], 409);
-    let message = error["data"][0]["message"].as_str().unwrap();
-    assert!(message.contains("API 密钥"));
+    assert_eq!(error["items"][0]["status"], "failed");
+    assert_eq!(error["items"][0]["problem"]["status"], 409);
+    assert_eq!(
+        error["items"][0]["problem"]["type"],
+        "/problems/group/key-reference"
+    );
     assert!(!error.to_string().contains("private key association"));
 
     let response = request(
@@ -261,9 +260,9 @@ async fn deleting_one_group_returns_a_conflict_or_committed_revision() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let value = response_json(response).await;
-    assert_eq!(value["data"].as_array().unwrap().len(), 1);
-    assert_eq!(value["data"][0]["status"], "succeeded");
-    assert_eq!(value["data"][0]["data"]["configRevision"], 8);
+    assert_eq!(value["items"].as_array().unwrap().len(), 1);
+    assert_eq!(value["items"][0]["status"], "succeeded");
+    assert_eq!(value["items"][0]["data"]["configRevision"], 8);
 }
 
 #[tokio::test]
@@ -271,19 +270,39 @@ async fn list_route_should_reject_unknown_and_invalid_pagination_fields() {
     let fixture = authenticated_fixture().await;
     for uri in [
         "/api/admin/account-groups/models",
-        "/api/admin/account-groups/models?id=bad",
         "/api/admin/account-groups?other=true",
-        "/api/admin/account-groups?page=0",
-        "/api/admin/account-groups?pageSize=0",
-        "/api/admin/account-groups?pageSize=201",
         "/api/admin/account-groups/options?other=true",
-        "/api/admin/account-groups/options?page=0",
-        "/api/admin/account-groups/options?pageSize=0",
-        "/api/admin/account-groups/options?pageSize=201",
-        "/api/admin/account-groups/options?search=%00",
     ] {
         let response = request(router(&fixture), Method::GET, uri, None, true).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(
+            response_json(response).await["type"],
+            "/problems/common/invalid-query"
+        );
+    }
+    for (uri, pointer) in [
+        ("/api/admin/account-groups/models?id=bad", "/id"),
+        ("/api/admin/account-groups?page=0", "/page"),
+        ("/api/admin/account-groups?pageSize=0", "/pageSize"),
+        ("/api/admin/account-groups?pageSize=201", "/pageSize"),
+        ("/api/admin/account-groups/options?page=0", "/page"),
+        ("/api/admin/account-groups/options?pageSize=0", "/pageSize"),
+        (
+            "/api/admin/account-groups/options?pageSize=201",
+            "/pageSize",
+        ),
+        ("/api/admin/account-groups/options?search=%00", "/search"),
+    ] {
+        let response = request(router(&fixture), Method::GET, uri, None, true).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        let problem = response_json(response).await;
+        assert_eq!(problem["type"], "/problems/validation");
+        let error = &problem["errors"][0];
+        assert_eq!(error["pointer"], pointer);
+        if pointer == "/pageSize" {
+            assert_eq!(error["type"], "/problems/validation/out-of-range");
+            assert_eq!(error["params"], json!({"min":1, "max":200}));
+        }
     }
 }
 
@@ -323,7 +342,7 @@ async fn create_route_should_reject_six_digit_color_without_alpha() {
     )
     .await;
 
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]
@@ -449,7 +468,7 @@ async fn fast_mode_group_updates_preserve_omitted_and_null_values() {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            response_json(response).await["data"]["record"]["fastMode"],
+            response_json(response).await["record"]["fastMode"],
             expected
         );
     }
@@ -472,10 +491,7 @@ async fn fast_mode_rejects_invalid_values_and_creates_groups_in_each_mode() {
         ).await;
         assert_eq!(response.status(), expected, "mode={mode}");
         if expected == StatusCode::CREATED {
-            assert_eq!(
-                response_json(response).await["data"]["record"]["fastMode"],
-                mode
-            );
+            assert_eq!(response_json(response).await["record"]["fastMode"], mode);
         }
     }
 }
@@ -489,8 +505,8 @@ async fn group_permissions_round_trip_and_omitted_updates_preserve_each_flag() {
     })), true).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     let created = response_json(created).await;
-    assert_eq!(created["data"]["record"]["allowImageGeneration"], false);
-    let id = created["data"]["id"].as_str().unwrap();
+    assert_eq!(created["record"]["allowImageGeneration"], false);
+    let id = created["id"].as_str().unwrap();
     for (value, expected) in [
         (None, false),
         (Some(true), true),
@@ -515,7 +531,7 @@ async fn group_permissions_round_trip_and_omitted_updates_preserve_each_flag() {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let record = &response_json(response).await["data"]["record"];
+        let record = &response_json(response).await["record"];
         assert_eq!(record["allowImageGeneration"], expected);
         assert_eq!(record["allowSound"], expected);
         assert_eq!(record["allowVideoUnderstanding"], !expected);
@@ -540,9 +556,9 @@ async fn subagent_and_model_policies_round_trip_independently() {
     .await;
     assert_eq!(created.status(), StatusCode::CREATED);
     let created = response_json(created).await;
-    assert_eq!(created["data"]["record"]["modelAccess"], policy);
-    assert_eq!(created["data"]["record"]["allowSubagents"], false);
-    let mut update = json!({"id":created["data"]["id"], "name":"Model policy", "color":"#2563EBFF", "allowSubagents":true});
+    assert_eq!(created["record"]["modelAccess"], policy);
+    assert_eq!(created["record"]["allowSubagents"], false);
+    let mut update = json!({"id":created["id"], "name":"Model policy", "color":"#2563EBFF", "allowSubagents":true});
     let send = |body| {
         request(
             router(&fixture),
@@ -555,18 +571,15 @@ async fn subagent_and_model_policies_round_trip_independently() {
     let changed = send(update.clone()).await;
     assert_eq!(changed.status(), StatusCode::OK);
     let changed = response_json(changed).await;
-    assert_eq!(changed["data"]["record"]["modelAccess"], policy);
-    assert_eq!(changed["data"]["record"]["allowSubagents"], true);
+    assert_eq!(changed["record"]["modelAccess"], policy);
+    assert_eq!(changed["record"]["allowSubagents"], true);
     update.as_object_mut().unwrap().remove("allowSubagents");
     update["modelAccess"] = json!({"mode":"denylist","models":["model-b"]});
     let changed = send(update.clone()).await;
     assert_eq!(changed.status(), StatusCode::OK);
     let changed = response_json(changed).await;
-    assert_eq!(
-        changed["data"]["record"]["modelAccess"],
-        update["modelAccess"]
-    );
-    assert_eq!(changed["data"]["record"]["allowSubagents"], true);
+    assert_eq!(changed["record"]["modelAccess"], update["modelAccess"]);
+    assert_eq!(changed["record"]["allowSubagents"], true);
     update["modelAccess"] = json!({"mode":"allowlist","models":[]});
     assert_eq!(
         send(update).await.status(),
@@ -580,14 +593,20 @@ async fn batch_delete_keeps_group_conflicts_and_successes_in_order() {
     let path = "/api/admin/account-groups/delete";
     let mut groups = vec![PRIMARY_GROUP_ID.to_owned(), SECONDARY_GROUP_ID.to_owned()];
     groups.extend((0..999).map(|i| format!("grp_{i:032x}")));
-    for payload in [
-        json!([]),
-        json!([SECONDARY_GROUP_ID, SECONDARY_GROUP_ID]),
-        json!([SECONDARY_GROUP_ID, "invalid"]),
-        json!(groups),
+    for (payload, status) in [
+        (json!([]), StatusCode::BAD_REQUEST),
+        (
+            json!([SECONDARY_GROUP_ID, SECONDARY_GROUP_ID]),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!([SECONDARY_GROUP_ID, "invalid"]),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (json!(groups), StatusCode::BAD_REQUEST),
     ] {
         let response = request(router(&fixture), Method::POST, path, Some(payload), true).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), status);
     }
     // 超限请求不能先删除可用分组，缩到上限后它仍应可删
     groups.pop();
@@ -602,9 +621,9 @@ async fn batch_delete_keeps_group_conflicts_and_successes_in_order() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
     let data: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(data["data"].as_array().unwrap().len(), 1000);
-    assert_eq!(data["data"][0]["httpStatus"], 409);
-    assert_eq!(data["data"][1]["status"], "succeeded");
-    assert_eq!(data["data"][999]["httpStatus"], 404);
+    assert_eq!(data["items"].as_array().unwrap().len(), 1000);
+    assert_eq!(data["items"][0]["problem"]["status"], 409);
+    assert_eq!(data["items"][1]["status"], "succeeded");
+    assert_eq!(data["items"][999]["problem"]["status"], 404);
     assert!(!data.to_string().contains("private key association"));
 }

@@ -1,11 +1,9 @@
 //! 查询不接受 Key、账号或 Provider 范围；禁止未知字段穿透权限边界
 
-use axum::http::StatusCode;
 use chrono::Duration;
-use gateway_admin::model::{
-    key_usage::{KeyUsageQuery, KeyUsageRecordKind, KeyUsageRecordsQuery},
-    observability::ObservabilityPageSize,
-};
+use gateway_admin::model::key_usage::{KeyUsageQuery, KeyUsageRecordKind, KeyUsageRecordsQuery};
+use gateway_admin::model::problem::CommonError;
+use gateway_admin::model::problem::InputError;
 use serde::Deserialize;
 
 use crate::admin::AdminError;
@@ -37,12 +35,13 @@ impl OverviewQuery {
             timezone,
             "today",
         )
-        .map_err(|_| AdminError::invalid_request(StatusCode::BAD_REQUEST, "时间范围不合法"))?;
-        if range.end - range.start > Duration::days(31) {
-            return Err(AdminError::invalid_request(
-                StatusCode::BAD_REQUEST,
-                "一次最多查询 31 天的用量",
-            ));
+        .map_err(|_| CommonError::InvalidTimeRange)?;
+        const MAX_DAYS: u16 = 31;
+        if range.end - range.start > Duration::days(i64::from(MAX_DAYS)) {
+            return Err(InputError::UsageRangeExceeded {
+                limit: usize::from(MAX_DAYS),
+            }
+            .into());
         }
         let model = self
             .model
@@ -52,10 +51,7 @@ impl OverviewQuery {
             .as_ref()
             .is_some_and(|value| value.len() > 256 || value.chars().any(char::is_control))
         {
-            return Err(AdminError::invalid_request(
-                StatusCode::BAD_REQUEST,
-                "模型筛选内容不合法",
-            ));
+            return Err(AdminError::invalid_field("model"));
         }
         Ok(KeyUsageQuery { range, model })
     }
@@ -89,15 +85,10 @@ impl RecordsQuery {
         self,
         timezone: gateway_core::time::DeploymentTimeZone,
     ) -> Result<KeyUsageRecordsQuery, AdminError> {
-        let current_page = self.current_page.unwrap_or(1);
-        let invalid_page = || {
-            AdminError::invalid_request(StatusCode::BAD_REQUEST, "页码必须大于 0，每页数量为 1–100")
-        };
-        if current_page == 0 {
-            return Err(invalid_page());
-        }
-        let page_size =
-            ObservabilityPageSize::new(self.page_size.unwrap_or(20)).map_err(|_| invalid_page())?;
+        let (current_page, page_size) = crate::validation::observability_pagination(
+            self.current_page,
+            self.page_size.unwrap_or(20),
+        )?;
         Ok(KeyUsageRecordsQuery {
             usage: OverviewQuery {
                 period: self.period,

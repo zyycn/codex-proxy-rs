@@ -7,7 +7,8 @@ use async_trait::async_trait;
 
 use crate::{
     model::{
-        AdminError, AdminErrorKind,
+        AdminError,
+        problem::SystemError,
         system::{
             FileLogMetrics, RelayProbeResult, SystemOperationAccepted, SystemRestartPlan,
             SystemUpdateChannel, SystemUpdateCheck, SystemUpdateDetail, SystemUpdateStatus,
@@ -80,18 +81,19 @@ impl SystemService for DefaultSystemService {
         let relay = self
             .relay_probe
             .as_ref()
-            .ok_or_else(|| AdminError::conflict("仅集群 Gateway 支持中继探测"))?;
+            .ok_or(SystemError::ClusterRequired)?;
         let target = uuid::Uuid::try_parse(target)
-            .map_err(|_| AdminError::invalid("目标实例 ID 必须是 UUID"))?
+            .map_err(|_| SystemError::TargetInvalid)?
             .to_string();
         let source = relay.source_instance_id();
         if target == source {
-            return Err(AdminError::invalid("目标不能是当前 Gateway"));
+            return Err(SystemError::TargetIsSelf.into());
         }
         // 诊断与业务共享对端握手名额，同一实例的手动探测不并发、不排队
-        let _slot = self.probe_slot.try_lock().map_err(|_| {
-            AdminError::new(AdminErrorKind::RateLimited, "当前 Gateway 正在探测中继")
-        })?;
+        let _slot = self
+            .probe_slot
+            .try_lock()
+            .map_err(|_| SystemError::ProbeBusy)?;
         let started = std::time::Instant::now();
         let failure = relay.probe(&target).await.err();
         Ok(RelayProbeResult {
@@ -172,14 +174,17 @@ impl SystemService for DefaultSystemService {
     }
 }
 
-fn map_system_error(error: SystemOperationError) -> AdminError {
-    let kind = match error.kind() {
-        SystemOperationErrorKind::Invalid => AdminErrorKind::Invalid,
-        SystemOperationErrorKind::Conflict => AdminErrorKind::Conflict,
-        SystemOperationErrorKind::Upstream => AdminErrorKind::BadGateway,
-        SystemOperationErrorKind::Internal => AdminErrorKind::Internal,
+fn map_system_error(mut error: SystemOperationError) -> AdminError {
+    let failure = if let Some(problem) = error.preflight_problem.take() {
+        *problem
+    } else {
+        match error.kind() {
+            SystemOperationErrorKind::Invalid => SystemError::OperationInvalid.into(),
+            SystemOperationErrorKind::Conflict => SystemError::OperationConflict.into(),
+            SystemOperationErrorKind::Upstream => SystemError::UpstreamFailed.into(),
+            SystemOperationErrorKind::Internal => AdminError::internal(error.message()),
+        }
     };
-    let failure = AdminError::new(kind, error.message());
     let failure = if error.sensitive_context_redacted() {
         failure.redact_sensitive_context()
     } else {

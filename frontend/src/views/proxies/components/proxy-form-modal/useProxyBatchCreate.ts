@@ -101,11 +101,7 @@ export function useProxyBatchCreate(options: { test: ProxyTestExecutor, reload: 
             probes.push(proxyTestItem(record, test))
         }
         else {
-          const failure = proxyBatchFailure(result)
-          item.status = failure.status
-          item.message = failure.status === 'conflict'
-            ? t('proxies.batchCreate.conflict')
-            : failure.message
+          Object.assign(item, proxyBatchFailure(result))
         }
       }
       tests.items.value = probes

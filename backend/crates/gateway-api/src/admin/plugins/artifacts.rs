@@ -3,7 +3,7 @@
 use axum::{
     Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, State, rejection::BytesRejection},
+    extract::{DefaultBodyLimit, State, rejection::BytesRejection},
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -12,14 +12,12 @@ use gateway_admin::model::plugins::{
     InstalledPluginArtifact, PluginArtifactMetadata, PluginIconTheme, PluginInstallResult,
     PluginSource, distribution::VerifiedPluginArtifact,
 };
+use gateway_admin::model::problem::CommonError;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     SessionState,
-    admin::{
-        AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse,
-        wire::map_admin_service_error,
-    },
+    admin::{AdminAuth, AdminError, AdminJson, AdminPath, AdminQuery, AdminResponse},
 };
 
 #[derive(Serialize)]
@@ -117,7 +115,7 @@ struct IconQuery {
 async fn icon<S: SessionState + Send + Sync>(
     _: AdminAuth,
     State(state): State<S>,
-    Path(sha256): Path<String>,
+    AdminPath(sha256): AdminPath<String>,
     AdminQuery(query): AdminQuery<IconQuery>,
 ) -> Result<Response, AdminError> {
     let theme = match query.theme {
@@ -128,10 +126,9 @@ async fn icon<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .icon(&sha256, theme)
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     let content_type =
-        HeaderValue::from_str(&icon.content_type).map_err(|_| AdminError::internal())?;
+        HeaderValue::from_str(&icon.content_type).map_err(|_| CommonError::Internal)?;
     let mut response = Response::new(Body::from(icon.body));
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, content_type);
@@ -166,12 +163,11 @@ async fn list<S: SessionState + Send + Sync>(
     let items: Vec<ArtifactView> = match query.plugin_id {
         Some(id) => plugins.plugin_artifacts(&id).await,
         None => plugins.list().await,
-    }
-    .map_err(map_admin_service_error)?
+    }?
     .into_iter()
     .map(ArtifactView::new)
     .collect();
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(items)))
+    Ok(AdminResponse::new(StatusCode::OK, items))
 }
 
 #[derive(Deserialize)]
@@ -185,18 +181,15 @@ async fn verify_upload<S: SessionState + Send + Sync>(
     State(state): State<S>,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let bytes = bytes.map_err(|error| {
-        AdminError::invalid_request(error.status(), "插件包读取失败或超过大小限制")
-    })?;
+    let bytes = bytes.map_err(super::body_error)?;
     let result = state
         .admin_services()
         .plugins()
         .verify_upload(bytes.to_vec().into())
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(VerifiedArtifactView::new(result)),
+        VerifiedArtifactView::new(result),
     ))
 }
 
@@ -206,9 +199,7 @@ async fn upload<S: SessionState + Send + Sync>(
     AdminQuery(query): AdminQuery<UploadQuery>,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Result<impl IntoResponse, AdminError> {
-    let bytes = bytes.map_err(|error| {
-        AdminError::invalid_request(error.status(), "插件包读取失败或超过大小限制")
-    })?;
+    let bytes = bytes.map_err(super::body_error)?;
     let result = state
         .admin_services()
         .plugins()
@@ -217,11 +208,10 @@ async fn upload<S: SessionState + Send + Sync>(
             query.sha256,
             &auth.context().mutation_context(),
         )
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
-        AdminEnvelope::ok(InstallResultView::new(result)),
+        InstallResultView::new(result),
     ))
 }
 
@@ -240,11 +230,10 @@ async fn accept<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .accept_artifact(&request.sha256, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
+        .await?;
     Ok(AdminResponse::new(
         StatusCode::CREATED,
-        AdminEnvelope::ok(InstallResultView::new(result)),
+        InstallResultView::new(result),
     ))
 }
 
@@ -263,9 +252,8 @@ async fn remove<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .delete(&request.sha256, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn uninstall<S: SessionState + Send + Sync>(
@@ -277,7 +265,6 @@ async fn uninstall<S: SessionState + Send + Sync>(
         .admin_services()
         .plugins()
         .uninstall(request, &auth.context().mutation_context())
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

@@ -14,17 +14,9 @@ export interface AuthStatusResponse {
   session: AuthSession | null
 }
 
-export interface LogoutResponse {
-  message: string
-}
-
 interface ChangeAdminPasswordParam {
   currentPassword: string
   newPassword: string
-}
-
-interface ChangeAdminPasswordResponse {
-  message: string
 }
 
 let pendingMutation: Promise<unknown> = Promise.resolve()
@@ -70,7 +62,7 @@ export function refreshAuthSession() {
 }
 
 export function logout() {
-  return withSessionLock(() => request<LogoutResponse>({
+  return withSessionLock(() => request<void>({
     url: '/api/auth/logout',
     method: 'POST',
     skipSessionRecovery: true,
@@ -78,7 +70,7 @@ export function logout() {
 }
 
 export function changeAdminPassword(data: ChangeAdminPasswordParam) {
-  return withSessionLock(() => request<ChangeAdminPasswordResponse>({
+  return withSessionLock(() => request<void>({
     url: '/api/auth/password',
     method: 'POST',
     data,

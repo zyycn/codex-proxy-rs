@@ -23,8 +23,8 @@
       "deleteProxy": "Delete proxy",
       "testInProgress": "A proxy test is running, wait for it to finish",
       "testFailed": "Proxy test failed",
-      "connectedWithDetails": "{name}: connected, {message}",
-      "timeZoneMismatch": "{name}: connected, IPv4 and IPv6 exit time zones differ",
+      "connectedWithDetails": "Connected, location unavailable",
+      "timeZoneMismatch": "Connected, time zones differ",
       "connected": "{name}: connected",
       "fillInProxyConnectionAddress": "Please fill in the proxy connection address",
       "connectedInMs": "Connected in {latencyMs} ms",
@@ -37,8 +37,7 @@
       "proxyEnabled": "Proxy enabled",
       "disabled": "Proxy disabled",
       "deleted": "Proxy deleted",
-      "deleteSummary": "Deleted {removed} of {total} proxies",
-      "refreshFailed": "List update failed — refresh to check the result"
+      "refreshFailed": "Refresh failed, check again"
     },
     "batchCreate": {
       "proxyList": "Proxy list",
@@ -57,8 +56,7 @@
       "defaultProtocol": "Default protocol",
       "defaultProtocolLabel": "Default protocol for addresses without one",
       "namePrefix": "Name prefix",
-      "proxy": "Proxy",
-      "conflict": "Proxy already exists or its configuration conflicts, existing records were kept"
+      "proxy": "Proxy"
     },
     "batchTest": {
       "resultsTitle": "Batch results",
@@ -75,10 +73,6 @@
       "addedStatus": "Added",
       "connectionIsNormal": "The connection is normal",
       "proxyMissing": "The selected proxy no longer exists, refresh the list",
-      "batchTestCompletedConnected": "Batch test completed, connected: {succeeded}",
-      "unsuccessful": "Unsuccessful: {count}",
-      "locationsPending": "Location pending: {locationPending}",
-      "proxiesNoLongerAvailable": "Proxies no longer available: {missing}",
       "toBeExecuted": "To be executed",
       "requestFailed": "Request failed",
       "configurationConflict": "Configuration conflict",
@@ -91,9 +85,9 @@
       "formatHelp": "Invalid format, check the format guide",
       "proxyListCannotExceedKib": "Proxy list cannot exceed 512 KiB",
       "addUpToProxiesAtTime": "Add up to {value} proxies at a time",
-      "resultUnknown": "Result unconfirmed, refresh the list to check",
-      "interrupted": "Request interrupted or service unavailable, refresh the list to check the result",
-      "skippedAfterFailure": "Skipped because the previous operation failed"
+      "resultUnknown": "Result unknown, refresh to check",
+      "skippedAfterFailure": "Skipped because the previous operation failed",
+      "connectionSummary": "{succeeded} of {total} connected"
     },
     "editor": {
       "single": "Single",

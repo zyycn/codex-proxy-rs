@@ -6,6 +6,7 @@ use crate::{
     credential::{Authentication, CredentialService, oauth::error},
 };
 use futures::{StreamExt, stream};
+use gateway_admin::model::problem::ProviderError;
 use gateway_admin::{
     model::provider_credentials::ProviderQuota,
     ports::provider::{ProviderAdminError, ProviderAdminErrorKind as Kind},
@@ -610,8 +611,7 @@ impl QuotaService {
                             .checked_add(delay)
                             .unwrap_or(now + super::QUERY_RETRY_MAX),
                         // 退避只保留安全分类，不长时间持有上游响应和诊断正文
-                        error: error(failure.kind())
-                            .with_public_message("Antigravity 额度查询正在退避，请稍后刷新"),
+                        error: error(failure.kind()).with_problem(ProviderError::QuotaBackoff),
                     },
                 );
                 Err(failure)
@@ -861,9 +861,7 @@ fn upstream(e: gateway_core::error::ProviderError) -> ProviderAdminError {
     if e.kind() == gateway_core::error::ProviderErrorKind::Unauthorized {
         error(Kind::CredentialRefreshRequired).with_source(e)
     } else {
-        error(Kind::Unavailable)
-            .with_public_message("Antigravity 套餐或额度查询失败")
-            .with_source(e)
+        ProviderAdminError::from(ProviderError::PlanOrQuotaFailed).with_source(e)
     }
 }
 

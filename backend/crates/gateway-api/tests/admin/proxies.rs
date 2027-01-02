@@ -37,9 +37,9 @@ async fn proxy_location_round_trips_preserves_omitted_and_clears_null() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(created["data"][0]["data"]["record"]["location"], location);
+    assert_eq!(created["items"][0]["data"]["record"]["location"], location);
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert_eq!(listed["data"]["items"][0]["location"], location);
+    assert_eq!(listed["items"][0]["location"], location);
     for (revision, change, expected) in [
         (1, None, location.clone()),
         (2, Some(Value::Null), Value::Null),
@@ -52,7 +52,7 @@ async fn proxy_location_round_trips_preserves_omitted_and_clears_null() {
         let (status, changed) =
             request(&fixture, "/api/admin/proxies/update", Some(body), true).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(changed["data"]["record"]["location"], expected);
+        assert_eq!(changed["record"]["location"], expected);
     }
 }
 
@@ -72,14 +72,17 @@ async fn proxy_location_rejects_invalid_and_incomplete_input() {
         invalid[field] = value;
         let (status, result) = request(&fixture, "/api/admin/proxies/create", Some(json!([{"name":"Invalid", "proxyUrl":"http://proxy.example:8080", "location":invalid}])), true).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            result["data"][0]["httpStatus"], 400,
-            "invalid {field} accepted"
-        );
+        let expected = if field == "timezone" {
+            "/problems/input/proxy-format-invalid"
+        } else {
+            "/problems/proxy/location-invalid"
+        };
+        assert_eq!(result["items"][0]["problem"]["status"], 422, "{field}");
+        assert_eq!(result["items"][0]["problem"]["type"], expected, "{field}");
     }
     let (status, result) = request(&fixture, "/api/admin/proxies/create", Some(json!([{"name":"Incomplete", "proxyUrl":"http://proxy.example:8080", "location":{"country":"JP"}}])), true).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["data"][0]["httpStatus"], 400);
+    assert_eq!(result["items"][0]["problem"]["status"], 422);
     let (status, created) = request(
         &fixture,
         "/api/admin/proxies/create",
@@ -88,7 +91,7 @@ async fn proxy_location_rejects_invalid_and_incomplete_input() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(created["data"][0]["data"]["record"]["location"].is_null());
+    assert!(created["items"][0]["data"]["record"]["location"].is_null());
 }
 
 #[tokio::test]
@@ -101,7 +104,7 @@ async fn site_tests_use_saved_targets_and_preserve_the_exit_test() {
         StatusCode::UNAUTHORIZED
     );
     let (_, initial) = request(&fixture, path, None, true).await;
-    let revision = &initial["data"]["revision"];
+    let revision = &initial["revision"];
     let target = json!({"name":"ChatGPT","url":"https://chatgpt.com/cdn-cgi/trace"});
     for targets in [
         json!([{"name":"A","url":"http://example.org"}]),
@@ -115,7 +118,7 @@ async fn site_tests_use_saved_targets_and_preserve_the_exit_test() {
             true,
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     }
     let settings = json!({"revision":revision,"targets":[target]});
     let (status, saved) = request(&fixture, path, Some(settings.clone()), true).await;
@@ -135,29 +138,29 @@ async fn site_tests_use_saved_targets_and_preserve_the_exit_test() {
     let run_path = "/api/admin/proxies/targets/test";
     let mut run = json!({"proxyIds":["proxy_test"],"targetName":"ChatGPT","revision":revision});
     assert_eq!(
-        request(&fixture, run_path, Some(run.clone()), true).await.1["data"][0]["httpStatus"],
+        request(&fixture, run_path, Some(run.clone()), true).await.1["items"][0]["problem"]["status"],
         409
     );
-    run["revision"] = saved["data"]["revision"].clone();
+    run["revision"] = saved["revision"].clone();
     let (status, response) = request(&fixture, run_path, Some(run.clone()), true).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        response["data"][0]["data"],
+        response["items"][0]["data"],
         json!({"proxyName":"Office","result":{"kind":"http","status":403,"exitIp":null,"latencyMs":18}})
     );
     let (_, page) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert!(page["data"]["items"][0]["lastTest"].is_null());
+    assert!(page["items"][0]["lastTest"].is_null());
     let path = run_path;
-    let mut batch = json!({"targetName":"ChatGPT","revision":saved["data"]["revision"],"proxyIds":["proxy_test","missing"]});
+    let mut batch = json!({"targetName":"ChatGPT","revision":saved["revision"],"proxyIds":["proxy_test","missing"]});
     let (status, mixed) = request(&fixture, path, Some(batch.clone()), true).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(mixed["data"][0], response["data"][0]);
-    assert_eq!(mixed["data"][1]["httpStatus"], 404);
+    assert_eq!(mixed["items"][0], response["items"][0]);
+    assert_eq!(mixed["items"][1]["problem"]["status"], 404);
     batch["revision"] = revision.clone();
     batch["proxyIds"] = json!(["proxy_test", "missing", "skipped"]);
     let (_, stale) = request(&fixture, path, Some(batch.clone()), true).await;
-    assert_eq!(stale["data"][0]["httpStatus"], 409);
-    assert_eq!(stale["data"][2]["status"], "skipped");
+    assert_eq!(stale["items"][0]["problem"]["status"], 409);
+    assert_eq!(stale["items"][2]["status"], "skipped");
     batch["proxyIds"] = json!(["proxy_test", "proxy_test"]);
     assert_eq!(
         request(&fixture, path, Some(batch), true).await.0,
@@ -165,7 +168,7 @@ async fn site_tests_use_saved_targets_and_preserve_the_exit_test() {
     );
     run["targetName"] = json!("https://another.example");
     assert_eq!(
-        request(&fixture, run_path, Some(run), true).await.1["data"][0]["httpStatus"],
+        request(&fixture, run_path, Some(run), true).await.1["items"][0]["problem"]["status"],
         404
     );
 }
@@ -187,7 +190,7 @@ async fn proxy_enabled_updates_preserve_connection_and_omitted_state() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let created = &created["data"][0]["data"]["record"];
+    let created = &created["items"][0]["data"]["record"];
     assert_eq!(created["enabled"], true);
     assert_eq!(created["disabledPolicy"], "deployment_default");
     for (revision, mut body, enabled, policy) in [
@@ -213,13 +216,13 @@ async fn proxy_enabled_updates_preserve_connection_and_omitted_state() {
         let (status, changed) =
             request(&fixture, "/api/admin/proxies/update", Some(body), true).await;
         assert_eq!(status, StatusCode::OK);
-        let record = &changed["data"]["record"];
+        let record = &changed["record"];
         assert_eq!(record["enabled"], enabled);
         assert_eq!(record["disabledPolicy"], policy);
         assert_eq!(record["endpoint"], created["endpoint"]);
         let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-        assert_eq!(listed["data"]["items"][0]["enabled"], enabled);
-        assert_eq!(listed["data"]["items"][0]["disabledPolicy"], policy);
+        assert_eq!(listed["items"][0]["enabled"], enabled);
+        assert_eq!(listed["items"][0]["disabledPolicy"], policy);
     }
 }
 
@@ -612,23 +615,23 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(created["data"][0]["data"]["record"]["name"], "Office");
+    assert_eq!(created["items"][0]["data"]["record"]["name"], "Office");
     assert_eq!(
-        created["data"][0]["data"]["record"]["hasAuthentication"],
+        created["items"][0]["data"]["record"]["hasAuthentication"],
         true
     );
     assert_eq!(
-        created["data"][0]["data"]["record"]["endpoint"],
+        created["items"][0]["data"]["record"]["endpoint"],
         "http://proxy.example:8080/"
     );
     assert!(
-        created["data"][0]["data"]["record"]
+        created["items"][0]["data"]["record"]
             .get("proxyUrl")
             .is_none()
     );
-    assert_eq!(created["data"][0]["data"]["record"]["accountCount"], 0);
+    assert_eq!(created["items"][0]["data"]["record"]["accountCount"], 0);
     assert!(
-        created["data"][0]["data"]["record"]
+        created["items"][0]["data"]["record"]
             .get("accounts")
             .is_none()
     );
@@ -642,11 +645,11 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        linked["data"]["page"],
+        linked["page"],
         json!({"page":2,"pageSize":20,"total":21,"totalPages":2})
     );
     assert_eq!(
-        linked["data"]["items"],
+        linked["items"],
         json!([{
             "id":"acct_linked", "name":"工作账号", "email":"work@example.invalid", "platformIcon":null,
             "provider":"openai", "enabled":true, "authenticationKind":"oauth",
@@ -663,7 +666,7 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        tested["data"][0]["data"]["lastTest"]["exitIp"],
+        tested["items"][0]["data"]["lastTest"]["exitIp"],
         "203.0.113.2"
     );
     let (_, listed) = request(
@@ -673,7 +676,7 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
         true,
     )
     .await;
-    assert_eq!(listed["data"]["items"][0], tested["data"][0]["data"]);
+    assert_eq!(listed["items"][0], tested["items"][0]["data"]);
 
     let (status, _) = request(
         &fixture,
@@ -691,8 +694,8 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(conflict["data"][0]["status"], "failed");
-    assert_eq!(conflict["data"][0]["httpStatus"], 409);
+    assert_eq!(conflict["items"][0]["status"], "failed");
+    assert_eq!(conflict["items"][0]["problem"]["status"], 409);
     let (status, _) = request(
         &fixture,
         "/api/admin/proxies/test",
@@ -710,11 +713,11 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        deleted["data"],
+        deleted["items"],
         json!([{"status":"succeeded","data":{"configRevision":3}}])
     );
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert_eq!(listed["data"]["page"]["total"], 0);
+    assert_eq!(listed["page"]["total"], 0);
 }
 
 #[tokio::test]
@@ -733,7 +736,7 @@ async fn proxy_probe_checks_unsaved_address_without_creating_or_changing_records
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        probed["data"],
+        probed,
         json!({
             "location": {"status": "notRequested"},
             "success": true,
@@ -745,7 +748,7 @@ async fn proxy_probe_checks_unsaved_address_without_creating_or_changing_records
         })
     );
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert_eq!(listed["data"]["page"]["total"], 0);
+    assert_eq!(listed["page"]["total"], 0);
 
     let (_, created) = request(
         &fixture,
@@ -757,10 +760,7 @@ async fn proxy_probe_checks_unsaved_address_without_creating_or_changing_records
     let (status, _) = request(&fixture, "/api/admin/proxies/probe", Some(draft), true).await;
     assert_eq!(status, StatusCode::OK);
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert_eq!(
-        listed["data"]["items"][0],
-        created["data"][0]["data"]["record"]
-    );
+    assert_eq!(listed["items"][0], created["items"][0]["data"]["record"]);
 }
 
 #[tokio::test]
@@ -783,10 +783,10 @@ async fn proxy_probe_checks_direct_egress_without_changing_saved_proxies() {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(probed["data"]["success"], true);
-        assert_eq!(probed["data"]["exitIpv4"], "203.0.113.3");
+        assert_eq!(probed["success"], true);
+        assert_eq!(probed["exitIpv4"], "203.0.113.3");
         assert_eq!(
-            probed["data"]["location"]["status"],
+            probed["location"]["status"],
             if detect_location {
                 "detected"
             } else {
@@ -802,13 +802,10 @@ async fn proxy_probe_checks_direct_egress_without_changing_saved_proxies() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(deployed["data"]["exitIpv4"], "203.0.113.4");
+    assert_eq!(deployed["exitIpv4"], "203.0.113.4");
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert_eq!(listed["data"]["page"]["total"], 1);
-    assert_eq!(
-        listed["data"]["items"][0],
-        created["data"][0]["data"]["record"]
-    );
+    assert_eq!(listed["page"]["total"], 1);
+    assert_eq!(listed["items"][0], created["items"][0]["data"]["record"]);
 }
 
 #[tokio::test]
@@ -818,7 +815,7 @@ async fn proxy_probe_rejects_missing_or_invalid_addresses() {
     for (body, expected) in [
         (
             json!({"proxyUrl": "http://proxy.example:8080", "useDeploymentProxy": true}),
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (json!({"proxyUrl": " "}), StatusCode::UNPROCESSABLE_ENTITY),
         (json!({"proxyUrl": null}), StatusCode::UNPROCESSABLE_ENTITY),
@@ -860,14 +857,20 @@ async fn proxy_routes_require_auth_and_reject_invalid_input() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    for query in [
-        "",
-        "proxyId=",
-        "proxyId=proxy_test&page=0",
-        "proxyId=proxy_test&pageSize=0",
-        "proxyId=proxy_test&pageSize=201",
-        "proxyId=proxy_test&search=%00",
-        "proxyId=proxy_test&unknown=1",
+    for (query, expected) in [
+        ("", StatusCode::BAD_REQUEST),
+        ("proxyId=", StatusCode::BAD_REQUEST),
+        ("proxyId=proxy_test&page=0", StatusCode::BAD_REQUEST),
+        (
+            "proxyId=proxy_test&pageSize=0",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "proxyId=proxy_test&pageSize=201",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("proxyId=proxy_test&search=%00", StatusCode::BAD_REQUEST),
+        ("proxyId=proxy_test&unknown=1", StatusCode::BAD_REQUEST),
     ] {
         assert_eq!(
             request(
@@ -878,7 +881,8 @@ async fn proxy_routes_require_auth_and_reject_invalid_input() {
             )
             .await
             .0,
-            StatusCode::BAD_REQUEST
+            expected,
+            "{query}"
         );
     }
     assert_eq!(
@@ -912,12 +916,18 @@ async fn proxy_routes_require_auth_and_reject_invalid_input() {
             StatusCode::UNAUTHORIZED
         );
     }
-    for query in ["page=0", "pageSize=0", "pageSize=201", "unknown=1"] {
+    for (query, expected) in [
+        ("page=0", StatusCode::BAD_REQUEST),
+        ("pageSize=0", StatusCode::UNPROCESSABLE_ENTITY),
+        ("pageSize=201", StatusCode::UNPROCESSABLE_ENTITY),
+        ("unknown=1", StatusCode::BAD_REQUEST),
+    ] {
         assert_eq!(
             request(&fixture, &format!("/api/admin/proxies?{query}"), None, true)
                 .await
                 .0,
-            StatusCode::BAD_REQUEST
+            expected,
+            "{query}"
         );
     }
     let (status, result) = request(
@@ -930,7 +940,7 @@ async fn proxy_routes_require_auth_and_reject_invalid_input() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["data"][0]["httpStatus"], 400);
+    assert_eq!(result["items"][0]["problem"]["status"], 422);
     let (status, _) = request(
         &fixture,
         "/api/admin/proxies/update",
@@ -953,7 +963,7 @@ async fn proxy_routes_require_auth_and_reject_invalid_input() {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(result["data"][0]["httpStatus"], 400);
+        assert_eq!(result["items"][0]["problem"]["status"], 422);
     }
 }
 
@@ -999,7 +1009,7 @@ async fn proxy_account_removal_validates_binding_and_input() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["data"], json!({"configRevision":4}));
+    assert_eq!(result, json!({"configRevision":4}));
     let (status, result) = request(
         &fixture,
         "/api/admin/proxies/accounts/remove",
@@ -1008,7 +1018,7 @@ async fn proxy_account_removal_validates_binding_and_input() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(result["message"], "账号的代理绑定已变化，请刷新后重试");
+    assert_eq!(result["type"], "/problems/proxy/account-binding-changed");
 }
 
 #[tokio::test]
@@ -1020,7 +1030,7 @@ async fn auto_location_detects_on_enable_preserves_manual_and_refreshes_only_on_
         "name":"Automatic", "proxyUrl":"http://test-user:private-password@proxy.example:8080", "autoLocation":true, "location":manual
     }])), true).await;
     assert_eq!(status, StatusCode::OK);
-    let record = &created["data"][0]["data"]["record"];
+    let record = &created["items"][0]["data"]["record"];
     assert_eq!(record["autoLocation"], true);
     assert_eq!(
         record["detectedLocation"]["location"]["timezone"],
@@ -1037,13 +1047,10 @@ async fn auto_location_detects_on_enable_preserves_manual_and_refreshes_only_on_
     )
     .await;
     assert_eq!(
-        renamed["data"]["record"]["detectedLocation"],
+        renamed["record"]["detectedLocation"],
         record["detectedLocation"]
     );
-    assert_eq!(
-        renamed["data"]["record"]["lastTestAt"],
-        record["lastTestAt"]
-    );
+    assert_eq!(renamed["record"]["lastTestAt"], record["lastTestAt"]);
     let (status, tested) = request(
         &fixture,
         "/api/admin/proxies/test",
@@ -1052,9 +1059,9 @@ async fn auto_location_detects_on_enable_preserves_manual_and_refreshes_only_on_
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(tested["data"][0]["data"]["revision"], 3);
+    assert_eq!(tested["items"][0]["data"]["revision"], 3);
     assert_eq!(
-        tested["data"][0]["data"]["lastTest"]["location"]["status"],
+        tested["items"][0]["data"]["lastTest"]["location"]["status"],
         "detected"
     );
     let (_, disabled) = request(
@@ -1066,9 +1073,9 @@ async fn auto_location_detects_on_enable_preserves_manual_and_refreshes_only_on_
         true,
     )
     .await;
-    assert_eq!(disabled["data"]["record"]["autoLocation"], false);
-    assert_eq!(disabled["data"]["record"]["location"], manual);
-    assert!(disabled["data"]["record"]["detectedLocation"].is_null());
+    assert_eq!(disabled["record"]["autoLocation"], false);
+    assert_eq!(disabled["record"]["location"], manual);
+    assert!(disabled["record"]["detectedLocation"].is_null());
 }
 
 #[tokio::test]
@@ -1080,7 +1087,7 @@ async fn manual_proxy_can_detect_location_once_without_enabling_auto_location() 
         "name":"Manual", "proxyUrl":"http://test-user:private-password@proxy.example:8080", "location":manual
     }])), true).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(created["data"][0]["data"]["record"]["autoLocation"], false);
+    assert_eq!(created["items"][0]["data"]["record"]["autoLocation"], false);
 
     let (status, tested) = request(
         &fixture,
@@ -1090,7 +1097,7 @@ async fn manual_proxy_can_detect_location_once_without_enabling_auto_location() 
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let record = &tested["data"][0]["data"];
+    let record = &tested["items"][0]["data"];
     assert_eq!(record["revision"], 1);
     assert_eq!(record["autoLocation"], false);
     assert_eq!(record["location"], manual);
@@ -1123,22 +1130,23 @@ async fn proxy_arrays_preserve_input_order_and_individual_failures() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let items = created["data"].as_array().unwrap();
+    let items = created["items"].as_array().unwrap();
     assert_eq!(items.len(), 5);
     assert_eq!(items[0]["data"]["record"]["name"], "First");
     assert_eq!(items[0]["data"]["configRevision"], 2);
     assert_eq!(items[1]["status"], "failed");
-    assert_eq!(items[1]["httpStatus"], 409);
-    assert_eq!(items[1]["code"], 40901);
-    assert_eq!(items[2]["httpStatus"], 400);
-    assert_eq!(items[3]["httpStatus"], 400);
+    assert_eq!(items[1]["problem"]["status"], 409);
+    assert_eq!(items[1]["problem"]["type"], "/problems/common/conflict");
+    assert!(!created.to_string().contains("private-password"));
+    assert_eq!(items[2]["problem"]["status"], 422);
+    assert_eq!(items[3]["problem"]["status"], 422);
     assert_eq!(items[4]["data"]["record"]["name"], "Last");
     assert_eq!(
         items[4]["data"]["configRevision"],
         items[0]["data"]["configRevision"]
     );
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert_eq!(listed["data"]["page"]["total"], 2);
+    assert_eq!(listed["page"]["total"], 2);
 
     let (status, tested) = request(
         &fixture,
@@ -1153,16 +1161,16 @@ async fn proxy_arrays_preserve_input_order_and_individual_failures() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let items = tested["data"].as_array().unwrap();
+    let items = tested["items"].as_array().unwrap();
     assert_eq!(items.len(), 4);
-    assert_eq!(items[0]["httpStatus"], 404);
-    assert_eq!(items[1]["httpStatus"], 400);
+    assert_eq!(items[0]["problem"]["status"], 404);
+    assert_eq!(items[1]["problem"]["status"], 422);
     assert_eq!(items[2]["data"]["id"], "proxy_test");
     assert_eq!(
         items[2]["data"]["lastTest"]["location"]["status"],
         "detected"
     );
-    assert_eq!(items[3]["httpStatus"], 409);
+    assert_eq!(items[3]["problem"]["status"], 409);
 }
 
 #[tokio::test]
@@ -1181,7 +1189,7 @@ async fn create_and_test_reports_probe_only_for_created_proxies() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let items = &response["data"];
+    let items = &response["items"];
     assert_eq!(items[1]["status"], "failed");
     let item = &items[0]["data"];
     assert_eq!(item["test"]["status"], "succeeded");
@@ -1219,7 +1227,7 @@ async fn proxy_arrays_reject_invalid_shape_and_size_before_execution() {
         }
     }
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert_eq!(listed["data"]["page"]["total"], 0);
+    assert_eq!(listed["page"]["total"], 0);
 }
 
 #[tokio::test]
@@ -1237,15 +1245,15 @@ async fn proxy_delete_rejects_duplicates_and_keeps_conflicts_in_input_order() {
         true,
     )
     .await;
-    let keep = &created["data"][0]["data"]["record"]["id"];
-    let remove = &created["data"][1]["data"]["record"]["id"];
-    let another = &created["data"][2]["data"]["record"]["id"];
+    let keep = &created["items"][0]["data"]["record"]["id"];
+    let remove = &created["items"][1]["data"]["record"]["id"];
+    let another = &created["items"][2]["data"]["record"]["id"];
     let delete = "/api/admin/proxies/delete";
     let mut too_many = vec![json!({"id":remove,"revision":1})];
     too_many.extend((0..100).map(|index| json!({"id":format!("other-{index}"),"revision":1})));
     let (status, error) = request(&fixture, delete, Some(json!(too_many)), true).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(error["message"].as_str().unwrap().contains("100"));
+    assert_eq!(error["params"]["limit"], 100);
     for path in ["/api/admin/proxies/test", delete] {
         for duplicate in [json!({"id":remove,"revision":2}), json!({"id":remove})] {
             let (status, _) = request(
@@ -1275,24 +1283,33 @@ async fn proxy_delete_rejects_duplicates_and_keeps_conflicts_in_input_order() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let items = deleted["data"].as_array().unwrap();
+    let items = deleted["items"].as_array().unwrap();
     assert_eq!(items.len(), 7);
-    assert_eq!(items[0]["httpStatus"], 409);
-    assert!(!items[0]["message"].as_str().unwrap().contains("插件"));
-    for item in &items[1..4] {
-        assert_eq!(item["httpStatus"], 400);
-    }
+    assert_eq!(items[0]["problem"]["status"], 409);
+    assert_eq!(items[0]["problem"]["type"], "/problems/common/conflict");
+    assert_eq!(
+        items[1]["problem"]["type"],
+        "/problems/input/proxy-revision-invalid"
+    );
+    assert_eq!(items[2]["problem"]["type"], "/problems/proxy/id-invalid");
+    assert_eq!(
+        items[3]["problem"]["type"],
+        "/problems/input/proxy-format-invalid"
+    );
     assert_eq!(
         items[4],
         json!({"status":"succeeded","data":{"configRevision":3}})
     );
-    assert_eq!(items[5]["httpStatus"], 409);
-    assert!(items[5]["message"].as_str().unwrap().contains("所属插件"));
+    assert_eq!(items[5]["problem"]["status"], 409);
+    assert_eq!(
+        items[5]["problem"]["type"],
+        "/problems/proxy/plugin-account-reference"
+    );
     assert!(!items[5].to_string().contains("private proxy association"));
     assert_eq!(items[6], items[4]);
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert_eq!(listed["data"]["page"]["total"], 1);
-    assert_eq!(&listed["data"]["items"][0]["id"], keep);
+    assert_eq!(listed["page"]["total"], 1);
+    assert_eq!(&listed["items"][0]["id"], keep);
 }
 
 #[tokio::test]
@@ -1306,7 +1323,7 @@ async fn proxy_delete_store_failure_returns_service_unavailable_without_partial_
         true,
     )
     .await;
-    let keep = &created["data"][0]["data"]["record"]["id"];
+    let keep = &created["items"][0]["data"]["record"]["id"];
     let (status, response) = request(
         &fixture,
         "/api/admin/proxies/delete",
@@ -1318,11 +1335,11 @@ async fn proxy_delete_store_failure_returns_service_unavailable_without_partial_
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(response["data"].is_null());
+    assert_eq!(response["type"], "/problems/common/storage-unavailable");
     assert!(!response.to_string().contains("private store failure"));
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-    assert_eq!(listed["data"]["page"]["total"], 1);
-    assert_eq!(&listed["data"]["items"][0]["id"], keep);
+    assert_eq!(listed["page"]["total"], 1);
+    assert_eq!(&listed["items"][0]["id"], keep);
 }
 
 #[tokio::test]
@@ -1335,11 +1352,11 @@ async fn proxy_websocket_capacity_round_trips_and_preserves_omitted_updates() {
     ])), true).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        created["data"][0]["data"]["record"]["maxWebsocketConnections"],
+        created["items"][0]["data"]["record"]["maxWebsocketConnections"],
         24
     );
     assert_eq!(
-        created["data"][1]["data"]["record"]["maxWebsocketConnections"],
+        created["items"][1]["data"]["record"]["maxWebsocketConnections"],
         0
     );
     for (revision, change, expected) in [(1, None, 24), (2, Some(12), 12), (3, Some(0), 0)] {
@@ -1350,22 +1367,16 @@ async fn proxy_websocket_capacity_round_trips_and_preserves_omitted_updates() {
         let (status, updated) =
             request(&fixture, "/api/admin/proxies/update", Some(body), true).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            updated["data"]["record"]["maxWebsocketConnections"],
-            expected
-        );
+        assert_eq!(updated["record"]["maxWebsocketConnections"], expected);
         let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
-        assert_eq!(
-            listed["data"]["items"][0]["maxWebsocketConnections"],
-            expected
-        );
-        assert_eq!(listed["data"]["items"][1]["maxWebsocketConnections"], 0);
+        assert_eq!(listed["items"][0]["maxWebsocketConnections"], expected);
+        assert_eq!(listed["items"][1]["maxWebsocketConnections"], 0);
     }
     for invalid in [json!(-1), json!(1.5), json!(4294967296u64)] {
         let (status, result) = request(&fixture, "/api/admin/proxies/create", Some(json!([
             {"name":"Invalid", "proxyUrl":"http://invalid.example:8080", "maxWebsocketConnections":invalid}
         ])), true).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(result["data"][0]["httpStatus"], 400);
+        assert_eq!(result["items"][0]["problem"]["status"], 422);
     }
 }

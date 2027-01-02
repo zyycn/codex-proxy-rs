@@ -102,7 +102,10 @@ async fn source_failures_log_status_without_credentials_url_or_response_body() {
         .err()
         .unwrap();
     assert_eq!(error.kind(), AdminErrorKind::BadGateway);
-    assert_eq!(error.to_string(), "插件来源请求失败");
+    let problem = error.problem();
+    assert_eq!(problem.type_uri, "/problems/plugin/source-request-failed");
+    assert_eq!(problem.status, 502);
+    let public = serde_json::to_string(problem).unwrap();
     output.seek(SeekFrom::Start(0)).unwrap();
     let mut log = String::new();
     output.read_to_string(&mut log).unwrap();
@@ -110,6 +113,7 @@ async fn source_failures_log_status_without_credentials_url_or_response_body() {
     assert_eq!(event["fields"]["status"], 400);
     for sensitive in ["test-token", "/private/plugin", "private upstream response"] {
         assert!(!log.contains(sensitive));
+        assert!(!public.contains(sensitive));
     }
 }
 
