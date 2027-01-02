@@ -140,28 +140,28 @@ impl ProviderWarmupPolicy {
         cron: &str,
         model: Option<String>,
     ) -> Result<Self, ProviderStoreError> {
-        Self::try_new_multiple(enabled, cron, model.into_iter().collect())
-    }
-
-    pub fn try_new_multiple(
-        enabled: bool,
-        cron: &str,
-        models: Vec<String>,
-    ) -> Result<Self, ProviderStoreError> {
-        let invalid = || {
+        Self::try_new_multiple(enabled, cron, model.into_iter().collect()).map_err(|_| {
             ProviderStoreError::new(
                 ProviderStoreErrorKind::InvalidData,
                 "validate warmup policy",
             )
-        };
-        let schedules = Self::validate_and_parse(enabled, cron, models.first().map(String::as_str))
-            .map_err(|_| invalid())?;
+        })
+    }
+
+    /// 与单模型校验返回相同的字段名，供平台映射到各自的设置路径
+    pub fn try_new_multiple(
+        enabled: bool,
+        cron: &str,
+        models: Vec<String>,
+    ) -> Result<Self, &'static str> {
+        let schedules =
+            Self::validate_and_parse(enabled, cron, models.first().map(String::as_str))?;
         if models.len() > 16
             || models.iter().enumerate().any(|(i, model)| {
                 !valid_optional_probe_model(Some(model)) || models[..i].contains(model)
             })
         {
-            return Err(invalid());
+            return Err("account_warmup_model");
         }
         Ok(Self {
             enabled,

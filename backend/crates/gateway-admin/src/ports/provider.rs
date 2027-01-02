@@ -183,6 +183,14 @@ impl From<crate::model::problem::AccountError> for ProviderAdminError {
 }
 
 impl ProviderAdminError {
+    /// 使用已公开的字段校验响应，只接受固定字段路径，不回传用户填写的内容
+    #[must_use]
+    pub fn invalid_field(field: &'static str) -> Self {
+        Self::from_problem(crate::model::AdminError::validation(vec![
+            crate::model::problem::FieldViolation::invalid(field),
+        ]))
+    }
+
     fn from_problem(problem: crate::model::AdminError) -> Self {
         use crate::model::AdminErrorKind;
         let kind = match problem.kind() {

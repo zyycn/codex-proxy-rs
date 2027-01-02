@@ -8,23 +8,12 @@ use gateway_core::{
     time::DeploymentTimeZone,
 };
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Fields {
-    #[serde(default = "enabled")]
-    background_refresh: bool,
-    #[serde(default)]
-    warmup_enabled: bool,
-    #[serde(default)]
-    warmup_cron: String,
-    #[serde(default)]
-    warmup_models: Vec<String>,
-    #[serde(default)]
-    warmup_prompts: WarmupPrompts,
-}
-
-const fn enabled() -> bool {
-    true
+fn field<T: serde::de::DeserializeOwned>(
+    value: &serde_json::Value,
+    path: &'static str,
+) -> Result<T, ProviderAdminError> {
+    serde_json::from_value(value.clone())
+        .map_err(|error| ProviderAdminError::invalid_field(path).with_source(error))
 }
 
 pub(super) struct Settings {
@@ -35,26 +24,44 @@ pub(super) struct Settings {
 
 impl Settings {
     pub(super) fn parse(data: Option<&OpaqueProviderData>) -> Result<Self, ProviderAdminError> {
-        let fields = data
-            .map(|data| data.expose_to_provider().clone())
-            .unwrap_or_default();
-        let problem = if fields.keys().any(|k| k.starts_with("warmup")) {
-            ProviderError::InvalidWarmupSettings
-        } else {
-            ProviderError::InvalidAccountQuery
-        };
-        let fields = serde_json::from_value::<Fields>(serde_json::Value::Object(fields))
-            .map_err(|e| ProviderAdminError::from(problem).with_source(e))?;
-        let policy = ProviderWarmupPolicy::try_new_multiple(
-            fields.warmup_enabled,
-            &fields.warmup_cron,
-            fields.warmup_models,
-        )
-        .map_err(|_| ProviderError::InvalidWarmupSettings)?;
+        const CRON: &str = "providerSettings.antigravity.warmupCron";
+        const MODELS: &str = "providerSettings.antigravity.warmupModels";
+        let mut background_refresh = true;
+        let mut enabled = false;
+        let mut cron = String::new();
+        let mut models = Vec::new();
+        let mut prompts = WarmupPrompts::default();
+        for (key, value) in data
+            .into_iter()
+            .flat_map(OpaqueProviderData::expose_to_provider)
+        {
+            match key.as_str() {
+                "backgroundRefresh" => {
+                    background_refresh =
+                        value.as_bool().ok_or(ProviderError::InvalidAccountQuery)?;
+                }
+                "warmupEnabled" => {
+                    enabled = field(value, "providerSettings.antigravity.warmupEnabled")?
+                }
+                "warmupCron" => cron = field(value, CRON)?,
+                "warmupModels" => models = field(value, MODELS)?,
+                "warmupPrompts" => {
+                    prompts = field(value, "providerSettings.antigravity.warmupPrompts")?
+                }
+                _ => return Err(ProviderError::InvalidAccountQuery.into()),
+            }
+        }
+        let policy =
+            ProviderWarmupPolicy::try_new_multiple(enabled, &cron, models).map_err(|key| {
+                ProviderAdminError::invalid_field(match key {
+                    "account_warmup_cron" => CRON,
+                    _ => MODELS,
+                })
+            })?;
         Ok(Self {
-            background_refresh: fields.background_refresh,
+            background_refresh,
             policy,
-            prompts: fields.warmup_prompts,
+            prompts,
         })
     }
 }

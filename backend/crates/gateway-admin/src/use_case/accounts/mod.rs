@@ -1040,14 +1040,12 @@ impl AccountsService for DefaultAccountsService {
                             .ok_or(AccountError::QuotaBucketUnobserved)?;
                         match &window.local_usage_attribution {
                             QuotaLocalUsageAttribution::AccountWide => {}
-                            QuotaLocalUsageAttribution::Models(group) if !group.ids.is_empty() => {
-                                if setting
-                                    .warmup
-                                    .as_ref()
-                                    .is_some_and(|warmup| !group.ids.contains(&warmup.model))
-                                {
-                                    return Err(AccountError::QuotaBucketModelMismatch.into());
-                                }
+                            QuotaLocalUsageAttribution::Models(group)
+                                if !group.ids.is_empty()
+                                    && setting
+                                        .warmup
+                                        .as_ref()
+                                        .is_none_or(|warmup| group.ids.contains(&warmup.model)) => {
                             }
                             _ => return Err(AccountError::QuotaBucketNotGeneral.into()),
                         }

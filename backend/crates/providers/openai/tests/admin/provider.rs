@@ -345,9 +345,12 @@ async fn warmup_settings_accept_only_the_platform_prompt_list() {
     ] {
         let error = validate(invalid).unwrap_err();
         assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid);
+        let problem = error.public_problem().unwrap();
+        assert_eq!(problem.status, 422);
+        assert_eq!(problem.type_uri, "/problems/validation");
         assert_eq!(
-            error.public_problem().unwrap().type_uri,
-            "/problems/provider/invalid-warmup-settings"
+            serde_json::to_value(problem).unwrap()["errors"][0]["pointer"],
+            "/providerSettings/openai/warmupPrompts"
         );
     }
 }

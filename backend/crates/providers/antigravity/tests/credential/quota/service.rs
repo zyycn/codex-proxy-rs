@@ -816,13 +816,6 @@ async fn platform_query_settings_select_new_accounts_in_a_mixed_commit() {
             json!({"backgroundRefresh": false, "warmupEnabled": true, "warmupCron":"50 6 * * MON-FRI","warmupModels":["gemini","claude"],"warmupPrompts":["Hi?"]}),
             true,
         ),
-        (
-            json!({"warmupEnabled":true,"warmupModels":["gemini"]}),
-            false,
-        ),
-        (json!({"warmupModels":["a","a"]}), false),
-        (json!({"warmupModels":["a"," "]}), false),
-        (json!({"warmupPrompts":[""]}), false),
         (json!({"unknown":false}), false),
     ] {
         assert_eq!(
@@ -833,6 +826,30 @@ async fn platform_query_settings_select_new_accounts_in_a_mixed_commit() {
                 ))
                 .is_ok(),
             valid
+        );
+    }
+    for (settings, field) in [
+        (
+            json!({"warmupEnabled":true,"warmupModels":["gemini"]}),
+            "warmupCron",
+        ),
+        (json!({"warmupModels":["a","a"]}), "warmupModels"),
+        (json!({"warmupModels":["a"," "]}), "warmupModels"),
+        (json!({"warmupEnabled":"yes"}), "warmupEnabled"),
+        (json!({"warmupPrompts":[""]}), "warmupPrompts"),
+    ] {
+        let error = bundle
+            .admin
+            .validate_settings(&OpaqueProviderData::new(
+                settings.as_object().unwrap().clone(),
+            ))
+            .unwrap_err();
+        let problem = error.public_problem().unwrap();
+        assert_eq!(problem.status, 422);
+        assert_eq!(problem.type_uri, "/problems/validation");
+        assert_eq!(
+            serde_json::to_value(problem).unwrap()["errors"][0]["pointer"],
+            format!("/providerSettings/antigravity/{field}")
         );
     }
     let ids = ["acct_existing", "acct_created"].map(|id| ProviderAccountId::new(id).unwrap());

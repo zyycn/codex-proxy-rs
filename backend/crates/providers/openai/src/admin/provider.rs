@@ -187,7 +187,8 @@ impl ProviderAdmin for OpenAiAdminProvider {
         CodexCredentialQuotaService::parse_warmup_prompts(settings)
             .map(|_| ())
             .map_err(|error| {
-                ProviderAdminError::from(ProviderError::InvalidWarmupSettings).with_source(error)
+                ProviderAdminError::invalid_field("providerSettings.openai.warmupPrompts")
+                    .with_source(error)
             })
     }
 
