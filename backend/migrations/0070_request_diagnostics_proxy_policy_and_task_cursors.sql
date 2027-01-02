@@ -98,3 +98,32 @@ cross join lateral (
          (mr.request_observation_json #>> '{scheduling,capacityTotalSlots}')::bigint as capacity_total_slots,
          (mr.request_observation_json #>> '{timings,upstream,responseMs}')::bigint as upstream_response_ms
 ) measured;
+
+alter table outbound_proxies
+    add column disabled_policy text not null default 'deployment_default'
+    check (disabled_policy in ('deployment_default', 'pause_accounts'));
+
+create view account_outbound_proxies as
+select p.*, (not p.enabled and p.disabled_policy = 'pause_accounts') as requests_blocked
+from outbound_proxies p;
+
+-- 权限快照须覆盖所有绑定，包括退出路由后仍被连接持有的账号。
+-- 独立插件账号沿用原有约束，禁用代理时禁止回退。
+create view egress_blocked_provider_accounts as
+select a.id from provider_accounts a
+join account_outbound_proxies p on p.id = a.outbound_proxy_id
+where p.requests_blocked or (a.plugin_instance_id is not null and not p.enabled);
+
+-- 按平台和任务分别领取计划时刻，保留已有 OpenAI 预热进度
+create table provider_task_cursors (
+    provider text not null,
+    task text not null,
+    last_slot timestamptz not null,
+    primary key (provider, task)
+);
+
+insert into provider_task_cursors (provider, task, last_slot)
+select 'openai', 'warmup', account_warmup_cursor from runtime_settings
+where account_warmup_cursor is not null;
+
+alter table runtime_settings drop column account_warmup_cursor;
