@@ -213,7 +213,8 @@ fn parse_sort(
     let (fields, directions) = match (fields, directions) {
         (None, None) => return Ok(Vec::new()),
         (Some(fields), Some(directions)) => (fields, directions),
-        _ => return Err(WireValidationError::new("sort")),
+        (Some(_), None) => return Err(WireValidationError::required("sortDirection")),
+        (None, Some(_)) => return Err(WireValidationError::required("sortBy")),
     };
     let mut sort = Vec::<AccountSort>::new();
     let mut directions = directions.split(',');
@@ -224,13 +225,13 @@ fn parse_sort(
         }
         let direction = directions
             .next()
-            .ok_or_else(|| WireValidationError::new("sort"))?;
+            .ok_or_else(|| WireValidationError::new("sortDirection"))?;
         let direction = parse_sort_direction(direction)
             .ok_or_else(|| WireValidationError::new("sortDirection"))?;
         sort.push(AccountSort { field, direction });
     }
     if directions.next().is_some() {
-        return Err(WireValidationError::new("sort"));
+        return Err(WireValidationError::new("sortDirection"));
     }
     Ok(sort)
 }

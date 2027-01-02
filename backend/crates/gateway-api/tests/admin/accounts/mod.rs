@@ -234,41 +234,6 @@ mod query {
     }
 
     #[test]
-    fn account_query_should_reject_invalid_sort_rules() {
-        for (params, field) in [
-            (json!({"sortBy": "usage"}), "sort"),
-            (json!({"sortDirection": "desc"}), "sort"),
-            (
-                json!({"sortBy": "status,usage", "sortDirection": "asc"}),
-                "sort",
-            ),
-            (
-                json!({"sortBy": "name", "sortDirection": "asc,desc"}),
-                "sort",
-            ),
-            (
-                json!({"sortBy": "name,name", "sortDirection": "asc,desc"}),
-                "sortBy",
-            ),
-            (
-                json!({"sortBy": "usage,unknown", "sortDirection": "asc,desc"}),
-                "sortBy",
-            ),
-            (
-                json!({"sortBy": "usage,", "sortDirection": "asc,desc"}),
-                "sortBy",
-            ),
-            (
-                json!({"sortBy": "usage,status", "sortDirection": "asc,unknown"}),
-                "sortDirection",
-            ),
-        ] {
-            let query: ListQuery = serde_json::from_value(params).unwrap();
-            assert_eq!(query.validate().unwrap_err().field(), field);
-        }
-    }
-
-    #[test]
     fn account_query_should_reject_unknown_fields() {
         let mut query = json!({"page": 1, "pageSize": 20});
         serde_json::from_value::<ListQuery>(query.clone())

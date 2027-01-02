@@ -37,6 +37,67 @@ fn accounts_router(fixture: &AdminTestFixture) -> axum::Router {
 }
 
 #[tokio::test]
+async fn account_query_should_point_to_the_invalid_sort_parameter() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let app = fixture.router();
+    for (query, pointer, rule) in [
+        ("sortBy=usage", "/sortDirection", "required"),
+        ("sortDirection=desc", "/sortBy", "required"),
+        (
+            "sortBy=status,usage&sortDirection=asc",
+            "/sortDirection",
+            "invalid",
+        ),
+        (
+            "sortBy=name&sortDirection=asc,desc",
+            "/sortDirection",
+            "invalid",
+        ),
+        (
+            "sortBy=name,name&sortDirection=asc,desc",
+            "/sortBy",
+            "invalid",
+        ),
+        (
+            "sortBy=usage,unknown&sortDirection=asc,desc",
+            "/sortBy",
+            "invalid",
+        ),
+        ("sortBy=usage,&sortDirection=asc,desc", "/sortBy", "invalid"),
+        (
+            "sortBy=usage,status&sortDirection=asc,unknown",
+            "/sortDirection",
+            "invalid",
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/admin/accounts?{query}"))
+                    .header("x-request-id", "req_invalid_sort")
+                    .header(header::COOKIE, "cpr_session=valid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{query}"
+        );
+        let problem = crate::support::response_json(response).await;
+        assert_eq!(problem["errors"][0]["pointer"], pointer, "{query}");
+        assert_eq!(
+            problem["errors"][0]["type"],
+            format!("/problems/validation/{rule}"),
+            "{query}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn delete_should_validate_the_whole_selection_before_dispatching_to_providers() {
     use serde_json::{Value, json};
 
