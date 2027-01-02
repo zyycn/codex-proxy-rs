@@ -4,7 +4,7 @@ import type { PluginManagementPage, PluginManagementView } from '@/api'
 import { ZEmpty } from '@codex-proxy/ui'
 import { Blocks } from '@lucide/vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
-import { computed, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useThemeStore } from '@/stores/modules/theme'
 import PluginPageLoading from '../PluginPageLoading.vue'
@@ -58,7 +58,8 @@ watch(
   () => [themeStore.effectiveTheme, themeStore.themeRevision],
   () => void pushTheme(),
 )
-onMounted(pushLayout)
+// 过渡快照期间浏览器会延后绘制。插入 iframe 时同步量一次布局，避免子页在 0×0 的视口里首测。
+watch([containerRef, iframeRef], pushLayout, { flush: 'post' })
 </script>
 
 <template>
