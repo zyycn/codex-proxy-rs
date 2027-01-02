@@ -72,7 +72,7 @@ pnpm --dir frontend contract:check
 RUST_MIN_STACK=16777216 cargo +1.99.1 test --manifest-path backend/Cargo.toml --locked -p gateway-api --features openapi --test main
 ```
 
-CI 保留 `gateway-admin` 的 `admin_problems --check` 入口，运行启用 OpenAPI 的管理接口测试。前端构建同时检查四套语言的错误目录。Docker 通过 `ADMIN_OPENAPI_PATH` 传入同一份源码导出的临时 JSON，单独构建前端时也可使用该变量
+CI 在后端测试中启用 `gateway-api/openapi`，覆盖管理接口契约。前端构建同时检查四套语言的错误目录。Docker 通过 `ADMIN_OPENAPI_PATH` 传入同一份源码导出的临时 JSON，单独构建前端时也可使用该变量
 
 核对破坏性变更时，分别从基线和待验提交导出契约，执行 `oasdiff breaking --fail-on ERR --allow-external-refs=false base.json revision.json`。基线尚无导出工具时无法比较
 
