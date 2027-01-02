@@ -7,6 +7,7 @@ declare module 'vue-router' {
     role?: AuthSession['role']
     defaultEntry?: boolean
     guestOnly?: boolean
+    revealPluginPage?: () => void
   }
 }
 

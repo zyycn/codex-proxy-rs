@@ -3,6 +3,7 @@ import { createRouter, createWebHistory, START_LOCATION } from 'vue-router'
 import { t } from '@/i18n'
 
 import { useAuthStore } from '@/stores/modules/auth'
+import { preparePluginNavigation } from './plugin'
 import { routes } from './routes'
 
 export const router = createRouter({
@@ -56,3 +57,5 @@ router.beforeEach(async (to, from) => {
   if (authStore.session.role !== requiredRole)
     return resolveRoleEntry(authStore.session.role)
 })
+
+router.beforeResolve(preparePluginNavigation)

@@ -15,6 +15,7 @@ const props = defineProps<{
   view: PluginManagementView
   page: PluginManagementPage
 }>()
+const emit = defineEmits<{ ready: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 const themeStore = useThemeStore()
@@ -28,6 +29,12 @@ const { srcdoc, loading, loadError, contentHeight, externalLink, frameKey, handl
   viewportHeight: readViewportHeight,
 })
 const frameReady = computed(() => contentHeight.value > 0)
+const busy = computed(() => loading.value || (!frameReady.value && !loadError.value))
+
+watch(busy, (pending) => {
+  if (!pending)
+    emit('ready')
+}, { flush: 'post' })
 
 function readViewportHeight() {
   const container = containerRef.value
@@ -55,7 +62,7 @@ onMounted(pushLayout)
 </script>
 
 <template>
-  <div ref="container" class="relative isolate flex min-w-0 w-full" :style="{ minHeight: `${viewportHeight}px` }" :aria-busy="loading || (!frameReady && !loadError)">
+  <div ref="container" class="relative isolate flex min-w-0 w-full" :style="{ minHeight: `${viewportHeight}px` }" :aria-busy="busy">
     <ZEmpty
       v-if="loadError"
       class="min-h-0 flex-1 content-center"
@@ -64,7 +71,7 @@ onMounted(pushLayout)
       :title="t('plugins.pluginPageIsUnavailable')"
       :description="loadError"
     />
-    <div v-else-if="loading || !frameReady" class="absolute inset-0 z-10 flex bg-z-bg-layout">
+    <div v-else-if="busy" class="absolute inset-0 z-10 flex bg-z-bg-layout">
       <PluginPageLoading />
     </div>
     <!-- eslint-disable-next-line vue-a11y/iframe-has-title -- 嵌入页由 aria-label 命名，避免原生悬停提示 -->

@@ -73,7 +73,7 @@ onMounted(() => {
         :aria-label="t('plugins.pluginPage')"
         size="small"
       />
-      <PluginFrame :view="view" :page="page" />
+      <PluginFrame :view="view" :page="page" @ready="route.meta.revealPluginPage?.()" />
     </section>
   </div>
 </template>

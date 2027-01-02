@@ -2,8 +2,13 @@
 import { Box } from '@lucide/vue'
 import { useTimeout } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
+import { PLUGIN_PAGE_LOADING_DELAY } from '@/router/plugin'
 
-const showIcon = useTimeout(120)
+// 旧画面已覆盖等待时间，切换时直接显示加载提示。
+const showIcon = useRoute().meta.revealPluginPage
+  ? true
+  : useTimeout(PLUGIN_PAGE_LOADING_DELAY)
 const { t } = useI18n({ useScope: 'global' })
 </script>
 
