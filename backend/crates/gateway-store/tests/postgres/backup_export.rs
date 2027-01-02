@@ -16,7 +16,7 @@ use gateway_store::backup::{pg_dump::PgDumpAdapter, staging::StagingArea};
 use gateway_store::postgres::{
     ObservabilityRange, PgAdminClientKeyStore, PgClientBudgetStore, UsageRecordFilter,
 };
-use std::{process::Stdio, sync::Arc};
+use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::client_budgets::{charge, context, key_id};
@@ -67,11 +67,17 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         .unwrap()
         .into_owned();
     url.set_password(None).unwrap();
+    // 固定复用同一条连接，验证备份结束后仍执行原会话的空闲保护
+    let backup_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*database.pool.connect_options()).clone())
+        .await
+        .unwrap();
     let adapter = PgDumpAdapter::new(
         staging.clone(),
         url.to_string(),
         password.clone(),
-        database.pool.clone(),
+        backup_pool.clone(),
         crate::postgres::observability_query_budget(),
     );
     sqlx::query("update request_analytics_build_state set backfill_complete=false")
@@ -98,14 +104,31 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
     // 先从内置任务的暂存文件恢复，再由插件的一次性归档恢复新增用量
     for (first, expected_requests, expected_tokens) in [(true, 10, 1260), (false, 11, 1380)] {
         let reader: Box<dyn tokio::io::AsyncRead + Unpin + Send> = if first {
-            let artifact = adapter
-                .dump(DumpRequest {
-                    staging_id: "first".to_owned(),
-                    backup_id: "first".to_owned(),
-                    cancellation: CancellationToken::new(),
-                })
+            let session: (i32, String) = sqlx::query_as(
+                "select pg_backend_pid(), set_config('idle_in_transaction_session_timeout','100ms',false)",
+            )
+            .fetch_one(&backup_pool)
+            .await
+            .unwrap();
+            let mut blocker = database.pool.begin().await.unwrap();
+            sqlx::query("lock table plugin_artifacts in access exclusive mode")
+                .execute(&mut *blocker)
                 .await
                 .unwrap();
+            let dump = adapter.dump(DumpRequest {
+                staging_id: "first".to_owned(),
+                backup_id: "first".to_owned(),
+                cancellation: CancellationToken::new(),
+            });
+            let (artifact, ()) = tokio::join!(dump, delay_dump(blocker));
+            let artifact = artifact.unwrap();
+            let returned: (i32, String) = sqlx::query_as(
+                "select pg_backend_pid(), current_setting('idle_in_transaction_session_timeout')",
+            )
+            .fetch_one(&backup_pool)
+            .await
+            .unwrap();
+            assert_eq!(returned, session);
             Box::new(tokio::fs::File::open(artifact.path).await.unwrap())
         } else {
             let archive = adapter.export(CancellationToken::new()).await.unwrap();
@@ -295,5 +318,25 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
             drain_analytics(&database.pool).await;
         }
     }
+    backup_pool.close().await;
     database.close().await;
+}
+
+// 从 pg_dump 确实开始等锁时计时，让快照连接空闲超过会话上限
+async fn delay_dump(mut blocker: sqlx::Transaction<'_, sqlx::Postgres>) {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "select exists(select 1 from pg_locks where relation='plugin_artifacts'::regclass
+             and not granted and waitstart < clock_timestamp() - interval '200 milliseconds')",
+        )
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("pg_dump must wait for the locked table");
+    blocker.rollback().await.unwrap();
 }

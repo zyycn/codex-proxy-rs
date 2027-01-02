@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use sha2::{Digest as _, Sha256};
@@ -19,6 +20,8 @@ use gateway_admin::ports::backup::{
 use gateway_core::lifecycle::CancellationToken;
 
 use super::{archive::ArchiveWriter, snapshot::BusinessSnapshot, staging::StagingArea};
+
+pub(super) const EXPORT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// `pg_dump` 导出适配器
 pub struct PgDumpAdapter {
@@ -119,7 +122,7 @@ impl PgDumpAdapter {
         let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(cancelled()),
-            _ = tokio::time::sleep(std::time::Duration::from_secs(15 * 60)) => Err(pg_dump_failed("备份导出超过 15 分钟期限")),
+            _ = tokio::time::sleep(EXPORT_TIMEOUT) => Err(pg_dump_failed("备份导出超过 15 分钟期限")),
             result = export => result,
         };
         match result {

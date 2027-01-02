@@ -5,7 +5,7 @@ use gateway_admin::model::backup::{BackupError, code};
 use sqlx::{Connection as _, PgConnection, Postgres, Transaction};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
-use super::pg_dump::{pg_dump_failed, write_failed};
+use super::pg_dump::{EXPORT_TIMEOUT, pg_dump_failed, write_failed};
 
 /// 只排除表数据，保留完整 schema 及迁移历史；费用窗口独立于逐请求去重记录保留
 const EXCLUDED_DATA: &[&str] = &[
@@ -43,10 +43,15 @@ impl<'c> BusinessSnapshot<'c> {
             .execute(&mut *transaction)
             .await
             .map_err(|_| pg_dump_failed("无法隔离备份快照"))?;
-        sqlx::query("set local statement_timeout = '30s'")
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| pg_dump_failed("无法设置备份查询期限"))?;
+        // pg_dump 另用连接，快照事务会空闲到追加用量汇总时，仅在本事务内放宽空闲期限
+        sqlx::query(
+            "select set_config('statement_timeout', '30s', true),
+                    set_config('idle_in_transaction_session_timeout', $1, true)",
+        )
+        .bind(format!("{}ms", EXPORT_TIMEOUT.as_millis()))
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| pg_dump_failed("无法设置备份查询期限"))?;
         if !crate::postgres::backup_projection_ready(&mut transaction)
             .await
             .map_err(|_| pg_dump_failed("无法读取统计发布状态"))?
