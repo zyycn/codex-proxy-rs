@@ -145,10 +145,10 @@ AI 前端开发与审查遵循[前端流程](.agents/skills/cpr-dev-guide/refere
 
 环境、服务与子模块见[开发与源码联调](docs/development.md)。正式依赖固定标签或提交，联调不改依赖和锁文件
 
-从仓库根目录检查前端，`build` 含类型检查。仓内不设独立前端测试
+从仓库根目录检查前端，`build` 会生成管理接口契约、核对错误翻译并检查类型。仓内不设独立前端测试
 
 ```bash
-pnpm --dir frontend format:check
+pnpm --dir frontend lint
 pnpm --dir frontend build
 git diff --check
 ```
@@ -157,7 +157,7 @@ PostgreSQL / Redis 使用[专用测试环境](backend/migrations/README.md#本�
 
 ## 自动检查与合并条件
 
-[CI](.github/workflows/ci.yml) 按范围执行[质量检查](.github/workflows/_quality.yml)和[安全扫描](.github/workflows/security.yml)。Markdown 不触发后端、前端和容器任务。工作流语法及[技能检查](.github/scripts/check-skills.rb)独立执行，本地运行 `ruby .github/scripts/check-skills.rb`
+[CI](.github/workflows/ci.yml) 按改动范围执行[质量检查](.github/workflows/_quality.yml)和容器验证，纯 Markdown 改动不触发这两类构建。[依赖安全审计](.github/workflows/security.yml)在推送到 `main`、向 `main` 提 PR 及每周定时运行，不按路径过滤。工作流语法及[技能检查](.github/scripts/check-skills.rb)独立执行，本地运行 `ruby .github/scripts/check-skills.rb`
 
 - **后端**　nextest 跑 `main` 集成测试。Redis 默认用户密码模式跑全量，ACL 模式复用构建产物跑 Store Redis 测试
 - **容器**　常规与发行共用二进制入口及前端产物。Dockerfile、工具链、依赖或构建配置变化及定期安全检查触发源码构建。两路均验证运行、安全与关闭

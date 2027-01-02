@@ -48,9 +48,9 @@ runs:
       shell: bash
       run: pnpm --dir frontend install --frozen-lockfile
 
-    - name: Frontend format
+    - name: Frontend lint
       shell: bash
-      run: pnpm --dir frontend format:check
+      run: pnpm --dir frontend lint
 
     - name: Frontend build
       shell: bash
