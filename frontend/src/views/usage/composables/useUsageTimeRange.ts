@@ -3,18 +3,18 @@ import { computed, shallowRef } from 'vue'
 
 const maxRangeMs = 366 * 24 * 60 * 60 * 1000
 
-export type UsageDateRange = [Date, Date] | null
+export type UsageDateRange = [Date, Date]
 
 function dateStart(date: Date, offset = 0) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset)
 }
 
-export function usageTimeRangeParams(dates: UsageDateRange, asOf: number) {
-  // 默认今日由服务端按部署时区划分。显式选择的日期按浏览器本地日界换算。
-  if (!dates)
+export function usageTimeRangeParams([start, end]: UsageDateRange, asOf: number) {
+  // 默认和重新选中今天时，都由服务端按部署时区划分今日。
+  const today = dateStart(new Date(asOf)).getTime()
+  if (start.getTime() === today && end.getTime() === today)
     return { period: 'today' as const, asOf }
 
-  const [start, end] = dates
   // 按日历推进到结束日期的次日零点，避免夏令时切换时漏计或多计一小时
   const from = dateStart(start)
   const until = Math.min(dateStart(end, 1).getTime(), asOf)
@@ -27,14 +27,14 @@ export function usageTimeRangeParams(dates: UsageDateRange, asOf: number) {
 
 export function useUsageTimeRange() {
   const pendingDate = shallowRef<Date | null>(null)
-  const selectedDates = shallowRef<UsageDateRange>(null)
+  const now = new Date()
+  const selectedDates = shallowRef<UsageDateRange>([
+    dateStart(now),
+    dateStart(now),
+  ])
   const timeRange = computed<UsageDateRange, DatePickerValue>({
     get: () => selectedDates.value,
     set: (value) => {
-      if (value == null) {
-        selectedDates.value = null
-        return
-      }
       if (!Array.isArray(value) || value.length !== 2)
         return
       const [start, end] = value

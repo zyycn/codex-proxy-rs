@@ -96,8 +96,9 @@ const detailModal = useTemplateRef('detailModal')
           <ZDatePicker
             v-model="timeRange"
             type="daterange"
-            :start-placeholder="t('usage.header.today')"
-            :end-placeholder="t('usage.page.now')"
+            :start-placeholder="t('usage.page.startTime')"
+            :end-placeholder="t('usage.page.endTime')"
+            :clearable="false"
             :editable="false"
             :disabled-date="disabledDate"
             single-panel
